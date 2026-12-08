@@ -450,11 +450,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 AND",
                 category: "数値",
-                description: "両方が 1 なら 1。",
-                keywords: "and logic",
+                description: "0 は偽、0 以外の有限数は真。A と B が両方真なら 1。",
+                keywords: "and boolean logic true false nonzero 論理 積",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -464,11 +464,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 OR",
                 category: "数値",
-                description: "一方以上が 1 なら 1。",
-                keywords: "or logic",
+                description: "0 は偽、0 以外の有限数は真。A または B が真なら 1。",
+                keywords: "or boolean logic true false nonzero 論理 和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -478,11 +478,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 XOR",
                 category: "数値",
-                description: "片方だけが 1 なら 1。",
-                keywords: "xor logic",
+                description: "0 は偽、0 以外の有限数は真。A と B の真偽が異なる場合に 1。",
+                keywords: "xor boolean logic true false nonzero 論理 排他的論理和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -492,9 +492,51 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 NOT",
                 category: "数値",
-                description: "0 と 1 を反転。",
-                keywords: "not logic",
-                inputs: &[i("x", "値 (0/1)", 0.0, 0.0, 1.0)],
+                description: "0 は 1、0 以外の有限数は 0 に反転。",
+                keywords: "not boolean logic true false nonzero 論理 否定",
+                inputs: &[n("x", "値 (0/非0)", 0.0, -1e12, 1e12, 1.0)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNand => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NAND",
+                category: "数値",
+                description: "AND の否定。A と B が両方真のとき 0、それ以外は 1。",
+                keywords: "nand boolean logic not and nonzero 論理 否定積",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NOR",
+                category: "数値",
+                description: "OR の否定。A と B が両方偽のとき 1、それ以外は 0。",
+                keywords: "nor boolean logic not or nonzero 論理 否定和",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolXnor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 XNOR",
+                category: "数値",
+                description: "A と B の真偽が同じなら 1、異なるなら 0。",
+                keywords: "xnor equivalence boolean logic nonzero 論理 同値",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1445,6 +1487,12 @@ fn bool_value(x: f64) -> Result<bool, String> {
         Err("論理値は 0 または 1 です。".into())
     }
 }
+
+/// Match ParamBoolean: zero (including negative zero) is false; every finite
+/// nonzero number is true. The numeric accessor rejects NaN and infinities.
+fn logical_value(x: f64) -> bool {
+    x != 0.0
+}
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 enum Key {
     Number(u64),
@@ -2038,10 +2086,13 @@ pub fn run_item(
             y()? as usize,
             [num(a, 2)?, num(a, 3)?, num(a, 4)?, num(a, 5)?],
         )?,
-        BoolAnd => flag(bool_value(x()?)? & bool_value(y()?)?),
-        BoolOr => flag(bool_value(x()?)? | bool_value(y()?)?),
-        BoolXor => flag(bool_value(x()?)? ^ bool_value(y()?)?),
-        BoolNot => flag(!bool_value(x()?)?),
+        BoolAnd => flag(logical_value(x()?) & logical_value(y()?)),
+        BoolOr => flag(logical_value(x()?) | logical_value(y()?)),
+        BoolXor => flag(logical_value(x()?) ^ logical_value(y()?)),
+        BoolNot => flag(!logical_value(x()?)),
+        BoolNand => flag(!(logical_value(x()?) & logical_value(y()?))),
+        BoolNor => flag(!(logical_value(x()?) | logical_value(y()?))),
+        BoolXnor => flag(logical_value(x()?) == logical_value(y()?)),
         Equals => flag(
             key(a.first().copied().ok_or("入力 A なし")?)?
                 == key(a.get(1).copied().ok_or("入力 B なし")?)?,
