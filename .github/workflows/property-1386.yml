@@ -1,0 +1,75 @@
+name: Property invariants (1386)
+
+on:
+  pull_request:
+    paths:
+      - 'tests/property_1386.rs'
+      - 'tests/fixtures/property_1386_cases.txt'
+      - '.github/workflows/property-1386.yml'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: property-1386-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  NODES_PROPERTY_SEED: 1386
+  NODES_PROPERTY_CASES: 2048
+
+jobs:
+  invariants:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record and verify exact source
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Exact head: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Install Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Record compiler
+        run: rustc --version --verbose
+      - name: Run generated properties
+        run: cargo test --locked --test property_1386 -- --nocapture --test-threads=1
+      - name: Preserve reports and failing cases
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: property-1386-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: target/property-1386/
+          if-no-files-found: warn
+          retention-days: 30
