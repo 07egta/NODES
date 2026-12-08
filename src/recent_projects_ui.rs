@@ -105,7 +105,7 @@ impl RecentProjects {
     pub fn menu(&self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
         if self.paths.is_empty() {
-            ui.add_enabled(false, egui::Label::new("最近開いた作品はありません"));
+            ui.label("最近開いた作品はありません");
             return None;
         }
         for (index, path) in self.paths.iter().enumerate() {
