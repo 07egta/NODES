@@ -62,6 +62,7 @@ impl Interval {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignMethod {
+    /// A strict sign certified by an error-bound or outward-rounded interval filter.
     IntervalFilter,
     ExactInteger,
 }
@@ -104,6 +105,64 @@ fn add_product(pos: &mut Magnitude, neg: &mut Magnitude, a: f64, b: f64, minus: 
     add_word(words, (p >> 64) as u64, ae + be + 64);
 }
 
+// A deliberately restricted binary64 error filter. Nonzero differences are
+// normal and in [1e-90, 1e90], so products of up to three factors, their
+// sums and the error bound cannot overflow or underflow. A zero difference
+// is accepted only for identical represented coordinates.
+fn bounded_difference(a: f64, b: f64) -> Option<f64> {
+    let d = a - b;
+    if a == b || (1e-90..=1e90).contains(&d.abs()) {
+        Some(d)
+    } else {
+        None
+    }
+}
+
+// Each signed monomial contains at most three rounded differences and two
+// rounded products. Six terms need at most five further additions. With
+// u = EPSILON/2, gamma_10 < 11u; 32 EPSILON times the computed absolute
+// sum also allows for rounding that sum and the bound itself. The strict
+// test excludes cancellation and leaves the original filters in charge.
+fn bounded_sum_sign<const N: usize>(terms: [f64; N]) -> Option<Ordering> {
+    let det: f64 = terms.iter().sum();
+    let magnitude: f64 = terms.iter().map(|x| x.abs()).sum();
+    let error = (32. * f64::EPSILON) * magnitude;
+    if det > error {
+        Some(Ordering::Greater)
+    } else if det < -error {
+        Some(Ordering::Less)
+    } else {
+        None
+    }
+}
+
+fn orient_fast(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
+    let x = bounded_difference(b[0], a[0])?;
+    let y = bounded_difference(b[1], a[1])?;
+    let u = bounded_difference(c[0], a[0])?;
+    let v = bounded_difference(c[1], a[1])?;
+    bounded_sum_sign([x * v, -(y * u)])
+}
+
+fn orient3_fast(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ordering> {
+    let diff = |p: [f64; 3]| -> Option<[f64; 3]> {
+        Some([
+            bounded_difference(p[0], a[0])?,
+            bounded_difference(p[1], a[1])?,
+            bounded_difference(p[2], a[2])?,
+        ])
+    };
+    let (b, c, d) = (diff(b)?, diff(c)?, diff(d)?);
+    bounded_sum_sign([
+        b[0] * c[1] * d[2],
+        b[1] * c[2] * d[0],
+        b[2] * c[0] * d[1],
+        -(b[0] * c[2] * d[1]),
+        -(b[1] * c[0] * d[2]),
+        -(b[2] * c[1] * d[0]),
+    ])
+}
+
 fn orient_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
     let x = |p: [f64; 2], q: [f64; 2], i: usize| {
         Interval::point(p[i])?.checked_sub(Interval::point(q[i])?)
@@ -119,7 +178,7 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<CertifiedSign> 
     if [a, b, c].iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = orient_filter(a, b, c) {
+    if let Some(sign) = orient_fast(a, b, c).or_else(|| orient_filter(a, b, c)) {
         return Some(CertifiedSign {
             sign,
             method: SignMethod::IntervalFilter,
@@ -320,7 +379,7 @@ pub fn orient3d(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Ce
     if points.iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
-    if let Some(sign) = orient3_filter(a, b, c, d) {
+    if let Some(sign) = orient3_fast(a, b, c, d).or_else(|| orient3_filter(a, b, c, d)) {
         return Some(CertifiedSign {
             sign,
             method: SignMethod::IntervalFilter,
@@ -372,6 +431,16 @@ pub fn segment_contact(
     d: [f64; 2],
 ) -> Option<SegmentContact> {
     use Ordering::{Equal, Greater, Less};
+    if [a, b, c, d].iter().flatten().any(|x| !x.is_finite()) {
+        return None;
+    }
+    // Strict separation uses only comparisons of represented coordinates:
+    // touching boxes, point segments and collinear overlap remain candidates.
+    if (0..2).any(|i| {
+        a[i].max(b[i]) < c[i].min(d[i]) || c[i].max(d[i]) < a[i].min(b[i])
+    }) {
+        return Some(SegmentContact::Disjoint);
+    }
     let o = [
         orient2d(a, b, c)?.sign,
         orient2d(a, b, d)?.sign,
@@ -611,6 +680,35 @@ mod tests {
                 .unwrap()
                 .sign,
             Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn fast_filters_defer_uncertain_and_extreme_inputs() {
+        assert_eq!(
+            orient_fast([0., 0.], [2., 0.], [0., 3.]),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            orient3_fast([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]),
+            Some(Ordering::Greater)
+        );
+        let n = 134_217_728.;
+        assert_eq!(orient_fast([0.; 2], [n, n - 1.], [n + 1., n]), None);
+        assert_eq!(
+            orient3_fast([0.; 3], [1., 0., 1.], [0., 1., 1.], [1., 1., 2.]),
+            None
+        );
+        for s in [f64::from_bits(1), 1e-150, 1e150, f64::MAX] {
+            assert_eq!(orient_fast([0.; 2], [s, 0.], [0., s]), None);
+            assert_eq!(
+                orient3_fast([0.; 3], [s, 0., 0.], [0., s, 0.], [0., 0., s]),
+                None
+            );
+        }
+        assert_eq!(
+            segment_contact([0.; 2], [1., 0.], [2., 0.], [f64::NAN, 0.]),
+            None
         );
     }
 

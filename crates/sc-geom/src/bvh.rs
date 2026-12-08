@@ -198,22 +198,35 @@ fn finite(b: &Aabb3) -> bool {
     [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].iter().all(|v| v.is_finite())
 }
 
-/// Where the ray from `o` along `d` (`inv` = 1 / `d` per axis) enters box `b` grown by `pad`,
-/// from 0 on; `None` when it misses or the box lies behind.
-fn ray_box(o: Vec3, d: Vec3, inv: Vec3, b: &Aabb3, pad: f64) -> Option<f64> {
+/// Conservative lower entry bound for a closed ray/box broad phase.
+/// Enclose subtraction and division separately, including subnormal directions.
+/// When padding or subtraction overflows, omit that axis rather than exclude a
+/// potential hit. The callback still owns the actual narrow-phase hit test.
+fn ray_box(o: Vec3, d: Vec3, _inv: Vec3, b: &Aabb3, pad: f64) -> Option<f64> {
     let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
-    for (o, d, inv, lo, hi) in [(o.x, d.x, inv.x, b.min.x, b.max.x), (o.y, d.y, inv.y, b.min.y, b.max.y), (o.z, d.z, inv.z, b.min.z, b.max.z)] {
-        let (lo, hi) = (lo - pad, hi + pad);
-        if d == 0.0 || !inv.is_finite() {
+    for (o, d, lo, hi) in [(o.x, d.x, b.min.x, b.max.x), (o.y, d.y, b.min.y, b.max.y), (o.z, d.z, b.min.z, b.max.z)] {
+        let (lo, hi) = if pad == 0.0 { (lo, hi) } else { ((lo - pad).next_down(), (hi + pad).next_up()) };
+        if !lo.is_finite() || !hi.is_finite() {
+            continue;
+        }
+        if d == 0.0 {
             if o < lo || o > hi {
                 return None;
             }
             continue;
         }
-        let (a, b) = ((lo - o) * inv, (hi - o) * inv);
-        let (a, b) = if a <= b { (a, b) } else { (b, a) };
-        t0 = t0.max(a);
-        t1 = t1.min(b);
+        // A ray going strictly away from the slab cannot meet it.
+        if (d > 0.0 && o > hi) || (d < 0.0 && o < lo) {
+            return None;
+        }
+        let (a, b) = (lo - o, hi - o);
+        if !a.is_finite() || !b.is_finite() {
+            continue;
+        }
+        let (lower, upper) =
+            if d > 0.0 { ((a.next_down() / d).next_down(), (b.next_up() / d).next_up()) } else { ((b.next_up() / d).next_down(), (a.next_down() / d).next_up()) };
+        t0 = t0.max(lower);
+        t1 = t1.min(upper);
         if t0 > t1 {
             return None;
         }
