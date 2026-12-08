@@ -14,10 +14,14 @@ This audit exercises the existing `NodeKind::ExactCurveCurve` entry point throug
   persistence, or dependencies.
 - Keep this increment independent of the unmerged precision/intersection work
   in PR #843.
-- PR #1239 already audits the broader CCX/CLX/PCX contract and changes
-  `src/nurbs_nodes.rs`, `src/gh_curve_surface.rs`, and its own fixture/docs.
-  This increment avoids those shared paths and adds a separate Curve-Curve
-  characterization test plus this report.
+- PR #1239 already has independent active node-entry cases for transverse
+  crossings, reversed operands, endpoints, disjoint curves, and two distinct
+  hits. Its machine-readable fixture also records non-unit native domains and
+  hand-derived parameter/overlap/tangent expectations. This PR reuses that
+  coverage and avoids its changed files rather than duplicating those tests.
+- This PR adds only three missing active characterization cases: quadratic
+  tangency, partial collinear overlap (including reversed direction), and two
+  parameter-pair events at one spatial position.
 - References #1405 (partial coverage; do not close).
 
 ## Current main implementation
@@ -45,36 +49,37 @@ be preserved.
 ## Independent fixtures and observed contract
 
 The new integration target is
-`tests/curve_curve_node_audit.rs`. Its fixtures are constructed from analytic
-linear and quadratic NURBS/polyline geometry and exercise the actual existing
-node entry point.
+`tests/curve_curve_node_audit.rs`. Its three active tests use analytic
+quadratic and linear NURBS/polyline geometry through the actual node entry
+point.
 
 | Case | Independent expectation | Current point-only behavior |
 |---|---|---|
-| Asymmetric line crossing; A domain [2, 6], B domain [-4, 4] | P=(2,0,0), native tA=3, tB=2 | One correct point; neither parameter is returned |
-| Reversed operand order | Same geometric crossing | One point in either operand order |
-| Two transverse polyline crossings | P=(1,0,0), then P=(3,0,0), ordered along A | Two distinct points in A traversal order |
-| Quadratic tangency y=(t-0.37)^2 against y=0 | One even-multiplicity contact at P=(0.37,0,0) | One point; no crossing/contact classification |
-| Partial collinear overlap, A=[0,3], B=[1,2] | A t=[1/3,2/3], B t=[0,1] | One endpoint-like point only; no overlap interval or second endpoint |
-| A visits the same position at tA=0.25 and 0.75; B at tB=0.5 | Two distinct parameter-pair events at the same P=(0,0,0) | One point after world-space deduplication; event multiplicity is lost |
+| Existing asymmetric crossing; A domain [2, 6], B domain [-4, 4] (PR #1239 fixture) | P=(2,0,0), native tA=3, tB=2 | One point; neither parameter is returned |
+| Existing two transverse crossings (PR #1239 fixture) | P=(1,0,0), then P=(3,0,0), ordered along A | Two distinct points in A traversal order |
+| Quadratic tangency y=(t-0.37)^2 against y=0 (this PR) | One even-multiplicity contact at P=(0.37,0,0), tA=tB=0.37 | One point; no crossing/contact classification |
+| Partial collinear overlap, A=[0,3], B=[1,2] (this PR) | A t=[1/3,2/3], B t=[0,1] | One endpoint-like point only; no overlap interval or second endpoint |
+| A visits the same position at tA=0.25 and 0.75; B at tB=0.5 (this PR) | Two distinct parameter-pair events at the same P=(0,0,0) | One point after world-space deduplication; event multiplicity is lost |
 
-The tangent and overlap rows are not assertions of complete geometric
-intersection semantics. They characterize what the current point-only API
-does and make the missing event information explicit. In particular, a
-successful point result at a tangent does not classify it as tangent, and a
-point returned for coincident geometry is not an overlap representation.
+The first two rows are existing independent cases from PR #1239, not
+reimplemented here. The three new tests characterize missing event semantics.
+A successful point result at a tangent does not classify it as tangent, and a
+point returned for overlapping geometry is not an overlap representation.
 
 ## Findings
 
-- **Point accuracy:** the analytic transverse, multiple-hit and tangent fixtures
-  exercise the existing candidate/refinement path and assert the expected
-  positions.
-- **Native parameters:** unavailable at the node boundary. The current kernel
-  returns points only and does not preserve the original native parameter pair.
+- **Point accuracy:** existing transverse and multiple-hit fixtures are already
+  present in PR #1239. This PR extends active node-entry coverage to a simple
+  quadratic tangency and asserts its analytic contact point.
+- **Native parameters:** unavailable at the node boundary. PR #1239 records
+  hand-derived native-domain expectations (including tA=3 and tB=2), but the
+  current kernel returns points only and does not preserve the original native
+  parameter pair. The node cannot reconstruct event provenance afterwards.
 - **Tangency:** a simple quadratic tangent can produce its contact point, but
   the API does not distinguish even-multiplicity contact from transverse
   crossing.
-- **Overlap:** partial collinear overlap is not represented as an interval.
+- **Overlap:** partial collinear overlap is not represented as an interval;
+  reversing the second segment does not add the missing interval information.
 - **Multiple solutions:** spatially distinct crossings remain separate and are
   emitted in A traversal order. Distinct parameter events at the same world
   point are merged by the final spatial deduplication.
