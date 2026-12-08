@@ -53,7 +53,10 @@ fn generated_configs_preserve_literal_argument_boundaries() {
         ]
     });
     for (client, expected) in [
-        (Client::OpenCodeV2, json!({"mcp": {"servers": {"nodes": local}}})),
+        (
+            Client::OpenCodeV2,
+            json!({"mcp": {"servers": {"nodes": local}}}),
+        ),
         (Client::OpenCodeV1, json!({"mcp": {"nodes": local}})),
         (Client::Claude, json!({"mcpServers": {"nodes": stdio}})),
         (Client::Cursor, json!({"mcpServers": {"nodes": stdio}})),
@@ -68,10 +71,7 @@ fn generated_configs_preserve_literal_argument_boundaries() {
 
 fn assert_codex_entry(doc: &toml_edit::DocumentMut, launch: &Launch) {
     let entry = &doc["mcp_servers"]["nodes"];
-    assert_eq!(
-        entry["command"].as_str(),
-        Some(launch.executable.as_str())
-    );
+    assert_eq!(entry["command"].as_str(), Some(launch.executable.as_str()));
     let args = entry["args"].as_array().unwrap();
     let actual: Vec<_> = args.iter().map(|value| value.as_str().unwrap()).collect();
     assert_eq!(
