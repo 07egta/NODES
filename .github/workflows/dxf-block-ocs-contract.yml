@@ -1,0 +1,34 @@
+name: DXF block OCS contract
+
+on:
+  pull_request:
+    paths:
+      - 'tools/verify_dxf_block_ocs.py'
+      - '.github/workflows/dxf-block-ocs-contract.yml'
+      - 'docs/development/DXF_BLOCK_OCS_CONTRACT.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify checkout and run independent fixture
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python -m pip install ezdxf==1.4.4
+          python tools/verify_dxf_block_ocs.py --fixture-only
