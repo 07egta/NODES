@@ -6,9 +6,6 @@ on:
       - 'tests/property_1386.rs'
       - 'tests/fixtures/property_1386_cases.txt'
       - '.github/workflows/property-1386.yml'
-      - 'src/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   workflow_dispatch:
 
 permissions:
@@ -23,8 +20,8 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
-  NODES_PROPERTY_SEED: 1386
-  NODES_PROPERTY_CASES: 2048
+  NODES_PROPERTY_SEED: '1386'
+  NODES_PROPERTY_CASES: '2048'
 
 jobs:
   invariants:

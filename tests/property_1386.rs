@@ -152,6 +152,10 @@ fn run(name: &str, property: Property) {
     assert!((1..=100_000).contains(&cases), "case count outside budget");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/property-1386");
     fs::create_dir_all(&dir).expect("create property evidence directory");
+    // A previous successful run must not mask a failure in the current run.
+    let report_path = dir.join(format!("{name}.report.txt"));
+    fs::write(&report_path, format!("suite={name} seed={seed} requested={cases} incomplete\n"))
+        .expect("reset run evidence");
     let mut fixed = replay(
         name,
         include_str!("fixtures/property_1386_cases.txt"),
@@ -170,7 +174,7 @@ fn run(name: &str, property: Property) {
         "suite={name} seed={seed} generated={cases} replayed={fixed} passed={}\n",
         cases + fixed
     );
-    fs::write(dir.join(format!("{name}.report.txt")), &report).expect("write evidence");
+    fs::write(report_path, &report).expect("write evidence");
     print!("{report}");
 }
 
@@ -225,7 +229,17 @@ fn math(c: &Case) -> Check {
         let expected = sine.atan2(expected_dot);
         near(angle?[0].number()?, expected, 1., "vector angle")?;
     }
-    Ok(())
+    // Previously fragile cancellation case: exact integer determinant -1,
+    // with products near 1e18. Vary N rather than test just one example.
+    let n = 1_000_000_000_i64 - i64::from(c[6].abs());
+    let near_a = Value::Point([n as f64, (n - 1) as f64, 0.]);
+    let near_b = Value::Point([(n - 1) as f64, (n - 2) as f64, 0.]);
+    let near_args = [&near_a, &near_b];
+    let dot = (n * (n - 1) + (n - 1) * (n - 2)) as f64;
+    let expected = 1.0_f64.atan2(dot);
+    let actual =
+        math_nodes::run_item(NodeKind::VectorAngle, &near_args, &|| false)?[0].number()?;
+    near(actual, expected, expected, "near-parallel angle")
 }
 
 fn curve(c: &Case) -> Check {
@@ -294,7 +308,11 @@ fn mesh_property(c: &Case) -> Check {
         triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
     };
     let volume = a * b * d / 6.;
-    let area = (a * b + a * d + b * d + ((a * b).powi(2) + (a * d).powi(2) + (b * d).powi(2)).sqrt()) / 2.;
+    let area = (a * b
+        + a * d
+        + b * d
+        + ((a * b).powi(2) + (a * d).powi(2) + (b * d).powi(2)).sqrt())
+        / 2.;
     require(mesh::audit(&m, &|| false)?.closed_oriented(), "tetrahedron topology")?;
     near(mesh::signed_volume(&m, &|| false)?, volume, volume, "tetrahedron volume")?;
     near(mesh::area_center(&m, &|| false)?.0, area, area, "tetrahedron area")?;
@@ -333,9 +351,27 @@ fn tree_property(c: &Case) -> Check {
     };
     let mut expected = left.clone();
     for (path, values) in &right.branches {
-        expected.branches.entry(path.clone()).or_default().extend(values.iter().cloned());
+        expected
+            .branches
+            .entry(path.clone())
+            .or_default()
+            .extend(values.iter().cloned());
     }
-    let merged = dt::merge(&[left, right])?;
+    let merged = dt::merge(&[left.clone(), right])?;
+    // Independent ordinal oracle: the larger merged tree determines the paths;
+    // the shorter tree repeats its final branch, including empty lists.
+    let inputs = [left, merged.clone()];
+    let left_lists: Vec<_> = inputs[0].branches.values().map(Vec::as_slice).collect();
+    let rows = dt::match_branches(&inputs)?;
+    require(rows.len() == merged.branches.len(), "branch match cardinality")?;
+    for (i, (row, (path, values))) in rows.iter().zip(&merged.branches).enumerate() {
+        require(&row.path == path, "branch match path")?;
+        let expected_left = left_lists[i.min(left_lists.len() - 1)];
+        require(
+            row.lists == [expected_left, values.as_slice()],
+            "ordinal branch match",
+        )?;
+    }
     require(merged == expected, "ordered sparse merge")?;
     let flat = dt::flatten(&merged)?;
     let stream: Vec<Value> = expected.branches.values().flatten().cloned().collect();
@@ -364,6 +400,12 @@ fn types(c: &Case) -> Check {
     for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         require(Value::Number(invalid).number().is_err(), "nonfinite scalar")?;
     }
+    for finite in [0., -0., f64::from_bits(1), -f64::from_bits(1), f64::MAX] {
+        require(
+            Value::Number(finite).number()?.to_bits() == finite.to_bits(),
+            "finite boundary scalar bits",
+        )?;
+    }
     let point = Value::Point(xyz(c, 2));
     require(point.kind() == DataType::Point, "point kind")?;
     require(point.number().is_err(), "point is not scalar")?;
@@ -371,7 +413,11 @@ fn types(c: &Case) -> Check {
     let source = graph.add(NodeKind::Number, [0.; 2])?;
     let wrong = graph.add(NodeKind::Point, [0.; 2])?;
     let sink = graph.add(NodeKind::Add, [0.; 2])?;
-    graph.node_mut(source).unwrap().params.insert("value".into(), value);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), value);
     graph.connect(source, sink, "a")?;
     require(graph.connect(wrong, sink, "a").is_err(), "invalid wire type")?;
     require(graph.node(sink).unwrap().inputs["a"] == source, "failed wire is atomic")?;
@@ -382,10 +428,7 @@ fn types(c: &Case) -> Check {
     require(got.to_bits() == value.to_bits(), "persisted scalar bits")
 }
 
-fn read_port(
-    result: &nodes::multi_port::PortEvaluation,
-    port: PortRef,
-) -> Result<f64, String> {
+fn read_port(result: &nodes::multi_port::PortEvaluation, port: PortRef) -> Result<f64, String> {
     let tree = result.outputs.get(&port).ok_or("missing requested port")?;
     let tree = tree.as_ref().map_err(Clone::clone)?;
     require(tree.item_count() == 1, "scalar port cardinality")?;
@@ -398,7 +441,10 @@ fn ports(c: &Case) -> Check {
     let mut g = Graph::default();
     let vector = g.add(NodeKind::ConstructVector, [0.; 2])?;
     g.node_mut(vector).unwrap().params.extend(
-        ["x", "y", "z"].into_iter().zip(values).map(|(key, value)| (key.into(), value)),
+        ["x", "y", "z"]
+            .into_iter()
+            .zip(values)
+            .map(|(key, value)| (key.into(), value)),
     );
     let mut doc = PortProject::from_legacy(Project::new("generated ports", g))?;
     let axes = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: vector, port });
@@ -409,7 +455,10 @@ fn ports(c: &Case) -> Check {
         require(read_port(&first, port)? == expected, "independent initial axis")?;
     }
     doc.project.graph.node_mut(vector).unwrap().params.extend(
-        ["x", "y", "z"].into_iter().zip(edited).map(|(key, value)| (key.into(), value)),
+        ["x", "y", "z"]
+            .into_iter()
+            .zip(edited)
+            .map(|(key, value)| (key.into(), value)),
     );
     let bytes = doc.encode()?;
     let loaded = PortProject::decode(&bytes)?;
@@ -465,7 +514,10 @@ fn harness_is_reproducible_and_shrinks_without_changing_failure_class() {
     }
     let original = [64; 16];
     let reduced = shrink(synthetic, original, "first coordinate");
-    require(reduced == [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "shrink").unwrap();
+    assert_eq!(
+        reduced,
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
     assert_eq!(generate(1386), generate(1386));
     assert_ne!(generate(1386), generate(1387));
 }

@@ -27,9 +27,10 @@ runtime dependency is introduced.
   1386; every case is individually reproducible via its seed or raw fields.
 * Math: dot/cross exact i64 oracle within the representable binary64 range,
   vector norm and atan2 reference; zero direction must error. Angle tolerance
-  is absolute 2e-11 rad (not an ULP guarantee).
+  is absolute 2e-11 rad; near-parallel integer determinants near 1e9 use a
+  relative 2e-11 bound to detect tiny nonzero angles (not an ULP guarantee).
 * Curve: independent polynomial Bernstein position, reverse and knot insertion;
-  analytic 3:2:2 line length (legs 1:2:2), including coincident controls,
+  analytic line length 3s (legs s:2s:2s), including coincident controls,
   endpoint sampling, invalid parameter rejection. Positive dyadic scale 2^-8
   through 2^8; no rational-weight/extreme-knot coverage claimed.
 * Surface: positive rectangle widths 2^-8..2^8 within PlaneSurface bounds,
@@ -40,9 +41,9 @@ runtime dependency is introduced.
   out-of-range indices. These are not self-intersection, nesting or arbitrary
   B-rep tests.
 * Tree: bounded mixed-depth sparse branches, empty branches, independent
-  ordered merge/flatten expectations, unflatten/reverse, bake and tagged
+  ordered merge/flatten and ordinal branch matching, unflatten/reverse, bake and tagged
   persistence. GH1 ordinal-matching conformance belongs to #865.
-* Types: finite number bits (including -0), invalid nonfinite values,
+* Types: finite number bits (including -0, subnormal and maximum finite scalar), invalid nonfinite values,
   point-vs-scalar refusal, invalid graph connection must not overwrite a valid
   connection, project encode/decode bit preservation.
 * Ports: X/Y/Z independent named requests, duplicates/reorder, edit, save/reopen,
@@ -86,7 +87,7 @@ inputs to target/property-1386/<suite>.failures.txt. This is a local reduction,
 not guaranteed globally minimal. Catch Rust unwinding panics; process aborts,
 OOMs and hangs cannot be shrunk by this harness (coverage-guided fuzz work
 belongs to #1385). Per-suite reports contain actual completed case counts;
-an absent report is not a pass. Exact-head Windows/Linux CI uploads logs even
+an absent or incomplete report is not a pass. Reports reset at the start of each suite. Exact-head Windows/Linux CI uploads logs even
 when the test command fails, retained for 30 days. A compile failure may have no
 artifact. The normal Check workflow also runs this integration target at its
 default budget.
@@ -98,3 +99,7 @@ has no rustc/cargo and GitHub git transport is unavailable. Rust compilation,
 format, Clippy, generated execution, runtime and exact-head CI conclusions
 must be verified from Actions; do not interpret configured counts as passes.
 No newly reproduced production defect or fix is claimed before execution.
+
+The elevated workflow is restricted to changes in this test/fixture/workflow
+or manual dispatch, to avoid a second desktop dependency build for every PR;
+ordinary Check continues to run the default budget across all targets.
