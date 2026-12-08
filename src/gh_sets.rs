@@ -208,7 +208,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::TreeClean => node_spec!(
             "ツリーを掃除",
-            "データの入っていない空の枝を取り除きます。「空の枝を除く」を 0 にすると何もしません。空の値（Null）は今のところ存在しないため対象外です。",
+            "明示的に存在する要素数 0 の枝だけを取り除きます。「空の枝を除く」を 0 にすると変更しません。値 0 を含む枝は残します。空ツリーや存在しないパスは作らず、Null/無効項目の削除は未対応です。",
             "clean tree remove empty branches 掃除 空 枝",
             DataType::Any,
             [
