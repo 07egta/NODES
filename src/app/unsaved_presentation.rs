@@ -1,6 +1,7 @@
 //! Display-only projection of the existing per-document dirty flag.
 //! No savepoints, codec, recovery, or document switching logic lives here.
-use super::{PendingAction, theme};
+use super::PendingAction;
+use crate::theme;
 use eframe::egui::{self, RichText};
 use std::path::Path;
 
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn saved_failed_and_clean_status_use_only_existing_dirty_value() {
-        let path = PathBuf::from(r"C:\work\作品 A.morph");
+        let path = PathBuf::from("作品 A.morph");
         let clean = UnsavedPresentation::new("作品 A", false, Some(&path));
         let edited = UnsavedPresentation::new("作品 A", true, Some(&path));
         assert_eq!(clean.status(), "保存済み");
