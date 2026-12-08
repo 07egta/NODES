@@ -59,6 +59,23 @@ pub fn publish_normal_copy(
     publish_bytes(&bytes, destination, before_publish)
 }
 
+/// Publish ordinary v1 project bytes with the existing no-replace staging
+/// contract. No typed-port conversion is performed.
+pub(crate) fn publish_manual_backup(
+    project: &nodes::persistence::Project,
+    destination: &Path,
+) -> Result<(), String> {
+    let bytes = nodes::persistence::encode_normal_copy(project)?;
+    publish_bytes(&bytes, destination, |_| Ok(())).map_err(|error| match error {
+        CopyError::Existing => "同じ名前が使われています。別の名前を選んでください。".into(),
+        CopyError::Reserved => "その名前は保存処理が使います。別の名前を選んでください。".into(),
+        CopyError::Encode(detail) => detail,
+        CopyError::Stage(e) | CopyError::Publish(e) => {
+            format!("保存先を確認してください: {e}")
+        }
+    })
+}
+
 fn publish_bytes(
     bytes: &[u8],
     destination: &Path,

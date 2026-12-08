@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod manual_backup;
 
 struct ComputeRequest {
     revision: u64,
@@ -928,6 +929,19 @@ impl NodesApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
     fn file_dialog(&mut self, ctx: &egui::Context) {
+        // An unaccepted backup belongs to the document for which it was opened.
+        if self
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::ManualBackup)
+            && (self.replaced_document_this_frame
+                || self.confirm_action.is_some()
+                || self.after_save.is_some()
+                || ctx.input(|i| i.viewport().close_requested()))
+        {
+            self.file_picker = None;
+            return;
+        }
         let response = self
             .file_picker
             .as_mut()
@@ -935,6 +949,7 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
+                PickerEvent::Cancelled if task == FileTask::ManualBackup => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
                     self.import_target = None;
@@ -951,6 +966,10 @@ impl NodesApp {
                         } else {
                             self.after_save = None;
                         }
+                    }
+                    FileTask::ManualBackup => {
+                        self.apply_departing_gcode_drafts(ctx);
+                        self.manual_backup_to(&path);
                     }
                     FileTask::SavePart => {
                         let result = self
@@ -2073,6 +2092,10 @@ impl NodesApp {
                             }
                             if ui.button("名前を付けて保存").clicked() {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui.button("バックアップを作成").clicked() {
+                                self.open_manual_backup_dialog();
                                 ui.close();
                             }
                             ui.separator();

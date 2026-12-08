@@ -15,6 +15,7 @@ const DIRECTORY_SCAN_LIMIT: usize = 10_000;
 pub enum FileTask {
     Open,
     Save,
+    ManualBackup,
     ExportStl,
     ExportObj,
     ExportPly,
@@ -61,6 +62,7 @@ impl FileTask {
         match self {
             Self::Open => "作品を開く",
             Self::Save => "作品を保存",
+            Self::ManualBackup => "作品のバックアップを作成",
             Self::ExportStl => "STL に書き出す",
             Self::ExportObj => "OBJ に書き出す",
             Self::ExportPly => "PLY に書き出す",
@@ -79,7 +81,7 @@ impl FileTask {
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => "morph",
+            Self::Open | Self::Save | Self::ManualBackup => "morph",
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
@@ -110,7 +112,7 @@ impl FileTask {
     /// Extension text for the footer line.
     fn filter_hint(self) -> &'static str {
         match self {
-            Self::Open | Self::Save => ".morph",
+            Self::Open | Self::Save | Self::ManualBackup => ".morph",
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
@@ -128,6 +130,7 @@ impl FileTask {
         match self {
             Self::Open => "開く",
             Self::Save => "保存",
+            Self::ManualBackup => "バックアップを作成",
             Self::LoadPart | Self::ImportMesh | Self::ImportStep | Self::Import3dmBrep => {
                 "読み込む"
             }
@@ -256,6 +259,9 @@ impl FilePicker {
                     });
                 });
                 ui.add_space(4.0);
+                if self.task == FileTask::ManualBackup {
+                    ui.label("編集中の内容を別ファイルに保存します。元の作品は変更せず、上書きも行いません。");
+                }
 
                 if let Some(path) = self.overwrite.clone() {
                     ui.label("同じ名前のファイルがすでにあります。");
@@ -616,6 +622,26 @@ impl FilePicker {
             self.error =
                 Some("保存先のフォルダーが見つかりません。場所を選び直してください。".into());
             return None;
+        }
+        // Never enter overwrite confirmation for a backup, even for a
+        // dangling symlink. Publication independently checks for races.
+        if self.task == FileTask::ManualBackup {
+            return match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    self.error = Some(
+                        "同じ名前が使われています。バックアップには新しい名前を指定してください。"
+                            .into(),
+                    );
+                    None
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Some(PickerEvent::Chosen(path))
+                }
+                Err(e) => {
+                    self.error = Some(format!("保存先を確認できませんでした: {e}"));
+                    None
+                }
+            };
         }
         match path.try_exists() {
             Ok(true) if !path.is_file() => {

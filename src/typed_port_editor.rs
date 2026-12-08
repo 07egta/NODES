@@ -1,5 +1,6 @@
 //! Opt-in typed wire beta. Never changes the ordinary desktop save pipeline.
 mod copy;
+pub(crate) use copy::publish_manual_backup;
 
 use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
