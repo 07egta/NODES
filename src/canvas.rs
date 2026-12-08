@@ -2436,6 +2436,8 @@ impl GraphCanvas {
                 } else {
                     "Tab: 追加 · ?: 操作一覧"
                 }
+            } else if self.connecting.is_some() {
+                hint
             } else {
                 selection_lock.unwrap_or(hint)
             },
