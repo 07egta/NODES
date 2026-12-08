@@ -13,7 +13,7 @@ struct NameDraft {
 }
 
 /// Only an explicit confirmation publishes a display name. The existing field
-/// still owns the UTF-8 byte limit and its feedback, including IME integration.
+/// still owns the UTF-8 byte limit and its feedback; IME handling is unchanged.
 pub(super) fn show(ui: &mut egui::Ui, id: NodeId, revision: u64, name: &mut String) {
     let key = egui::Id::new("inspector_node_name_transaction");
     let frame = ui.ctx().cumulative_frame_nr();
@@ -44,6 +44,7 @@ pub(super) fn show(ui: &mut egui::Ui, id: NodeId, revision: u64, name: &mut Stri
                 *name = draft.text;
             }
             ui.data_mut(|data| data.remove::<NameDraft>(key));
+            ui.ctx().request_repaint();
         } else {
             draft.last_seen = frame;
             ui.data_mut(|data| data.insert_temp(key, draft));
@@ -251,6 +252,18 @@ mod tests {
         assert_eq!(f.project, before);
         f.click_text("確定");
         f.assert_only_name_changed(&before, &name);
+    }
+
+    #[test]
+    fn rejected_paste_cannot_be_published_by_confirm() {
+        let mut f = Fixture::new();
+        let before = f.project.clone();
+        f.begin();
+        f.replace("名称".repeat(86)); // 516 UTF-8 bytes.
+        assert_eq!(f.project, before);
+        f.click_text("確定");
+        assert_eq!(f.project, before);
+        assert!(f.project.validate().is_ok());
     }
 
     #[test]
