@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_annotation_order.rs"]
+mod annotation_order;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -1174,6 +1177,7 @@ impl GraphCanvas {
         }
         let menu_at = self.menu_at;
         let has_selection = !self.selected.is_empty();
+        let mut annotation_action = None;
         response.context_menu(|ui| {
             if ui.button("ここにノードを追加").clicked() {
                 out.add_at = Some(menu_at);
@@ -1191,7 +1195,19 @@ impl GraphCanvas {
                 out.help_index = true;
                 ui.close();
             }
+            annotation_action = annotation_order::show(ui, &mut p.graph);
         });
+        if let Some(action) = annotation_action
+            && action.apply(&mut p.graph, &mut self.selected)
+        {
+            // Note widgets use vector indices for their egui IDs. Never carry an
+            // active editor/focus across a reorder to a different note.
+            if let Some(index) = self.editing_note.take() {
+                let text_id = ui.make_persistent_id(("note_text", index));
+                ui.memory_mut(|memory| memory.surrender_focus(text_id));
+            }
+            self.note_focus = false;
+        }
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
