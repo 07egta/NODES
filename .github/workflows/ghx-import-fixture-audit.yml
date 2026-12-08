@@ -1,0 +1,55 @@
+name: GHX import fixture audit (exact head)
+
+on:
+  pull_request:
+    paths:
+      - 'tests/ghx_import_fixture_audit.rs'
+      - 'tests/ghx_import_codec_gap_repro.rs'
+      - 'tests/fixtures/ghx-import-audit/**'
+      - '.github/workflows/ghx-import-fixture-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghx-import-fixture-audit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  import-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Verify import and refusal contracts
+        run: cargo test --locked --test ghx_import_fixture_audit
+      - name: Reproduce known loss (not a compatibility pass)
+        run: cargo test --locked --test ghx_import_codec_gap_repro
