@@ -101,6 +101,40 @@ their own unit-test suites executed merely because they are dependencies; their
 compiled code is instrumented when rebuilt and is exercised through NODES and
 workspace tests that call it.
 
+## License and CI cost
+
+No sanitizer crate or runtime is added to `Cargo.toml` or `Cargo.lock`, and
+no sanitizer runtime is shipped with the application. The compiler/runtime
+tools are confined to GitHub-hosted development CI: Rust components use the
+MIT/Apache-2.0 licensing model, while LLVM/Clang/compiler-rt use Apache-2.0
+with the LLVM exception. The workflow actions are pinned to immutable commit
+SHAs.
+
+The workflow runs three sanitizer variants sequentially (`max-parallel: 1`),
+with two build workers per job and a 120-minute hard timeout per variant.
+Separate target directories prevent incompatible instrumentation artifacts
+from being reused. There is intentionally no shared Cargo build cache in this
+initial version; this trades additional CI time for isolation and simpler
+evidence. The workflow is limited to source, dependency, test, and sanitizer
+documentation changes rather than every documentation-only change.
+
+## Concrete workspace coverage
+
+The workspace test run includes root integration tests such as
+`tests/rhino9_codec_compat.rs`, SolidCraft geometry/kernel/sketch unit and
+integration targets, and code that exercises the workspace's Rayon-backed
+kernel paths. The root package depends on `manifold-rust` and the vendored
+Rhino codec; their target code is rebuilt under the selected sanitizer where
+Cargo and their native build scripts permit it. The C++ negative control
+separately proves that a sanitizer diagnostic crosses an actual C++ to Rust
+FFI call.
+
+The `vendor` directory is excluded from the Cargo workspace. Therefore its
+standalone unit-test suites are not automatically executed by
+`cargo test --workspace`; the codec is exercised through NODES integration
+tests, and the vendored kernel stack through SolidCraft/NODES tests. This is a
+known coverage boundary, not a passing result for every vendored unit test.
+
 ## Known limitations
 
 - TSan must observe the synchronization operations used by the program. Rust's
