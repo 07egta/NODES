@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cad_reference_ui;
 mod cold_open;
 
 struct ComputeRequest {
@@ -2816,6 +2817,17 @@ impl NodesApp {
                         ui.label(theme::small(tip));
                     });
             }
+        }
+        if self.canvas.selected.len() == 1
+            && let Some(result) = cad_reference_ui::show(ui, &mut self.project, id)
+        {
+            match result {
+                Ok(message) => self.notify(message, false),
+                Err(error) => self.notify(error, true),
+            }
+            // The operation may have changed this node's fixed value. Render
+            // the inspector from the new state next frame, not the old clone.
+            return;
         }
         if node.kind == NodeKind::Number {
             let mut marked = self.project.is_control(id);

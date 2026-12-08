@@ -5,7 +5,7 @@
 //! scene. No operation silently converts exact geometry into a mesh.
 use crate::baked;
 use crate::engine::{self, Evaluator};
-use crate::model::{Graph, NodeId, NodeKind, Tree, Value};
+use crate::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use crate::persistence::{self, Project};
 use crate::surface_kernel::{ExactSurface, Surface, SurfaceValue};
 use serde::{Deserialize, Serialize};
@@ -118,6 +118,12 @@ impl CadObject {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Cheap display hint from the existing single-shape snapshot. Assignment
+    /// still validates the fully decoded world value before committing.
+    pub fn reference_type_hint(&self) -> Option<DataType> {
+        snapshot_shape_type(&self.geometry)
     }
 
     pub fn local_value(&self, cancel: &dyn Fn() -> bool) -> Result<Value, String> {
@@ -336,9 +342,51 @@ impl CadScene {
     }
 }
 
+/// Only existing geometry parameter nodes and the generic reference Reroute.
+/// There is no dedicated Surface parameter in the legacy node registry.
+pub fn parameter_reference_type(kind: NodeKind) -> Option<DataType> {
+    match kind {
+        NodeKind::ParamPoint => Some(DataType::Point),
+        NodeKind::ParamCurve => Some(DataType::Curve),
+        NodeKind::ParamMesh => Some(DataType::Mesh),
+        NodeKind::Reroute => Some(DataType::Any),
+        _ => None,
+    }
+}
+
+fn snapshot_shape_type(data: &serde_json::Value) -> Option<DataType> {
+    let [branch] = data.get("branches")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let [item] = branch.get("items")?.as_array()?.as_slice() else {
+        return None;
+    };
+    match item.get("type")?.as_str()? {
+        "point" => Some(DataType::Point),
+        "curve" => Some(DataType::Curve),
+        "mesh" => Some(DataType::Mesh),
+        "surface" => Some(DataType::Surface),
+        "brep" => Some(DataType::Brep),
+        "cage" => Some(DataType::Cage),
+        _ => None,
+    }
+}
+
+fn check_parameter_reference_type(kind: NodeKind, value: &Value) -> Result<(), String> {
+    let expected = parameter_reference_type(kind).ok_or("CAD 参照に対応しないノードです。")?;
+    if expected != DataType::Any && value.kind() != expected {
+        return Err(format!(
+            "{} パラメータには {} を参照設定できません。",
+            expected.label(),
+            value.kind().label()
+        ));
+    }
+    Ok(())
+}
+
 fn is_reference_node(graph: &Graph, id: NodeId) -> bool {
     graph.node(id).is_some_and(|n| {
-        n.kind == NodeKind::Reroute
+        parameter_reference_type(n.kind).is_some()
             && n.inputs.is_empty()
             && n.baked.as_ref().is_some_and(|b| b.inputs.is_empty())
     })
@@ -350,7 +398,12 @@ fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
     if !is_reference_node(graph, id) {
         return None;
     }
-    let data = &graph.node(id)?.baked.as_ref()?.data;
+    let node = graph.node(id)?;
+    let data = &node.baked.as_ref()?.data;
+    let expected = parameter_reference_type(node.kind)?;
+    if expected != DataType::Any && snapshot_shape_type(data) != Some(expected) {
+        return None;
+    }
     let bytes = serde_json::to_vec(data).ok()?;
     if bytes.len() > baked::MAX_BAKED_BYTES {
         return None;
@@ -738,6 +791,67 @@ impl Project {
         Ok(node)
     }
 
+    /// Assign an existing geometry parameter without changing its identity,
+    /// ports or downstream wires. None means the object picker was cancelled.
+    /// An ordinary wired or manually fixed value is never silently replaced.
+    pub fn cad_assign_parameter_reference(
+        &mut self,
+        node: NodeId,
+        selection: Option<ObjectId>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
+        let Some(id) = selection else {
+            return Ok(false);
+        };
+        engine::cancelled(cancel)?;
+        let target = self.graph.node(node).ok_or("CAD 参照ノードがありません。")?;
+        if parameter_reference_type(target.kind).is_none() {
+            return Err("CAD 参照に対応しないノードです。".into());
+        }
+        let existing = self.cad_scene.references.iter().position(|r| r.node == node);
+        if let Some(index) = existing {
+            if !reference_matches(&self.graph, &self.cad_scene.references[index]) {
+                return Err("以前の参照が変更されています。先にリンクを解除してください。".into());
+            }
+        } else {
+            if !target.inputs.is_empty() || target.baked.is_some() {
+                return Err("接続または固定を解除してから CAD 参照を設定してください。".into());
+            }
+            if self.cad_scene.references.len() >= MAX_CAD_REFERENCES {
+                return Err("CAD 参照数が上限です。".into());
+            }
+        }
+        let object = self
+            .cad_scene
+            .get(id)
+            .ok_or("選択した CAD オブジェクトが見つかりません。")?;
+        let world = object.world_value(cancel)?;
+        check_parameter_reference_type(target.kind, &world)?;
+        let revision = object.revision;
+        let mut candidate = self.clone();
+        candidate
+            .graph
+            .node_mut(node)
+            .ok_or("CAD 参照ノードがありません。")?
+            .baked = None;
+        candidate.graph.bake_node(node, &Tree::single(world))?;
+        let fingerprint = reference_fingerprint(&candidate.graph, node)
+            .ok_or("CAD 参照の固定値を確認できません。")?;
+        let reference = CadReference {
+            node,
+            object: id,
+            snapshot_revision: revision,
+            snapshot_fingerprint: Some(fingerprint),
+        };
+        if let Some(index) = existing {
+            candidate.cad_scene.references[index] = reference;
+        } else {
+            candidate.cad_scene.references.push(reference);
+        }
+        commit(self, candidate, cancel)?;
+        Ok(true)
+    }
+
     /// Refresh one reference's snapshot, preserving its ID and downstream
     /// wires. Refuse a deleted/repurposed node rather than replacing it.
     pub fn cad_refresh_reference(
@@ -760,6 +874,12 @@ impl Project {
             .get(candidate.cad_scene.references[index].object)
             .ok_or("CAD 参照先が存在しません。")?;
         let world = object.world_value(cancel)?;
+        let kind = candidate
+            .graph
+            .node(node)
+            .ok_or("CAD 参照ノードがありません。")?
+            .kind;
+        check_parameter_reference_type(kind, &world)?;
         let revision = object.revision;
         candidate
             .graph

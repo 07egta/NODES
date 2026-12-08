@@ -484,7 +484,9 @@ fn duplicate_retains_exact_shape_metadata_and_placement_without_links() {
 fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     let mut p = project();
     let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
-    p.graph.bake_node(upstream, &Tree::single(mesh(0.))).unwrap();
+    p.graph
+        .bake_node(upstream, &Tree::single(mesh(0.)))
+        .unwrap();
     let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
     p.graph.connect(upstream, source, "value").unwrap();
     let id = p
@@ -523,4 +525,149 @@ fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     p.cad_remove(id).unwrap();
     let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
     assert_eq!(evaluation.outputs[&source], Ok(Tree::single(mesh(9.))));
+}
+
+#[test]
+fn existing_geometry_parameters_reference_exact_values_and_keep_wires() {
+    let mut p = project();
+    let curve = kernel_bridge::curve_value(
+        CurveGeometry::circle([0., 0., 0.], [0., 0., 1.], 3.).unwrap(),
+        &|| false,
+    )
+    .unwrap();
+    let surface = Surface::from_exact_form(ExactSurface::Nurbs {
+        nu: 2,
+        nv: 2,
+        pu: 1,
+        pv: 1,
+        ku: vec![0., 0., 1., 1.],
+        kv: vec![0., 0., 1., 1.],
+        points: vec![[0., 0., 0.], [0., 2., 0.], [3., 0., 0.], [3., 2., 1.]],
+        weights: vec![1.; 4],
+    })
+    .unwrap();
+    let cases = [
+        (NodeKind::ParamPoint, Value::Point([1., 2., 3.])),
+        (NodeKind::ParamCurve, Value::Curve(Arc::new(curve))),
+        (NodeKind::ParamMesh, mesh(3.)),
+        (
+            NodeKind::Reroute,
+            Value::Surface(Arc::new(SurfaceValue::new(surface, &|| false).unwrap())),
+        ),
+    ];
+    for (kind, value) in cases {
+        let id = p.cad_insert(&value, CadMetadata::default(), &|| false).unwrap();
+        let node = p.graph.add(kind, [0., 0.]).unwrap();
+        let sink = p.graph.add(NodeKind::Reroute, [200., 0.]).unwrap();
+        p.graph.connect(node, sink, "value").unwrap();
+        let before = p.graph.node(node).unwrap().clone();
+        assert_eq!(
+            p.cad_scene.get(id).unwrap().reference_type_hint(),
+            Some(value.kind())
+        );
+        assert!(
+            p.cad_assign_parameter_reference(node, Some(id), &|| false)
+                .unwrap()
+        );
+        assert_eq!(p.graph.node(node).unwrap().kind, before.kind);
+        assert_eq!(p.graph.node(node).unwrap().name, before.name);
+        assert_eq!(p.graph.node(sink).unwrap().inputs["value"], node);
+        let evaluation = Evaluator::default().evaluate(&p.graph, &|| false);
+        let result = evaluation.outputs[&sink].as_ref().unwrap();
+        let actual = &result.branches[&vec![0]][0];
+        assert_eq!(actual.kind(), value.kind());
+        match (actual, &value) {
+            (Value::Curve(a), Value::Curve(b)) => assert_eq!(a.geometry, b.geometry),
+            (Value::Surface(a), Value::Surface(b)) => assert_eq!(
+                a.geometry().exact_form().unwrap(),
+                b.geometry().exact_form().unwrap()
+            ),
+            (a, b) => assert_eq!(a, b),
+        }
+    }
+    let bytes = persistence::encode_normal_copy(&p).unwrap();
+    assert_eq!(persistence::decode_project(&bytes).unwrap(), p);
+}
+
+#[test]
+fn parameter_reference_refusals_and_cancel_are_atomic() {
+    let mut p = project();
+    let point = p
+        .cad_insert(&Value::Point([1., 2., 3.]), CadMetadata::default(), &|| false)
+        .unwrap();
+    let wrong = p.cad_insert(&mesh(0.), CadMetadata::default(), &|| false).unwrap();
+    let gone = p.cad_insert(&mesh(4.), CadMetadata::default(), &|| false).unwrap();
+    p.cad_remove(gone).unwrap();
+    let node = p.graph.add(NodeKind::ParamPoint, [0., 0.]).unwrap();
+    let sink = p.graph.add(NodeKind::Reroute, [200., 0.]).unwrap();
+    let unsupported = p.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    p.graph.connect(node, sink, "value").unwrap();
+    p.cad_assign_parameter_reference(node, Some(point), &|| false).unwrap();
+    let before = p.clone();
+    assert!(
+        !p.cad_assign_parameter_reference(node, None, &|| false)
+            .unwrap()
+    );
+    assert_eq!(p, before);
+    assert!(
+        p.cad_assign_parameter_reference(node, Some(wrong), &|| false)
+            .is_err()
+    );
+    assert!(
+        p.cad_assign_parameter_reference(node, Some(gone), &|| false)
+            .is_err()
+    );
+    assert!(
+        p.cad_assign_parameter_reference(node, Some(point), &|| true)
+            .is_err()
+    );
+    assert!(
+        p.cad_assign_parameter_reference(unsupported, Some(point), &|| false)
+            .is_err()
+    );
+    assert!(
+        p.cad_assign_parameter_reference(u64::MAX, Some(point), &|| false)
+            .is_err()
+    );
+    assert!(p.cad_remove(point).is_err());
+    assert_eq!(p, before);
+
+    let wired = p.graph.add(NodeKind::ParamPoint, [0., 0.]).unwrap();
+    p.graph.connect(node, wired, "point").unwrap();
+    let fixed = p.graph.add(NodeKind::ParamPoint, [0., 0.]).unwrap();
+    p.graph.bake_node(fixed, &Tree::single(Value::Point([9., 9., 9.]))).unwrap();
+    let before = p.clone();
+    assert!(
+        p.cad_assign_parameter_reference(wired, Some(point), &|| false)
+            .is_err()
+    );
+    assert!(
+        p.cad_assign_parameter_reference(fixed, Some(point), &|| false)
+            .is_err()
+    );
+    assert_eq!(p, before);
+}
+
+#[test]
+fn typed_reference_refresh_reassignment_and_detach_keep_downstream_identity() {
+    let mut p = project();
+    let first = p.cad_insert(&mesh(0.), CadMetadata::default(), &|| false).unwrap();
+    let second = p.cad_insert(&mesh(5.), CadMetadata::default(), &|| false).unwrap();
+    let node = p.graph.add(NodeKind::ParamMesh, [0., 0.]).unwrap();
+    let sink = p.graph.add(NodeKind::Reroute, [200., 0.]).unwrap();
+    p.graph.connect(node, sink, "value").unwrap();
+    p.cad_assign_parameter_reference(node, Some(first), &|| false).unwrap();
+    p.cad_replace_geometry(first, &mesh(2.), &|| false).unwrap();
+    p.cad_refresh_reference(node, &|| false).unwrap();
+    let eval = |p: &Project| Evaluator::default().evaluate(&p.graph, &|| false);
+    assert_eq!(eval(&p).outputs[&sink], Ok(Tree::single(mesh(2.))));
+    p.cad_assign_parameter_reference(node, Some(second), &|| false).unwrap();
+    assert_eq!(p.cad_scene.references().len(), 1);
+    assert_eq!(p.cad_scene.references()[0].object, second);
+    p.cad_remove(first).unwrap();
+    assert!(p.cad_remove(second).is_err());
+    p.cad_detach_reference(node).unwrap();
+    p.cad_remove(second).unwrap();
+    assert_eq!(eval(&p).outputs[&sink], Ok(Tree::single(mesh(5.))));
+    assert_eq!(p.graph.node(sink).unwrap().inputs["value"], node);
 }
