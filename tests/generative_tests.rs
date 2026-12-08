@@ -224,7 +224,6 @@ fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
     assert!((total - 1000.).abs() < 1e-8);
 }
 
-
 #[test]
 fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
     let mut graph = Graph::default();
@@ -268,10 +267,26 @@ fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
         let Value::Curve(curve) = value else {
             panic!("Voronoi curve expected");
         };
-        let min_x = curve.points.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
-        let max_x = curve.points.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
-        let min_y = curve.points.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
-        let max_y = curve.points.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+        let min_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let max_x = curve
+            .points
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_y = curve
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
+        let max_y = curve
+            .points
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
         (min_x, max_x, min_y, max_y)
     };
     let close_point = |a: [f64; 3], b: [f64; 3]| {
@@ -316,7 +331,8 @@ fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
             assert!((got - want).abs() < 1e-12, "{actual:?} != {expected:?}");
         }
     }
-    assert!((cells.iter().map(|cell| signed_area(cell)).sum::<f64>() - 100.).abs() < 1e-10);
+    let total_area = cells.iter().map(|cell| signed_area(cell)).sum::<f64>();
+    assert!((total_area - 100.).abs() < 1e-10);
     for (a, b) in [(0, 1), (0, 2), (1, 3), (2, 3)] {
         assert!(shares_edge(cells[a], cells[b]), "cells {a} and {b}");
     }
