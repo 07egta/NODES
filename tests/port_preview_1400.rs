@@ -39,10 +39,7 @@ fn fixture() -> (PortPreview, PortRef, PortRef, PortRef, u64) {
         .bake_node(
             mask,
             &Tree {
-                branches: BTreeMap::from([(
-                    vec![0],
-                    vec![Value::Number(1.), Value::Number(0.)],
-                )]),
+                branches: BTreeMap::from([(vec![0], vec![Value::Number(1.), Value::Number(0.)])]),
             },
         )
         .unwrap();
@@ -128,7 +125,8 @@ fn dispatch_ports_are_independent_even_when_one_has_no_wire() {
     assert!(view.bake_target(&pick(&view, a), &[2, 3], 0).is_err());
     assert!(!view.rows().iter().any(|r| r.token.endpoint() == x));
     assert!(view.bake_target(&selected, &[2, 3], 1).is_err());
-    let (meshes, skipped) = nodes::stl_export::gather_meshes(&view.export_trees().unwrap()).unwrap();
+    let (meshes, skipped) =
+        nodes::stl_export::gather_meshes(&view.export_trees().unwrap()).unwrap();
     assert_eq!(skipped, 0);
     assert_eq!(meshes.len(), 1);
     assert_eq!(meshes[0].vertices[0][0], 80.);
