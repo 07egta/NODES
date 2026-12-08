@@ -115,7 +115,11 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
     // A screenshot path disables saved layout/scale, without writing a PNG.
-    let mut app = NodesApp::new(\n        &cc,\n        None,\n        Some(std::env::temp_dir().join("visual-fixture-not-written.png")),\n    );
+    let mut app = NodesApp::new(
+        &cc,
+        None,
+        Some(std::env::temp_dir().join("visual-fixture-not-written.png")),
+    );
     app.theme_mode = case.theme;
     theme::configure(&ctx, case.theme);
     ctx.set_zoom_factor(1.);
