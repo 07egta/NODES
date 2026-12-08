@@ -51,3 +51,37 @@ the numerical search kernel on general tangencies.
 No GH executable or captured GH oracle was used. Exact GH1/GH2 GUIDs, native
 parameter-domain parity, output data-tree access parity and full category
 coverage remain unverified. Rust tests require CI or a local Rust toolchain.
+
+
+## CCX event-identity follow-up (stacked on #950)
+
+This follow-up stays in the node adapter and uses the existing point-only bridge. It does not
+change `kernel_bridge::curve_curve`, NURBS evaluation, B-rep code, the shared value model, or
+the multi-output evaluator.
+
+- Positive-length collinear overlap is rejected for any pair of degree-one knot spans, not
+  only when both complete inputs are single straight segments. A shared endpoint remains an
+  isolated point candidate.
+- Parameter companions recheck each degree-one span independently. A point with multiple
+  distinct preimages is an error rather than an arbitrary closest-parameter result. Shared
+  knot endpoints are coalesced. The two representations of a closed degree-one seam (0 and 1)
+  are canonicalized to 0.
+- The tangent output remains a diagnostic: 0 means non-parallel tangent directions; 1 means
+  parallel directions within the existing angular threshold. It is not proof of tangency,
+  does not classify overlaps, and uses one-sided derivatives at endpoints and corners.
+- The independent repeated-visit fixture crosses a line at (0,0,0) twice on the second
+  polyline (normalized parameters 0.1 and 0.9) and at (1,0,0) once. The active node test
+  verifies that parameter companions fail closed on the ambiguous (0,0,0) correspondence.
+  An ignored kernel regression expects three event records and deliberately documents the
+  current point-only spatial-deduplication gap. Do not unignore it until an event-bearing
+  kernel API preserves both operand parameters.
+- The uniqueness check is exact for degree-one NURBS spans. It is not a global proof for
+  multiple preimages inside one higher-degree knot span, arbitrary nonlinear coincident
+  intervals, or every possible periodic/retraced curve. Those cases remain unresolved and
+  must not be advertised as complete CCX event parity.
+
+Run the focused suite with:
+
+```sh
+cargo test --locked --test intersect_component_contracts
+```
