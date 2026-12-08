@@ -434,7 +434,7 @@ impl NodesApp {
             ui_polish::load_ui_scale(&settings)
         };
         cc.egui_ctx.set_zoom_factor(ui_scale);
-        // The demo project is only built when no project was opened successfully.
+        // Ordinary startup starts a new work; the demo remains available explicitly.
         let mut opened = None;
         let mut file_path = None;
         let mut external_open_failure = None;
@@ -455,7 +455,7 @@ impl NodesApp {
             screenshot.is_some(),
         );
         let project = opened.unwrap_or_else(|| {
-            if normal_launch && workspace_mode.is_cad() {
+            if normal_launch {
                 Project::new("新しい作品", Graph::default())
             } else {
                 templates::create(0)
@@ -7251,3 +7251,6 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+mod startup_workspace_tests;

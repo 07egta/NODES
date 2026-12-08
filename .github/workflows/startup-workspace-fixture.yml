@@ -1,0 +1,50 @@
+name: Startup workspace fixture
+
+on:
+  pull_request:
+    branches: [main, "feat/1061-cad-workspace-shell"]
+    paths:
+      - "src/app.rs"
+      - "src/app/cad_workspace.rs"
+      - "src/app/startup_workspace_tests.rs"
+      - ".github/workflows/startup-workspace-fixture.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Candidate SHA mismatch"
+          }
+          Write-Output "Candidate SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Restore Rust cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.100.0-startup-workspace-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Isolated startup fixture
+        run: cargo test --locked --bin NODES app::startup_workspace_tests::startup_workspace_contract -- --exact --nocapture

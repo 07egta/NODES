@@ -197,6 +197,17 @@ impl NodesApp {
                             "独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち",
                         );
                 });
+                if self.file_path.is_none() && !self.dirty && self.project.graph.nodes.is_empty() {
+                    let mut create = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("空の作品です。直接形状作成は統合待ちです。");
+                        create = ui.button("ノードCADで作成（混合）").clicked();
+                    });
+                    if create {
+                        self.switch_workspace(WorkspaceMode::Mixed);
+                        return;
+                    }
+                }
                 let items = self.previews();
                 let mut current = interactions_are_current(
                     self.stale()
