@@ -17,20 +17,96 @@ struct VisualCase {
 }
 
 const CASES: &[VisualCase] = &[
-    VisualCase { name: "canvas-light-compact", width: 960., height: 640., ppp: 1., theme: theme::Mode::Light, multi: false, panels: false, menu: false },
-    VisualCase { name: "canvas-dark-wide", width: 1440., height: 900., ppp: 1., theme: theme::Mode::Dark, multi: false, panels: false, menu: false },
-    VisualCase { name: "multi-output-light-125", width: 1280., height: 800., ppp: 1.25, theme: theme::Mode::Light, multi: true, panels: false, menu: false },
-    VisualCase { name: "multi-output-dark-200", width: 1440., height: 900., ppp: 2., theme: theme::Mode::Dark, multi: true, panels: false, menu: false },
-    VisualCase { name: "panels-light-150", width: 1280., height: 800., ppp: 1.5, theme: theme::Mode::Light, multi: false, panels: true, menu: false },
-    VisualCase { name: "panels-dark-100", width: 1280., height: 800., ppp: 1., theme: theme::Mode::Dark, multi: false, panels: true, menu: false },
-    VisualCase { name: "menu-light-100", width: 1280., height: 800., ppp: 1., theme: theme::Mode::Light, multi: false, panels: false, menu: true },
-    VisualCase { name: "menu-dark-150", width: 1280., height: 800., ppp: 1.5, theme: theme::Mode::Dark, multi: false, panels: false, menu: true },
+    VisualCase {
+        name: "canvas-light-compact",
+        width: 960.,
+        height: 640.,
+        ppp: 1.,
+        theme: theme::Mode::Light,
+        multi: false,
+        panels: false,
+        menu: false,
+    },
+    VisualCase {
+        name: "canvas-dark-wide",
+        width: 1440.,
+        height: 900.,
+        ppp: 1.,
+        theme: theme::Mode::Dark,
+        multi: false,
+        panels: false,
+        menu: false,
+    },
+    VisualCase {
+        name: "multi-output-light-125",
+        width: 1280.,
+        height: 800.,
+        ppp: 1.25,
+        theme: theme::Mode::Light,
+        multi: true,
+        panels: false,
+        menu: false,
+    },
+    VisualCase {
+        name: "multi-output-dark-200",
+        width: 1440.,
+        height: 900.,
+        ppp: 2.,
+        theme: theme::Mode::Dark,
+        multi: true,
+        panels: false,
+        menu: false,
+    },
+    VisualCase {
+        name: "panels-light-150",
+        width: 1280.,
+        height: 800.,
+        ppp: 1.5,
+        theme: theme::Mode::Light,
+        multi: false,
+        panels: true,
+        menu: false,
+    },
+    VisualCase {
+        name: "panels-dark-100",
+        width: 1280.,
+        height: 800.,
+        ppp: 1.,
+        theme: theme::Mode::Dark,
+        multi: false,
+        panels: true,
+        menu: false,
+    },
+    VisualCase {
+        name: "menu-light-100",
+        width: 1280.,
+        height: 800.,
+        ppp: 1.,
+        theme: theme::Mode::Light,
+        multi: false,
+        panels: false,
+        menu: true,
+    },
+    VisualCase {
+        name: "menu-dark-150",
+        width: 1280.,
+        height: 800.,
+        ppp: 1.5,
+        theme: theme::Mode::Dark,
+        multi: false,
+        panels: false,
+        menu: true,
+    },
 ];
 
 fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
         egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-        egui::Shape::Vec(shapes) => for item in shapes { collect_text(item, out); },
+        egui::Shape::Vec(shapes) => {
+            for item in shapes {
+                collect_text(item, out);
+            }
+        }
         _ => {}
     }
 }
@@ -61,7 +137,10 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
         app.shortcuts_open = true;
     }
     let raw = || egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(case.width, case.height))),
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(case.width, case.height),
+        )),
         ..Default::default()
     };
     let mut frame = eframe::Frame::_new_kittest();
@@ -69,7 +148,9 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
     let _ = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
     let result = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
     let mut texts = Vec::new();
-    for p in &result.shapes { collect_text(&p.shape, &mut texts); }
+    for p in &result.shapes {
+        collect_text(&p.shape, &mut texts);
+    }
     (result, texts)
 }
 
@@ -77,13 +158,29 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
 fn headless_visual_inventory_covers_canvas_multi_output_panels_menus_and_themes() {
     for case in CASES {
         let (output, texts) = paint(*case);
-        assert!(!output.shapes.is_empty(), "{} produced no paint primitives", case.name);
-        assert!(texts.iter().any(|s| s.contains("ノード")), "{} lacks native UI labels", case.name);
+        assert!(
+            !output.shapes.is_empty(),
+            "{} produced no paint primitives",
+            case.name
+        );
+        assert!(
+            texts.iter().any(|s| s.contains("ノード")),
+            "{} lacks native UI labels",
+            case.name
+        );
         if case.multi {
-            assert!(texts.iter().any(|s| s.contains("X Y Z") || s.contains("座標の元")), "{} missing multi-output fixture", case.name);
+            assert!(
+                texts.iter().any(|s| s.contains("X Y Z") || s.contains("座標の元")),
+                "{} missing multi-output fixture",
+                case.name
+            );
         }
         if case.menu {
-            assert!(texts.iter().any(|s| s.contains("ショートカット")), "{} missing menu/dialog fixture", case.name);
+            assert!(
+                texts.iter().any(|s| s.contains("ショートカット")),
+                "{} missing menu/dialog fixture",
+                case.name
+            );
         }
     }
 }
