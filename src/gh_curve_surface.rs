@@ -261,7 +261,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveExtend => node_spec!(
             "曲線を延長",
             "曲線",
-            "開いた曲線の両端を、端の向きにまっすぐ指定の長さだけのばします。結果は折れ線です。",
+            "開いた曲線の両端を指定の長さだけ直線で延ばします。端点の接線を使い、接線が求まらないときは端の辺を使います。出力は折れ線です。",
             "extend curve lengthen 延長 のばす",
             Curve,
             [
@@ -1618,14 +1618,26 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let (ext_start, ext_end) = (num(a, 1)?, num(a, 2)?);
             let path = dense_path(c, stop)?;
             let n = path.len();
-            let head = unit(sub(path[0], path[1])).ok_or("始点の向きを決められません。")?;
-            let tail = unit(sub(path[n - 1], path[n - 2])).ok_or("終点の向きを決められません。")?;
             let mut out = Vec::with_capacity(n + 2);
             if ext_start > 0. {
+                // The first display chord is a secant, not the endpoint tangent.
+                let head = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(0.).ok())
+                    .map(|t| scale(t, -1.))
+                    .or_else(|| unit(sub(path[0], path[1])))
+                    .ok_or("始点の向きを決められません。")?;
                 out.push(add(path[0], scale(head, ext_start)));
             }
             out.extend_from_slice(&path);
             if ext_end > 0. {
+                let tail = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(1.).ok())
+                    .or_else(|| unit(sub(path[n - 1], path[n - 2])))
+                    .ok_or("終点の向きを決められません。")?;
                 out.push(add(path[n - 1], scale(tail, ext_end)));
             }
             Ok(vec![poly_value(out, false)?])
