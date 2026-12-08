@@ -164,7 +164,9 @@ pub(crate) fn projective_chord_direction(a: [f64; 4], b: [f64; 4]) -> Option<[f6
         let offset = shift % 64;
         let (words, negative) = &differences[axis];
         let mut leading = words[index] >> offset;
-        if offset != 0 && let Some(&next) = words.get(index + 1) {
+        if offset != 0
+            && let Some(&next) = words.get(index + 1)
+        {
             leading |= next << (64 - offset);
         }
         leading <<= 52_usize.saturating_sub(top);
@@ -178,7 +180,11 @@ pub(crate) fn projective_chord_direction(a: [f64; 4], b: [f64; 4]) -> Option<[f6
         } else {
             f64::from_bits(1_u64 << (1074 - relative))
         };
-        if *negative { -mantissa * scale } else { mantissa * scale }
+        if *negative {
+            -mantissa * scale
+        } else {
+            mantissa * scale
+        }
     }))
 }
 
@@ -241,7 +247,9 @@ pub(crate) fn quadratic_projective_tangent_sign(
     u: f64,
 ) -> Option<Ordering> {
     let [lambda, a, b, mu] = knots;
-    if poles.iter().any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
+    if poles
+        .iter()
+        .any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
         || knots.iter().any(|x| !x.is_finite())
         || !(lambda <= a && a < b && b <= mu && a <= u && u <= b)
     {
@@ -329,13 +337,14 @@ pub(crate) fn cubic_projective_tangent_sign(
 ) -> Option<Ordering> {
     if ![a, b, u].iter().all(|x| x.is_finite())
         || !(a < b && a <= u && u <= b)
-        || poles.iter().any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
+        || poles
+            .iter()
+            .any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
     {
         return None;
     }
-    let minor = |i: usize, j: usize| {
-        orient2d([0.; 2], poles[i], poles[j]).map(|s| s.sign.reverse())
-    };
+    let minor =
+        |i: usize, j: usize| orient2d([0.; 2], poles[i], poles[j]).map(|s| s.sign.reverse());
     if u == a {
         return minor(0, 1);
     }
@@ -704,9 +713,19 @@ mod tests {
         let b = f64::from_bits(a.to_bits() + 8);
         let native_midpoint = f64::from_bits(a.to_bits() + 4);
         assert!(represented_affine_is_exact(a, b, 0.5, native_midpoint));
-        assert!(!represented_affine_is_exact(a, b, 0.5_f64.next_up(), native_midpoint));
+        assert!(!represented_affine_is_exact(
+            a,
+            b,
+            0.5_f64.next_up(),
+            native_midpoint
+        ));
         assert!(represented_affine_is_exact(b, a, 0.5, native_midpoint));
-        assert!(!represented_affine_is_exact(b, a, 0.5_f64.next_up(), native_midpoint));
+        assert!(!represented_affine_is_exact(
+            b,
+            a,
+            0.5_f64.next_up(),
+            native_midpoint
+        ));
         // Even an FMA residual would round this nonzero 2^-1075 to zero.
         assert!(!represented_affine_is_exact(0., 0.5, f64::from_bits(1), 0.));
     }

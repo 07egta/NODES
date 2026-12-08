@@ -193,7 +193,12 @@ fn traversal_knot_side(t: f64, du: f64, side: KnotSide) -> KnotSide {
 
 enum HomogeneousSupport {
     Constant,
-    Line { a: Homogeneous, b: Homogeneous, axis: usize, chord: std::cmp::Ordering },
+    Line {
+        a: Homogeneous,
+        b: Homogeneous,
+        axis: usize,
+        chord: std::cmp::Ordering,
+    },
     Other,
 }
 
@@ -204,7 +209,10 @@ fn homogeneous_line(controls: &[Homogeneous]) -> HomogeneousSupport {
     let Some((&a, rest)) = controls.split_first() else {
         return HomogeneousSupport::Other;
     };
-    if !controls.iter().all(|h| h[3] > 0. && h.iter().all(|v| v.is_finite())) {
+    if !controls
+        .iter()
+        .all(|h| h[3] > 0. && h.iter().all(|v| v.is_finite()))
+    {
         return HomogeneousSupport::Other;
     }
     let pivot = rest.iter().find_map(|&b| {
@@ -304,9 +312,13 @@ impl CurveGeometry {
         };
         let motionless = "連続性を判定できません（接線の速さが 0）。";
         let directed = |a: Homogeneous, b: Homogeneous, reverse: bool| -> R<Option<Point3>> {
-            let heading = projective_chord_direction(a, b)
-                .ok_or("連続性の向きを確定できません。")?;
-            Ok(Some(if reverse != (du < 0.) { scale(heading, -1.) } else { heading }))
+            let heading =
+                projective_chord_direction(a, b).ok_or("連続性の向きを確定できません。")?;
+            Ok(Some(if reverse != (du < 0.) {
+                scale(heading, -1.)
+            } else {
+                heading
+            }))
         };
         let active = &curve.h[s - p..=s];
         if let Some((a, b)) = endpoint {

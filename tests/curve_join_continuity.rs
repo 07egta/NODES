@@ -201,7 +201,10 @@ fn translated_homogeneous_rounding_does_not_make_stationary_line_regular() {
         )
         .unwrap(),
     );
-    for (a, b) in [(incoming.clone(), outgoing.clone()), (outgoing.reversed(), incoming.reversed())] {
+    for (a, b) in [
+        (incoming.clone(), outgoing.clone()),
+        (outgoing.reversed(), incoming.reversed()),
+    ] {
         assert!(continuity(&exact(a), &exact(b)).is_err());
     }
 }
@@ -245,7 +248,10 @@ fn saturated_interior_knot_keeps_stationarity_local_to_inward_span() {
     ] {
         assert!(continuity(&exact(a), &exact(b)).is_err());
     }
-    for (a, b) in [(to_knot.clone(), right.clone()), (right.reversed(), to_knot.reversed())] {
+    for (a, b) in [
+        (to_knot.clone(), right.clone()),
+        (right.reversed(), to_knot.reversed()),
+    ] {
         let r = continuity(&exact(a), &exact(b)).unwrap();
         assert_eq!(r[0], 4., "{r:?}");
     }
@@ -292,7 +298,10 @@ fn interior_rational_stationarity_never_invents_a_positive_tangent() {
         let end = raw.point(0.).unwrap();
         let approach =
             CurveGeometry::nurbs(NurbsCurve::bezier(vec![[end[0] - 1., 0., 0.], end]).unwrap());
-        for (a, b) in [(approach.clone(), raw.clone()), (raw.reversed(), approach.reversed())] {
+        for (a, b) in [
+            (approach.clone(), raw.clone()),
+            (raw.reversed(), approach.reversed()),
+        ] {
             let result = continuity(&exact(a), &exact(b));
             if let Some(grade) = expected {
                 assert_eq!(result.unwrap()[0], grade, "{trim:?}");
@@ -311,7 +320,8 @@ fn nonuniform_unsaturated_rational_line_certifies_both_sides_of_stationary() {
         vec![[0., 0., 0.], [14., 0., 0.], [-2., 0., 0.]],
         vec![1., 0.5, 1.],
         knot_window,
-    ).unwrap();
+    )
+    .unwrap();
     let u = 1.0_f64;
     for (trim, grade) in [
         (f64::from_bits(u.to_bits() - 1), Some(4.0)),
@@ -320,10 +330,12 @@ fn nonuniform_unsaturated_rational_line_certifies_both_sides_of_stationary() {
     ] {
         let leaving = CurveGeometry::nurbs_on_interval(n.clone(), [trim, 4.]).unwrap();
         let p0 = leaving.point(0.).unwrap();
-        let entering = CurveGeometry::nurbs(
-            NurbsCurve::bezier(vec![[p0[0] - 1., p0[1], p0[2]], p0]).unwrap(),
-        );
-        for (a, b) in [(entering.clone(), leaving.clone()), (leaving.reversed(), entering.reversed())] {
+        let entering =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[p0[0] - 1., p0[1], p0[2]], p0]).unwrap());
+        for (a, b) in [
+            (entering.clone(), leaving.clone()),
+            (leaving.reversed(), entering.reversed()),
+        ] {
             let v = continuity(&exact(a), &exact(b));
             if let Some(expected) = grade {
                 assert_eq!(v.unwrap()[0], expected, "{trim:?}");
@@ -341,11 +353,16 @@ fn linear_projective_direction_is_not_the_difference_of_weighted_x() {
         vec![[4., 0., 0.], [2., 0., 0.]],
         vec![0.25, 1.],
         vec![0., 0., 1., 1.],
-    ).unwrap();
+    )
+    .unwrap();
     let leaving = CurveGeometry::nurbs_on_interval(n, [0.5, 1.]).unwrap();
     let p0 = leaving.point(0.).unwrap();
-    let entering = CurveGeometry::nurbs(NurbsCurve::bezier(vec![[p0[0] - 1., 0., 0.], p0]).unwrap());
-    assert_eq!(continuity(&exact(entering), &exact(leaving)).unwrap()[0], 0.);
+    let entering =
+        CurveGeometry::nurbs(NurbsCurve::bezier(vec![[p0[0] - 1., 0., 0.], p0]).unwrap());
+    assert_eq!(
+        continuity(&exact(entering), &exact(leaving)).unwrap()[0],
+        0.
+    );
 }
 
 #[test]
@@ -354,9 +371,7 @@ fn clamped_cubic_interior_stationarity_survives_homogeneous_rounding() {
     let d = f64::from_bits(0x3ff0_0000_0000_0006);
     let n = NurbsCurve::new(
         3,
-        [0., 6. * d, 4. * d, 3. * d]
-            .map(|x| [x, 0., 0.])
-            .to_vec(),
+        [0., 6. * d, 4. * d, 3. * d].map(|x| [x, 0., 0.]).to_vec(),
         vec![0.5, 0.5, 0.5, 1.],
         vec![0., 0., 0., 0., 1., 1., 1., 1.],
     )
@@ -368,9 +383,8 @@ fn clamped_cubic_interior_stationarity_survives_homogeneous_rounding() {
     ] {
         let leaving = CurveGeometry::nurbs_on_interval(n.clone(), [trim, 1.]).unwrap();
         let p0 = leaving.point(0.).unwrap();
-        let entering = CurveGeometry::nurbs(
-            NurbsCurve::bezier(vec![[p0[0] - 1., p0[1], p0[2]], p0]).unwrap(),
-        );
+        let entering =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[p0[0] - 1., p0[1], p0[2]], p0]).unwrap());
         for (a, b) in [
             (entering.clone(), leaving.clone()),
             (leaving.reversed(), entering.reversed()),
@@ -389,9 +403,7 @@ fn clamped_cubic_interior_stationarity_survives_homogeneous_rounding() {
 fn piecewise_cubic_picks_the_inward_span_in_both_traversals() {
     let curve = NurbsCurve::new(
         3,
-        [0., 1., 2., 3., 2., 1., 0.]
-            .map(|x| [x, 0., 0.])
-            .to_vec(),
+        [0., 1., 2., 3., 2., 1., 0.].map(|x| [x, 0., 0.]).to_vec(),
         vec![1.; 7],
         vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 2.],
     )
