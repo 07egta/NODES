@@ -120,7 +120,7 @@ mod tests {
         graph.connect(a, b, "a").unwrap();
         graph.connect(a, b, "b").unwrap();
         assert_eq!(count_connections(&graph), 2);
-        graph.disconnect(b, "a").unwrap();
+        graph.disconnect(b, "a");
         assert_eq!(count_connections(&graph), 1);
     }
 
