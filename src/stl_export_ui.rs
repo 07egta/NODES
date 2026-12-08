@@ -38,8 +38,146 @@ pub struct StlSources {
     pub start_dir: PathBuf,
 }
 
+/// Alternate exports keep their existing app-owned workflows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherExport {
+    Step,
+    Iges,
+    ThreeDm,
+    VaseGcode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormatRoute {
+    Mesh(OutputFormat),
+    Other(OtherExport),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Print,
+    Cad,
+    Cg,
+    Drawing,
+}
+
+impl Purpose {
+    const ALL: [Self; 4] = [Self::Print, Self::Cad, Self::Cg, Self::Drawing];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Print => "3D プリント",
+            Self::Cad => "CAD 交換",
+            Self::Cg => "CG・メッシュ交換",
+            Self::Drawing => "2D 出力",
+        }
+    }
+}
+
+const MESH_SHAPES: &str = "三角形メッシュ・B-rep のプレビューメッシュ（厳密形状ではない）";
+const NO_DRAWING_EXPORT: &str = "この画面から出力できる 2D 形式はありません。";
+
+struct FormatChoice {
+    route: FormatRoute,
+    purpose: Purpose,
+    label: &'static str,
+    shapes: &'static str,
+}
+
+fn format_choice(route: FormatRoute) -> FormatChoice {
+    let (purpose, label, shapes) = match route {
+        FormatRoute::Mesh(format) => {
+            let purpose = match format {
+                OutputFormat::StlBinary | OutputFormat::StlAscii | OutputFormat::ThreeMf => {
+                    Purpose::Print
+                }
+                OutputFormat::Obj | OutputFormat::Ply => Purpose::Cg,
+            };
+            (purpose, format.label(), MESH_SHAPES)
+        }
+        FormatRoute::Other(OtherExport::Step) => (
+            Purpose::Cad,
+            "STEP (.step / .stp) →",
+            "B-rep。STEP 書き出しノードを1つ選択し、計算を完了してください。",
+        ),
+        FormatRoute::Other(OtherExport::Iges) => (
+            Purpose::Cad,
+            "IGES (.iges / .igs) →",
+            "B-rep。STEP 書き出しノードを1つ選択し、計算を完了してください。",
+        ),
+        FormatRoute::Other(OtherExport::ThreeDm) => (
+            Purpose::Cad,
+            "3DM (.3dm) →",
+            "完成形のメッシュと対応する平面・単一シェル B-rep 最大1体。曲面 B-rep などは省略。",
+        ),
+        FormatRoute::Other(OtherExport::VaseGcode) => (
+            Purpose::Print,
+            "G-code (.gcode・花瓶モード・実機未検証) →",
+            "完成形の閉じたメッシュ1つ。単一の外周など花瓶モードの条件が必要。",
+        ),
+    };
+    FormatChoice {
+        route,
+        purpose,
+        label,
+        shapes,
+    }
+}
+
+fn export_choices() -> impl Iterator<Item = FormatChoice> {
+    OutputFormat::ALL
+        .into_iter()
+        .map(FormatRoute::Mesh)
+        .chain(
+            [
+                OtherExport::Step,
+                OtherExport::Iges,
+                OtherExport::ThreeDm,
+                OtherExport::VaseGcode,
+            ]
+            .into_iter()
+            .map(FormatRoute::Other),
+        )
+        .map(format_choice)
+}
+
+fn show_format_choices(ui: &mut egui::Ui, current: OutputFormat) -> Option<FormatRoute> {
+    let mut chosen = None;
+    ui.menu_button("用途・形式を選ぶ…", |ui| {
+        let height = (ui.ctx().content_rect().height() - 120.0).clamp(90.0, 420.0);
+        let width = (ui.ctx().content_rect().width() - 80.0).clamp(160.0, 350.0);
+        ui.set_max_width(width);
+        egui::ScrollArea::vertical()
+            .id_salt("export_format_choices")
+            .max_height(height)
+            .show(ui, |ui| {
+                for purpose in Purpose::ALL {
+                    ui.label(RichText::new(purpose.label()).strong());
+                    let mut available = false;
+                    for choice in export_choices().filter(|choice| choice.purpose == purpose) {
+                        available = true;
+                        let selected = choice.route == FormatRoute::Mesh(current);
+                        if ui.selectable_label(selected, choice.label).clicked() {
+                            chosen = Some(choice.route);
+                            ui.close();
+                        }
+                        ui.add(egui::Label::new(theme::small(choice.shapes)).wrap());
+                    }
+                    if !available {
+                        ui.add(egui::Label::new(theme::small(NO_DRAWING_EXPORT)).wrap());
+                    }
+                    if purpose != Purpose::Drawing {
+                        ui.separator();
+                    }
+                }
+            });
+    });
+    chosen
+}
+
 /// Work the dialog asks the app to do (file dialogs live in the app).
 pub enum UiRequest {
+    OpenOther(OtherExport),
     Pick {
         task: FileTask,
         directory: PathBuf,
@@ -162,6 +300,22 @@ impl StlExportUi {
         self.ensure_settings();
         self.open = true;
         self.status = None;
+    }
+
+    /// Leave mesh preparation only after the app accepts another workflow.
+    pub fn close_for_other_export(&mut self) {
+        self.open = false;
+        self.cancel_picker();
+    }
+
+    fn choose_format(&mut self, route: FormatRoute) -> Option<UiRequest> {
+        match route {
+            FormatRoute::Mesh(format) => {
+                self.options.format = format;
+                None
+            }
+            FormatRoute::Other(other) => Some(UiRequest::OpenOther(other)),
+        }
     }
 
     /// Open the existing export dialog for the beginner exercise, without writing a file.
@@ -627,7 +781,7 @@ impl StlExportUi {
         }
         let mut open = true;
         let mut request: Option<UiRequest> = None;
-        egui::Window::new("メッシュを書き出す")
+        egui::Window::new("書き出し（用途・形式）")
             .id(egui::Id::new("mesh_export"))
             .open(&mut open)
             .collapsible(false)
@@ -695,12 +849,18 @@ impl StlExportUi {
             ui.radio_value(&mut self.mode, SourceMode::Selected, "選択ノード");
         });
 
+        let mut other_request = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("形式").strong());
-            for format in OutputFormat::ALL {
-                ui.radio_value(&mut self.options.format, format, format.label());
+            if let Some(route) = show_format_choices(ui, self.options.format) {
+                other_request = self.choose_format(route);
             }
+            ui.label(self.options.format.label());
         });
+        if other_request.is_some() {
+            return other_request;
+        }
+        ui.add(egui::Label::new(theme::small(MESH_SHAPES)).wrap());
         ui.separator();
 
         // Reserve room for the actions even if both detail sections are expanded.
@@ -970,6 +1130,93 @@ mod tests {
             base_name: "test".into(),
             start_dir: std::env::temp_dir(),
         }
+    }
+
+    #[test]
+    fn export_format_catalog_contains_only_current_writer_routes() {
+        let choices: Vec<_> = export_choices().collect();
+        assert_eq!(choices.len(), OutputFormat::ALL.len() + 4);
+        for format in OutputFormat::ALL {
+            let route = FormatRoute::Mesh(format);
+            assert_eq!(
+                choices.iter().filter(|choice| choice.route == route).count(),
+                1
+            );
+            assert_eq!(format_choice(route).shapes, MESH_SHAPES);
+        }
+        for (purpose, count) in [
+            (Purpose::Print, 4),
+            (Purpose::Cad, 3),
+            (Purpose::Cg, 2),
+            (Purpose::Drawing, 0),
+        ] {
+            assert_eq!(
+                choices.iter().filter(|choice| choice.purpose == purpose).count(),
+                count
+            );
+        }
+        let three_dm = format_choice(FormatRoute::Other(OtherExport::ThreeDm));
+        assert!(three_dm.shapes.contains("最大1体"));
+        assert!(three_dm.shapes.contains("曲面 B-rep"));
+        let vase = format_choice(FormatRoute::Other(OtherExport::VaseGcode));
+        assert!(vase.label.contains("実機未検証"));
+        assert!(vase.shapes.contains("閉じたメッシュ1つ"));
+    }
+
+    #[test]
+    fn choosing_each_mesh_format_keeps_existing_picker_and_extension() {
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        let source = sources(1, 10.);
+        for (format, expected) in [
+            (OutputFormat::StlBinary, FileTask::ExportStl),
+            (OutputFormat::StlAscii, FileTask::ExportStl),
+            (OutputFormat::ThreeMf, FileTask::ExportThreeMf),
+            (OutputFormat::Obj, FileTask::ExportObj),
+            (OutputFormat::Ply, FileTask::ExportPly),
+        ] {
+            assert!(dialog.choose_format(FormatRoute::Mesh(format)).is_none());
+            assert_eq!(dialog.options.format, format);
+            let Some(UiRequest::Pick {
+                task, file_name, ..
+            }) = dialog.pick_request(&source)
+            else {
+                panic!("mesh choice did not open its existing picker");
+            };
+            assert_eq!(task, expected);
+            assert_eq!(
+                Path::new(&file_name).extension().and_then(|ext| ext.to_str()),
+                Some(format.extension())
+            );
+        }
+    }
+
+    #[test]
+    fn other_format_routes_do_not_change_mesh_options_or_start_a_write() {
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        dialog.open_dialog();
+        dialog.options.format = OutputFormat::Ply;
+        let original = dialog.options.clone();
+        for other in [
+            OtherExport::Step,
+            OtherExport::Iges,
+            OtherExport::ThreeDm,
+            OtherExport::VaseGcode,
+        ] {
+            assert!(matches!(
+                dialog.choose_format(FormatRoute::Other(other)),
+                Some(UiRequest::OpenOther(actual)) if actual == other
+            ));
+            assert_eq!(dialog.options, original);
+            assert!(dialog.pending_export.is_none());
+            assert!(dialog.is_open());
+        }
+        assert!(dialog.pick_request(&sources(1, 10.)).is_some());
+        dialog.close_for_other_export();
+        assert!(!dialog.is_open());
+        assert!(dialog.pending_export.is_none());
+        assert_eq!(dialog.options, original);
     }
 
     #[test]

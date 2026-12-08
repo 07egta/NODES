@@ -1,5 +1,5 @@
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
-use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
+use crate::stl_export_ui::{self, OtherExport, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
     command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
@@ -2076,7 +2076,7 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
+                            if ui.button("書き出し（用途・形式）").clicked() {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
@@ -3978,14 +3978,18 @@ impl NodesApp {
     }
 
     fn open_step_export_from_selection(&mut self) {
+        self.open_exact_export_from_selection(false);
+    }
+
+    fn open_exact_export_from_selection(&mut self, iges: bool) -> bool {
         let mut selected = self.canvas.selected.iter().copied();
         let Some(id) = selected.next() else {
             self.notify("STEP 書き出しノードを1つ選んでください。", false);
-            return;
+            return false;
         };
         if selected.next().is_some() {
             self.notify("STEP 書き出しノードを1つだけ選んでください。", false);
-            return;
+            return false;
         }
         let ready = self.project.graph.node(id).is_some_and(|node| {
             node.kind == NodeKind::ExactStepExport
@@ -4002,14 +4006,16 @@ impl NodesApp {
                 "STEP 書き出しノードを選び、計算が終わってから実行してください。",
                 false,
             );
-            return;
+            return false;
         }
         self.step_export = Some((id, self.revision));
+        let extension = if iges { "iges" } else { "step" };
         self.file_picker = Some(FilePicker::new(
             FileTask::ExportStep,
             self.start_directory(),
-            format!("{}.step", safe_name(&self.project.name)),
+            format!("{}.{extension}", safe_name(&self.project.name)),
         ));
+        true
     }
 
     fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
@@ -4219,6 +4225,27 @@ impl NodesApp {
                     directory,
                     String::new(),
                 ));
+            }
+            Some(UiRequest::OpenOther(other)) => {
+                if self.file_picker.is_some() {
+                    self.notify("先に開いているファイル選択を終了してください。", false);
+                    return;
+                }
+                let opened = match other {
+                    OtherExport::Step => self.open_exact_export_from_selection(false),
+                    OtherExport::Iges => self.open_exact_export_from_selection(true),
+                    OtherExport::ThreeDm => {
+                        self.open_3dm_export();
+                        true
+                    }
+                    OtherExport::VaseGcode => {
+                        self.gcode.open();
+                        true
+                    }
+                };
+                if opened {
+                    self.stl_export.close_for_other_export();
+                }
             }
             None => {}
         }
@@ -5197,6 +5224,37 @@ fn safe_name(name: &str) -> String {
 #[cfg(test)]
 mod export_3dm_ui_tests {
     use super::*;
+
+    #[test]
+    fn export_format_routes_reuse_existing_workflows() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
+        app.canvas.selected.clear();
+        app.stl_export.open_dialog();
+
+        for other in [OtherExport::Step, OtherExport::Iges] {
+            app.stl_request(Some(UiRequest::OpenOther(other)));
+            assert!(app.file_picker.is_none());
+            assert!(app.step_export.is_none());
+            assert!(app.stl_export.is_open());
+        }
+
+        app.stl_request(Some(UiRequest::OpenOther(OtherExport::ThreeDm)));
+        assert!(app.file_picker.is_some());
+        assert!(!app.stl_export.is_open());
+
+        app.stl_export.open_dialog();
+        app.stl_request(Some(UiRequest::OpenOther(OtherExport::VaseGcode)));
+        assert!(app.file_picker.is_some());
+        assert!(!app.gcode.is_open());
+        assert!(app.stl_export.is_open());
+
+        app.file_picker = None;
+        app.stl_request(Some(UiRequest::OpenOther(OtherExport::VaseGcode)));
+        assert!(app.gcode.is_open());
+        assert!(!app.stl_export.is_open());
+    }
 
     #[test]
     fn default_3dm_file_name_ends_with_the_3dm_extension() {
