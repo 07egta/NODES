@@ -27,12 +27,7 @@ fn ends(piece: &Curve) -> (Point, Point) {
     (piece.points[0], piece.points[piece.points.len() - 1])
 }
 
-fn attachment(
-    first: Point,
-    last: Point,
-    piece: &Curve,
-    tolerance: f64,
-) -> Option<Attachment> {
+fn attachment(first: Point, last: Point, piece: &Curve, tolerance: f64) -> Option<Attachment> {
     let (a, b) = ends(piece);
     // Preserve the old four-way priority, even at ambiguous junctions.
     if close(last, a, tolerance) {

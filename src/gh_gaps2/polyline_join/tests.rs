@@ -37,7 +37,7 @@ fn fixture(mode: usize, count: usize) -> Vec<Value> {
         .map(|i| {
             let k = if mode == 2 { i * 7919 % count } else { i };
             let x = k as f64 * if mode == 0 { 3. } else { 1. };
-            if k % 2 == 0 {
+            if k.is_multiple_of(2) {
                 line(p(x, 0.), p(x + 1., 0.))
             } else {
                 line(p(x + 1., 0.), p(x, 0.))
@@ -104,7 +104,12 @@ fn closure_near_gap_and_preclosed_identity() {
 fn grid_candidates_cross_cells_and_respect_euclidean_distance() {
     let mut input = vec![line(p(-1., 0.), p(-0.01, 0.))];
     // More than eight unrelated inputs force the lazy grid.
-    input.extend((0..20).map(|i| line(p(10. + 3. * f64::from(i), 0.), p(11. + 3. * f64::from(i), 0.))));
+    input.extend((0..20).map(|i| {
+        line(
+            p(10. + 3. * f64::from(i), 0.),
+            p(11. + 3. * f64::from(i), 0.),
+        )
+    }));
     // Same cell neighborhood but diagonal distance is too large.
     input.push(line(p(0.07, 0.08), p(1., 1.)));
     // True match across x=0, including exact-boundary tolerance.
