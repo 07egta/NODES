@@ -1581,6 +1581,50 @@ fn gyroid(
 
 pub(crate) const EMPTY_SCALAR_BOUNDARY: &str = "指定範囲に陰関数の境界が見つかりません。";
 
+const MAX_SCALAR_RES: usize = 64;
+
+// All three axes of mesh_scalar_field have the same origin, pitch and count.
+// Cache the exact point_at expression (not repeated addition) and its box clip.
+fn scalar_sample_axis(lattice: &Lattice, extent: f64) -> [(f64, f64); MAX_SCALAR_RES + 2] {
+    let mut axis = [(0., 0.); MAX_SCALAR_RES + 2];
+    for (i, entry) in axis.iter_mut().take(lattice.dims[0]).enumerate() {
+        let p = lattice.origin[0] + (i as f64 - 0.5) * lattice.step[0];
+        *entry = (p, p.abs() - extent);
+    }
+    axis
+}
+
+fn fill_scalar_plane(
+    lattice: &mut Lattice,
+    axis: &[(f64, f64)],
+    z: usize,
+    field: &impl Fn([f64; 3]) -> Result<f64, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let side = axis.len();
+    let plane = side * side;
+    let start = (z % 2) * plane;
+    let (pz, cz) = axis[z];
+    // Visit the same z/y/x order, but write directly to the contiguous ring slot.
+    for (row, &(py, cy)) in lattice.values[start..start + plane]
+        .chunks_exact_mut(side)
+        .zip(axis)
+    {
+        cancelled(cancel)?;
+        for (slot, &(px, cx)) in row.iter_mut().zip(axis) {
+            let clip = cx.max(cy).max(cz);
+            let f = field([px, py, pz])?;
+            if !f.is_finite() || f.abs() > 1e100 {
+                return Err("陰関数が有限の評価範囲を超えました。".into());
+            }
+            let v = f.max(clip);
+            // Consistent tie policy avoids an exactly zero endpoint.
+            *slot = if v.abs() < 1e-9 { 1e-9 } else { v };
+        }
+    }
+    Ok(())
+}
+
 /// Mesh a scalar field in a centered cube, using two sampled planes and a rolling
 /// edge-vertex cache. Negative is inside. The bounding cube clips the field, with
 /// one exterior sample layer to close surfaces that meet its walls.
@@ -1591,7 +1635,10 @@ pub(crate) fn mesh_scalar_field(
     field: impl Fn([f64; 3]) -> Result<f64, String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    if !extent.is_finite() || !(0.1..=1000.).contains(&extent) || !(8..=64).contains(&res) {
+    if !extent.is_finite()
+        || !(0.1..=1000.).contains(&extent)
+        || !(8..=MAX_SCALAR_RES).contains(&res)
+    {
         return Err("陰関数の範囲または分解能が無効です。".into());
     }
     let side = res + 2;
@@ -1602,32 +1649,13 @@ pub(crate) fn mesh_scalar_field(
         dims: [side; 3],
         values: vec![0.; 2 * plane],
     };
-    let fill = |grid: &mut Lattice, z: usize| -> Result<(), String> {
-        for y in 0..side {
-            cancelled(cancel)?;
-            for x in 0..side {
-                let p = grid.point_at(x, y, z);
-                let clip = p
-                    .into_iter()
-                    .map(|v| v.abs() - extent)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let f = field(p)?;
-                if !f.is_finite() || f.abs() > 1e100 {
-                    return Err("陰関数が有限の評価範囲を超えました。".into());
-                }
-                let v = f.max(clip);
-                let slot = grid.index(x, y, z) % grid.values.len();
-                // Consistent tie policy avoids an exactly zero endpoint.
-                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
-            }
-        }
-        Ok(())
-    };
-    fill(&mut lattice, 0)?;
+    let axis = scalar_sample_axis(&lattice, extent);
+    let axis = &axis[..side];
+    fill_scalar_plane(&mut lattice, axis, 0, &field, cancel)?;
     let mut mesh = Mesh::default();
     let mut ids: HashMap<(usize, usize), u32> = HashMap::new();
     for z in 0..side - 1 {
-        fill(&mut lattice, z + 1)?;
+        fill_scalar_plane(&mut lattice, axis, z + 1, &field, cancel)?;
         for y in 0..side - 1 {
             cancelled(cancel)?;
             for x in 0..side - 1 {
@@ -1777,6 +1805,221 @@ fn push_oriented(mesh: &mut Mesh, tri: [u32; 3], outside: [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    fn scalar_test_grid(extent: f64, res: usize) -> Lattice {
+        let side = res + 2;
+        Lattice {
+            origin: [-extent; 3],
+            step: [2. * extent / res as f64; 3],
+            dims: [side; 3],
+            values: vec![0.; 2 * side * side],
+        }
+    }
+
+    // The pinned main implementation, retained only as an independent oracle.
+    fn fill_scalar_plane_reference(
+        grid: &mut Lattice,
+        extent: f64,
+        z: usize,
+        field: &impl Fn([f64; 3]) -> Result<f64, String>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let side = grid.dims[0];
+        for y in 0..side {
+            cancelled(cancel)?;
+            for x in 0..side {
+                let p = grid.point_at(x, y, z);
+                let clip = p
+                    .into_iter()
+                    .map(|v| v.abs() - extent)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let f = field(p)?;
+                if !f.is_finite() || f.abs() > 1e100 {
+                    return Err("陰関数が有限の評価範囲を超えました。".into());
+                }
+                let v = f.max(clip);
+                let slot = grid.index(x, y, z) % grid.values.len();
+                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_plane_matches_legacy_ring_bits_and_order() {
+        use std::cell::Cell;
+
+        for (extent, res) in [(0.1, 8), (3.7, 17), (1000., 64)] {
+            let mut actual = scalar_test_grid(extent, res);
+            let mut reference = scalar_test_grid(extent, res);
+            let side = res + 2;
+            let axis = scalar_sample_axis(&actual, extent);
+            let axis = &axis[..side];
+            let calls = Cell::new(0);
+            let field = |p: [f64; 3]| {
+                Ok(if p[0] < -extent * 0.5 {
+                    -1e-12
+                } else if p[0] > extent * 0.5 {
+                    1e-12
+                } else {
+                    p[0] + 2. * p[1] - 3. * p[2]
+                })
+            };
+            for z in 0..side {
+                let checked = |p: [f64; 3]| {
+                    let i = calls.get();
+                    let expected = reference.point_at(i % side, (i / side) % side, i / (side * side));
+                    assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
+                    calls.set(i + 1);
+                    field(p)
+                };
+                fill_scalar_plane(&mut actual, axis, z, &checked, &|| false).unwrap();
+                fill_scalar_plane_reference(&mut reference, extent, z, &field, &|| false).unwrap();
+                assert!(
+                    actual
+                        .values
+                        .iter()
+                        .zip(&reference.values)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "extent={extent}, res={res}, z={z}"
+                );
+            }
+            assert_eq!(calls.get(), side * side * side);
+        }
+    }
+
+    #[test]
+    fn scalar_plane_preserves_failure_and_cancellation_order() {
+        use std::cell::Cell;
+
+        // An invalid sample, an explicit field error, or cancellation mid-plane.
+        for mode in 0..5 {
+            let run = |legacy| {
+                let extent = 3.7;
+                let mut grid = scalar_test_grid(extent, 8);
+                let axis = scalar_sample_axis(&grid, extent);
+                let calls = Cell::new(0);
+                let polls = Cell::new(0);
+                let field = |p: [f64; 3]| {
+                    let i = calls.get();
+                    calls.set(i + 1);
+                    if i == 13 {
+                        match mode {
+                            0 => return Ok(f64::NAN),
+                            1 => return Ok(f64::INFINITY),
+                            2 => return Ok(1e101),
+                            3 => return Err("field failure".into()),
+                            _ => {}
+                        }
+                    }
+                    Ok(p[0] - p[1] + p[2])
+                };
+                let cancel = || {
+                    let i = polls.get();
+                    polls.set(i + 1);
+                    mode == 4 && i == 2
+                };
+                let result = if legacy {
+                    fill_scalar_plane_reference(&mut grid, extent, 1, &field, &cancel)
+                } else {
+                    fill_scalar_plane(&mut grid, &axis[..10], 1, &field, &cancel)
+                };
+                (
+                    result,
+                    calls.get(),
+                    polls.get(),
+                    grid.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                )
+            };
+            let expected = run(true);
+            assert!(expected.0.is_err());
+            assert_eq!(run(false), expected);
+            assert_eq!(expected.1, if mode == 4 { 20 } else { 14 });
+        }
+    }
+
+    #[test]
+    fn scalar_grid_rejects_extreme_inputs_before_evaluation() {
+        for res in [0, 1, 7, 65, usize::MAX] {
+            let result = mesh_scalar_field(1., res, |_| panic!("invalid grid sampled"), &|| false);
+            assert!(result.is_err());
+        }
+        for extent in [0., -1., f64::NAN, f64::INFINITY, f64::MAX] {
+            let result = mesh_scalar_field(extent, 8, |_| panic!("invalid extent sampled"), &|| false);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "informational release-mode sampler benchmark; run explicitly"]
+    fn scalar_grid_sampling_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        println!("field,res,samples,legacy_ms,cached_ms,legacy_ring_bytes,cached_ring_plus_axis_bytes");
+        for res in [8, 16, 24, 32, 48, 64] {
+            let extent = 3.7;
+            let side = res + 2;
+            let repeats = (300_000 / (side * side * side)).max(2);
+            for expensive in [false, true] {
+                let field = |p: [f64; 3]| {
+                    Ok(if expensive {
+                        p[0].hypot(p[1]).hypot(p[2]) - 1.1
+                    } else {
+                        p[0] + 2. * p[1] - 3. * p[2]
+                    })
+                };
+                let time = |legacy| {
+                    let start = Instant::now();
+                    for _ in 0..repeats {
+                        let mut grid = scalar_test_grid(extent, res);
+                        let axis = if legacy {
+                            [(0., 0.); MAX_SCALAR_RES + 2]
+                        } else {
+                            scalar_sample_axis(&grid, extent)
+                        };
+                        for z in 0..side {
+                            if legacy {
+                                fill_scalar_plane_reference(&mut grid, extent, z, &field, &|| false)
+                                    .unwrap();
+                            } else {
+                                fill_scalar_plane(&mut grid, &axis[..side], z, &field, &|| false)
+                                    .unwrap();
+                            }
+                            black_box(&grid.values);
+                        }
+                    }
+                    start.elapsed().as_secs_f64() * 1000. / repeats as f64
+                };
+                // Warm up and alternate execution order to reduce systematic bias.
+                black_box(time(true));
+                black_box(time(false));
+                let (mut old, mut new) = (Vec::new(), Vec::new());
+                for trial in 0..9 {
+                    if trial % 2 == 0 {
+                        old.push(time(true));
+                        new.push(time(false));
+                    } else {
+                        new.push(time(false));
+                        old.push(time(true));
+                    }
+                }
+                old.sort_by(f64::total_cmp);
+                new.sort_by(f64::total_cmp);
+                let ring = scalar_test_grid(extent, res).values.capacity() * size_of::<f64>();
+                let axis = size_of::<[(f64, f64); MAX_SCALAR_RES + 2]>();
+                let name = if expensive { "sphere" } else { "linear" };
+                println!(
+                    "{name},{res},{},{:.6},{:.6},{ring},{}",
+                    side * side * side,
+                    old[4],
+                    new[4],
+                    ring + axis
+                );
+            }
+        }
+    }
 
     #[test]
     fn unknown_kinds_are_not_claimed_here() {
