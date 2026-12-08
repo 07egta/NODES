@@ -34,7 +34,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
-mod sidebar_width;
 
 struct ComputeRequest {
     revision: u64,
@@ -5077,6 +5076,8 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
                 && x.baked == y.baked
         })
 }
+mod sidebar_width;
+
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
