@@ -164,6 +164,7 @@ impl DiagnosticsWindow {
                                     show_inspection(
                                         ui,
                                         &nodes,
+                                        report,
                                         evaluation,
                                         &mut self.inspect_target,
                                     )
@@ -580,14 +581,54 @@ fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Optio
     }
 }
 
+/// Both lists are emitted in NodeId order by the existing diagnostics report.
+fn failure_for_detail(report: &DiagnosticReport, id: NodeId) -> Option<&NodeFailure> {
+    if report.graph_error.is_some() {
+        return None;
+    }
+    [&report.root_failures, &report.blocked_nodes]
+        .into_iter()
+        .find_map(|failures| {
+            failures
+                .binary_search_by_key(&id, |failure| failure.node.id)
+                .ok()
+                .map(|index| &failures[index])
+        })
+}
+
+/// Narrow presentation-only hints for known kernel messages, not a new error
+/// classifier. Do not guess a port for an unknown, truncated or upstream error.
+/// Item kernels can prefix their message with the failing Data Tree branch.
+fn known_kernel_remedy(failure: &NodeFailure) -> Option<(&'static str, &'static str)> {
+    use nodes::model::NodeKind::{Divide, Modulo};
+
+    if failure.message_truncated || failure.upstream_root_count != 0 {
+        return None;
+    }
+    let message = failure
+        .message
+        .strip_prefix("枝 ")
+        .and_then(|branch| branch.split_once(": "))
+        .map_or(failure.message.as_str(), |(_, message)| message);
+    match (failure.node.kind, message) {
+        (Divide, "ゼロでは割れません。B を 0 以外にしてください。")
+        | (Modulo, "ゼロでの剰余は計算できません。B を 0 以外にしてください。") => {
+            Some(("b", "0 以外の有限な数値を指定してください。接続時は入力元の値を修正してください。"))
+        }
+        _ => None,
+    }
+}
+
 fn show_inspection(
     ui: &mut egui::Ui,
     nodes: &IndexedNodes<'_>,
+    report: &DiagnosticReport,
     evaluation: &Evaluation,
     target: &mut Option<NodeId>,
 ) -> Option<NodeId> {
     let id = (*target)?;
     let node = nodes.node(id)?;
+    let failure = failure_for_detail(report, id)?;
     let inputs = inspect_failure_inputs(nodes.graph, evaluation, id)?;
     let mut selected = None;
     ui.push_id(("failure_input_inspection", id), |ui| {
@@ -600,6 +641,31 @@ fn show_inspection(
                 *target = None;
             }
         });
+        ui.label(theme::small(format!(
+            "対象ノード: #{} {} · {}",
+            id,
+            ui_polish::one_line(&node.name, 80),
+            node.kind.spec().label
+        )));
+        ui.label(RichText::new("原因（計算エラーの原文）").strong());
+        ui.colored_label(theme::error(), &failure.message);
+        if failure.message_truncated {
+            ui.label(theme::small("長いメッセージの一部を省略しています。"));
+        }
+        if failure.upstream_root_count > 0 {
+            ui.label(theme::small(format!(
+                "対処方法: 上流の原因候補 {} 件を先に確認してください。このノードに別の問題が残る場合もあります。",
+                failure.upstream_root_count
+            )));
+        } else if let Some((key, remedy)) = known_kernel_remedy(failure)
+            && let Some(input) = inputs.iter().find(|input| input.key == key)
+        {
+            ui.label(format!("対処方法（入力 {}）: {remedy}", input.label));
+        } else {
+            ui.label(theme::small(
+                "対処方法: 下記の入力ごとの確認結果とエラー原文を確認してください。個別の解決方法が分からない場合は、入力や接続を見直してください。",
+            ));
+        }
         ui.label(theme::small(
             "入力元の実データ（ツリー変換・照合前）です。候補は原因の確定ではありません。",
         ));
@@ -610,7 +676,12 @@ fn show_inspection(
             ui.push_id(input.key, |ui| {
                 ui.separator();
                 ui.label(
-                    RichText::new(format!("{} · {}", input.label, input.expected.label())).strong(),
+                    RichText::new(format!(
+                        "入力: {} · 必要な型: {}",
+                        input.label,
+                        input.expected.label()
+                    ))
+                    .strong(),
                 );
                 match input.state {
                     InputState::Connected { source, result } => {
@@ -641,10 +712,15 @@ fn show_inspection(
                             }
                             SourceResult::Failed => {
                                 ui.colored_label(theme::error(), "入力元が失敗しています。");
-                                ui.label(theme::small("まず入力元のエラーを確認してください。"));
+                                ui.label(theme::small(
+                                    "対処方法: まず入力元のエラーを確認してください。",
+                                ));
                             }
                             SourceResult::NotEvaluated => {
                                 ui.label(theme::small("入力元の計算結果はまだありません。"));
+                                ui.label(theme::small(
+                                    "対処方法: 計算の完了後に入力元の結果を確認してください。",
+                                ));
                             }
                         }
                     }
@@ -654,7 +730,7 @@ fn show_inspection(
                     InputState::MissingRequired => {
                         ui.colored_label(theme::error(), "必要な入力が未接続です。");
                         ui.label(theme::small(format!(
-                            "{} 型を出力する適切なノードを接続してください。",
+                            "対処方法: {} 型を出力する適切なノードを接続してください。",
                             input.expected.label()
                         )));
                     }
@@ -674,6 +750,9 @@ fn show_inspection(
                     }
                     InputTransform::Invalid => {
                         ui.colored_label(theme::error(), "ポート変換の設定が無効です。");
+                        ui.label(theme::small(
+                            "対処方法: 入力ポートのツリー変換設定を見直してください。",
+                        ));
                     }
                     InputTransform::Custom => {
                         ui.label(theme::small("独自の入力処理を行うノードです。"));
@@ -696,27 +775,42 @@ fn show_input_check(ui: &mut egui::Ui, check: InputCheck<'_>) {
                     data_view::path_text(path)
                 )));
             }
-            let hint = match issue {
-                InputIssue::TypeMismatch(actual) => format!(
-                    "現在の型は {} です。入力元または型変換ノードを確認してください。",
-                    actual.label()
-                ),
-                InputIssue::NonFinite => "有限な数値を指定してください。".into(),
-                InputIssue::OutOfRange { value, min, max } => {
-                    format!("値 {value:e} を {min:e} 〜 {max:e} の範囲にしてください。")
-                }
-                InputIssue::NonInteger(value) => {
-                    format!("値 {value:e} を整数にしてください。")
-                }
-            };
-            ui.colored_label(theme::error(), hint);
+            let (cause, remedy) = input_issue_details(issue);
+            ui.colored_label(theme::error(), format!("確認された問題: {cause}"));
+            ui.label(theme::small(format!("対処方法: {remedy}")));
         }
         InputCheck::NoIssueInPreview { limited: true } => {
             ui.label(theme::small(
                 "先頭の一部だけを確認しました。残りはデータ表示から確認できます。",
             ));
         }
-        InputCheck::NoIssueInPreview { limited: false } | InputCheck::NotChecked => {}
+        InputCheck::NoIssueInPreview { limited: false } => {
+            ui.label(theme::small(
+                "事前検査で問題は見つかりませんでした。計算の成功を保証するものではありません。",
+            ));
+        }
+        InputCheck::NotChecked => {}
+    }
+}
+
+fn input_issue_details(issue: InputIssue) -> (String, String) {
+    match issue {
+        InputIssue::TypeMismatch(actual) => (
+            format!("必要な型と異なります（現在の型: {}）。", actual.label()),
+            "入力元または型変換ノードを確認してください。".into(),
+        ),
+        InputIssue::NonFinite => (
+            "数値が有限ではありません。".into(),
+            "有限な数値を指定してください。".into(),
+        ),
+        InputIssue::OutOfRange { value, min, max } => (
+            format!("値 {value:e} が許容範囲外です。"),
+            format!("{min:e} 〜 {max:e} の範囲にしてください。"),
+        ),
+        InputIssue::NonInteger(value) => (
+            format!("値 {value:e} が整数ではありません。"),
+            "整数を指定してください。".into(),
+        ),
     }
 }
 
@@ -740,6 +834,88 @@ fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale:
 mod tests {
     use super::*;
     use nodes::{diagnostics::diagnose, engine::Evaluator, model::NodeKind};
+
+    #[test]
+    fn actual_error_detail_identifies_divisor_and_blocked_input_then_recovers() {
+        let mut graph = Graph::default();
+        let root = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        let blocked = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        let healthy = graph.add(NodeKind::Number, [400., 0.]).unwrap();
+        graph.node_mut(root).unwrap().params.insert("b".into(), 0.);
+        graph.connect(root, blocked, "a").unwrap();
+        let mut evaluator = Evaluator::default();
+        let evaluation = evaluator.evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let root_failure = failure_for_detail(&report, root).unwrap();
+        assert_eq!(root_failure.node.id, root);
+        assert!(root_failure.message.contains("ゼロでは割れません"));
+        let (key, remedy) = known_kernel_remedy(root_failure).unwrap();
+        assert_eq!(key, "b");
+        assert!(remedy.contains("0 以外"));
+        let inputs = inspect_failure_inputs(&graph, &evaluation, root).unwrap();
+        assert!(inputs.iter().any(|input| input.key == key
+            && !input.label.is_empty()
+            && matches!(input.state, InputState::LocalNumber(value) if value == 0.)));
+
+        let blocked_failure = failure_for_detail(&report, blocked).unwrap();
+        assert_eq!(blocked_failure.upstream_roots, vec![root]);
+        assert!(known_kernel_remedy(blocked_failure).is_none());
+        let inputs = inspect_failure_inputs(&graph, &evaluation, blocked).unwrap();
+        assert!(inputs.iter().any(|input| input.key == "a"
+            && matches!(input.state, InputState::Connected {
+                source,
+                result: SourceResult::Failed,
+            } if source == root)));
+        assert!(failure_for_detail(&report, healthy).is_none());
+
+        graph.node_mut(root).unwrap().params.insert("b".into(), 1.);
+        let repaired = evaluator.evaluate(&graph, &|| false);
+        let repaired_report = diagnose(&graph, &repaired);
+        assert!(failure_for_detail(&repaired_report, root).is_none());
+        assert!(failure_for_detail(&repaired_report, blocked).is_none());
+    }
+
+    #[test]
+    fn unknown_or_truncated_errors_never_get_a_guessed_port() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let mut report = diagnose(&graph, &evaluation);
+        let mut failure = failure_for_detail(&report, id).unwrap().clone();
+        failure.message_truncated = true;
+        assert!(known_kernel_remedy(&failure).is_none());
+        failure.message_truncated = false;
+        failure.message = "未知のエラー: ゼロでは割れません".into();
+        assert!(known_kernel_remedy(&failure).is_none());
+        report.graph_error = Some("グラフ構造のエラー".into());
+        assert!(failure_for_detail(&report, id).is_none());
+    }
+
+    #[test]
+    fn input_issue_details_separate_observation_and_remedy() {
+        use nodes::model::DataType;
+
+        let fixtures = [
+            (InputIssue::TypeMismatch(DataType::Number), "必要な型", "入力元"),
+            (InputIssue::NonFinite, "有限ではありません", "有限な数値"),
+            (
+                InputIssue::OutOfRange {
+                    value: 12.,
+                    min: 0.,
+                    max: 10.,
+                },
+                "許容範囲外",
+                "範囲",
+            ),
+            (InputIssue::NonInteger(0.5), "整数ではありません", "整数を指定"),
+        ];
+        for (issue, cause_fragment, remedy_fragment) in fixtures {
+            let (cause, remedy) = input_issue_details(issue);
+            assert!(cause.contains(cause_fragment), "{cause}");
+            assert!(remedy.contains(remedy_fragment), "{remedy}");
+        }
+    }
 
     #[test]
     fn nonempty_filter_does_not_expand_the_window_each_frame() {
