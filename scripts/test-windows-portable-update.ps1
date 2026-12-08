@@ -136,7 +136,7 @@ if (Test-Path -LiteralPath (Join-Path $root 'stable\current.json')) { throw 'Sta
 # even before the real nodes-agent branch is integrated. Real Rust executables,
 # valid PE inventory and matching archive/payload hashes, not a real AI client.
 $agentFixtureSource = @'
-use std::io::{self, Read};
+use std::io::{self, BufRead, Write};
 fn main() {
     assert_eq!(std::env::args().nth(1).as_deref(), Some("--empty"));
     let root = std::env::var("SystemRoot").unwrap();
@@ -144,17 +144,20 @@ fn main() {
     let expected = format!(r"{}\System32;{}", root, root);
     assert!(std::env::var("PATH").unwrap().eq_ignore_ascii_case(&expected));
     assert_ne!(std::env::current_dir().unwrap(), std::env::current_exe().unwrap().parent().unwrap());
-    let mut requests = String::new();
-    io::stdin().read_to_string(&mut requests).unwrap();
-    if requests.is_empty() { return; }
-    let lines: Vec<_> = requests.lines().collect();
-    assert_eq!(lines.len(), 3);
-    assert!(lines[0].contains(r#""method":"initialize""#));
-    assert!(lines[1].contains(r#""method":"notifications/initialized""#));
-    assert!(lines[2].contains(r#""method":"tools/list""#));
+    let mut reader = io::stdin().lock();
+    let mut line = String::new();
+    if reader.read_line(&mut line).unwrap() == 0 { return; }
+    assert!(line.contains(r#""method":"initialize""#));
     let mode = "__MODE__";
     if mode == "silent" { return; }
     println!("{}", r#"{"jsonrpc":"2.0","id":"init","result":{"protocolVersion":"2025-11-25","serverInfo":{},"capabilities":{}}}"#);
+    io::stdout().flush().unwrap();
+    line.clear();
+    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+    assert!(line.contains(r#""method":"notifications/initialized""#));
+    line.clear();
+    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+    assert!(line.contains(r#""method":"tools/list""#));
     if mode == "wrong-id" {
         println!("{}", r#"{"jsonrpc":"2.0","id":"other","result":{"tools":[{"name":"status","inputSchema":{}}]}}"#);
     } else if mode == "duplicate" {
@@ -163,6 +166,10 @@ fn main() {
         println!("{}", r#"{"jsonrpc":"2.0","id":"list","result":{"tools":[{"name":"status","inputSchema":{}}]}}"#);
     }
     if mode == "extra" { println!("unexpected"); }
+    io::stdout().flush().unwrap();
+    // The updater must close stdin only after it has received the list response.
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0);
 }
 '@
 $agentRoot = Join-Path $root 'synthetic-agent'

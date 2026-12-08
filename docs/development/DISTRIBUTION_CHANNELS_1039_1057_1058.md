@@ -73,3 +73,5 @@ Windows の動的 CRT 版は既存 docs/WINDOWS_RUNTIME.md の VC++ 再頒布条
 - agent がある場合は空入力の EOF に加え、legacy MCP 2025-11-25 の initialize、通知、tools/list の JSONL 応答を検査する。2応答以外、ID不一致、空・重複ツール、異常 schema を拒否する。stage / 最終 slot / rollback に同じゲートを適用する。実クライアントの相互運用性全体を保証しない。
 - Rust 製合成 agent を実 ZIP に組み込み、PE inventory、payload/ZIP hash を再生成して正例と silent / wrong-id / duplicate / extra stdout の負例を CI で検証する。Windows/System32 の PATH と別 CWD、旧 current.json と呼出元 PATH の保持を確認する。合成 agent であり本物の nodes-agent の統合ではない。
 - ローカル cargo/rustc/pwsh 不在、直接 clone DNS 不通。新しい PowerShell/Rust fixture は対象 head の Windows CI での実行待ち。#1162、#870、正式署名済み stable と異版間移行、実機 GUI/GPU/OpenCode は引き続き未達。
+
+- #1162 の `read_requests` / `serve` を追加レビュー（head c12b0870a0fc44aba4688480aaae732b97696008）。同時要求は busy、EOF は in-flight work を取消すため、ファイル一括入力方式は採用しない。更新ゲートを双方向 pipe の逐次 initialize → 応答 → initialized/list → 応答 → EOF に修正。フレーム1 MiB・15秒の上限、追加 stdout 拒否、stderr を蓄積せず drain、子 process の PATH のみ設定。合成 agent も要求ごとに応答し、list 後の EOF を待つ形に更新。実際の #1162 バイナリとの実行試験は統合後に必要。

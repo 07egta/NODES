@@ -215,27 +215,81 @@ function Test-CatalogValue($Left, $Right, [int]$Depth = 0) {
 }
 # Runtime update gate mirrors the existing build-time legacy MCP smoke without
 # requiring Python, Node.js, networking, or an external AI client.
-function Assert-AgentProtocolOutput([string]$Path) {
+# Keep unread bytes between frames. An absolute per-frame deadline and a 1 MiB
+# byte limit prevent an oversized or unterminated stdout response from passing.
+function Read-AgentFrame([IO.Stream]$Stream, [hashtable]$State) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $frame = [IO.MemoryStream]::new()
     try {
-        $raw = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))
-        $lines = @($raw -split '\r?\n')
-        if ($lines.Count -ne 3 -or $lines[2] -cne '' -or
-            $lines[0].Length -gt 1MB -or $lines[1].Length -gt 1MB) { throw 'Expected two newline-terminated responses' }
-        $replies = @($lines[0] | ConvertFrom-Json -ErrorAction Stop)
-        $replies += @($lines[1] | ConvertFrom-Json -ErrorAction Stop)
-        if ($replies.Count -ne 2) { throw 'Invalid response count' }
-        for ($i = 0; $i -lt 2; $i++) {
-            $reply = $replies[$i]
-            $id = @('init','list')[$i]
-            if ($reply -isnot [pscustomobject] -or $reply.jsonrpc -cne '2.0' -or
-                $reply.id -cne $id -or $null -ne $reply.PSObject.Properties['error'] -or
-                $reply.result -isnot [pscustomobject]) { throw 'Invalid JSON-RPC response' }
+        while ($true) {
+            if ($State.offset -eq $State.count) {
+                $remaining = 15000 - [int]$timer.ElapsedMilliseconds
+                if ($remaining -le 0) { throw 'Agent response timeout' }
+                $read = $Stream.ReadAsync($State.buffer, 0, $State.buffer.Length)
+                if (-not $read.Wait($remaining)) { throw 'Agent response timeout' }
+                $State.count = $read.Result
+                $State.offset = 0
+                if ($State.count -eq 0) { throw 'Missing or unterminated response' }
+            }
+            $end = $State.offset
+            while ($end -lt $State.count -and $State.buffer[$end] -ne 10) { $end++ }
+            $length = $end - $State.offset
+            if ($frame.Length + $length -ge 1MB) { throw 'Oversized agent response' }
+            $frame.Write($State.buffer, $State.offset, $length)
+            $State.offset = $end
+            if ($end -lt $State.count) {
+                $State.offset++
+                return [Text.UTF8Encoding]::new($false, $true).GetString($frame.ToArray())
+            }
+            if ($timer.ElapsedMilliseconds -ge 15000) { throw 'Agent response timeout' }
         }
-        $init = $replies[0].result
+    } finally { $frame.Dispose() }
+}
+function Send-AgentRequest([IO.Stream]$Stream, [string]$Request) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Request + [char]10)
+    $Stream.Write($bytes, 0, $bytes.Length)
+    $Stream.Flush()
+}
+function Receive-AgentResult([IO.Stream]$Stream, [hashtable]$State, [string]$Id) {
+    $reply = Read-AgentFrame $Stream $State | ConvertFrom-Json -ErrorAction Stop
+    if ($reply -isnot [pscustomobject] -or $reply.jsonrpc -cne '2.0' -or
+        $reply.id -cne $Id -or $null -ne $reply.PSObject.Properties['error'] -or
+        $reply.result -isnot [pscustomobject]) { throw 'Invalid JSON-RPC response' }
+    return $reply.result
+}
+function Test-AgentProtocol([string]$Directory, [string]$Scratch, [string]$SystemPath) {
+    $process = [Diagnostics.Process]::new()
+    $started = $false
+    try {
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName = Join-Path $Directory 'nodes-agent.exe'
+        $info.Arguments = '--empty'
+        $info.WorkingDirectory = $Scratch
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $info.EnvironmentVariables['PATH'] = $SystemPath
+        $process.StartInfo = $info
+        $started = $process.Start()
+        if (-not $started) { throw 'Agent failed to start' }
+        # Drain stderr independently without accumulating untrusted output.
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $inputStream = $process.StandardInput.BaseStream
+        $output = $process.StandardOutput.BaseStream
+        $readerState = @{buffer=(New-Object byte[] 4096); offset=0; count=0}
+        # Do not pipeline requests or close stdin early: #1162 deliberately
+        # rejects concurrent in-flight requests and cancels work on EOF.
+        Send-AgentRequest $inputStream '{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"nodes-portable-update","version":"1"}}}'
+        $init = Receive-AgentResult $output $readerState 'init'
         if ($init.protocolVersion -cne '2025-11-25' -or
             $init.serverInfo -isnot [pscustomobject] -or
             $init.capabilities -isnot [pscustomobject]) { throw 'Invalid initialize response' }
-        $tools = $replies[1].result.tools
+        Send-AgentRequest $inputStream '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        Send-AgentRequest $inputStream '{"jsonrpc":"2.0","id":"list","method":"tools/list"}'
+        $listing = Receive-AgentResult $output $readerState 'list'
+        $tools = $listing.tools
         if ($tools -isnot [array] -or $tools.Count -eq 0) { throw 'Empty or invalid tools/list' }
         $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($tool in $tools) {
@@ -243,7 +297,19 @@ function Assert-AgentProtocolOutput([string]$Path) {
                 [string]::IsNullOrWhiteSpace($tool.name) -or $tool.inputSchema -isnot [pscustomobject] -or
                 -not $names.Add($tool.name)) { throw 'Invalid or duplicate tool' }
         }
+        # Close only after receiving the tools/list response. Reject any bytes
+        # beyond that frame, including unterminated diagnostics on stdout.
+        $process.StandardInput.Close()
+        if ($readerState.offset -ne $readerState.count) { throw 'Unexpected extra stdout' }
+        $extra = $output.ReadAsync($readerState.buffer, 0, $readerState.buffer.Length)
+        if (-not $extra.Wait(10000) -or $extra.Result -ne 0) { throw 'Unexpected stdout or EOF timeout' }
+        if (-not $process.WaitForExit(10000) -or $process.ExitCode -ne 0) { throw 'Agent failed to exit' }
+        if (-not $stderr.Wait(1000)) { throw 'Agent stderr did not close' }
     } catch { throw "Agent protocol probe rejected: $($_.Exception.Message)" }
+    finally {
+        if ($started -and -not $process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
+        $process.Dispose()
+    }
 }
 function Test-Launch([string]$Directory, [bool]$Agent) {
     $scratch = Join-Path $root ('.probe-' + [Guid]::NewGuid().ToString('N'))
@@ -253,17 +319,7 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
         [IO.File]::WriteAllBytes($empty, [byte[]]@())
         $cases = @(@{name='NODES.exe'; arg='--node-catalog'; probe='gui'; input=$empty},
                    @{name='nodes-cli.exe'; arg='catalog'; probe='cli'; input=$empty})
-        if ($Agent) {
-            $protocolInput = Join-Path $scratch 'agent-protocol.jsonl'
-            $requests = @(
-                '{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"nodes-portable-update","version":"1"}}}',
-                '{"jsonrpc":"2.0","method":"notifications/initialized"}',
-                '{"jsonrpc":"2.0","id":"list","method":"tools/list"}'
-            )
-            [IO.File]::WriteAllText($protocolInput, (($requests -join [char]10) + [char]10), [Text.UTF8Encoding]::new($false))
-            $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='eof'; input=$empty}
-            $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='protocol'; input=$protocolInput}
-        }
+        if ($Agent) { $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='eof'; input=$empty} }
         # Like packaged_smoke.py, do not let developer runtimes mask missing
         # dependencies. Restore the caller's PATH even if process creation fails.
         $systemRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\')
@@ -305,11 +361,10 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
                     if (-not (Test-CatalogValue $guiCatalog $cliCatalog)) { throw 'GUI/CLI catalog mismatch' }
                 } elseif ($case.probe -eq 'eof' -and (Get-Item -LiteralPath $stdout).Length -ne 0) {
                     throw 'Agent emitted unexpected stdout at EOF'
-                } elseif ($case.probe -eq 'protocol') {
-                    Assert-AgentProtocolOutput $stdout
                 }
             } finally { $process.Dispose() }
         }
+        if ($Agent) { Test-AgentProtocol $Directory $scratch $systemPath }
     } finally { Remove-Item -LiteralPath $scratch -Recurse -Force }
 }
 function Slot-Directory($Entry) {
