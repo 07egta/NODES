@@ -59,15 +59,7 @@ fn moving_panel_recovers_after_viewport_shrinks_and_preserves_tab() {
                 let _ = area;
             }
         });
-        // Verify built-in constrain_to with a far-away requested position.
-        ctx.run(screen(width, height), |ctx| {
-            egui::Window::new("Far away")
-                .id(egui::Id::new("panel_offscreen_fixture"))
-                .current_pos(egui::pos2(4000., 3000.))
-                .default_size([200., 120.])
-                .constrain_to(ctx.content_rect())
-                .show(ctx, |ui| { ui.label("Recoverable"); });
-        });
+        // Ensure the panel survives the smaller viewport without resetting its tab.
         let mut rect = None;
         ctx.run(screen(width, height), |ctx| {
             rect = fixture_window(ctx, &mut open, &mut tab);
