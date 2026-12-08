@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod ai_capability_catalog;
 mod cold_open;
 
 struct ComputeRequest {
@@ -369,6 +370,7 @@ pub struct NodesApp {
     part_target: Option<u64>,
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
+    ai_capability_catalog: ai_capability_catalog::CatalogWindow,
     /// 値を見る window for the selected node.
     values_open: bool,
     /// File import node waiting for the picker.
@@ -545,6 +547,7 @@ impl NodesApp {
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
+            ai_capability_catalog: ai_capability_catalog::CatalogWindow::default(),
             values_open: false,
             import_target: None,
             wire_source: None,
@@ -2267,6 +2270,11 @@ impl NodesApp {
                                 self.help_window.open_index();
                                 ui.close();
                             }
+                            if ui.button("AI 能力カタログ").clicked() {
+                                self.ai_capability_catalog.open = true;
+                                self.command_palette.close();
+                                ui.close();
+                            }
                             if ui.button("はじめての使い方").clicked() {
                                 self.help_open = true;
                                 ui.close();
@@ -3416,6 +3424,7 @@ impl NodesApp {
             && !self.template_open
             && !self.help_open
             && !self.help_window.open
+            && !self.ai_capability_catalog.open
             && !self.shortcuts_open
             && !self.stl_export.is_open()
             && !self.gcode.is_open()
@@ -4470,7 +4479,9 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+            .allow_keyboard_zoom_once(
+                !ctx.wants_keyboard_input() && !self.ai_capability_catalog.open,
+            );
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4487,6 +4498,7 @@ impl eframe::App for NodesApp {
             && !self.palette_open
             && !self.command_palette.open
             && !self.template_open
+            && !self.ai_capability_catalog.open
             && !self.help_open
             && !self.gcode.is_open()
             && self.file_picker.is_none()
@@ -4520,6 +4532,7 @@ impl eframe::App for NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
+            || self.ai_capability_catalog.open
             || ctx.input(|input| input.viewport().close_requested())
         {
             self.command_palette.close();
@@ -4575,6 +4588,13 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        if self.confirm_action.is_none()
+            && self.recovery.is_empty()
+            && self.external_open_failure.is_none()
+            && self.file_picker.is_none()
+        {
+            self.ai_capability_catalog.show(ctx);
+        }
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
