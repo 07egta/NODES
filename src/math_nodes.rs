@@ -241,7 +241,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "範囲に収める",
                 category: "数値",
-                description: "最小と最大の間に値を収める。逆順はエラー。",
+                description: "最小と最大の間に値を収める。端点が逆順でも正しく処理します。",
                 keywords: "clamp limit",
                 inputs: &[
                     n("x", "値", 0.0, -1e12, 1e12, 0.01),
@@ -2013,10 +2013,10 @@ pub fn run_item(
             (1..=a as u32).fold(1.0, |p, n| p * n as f64)
         }
         Clamp => {
-            let (lo, hi) = (y()?, num(a, 2)?);
-            if lo > hi {
-                return Err("最小が最大を超えています。".into());
-            }
+            // Treat the two endpoints as numeric extremes, independent of wire order.
+            let (first, second) = (y()?, num(a, 2)?);
+            let lo = first.min(second);
+            let hi = first.max(second);
             x()?.clamp(lo, hi)
         }
         GhRange => {

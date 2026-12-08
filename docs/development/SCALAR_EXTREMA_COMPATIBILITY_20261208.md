@@ -1,38 +1,48 @@
-# Scalar extrema and Clamp compatibility audit
+# Scalar extrema and Clamp compatibility
 
 - Date: 2026-12-08
 - Base: `29305e2b9b9015ac1143966cab004438eed03623` (`main`)
-- Branch: `fix/scalar-extrema-clamp-bounds-20261208`
-- State: active; initial audit saved before implementation
-- Scope: scalar Min/Max, list Bounds, existing numeric comparison nodes, and Clamp only
+- Implementation branch: `fix/scalar-extrema-clamp-bounds-20261208`
+- Draft PR: https://github.com/07egta/NODES/pull/1537
+- Status: implementation committed; exact-head CI pending
 
-## Initial findings
+## Scope
 
-- `NodeKind::Min` and `NodeKind::Max` are two-input scalar nodes evaluated through `engine::num`. The shared `Value::number` contract rejects NaN and infinities before the IEEE min/max operations. Equal values and signed zero still need explicit compatibility fixtures.
-- Legacy `NodeKind::Bounds` in `src/gh_nodes.rs` reduces an empty list from positive/negative infinity sentinels and then fails finite-output validation. `MathBounds` in `src/gh_maths.rs` already returns an empty result. The legacy node will be aligned with the no-output empty-list behavior and will use the first finite value as its reduction seed.
-- Existing comparisons are `MathLargerOrEqual`, `MathSmallerOrEqual`, and `MathNotEqual`. They use the finite-number accessor and implement inclusive comparisons / exact inequality. Add explicit equal-value, signed-zero, and non-finite fixtures; do not invent new serialized node kinds.
-- `Clamp` currently errors when its two numeric endpoints are reversed. The public Grasshopper component description defines Clamp as restricting a value between two numeric extremes, with a Domain input. NODES retains its existing three-scalar serialized port contract but will normalize endpoint order before clamping.
-- Public component references do not define empty-list, NaN/Infinity, signed-zero, or reversed-domain edge behavior. These cases will be documented as explicit NODES safety/compatibility policies, not claimed as verified Rhino runtime behavior.
+Only scalar Min/Max, list Bounds, the existing numeric comparison nodes, and Clamp are covered. No changes to statistics, Domain construction, the optimization/evolution solver, shared evaluation, Data Tree matching, node IDs, port keys, saved formats, or dependencies.
 
-## Coordination and overlap review
+## Findings and changes
 
-Inspected actual changed-file lists and patches for open PRs #1187, #974, #871, #722, #1233, #1277, and #1281. Their relevant changes are in the Maths list-scan, batch dispatch, trig/vector, domain, and statistics hunks. This task avoids editing `src/gh_maths.rs`, the shared evaluator, Data Tree, Domain construction, statistics, and optimization/solver code. The existing test target `tests/aggregate_numeric_regressions.rs` is not in those PR diffs.
+| Area | Existing contract / finding | Result |
+|---|---|---|
+| Min / Max | Two scalar inputs; finite values are read through `Value::number`. Equal values are valid. | Existing implementation retained. Added graph-level equal-value, signed-zero, finite-extreme, and non-finite regressions. |
+| Bounds | Legacy `NodeKind::Bounds` generated (+∞, −∞) for an empty list and failed finite-output validation. `MathBounds` already returned no values. | Legacy Bounds now returns no values for an empty list, matching the existing MathBounds empty-output contract. Non-empty results remain [minimum, maximum]. |
+| Comparisons | `MathLargerOrEqual`, `MathSmallerOrEqual`, and `MathNotEqual` use finite scalar access and direct IEEE comparisons. | Existing operators retained. Fixtures verify inclusive equality, exact inequality, signed zero, missing inputs, and rejection of NaN/±∞. |
+| Clamp | Existing three-scalar NODES port contract was retained; reversed endpoints previously returned an error. | Endpoints are normalized to numeric low/high before clamping. Equal endpoints collapse to that single value. All three inputs remain finite-only. |
 
-## Planned changes
+## Grasshopper public contract and limits
 
-1. Make legacy Bounds return no values for an empty list and reduce non-empty values without infinity sentinels.
-2. Normalize reversed Clamp endpoints; retain equal-endpoint behavior and finite-input rejection.
-3. Add Grasshopper public-component contract fixtures for Min/Max, Bounds, inclusive comparisons, and Clamp in the existing aggregate numeric regression suite.
-4. Record exact public-spec limits, test cases, and verification status here.
+The Grasshopper component index describes Minimum and Maximum as returning the lesser/greater of two items, Bounds as creating a numeric domain encompassing a list, and Larger Than / Smaller Than as inclusive comparisons. The Clamp component page describes a Value input and a Domain input, returning the clamped value. NODES retains its pre-existing three-number Clamp ports (`x`, `min`, `max`) rather than changing serialized port keys or the Value model.
 
-## References
+Public references do not define empty-list, NaN/Infinity, signed-zero, or reversed-domain edge behavior. Therefore:
+- Empty Bounds returns no values; it does not fabricate an infinite or zero-width range.
+- NaN and infinities are rejected by the shared finite-number conversion path.
+- Reversed Clamp endpoints are normalized. This is a deterministic NODES policy based on the public description's “numeric extremes”, not a claim of observed Rhino runtime parity.
+- Signed-zero tests document the current IEEE min/max/comparison behavior; they are not represented as a Grasshopper runtime oracle.
 
-- Grasshopper component index: https://grasshopperdocs.com/completeIndex.html
-- Clamp component: https://grasshopperdocs.com/components/grasshoppermaths/clamp.html
-- Bounds description: https://www.applicraft.com/ghcp_maths/
+## Independent regression fixtures
 
-## Validation status
+The existing `tests/aggregate_numeric_regressions.rs` suite now includes `scalar_extrema_compatibility`:
+- Min/Max: equal inputs, ±0 tie selection, and ±f64::MAX.
+- Bounds and MathBounds: empty, singleton, all-equal, reversed item order, signed zero, extreme finite values, and non-finite rejection.
+- Comparisons: inclusive equal cases, inequality, signed zero, missing inputs, and NaN/±∞ rejection.
+- Clamp: reversed endpoints in both directions, equal endpoints, missing input, and non-finite values in each input position.
 
-- No local Rust toolchain is installed in the available container, so local `cargo` execution is unavailable.
-- The repository's `Check` workflow runs fmt, check, strict Clippy, all-target tests, and Linux/Windows release builds. Final verification will be recorded against the exact PR head SHA after GitHub Actions completes.
-- No dependency, serialized node ID, port key, Domain, statistics, solver, or CI workflow changes are planned.
+## Coordination
+
+Reviewed the actual changed-file lists and patches of open PRs #1187, #974, #871, #722, #1233, #1277, and #1281. The production changes are restricted to the legacy Bounds arm in `src/gh_nodes.rs` and Clamp spec/evaluation in `src/math_nodes.rs`. No edits were made to `src/gh_maths.rs`, `src/engine.rs`, `src/model.rs`, the statistics implementations, Domain implementations, or solver code. The test additions use the existing aggregate numeric regression file, which was not in those PR diffs.
+
+## Verification
+
+- Local Rust/Cargo execution: unavailable; the container has Git but no Rust toolchain, and cannot resolve github.com for a source checkout.
+- Required verification: the exact PR head must pass the repository `Check` workflow on Linux and Windows (fmt, check, strict Clippy, all-target tests, release builds). Record the actual head SHA and job results in the PR before marking the work verified.
+- No CI result from a different commit is evidence for this head.

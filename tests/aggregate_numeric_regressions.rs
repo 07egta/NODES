@@ -150,3 +150,187 @@ mod weighted_uniform_tiny_graph {
         }
     }
 }
+
+
+/// Grasshopper public-component contract fixtures for scalar extrema and Clamp.
+/// The public index identifies Min/Max as two-item extrema, Bounds as a list
+/// domain, and Larger/Smaller as inclusive comparisons. Edge cases not stated
+/// by the public docs are recorded as explicit NODES policies below.
+mod scalar_extrema_compatibility {
+    use nodes::{
+        engine::Evaluator,
+        gh_maths,
+        gh_nodes,
+        math_nodes,
+        model::{Graph, NodeKind, Value},
+    };
+
+    fn graph_pair(kind: NodeKind, left: f64, right: f64) -> Result<Vec<Value>, String> {
+        let mut graph = Graph::default();
+        let left_id = graph.add(NodeKind::Number, [0.0, 0.0])?;
+        let right_id = graph.add(NodeKind::Number, [0.0, 0.0])?;
+        graph
+            .node_mut(left_id)
+            .ok_or_else(|| "left number node disappeared".to_string())?
+            .params
+            .insert("value".into(), left);
+        graph
+            .node_mut(right_id)
+            .ok_or_else(|| "right number node disappeared".to_string())?
+            .params
+            .insert("value".into(), right);
+        let output_id = graph.add(kind, [160.0, 0.0])?;
+        graph.connect(left_id, output_id, "a")?;
+        graph.connect(right_id, output_id, "b")?;
+
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        match evaluation.outputs.get(&output_id) {
+            Some(Ok(tree)) => tree
+                .branches
+                .get(&vec![0])
+                .cloned()
+                .ok_or_else(|| "scalar output branch is missing".to_string()),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err("scalar output is missing".into()),
+        }
+    }
+
+    fn values(data: &[f64]) -> Vec<Value> {
+        data.iter().copied().map(Value::Number).collect()
+    }
+
+    fn numbers(data: &[Value]) -> Vec<f64> {
+        data.iter().map(|value| value.number().unwrap()).collect()
+    }
+
+    fn bits(data: &[Value]) -> Vec<u64> {
+        data.iter()
+            .map(|value| value.number().unwrap().to_bits())
+            .collect()
+    }
+
+    fn comparison(kind: NodeKind, data: &[f64]) -> Result<Vec<Value>, String> {
+        let owned = values(data);
+        let refs: Vec<&Value> = owned.iter().collect();
+        gh_maths::run_item(kind, &refs, &|| false)
+    }
+
+    fn clamp(data: &[f64]) -> Result<f64, String> {
+        let owned = values(data);
+        let refs: Vec<&Value> = owned.iter().collect();
+        let output = math_nodes::run_item(NodeKind::Clamp, &refs, &|| false)?;
+        if output.len() != 1 {
+            return Err("Clamp must return exactly one scalar".into());
+        }
+        output[0].number()
+    }
+
+    fn bounds(kind: NodeKind, data: &[f64]) -> Result<Vec<Value>, String> {
+        let owned = values(data);
+        match kind {
+            NodeKind::Bounds => gh_nodes::run_list(kind, &[&owned], &|| false),
+            NodeKind::MathBounds => gh_maths::run_list(kind, &[&owned], &|| false),
+            _ => Err("not a Bounds node".into()),
+        }
+    }
+
+    #[test]
+    fn min_max_are_two_input_extrema_and_preserve_ieee_ties() {
+        use NodeKind::{Max, Min};
+
+        assert_eq!(numbers(&graph_pair(Min, 7.0, 7.0).unwrap()), vec![7.0]);
+        assert_eq!(numbers(&graph_pair(Max, 7.0, 7.0).unwrap()), vec![7.0]);
+        assert_eq!(
+            numbers(&graph_pair(Min, f64::MAX, -f64::MAX).unwrap()),
+            vec![-f64::MAX]
+        );
+        assert_eq!(
+            numbers(&graph_pair(Max, f64::MAX, -f64::MAX).unwrap()),
+            vec![f64::MAX]
+        );
+
+        // IEEE min/max distinguish the extrema of signed zero consistently.
+        assert_eq!(
+            bits(&graph_pair(Min, -0.0, 0.0).unwrap()),
+            vec![(-0.0_f64).to_bits()]
+        );
+        assert_eq!(
+            bits(&graph_pair(Max, -0.0, 0.0).unwrap()),
+            vec![0.0_f64.to_bits()]
+        );
+    }
+
+    #[test]
+    fn min_max_reject_non_finite_inputs_instead_of_returning_plausible_extrema() {
+        use NodeKind::{Max, Min};
+
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(graph_pair(Min, invalid, 1.0).is_err());
+            assert!(graph_pair(Max, 1.0, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn both_bounds_nodes_have_consistent_empty_singleton_and_extreme_contracts() {
+        use NodeKind::{Bounds, MathBounds};
+
+        for kind in [Bounds, MathBounds] {
+            assert!(bounds(kind, &[]).unwrap().is_empty());
+            assert_eq!(numbers(&bounds(kind, &[4.0]).unwrap()), vec![4.0, 4.0]);
+            assert_eq!(numbers(&bounds(kind, &[4.0, 4.0, 4.0]).unwrap()), vec![4.0, 4.0]);
+            assert_eq!(numbers(&bounds(kind, &[3.0, -2.0, 8.0, 1.0]).unwrap()), vec![-2.0, 8.0]);
+            assert_eq!(
+                numbers(&bounds(kind, &[f64::MAX, -f64::MAX]).unwrap()),
+                vec![-f64::MAX, f64::MAX]
+            );
+            assert_eq!(
+                bits(&bounds(kind, &[-0.0, 0.0]).unwrap()),
+                vec![(-0.0_f64).to_bits(), 0.0_f64.to_bits()]
+            );
+
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(bounds(kind, &[1.0, invalid]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn grasshopper_larger_smaller_comparisons_are_inclusive_and_exact() {
+        use NodeKind::{MathLargerOrEqual, MathNotEqual, MathSmallerOrEqual};
+
+        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[3.0, 3.0]).unwrap()), vec![1.0]);
+        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[2.0, 3.0]).unwrap()), vec![0.0]);
+        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[3.0, 3.0]).unwrap()), vec![1.0]);
+        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[4.0, 3.0]).unwrap()), vec![0.0]);
+        assert_eq!(numbers(&comparison(MathNotEqual, &[3.0, 3.0]).unwrap()), vec![0.0]);
+        assert_eq!(numbers(&comparison(MathNotEqual, &[3.0, 4.0]).unwrap()), vec![1.0]);
+
+        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[-0.0, 0.0]).unwrap()), vec![1.0]);
+        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[-0.0, 0.0]).unwrap()), vec![1.0]);
+        assert_eq!(numbers(&comparison(MathNotEqual, &[-0.0, 0.0]).unwrap()), vec![0.0]);
+
+        for kind in [MathLargerOrEqual, MathSmallerOrEqual, MathNotEqual] {
+            assert!(comparison(kind, &[]).is_err());
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(comparison(kind, &[invalid, 0.0]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn clamp_normalizes_reversed_endpoints_and_handles_collapsed_domains() {
+        assert_eq!(clamp(&[3.0, -2.0, 5.0]).unwrap(), 3.0);
+        assert_eq!(clamp(&[99.0, 5.0, -2.0]).unwrap(), 5.0);
+        assert_eq!(clamp(&[-99.0, 5.0, -2.0]).unwrap(), -2.0);
+        assert_eq!(clamp(&[99.0, 5.0, 5.0]).unwrap(), 5.0);
+        assert!(clamp(&[]).is_err());
+
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for index in 0..3 {
+                let mut input = vec![0.0, -1.0, 1.0];
+                input[index] = invalid;
+                assert!(clamp(&input).is_err());
+            }
+        }
+    }
+}
