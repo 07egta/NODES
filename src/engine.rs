@@ -2465,19 +2465,15 @@ mod tests {
         graph.connect(source, merge, "geometry").unwrap();
         graph.connect(source, sibling, "geometry").unwrap();
         let input = merge_fixture(4096);
-        let outputs = BTreeMap::from([(
-            source,
-            Ok(Tree::single(Value::Mesh(Arc::clone(&input)))),
-        )]);
-        let evaluate = |id| {
-            evaluate_node(graph.node(id).unwrap(), &outputs, &|| false).unwrap()
-        };
-        let mut a = evaluate(merge);
-        let b = evaluate(sibling);
-        let Value::Mesh(a_mesh) = &mut a.branches.get_mut(&vec![0]).unwrap()[0] else {
+        let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
+        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
+        let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
+        let path = vec![0];
+        let Value::Mesh(a_mesh) = &mut a.branches.get_mut(&path).unwrap()[0] else {
             panic!("expected a mesh")
         };
-        let Value::Mesh(b_mesh) = &b.branches[&vec![0]][0] else {
+        let Value::Mesh(b_mesh) = &b.branches[&path][0] else {
             panic!("expected a mesh")
         };
         assert!(Arc::ptr_eq(a_mesh, &input));
@@ -2515,9 +2511,7 @@ mod tests {
     #[test]
     fn mesh_merge_keeps_type_size_validation_and_cancellation() {
         let input = merge_fixture(1);
-        assert!(
-            merge_meshes(&[Value::Mesh(Arc::clone(&input))], &|| true).is_err()
-        );
+        assert!(merge_meshes(&[Value::Mesh(Arc::clone(&input))], &|| true).is_err());
         assert!(
             merge_meshes(&[Value::Mesh(Arc::clone(&input)), Value::Number(1.)], &|| false)
                 .is_err()
@@ -2530,13 +2524,10 @@ mod tests {
             merge_meshes(&[Value::Mesh(Arc::clone(&large)), Value::Mesh(large)], &|| false)
                 .is_err()
         );
-        let invalid = Value::Mesh(Arc::new(Mesh {
+        let invalid = Arc::new(Mesh {
             vertices: vec![[0.; 3]; 3],
             triangles: vec![[0, 1, 9]],
-        }));
-        let Value::Mesh(invalid) = invalid else {
-            unreachable!()
-        };
+        });
         let shared = merge_meshes(&[Value::Mesh(invalid)], &|| false).unwrap();
         assert!(checked_tree(Tree::single(Value::Mesh(shared)), &|| false).is_err());
         let empty = merge_meshes(&[], &|| false).unwrap();
@@ -2576,9 +2567,9 @@ mod tests {
             m.vertices.capacity() * std::mem::size_of::<[f64; 3]>()
                 + m.triangles.capacity() * std::mem::size_of::<[u32; 3]>()
         }
-        fn sample(mut f: impl FnMut() -> Arc<Mesh>) -> f64 {
+        fn sample<T>(mut f: impl FnMut() -> T) -> f64 {
             for _ in 0..5 {
-                std::hint::black_box(f());
+                drop(std::hint::black_box(f()));
             }
             let mut times: Vec<f64> = (0..41)
                 .map(|_| {
@@ -2606,20 +2597,28 @@ mod tests {
                     _ => unreachable!(),
                 })
                 .sum();
-            let new_extra = if inputs.iter().any(|v| {
-                matches!(v, Value::Mesh(m) if Arc::ptr_eq(m, &new))
-            }) {
-                0
-            } else {
-                bytes(&new)
-            };
-            let old_peak_payload = input_bytes + bytes(&old);
-            let new_peak_payload = input_bytes + new_extra;
+            let shared = inputs
+                .iter()
+                .any(|v| matches!(v, Value::Mesh(m) if Arc::ptr_eq(m, &new)));
+            let new_extra = if shared { 0 } else { bytes(&new) };
+            let old_live_payload = input_bytes + bytes(&old);
+            let new_live_payload = input_bytes + new_extra;
             drop((old, new));
             let old_ms = sample(|| baseline(std::hint::black_box(&inputs)));
-            let new_ms = sample(|| merge_meshes(std::hint::black_box(&inputs), &|| false).unwrap());
+            let new_ms = sample(|| {
+                let inputs = std::hint::black_box(&inputs);
+                merge_meshes(inputs, &|| false).unwrap()
+            });
+            let old_checked_ms = sample(|| {
+                let merged = baseline(std::hint::black_box(&inputs));
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
+            let new_checked_ms = sample(|| {
+                let merged = merge_meshes(std::hint::black_box(&inputs), &|| false).unwrap();
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
             println!(
-                "parts={parts} faces_per_part={faces} old_ms={old_ms:.6} new_ms={new_ms:.6} old_live_payload_bytes={old_peak_payload} new_live_payload_bytes={new_peak_payload}"
+                "parts={parts} faces_per_part={faces} old_ms={old_ms:.6} new_ms={new_ms:.6} old_checked_ms={old_checked_ms:.6} new_checked_ms={new_checked_ms:.6} old_live_payload_bytes={old_live_payload} new_live_payload_bytes={new_live_payload}"
             );
         }
     }
