@@ -16,6 +16,7 @@ pub mod engine;
 pub mod export_3dm;
 pub mod expr;
 mod field_nodes;
+pub mod forms_primitives;
 pub mod friendly;
 pub mod gcode;
 pub mod gcode_job;
