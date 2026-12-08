@@ -80,10 +80,8 @@ fn missing_exact_path_is_atomic_and_identified_after_a_valid_selection() {
 fn empty_source_branch_is_not_a_missing_path_or_an_empty_selector() {
     let source = numbers(&[(&[5, 6], &[])]);
     let selector = numbers(&[(&[7], &[5., 6.])]);
-    assert_eq!(
-        extract(source.clone(), selector.clone()),
-        Ok(source.clone())
-    );
+    let actual = extract(source.clone(), selector.clone());
+    assert_eq!(actual, Ok(source.clone()));
     assert!(extract(Tree::default(), selector).is_err());
     assert!(extract(source.clone(), Tree::default()).is_err());
     assert!(extract(source, numbers(&[(&[0], &[]), (&[8], &[])])).is_err());
@@ -94,10 +92,8 @@ fn numeric_selector_respects_path_limits_without_truncating_components() {
     let path = vec![i32::MAX as u32; 32];
     let source = numbers(&[(&path, &[42.])]);
     let valid = vec![i32::MAX as f64; 32];
-    assert_eq!(
-        extract(source.clone(), numbers(&[(&[0], &valid)])),
-        Ok(source.clone())
-    );
+    let actual = extract(source.clone(), numbers(&[(&[0], &valid)]));
+    assert_eq!(actual, Ok(source.clone()));
     for invalid in [
         vec![-1.],
         vec![0.5],
@@ -112,7 +108,8 @@ fn numeric_selector_respects_path_limits_without_truncating_components() {
 
 #[test]
 fn repeated_selection_cannot_exceed_the_output_item_budget() {
-    let source = numbers(&[(&[4], &vec![3.; MAX_ITEMS / 2 + 1])]);
+    let values = vec![3.; MAX_ITEMS / 2 + 1];
+    let source = numbers(&[(&[4], &values)]);
     let selector = numbers(&[(&[0], &[4.]), (&[1], &[4.])]);
     let error = extract(source, selector).unwrap_err();
     assert!(error.contains("上限"), "{error}");
