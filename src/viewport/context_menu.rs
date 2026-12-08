@@ -74,7 +74,6 @@ mod tests {
     fn viewport_context_action_buttons_dispatch_exact_existing_command_intents() {
         for expected in ViewportContextAction::ALL {
             let ctx = egui::Context::default();
-            let mut buttons = BTreeMap::new();
             let frame = |events: Vec<egui::Event>| {
                 let mut rects = BTreeMap::new();
                 let mut action = None;
@@ -97,12 +96,10 @@ mod tests {
                 );
                 (rects, action)
             };
-            let (rects, initial) = frame(vec![]);
-            buttons.extend(rects);
+            let (buttons, initial) = frame(vec![]);
             assert_eq!(initial, None);
             let pos = buttons[expected.label()];
-            let (_, pressed) =
-                frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
+            let (_, pressed) = frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
             assert_eq!(pressed, None, "press must not execute {expected:?}");
             let (_, released) = frame(vec![pointer(pos, false)]);
             assert_eq!(released, Some(expected));
@@ -135,7 +132,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    viewport.show(ui, items);
+                    let _ = viewport.show(ui, items);
                 });
             },
         );
@@ -205,5 +202,4 @@ mod tests {
         assert_eq!(viewport.take_context_selection(), None);
         assert_eq!(viewport.take_context_action(), None);
     }
-
 }
