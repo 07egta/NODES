@@ -223,8 +223,11 @@ fn ray_box(o: Vec3, d: Vec3, _inv: Vec3, b: &Aabb3, pad: f64) -> Option<f64> {
         if !a.is_finite() || !b.is_finite() {
             continue;
         }
-        let (lower, upper) =
-            if d > 0.0 { ((a.next_down() / d).next_down(), (b.next_up() / d).next_up()) } else { ((b.next_up() / d).next_down(), (a.next_down() / d).next_up()) };
+        let (lower, upper) = if d > 0.0 {
+            ((a.next_down() / d).next_down(), (b.next_up() / d).next_up())
+        } else {
+            ((b.next_up() / d).next_down(), (a.next_down() / d).next_up())
+        };
         t0 = t0.max(lower);
         t1 = t1.min(upper);
         if t0 > t1 {
