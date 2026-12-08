@@ -83,6 +83,8 @@ pub fn plan(width: f32) -> Plan {
     // Eliminate overflow only if the full menu and all actions fit without it.
     let all_actions = Action::ALL.iter().all(|action| result.show(*action));
     if all_actions && result.menus {
+        // The overflow reservation was already charged. Removing it can only
+        // free room, so the full strip remains within the width budget.
         result.overflow = false;
     }
     result
