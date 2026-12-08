@@ -7,6 +7,7 @@ use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, PortPro
 use nodes::persistence::Project;
 use nodes::surface_kernel::{ClosedSolid, NurbsSurface, Surface};
 use solidcraft_geom::{Mesh, Vec3};
+use solidcraft_kernel::{BoolOp, boolean, box_solid, measure_mass};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -99,7 +100,7 @@ fn cases(seed: u64) -> [Similarity; 5] {
             c,
             s,
             tilt: true,
-            det: if seed % 2 == 0 { -1. } else { 1. },
+            det: if seed.is_multiple_of(2) { -1. } else { 1. },
             scale,
             offset,
         },
@@ -217,15 +218,15 @@ fn seeded_curve_similarity_and_parameter_clock() {
     audit.report();
 }
 
-fn bowl(tr: Similarity) -> Surface {
-    // Tensor quadratic Bezier controls of z=u^2+v^2, not sampled geometry.
+fn bowl(tr: Similarity, a: f64, b: f64) -> Surface {
+    // Tensor quadratic Bezier controls of z=a*u^2+b*v^2, not sampled geometry.
     let points = (0..3)
         .flat_map(|i| {
             (0..3).map(move |j| {
                 tr.point([
                     i as f64 / 2.,
                     j as f64 / 2.,
-                    f64::from(i == 2) + f64::from(j == 2),
+                    a * f64::from(i == 2) + b * f64::from(j == 2),
                 ])
             })
         })
@@ -249,17 +250,21 @@ fn bowl(tr: Similarity) -> Surface {
 fn seeded_surface_orientation_and_curvature_laws() {
     let mut audit = Audit::default();
     for seed in 0..16 {
+        let a = [0.5_f64, 1., 2., 3.][(seed % 4) as usize];
+        let b = [-1.0_f64, 0.5, 1.5, 2.][(seed / 4) as usize];
         for (kind, tr) in cases(seed).into_iter().enumerate() {
-            let surface = bowl(tr);
+            let surface = bowl(tr, a, b);
             let transpose = surface.transposed().unwrap();
             let s = tr.scale;
-            for (u, v) in [(0.125, 0.25), (0.375, 0.75), (0.75, 0.5)] {
+            for (u, v) in [(0.125_f64, 0.25_f64), (0.375, 0.75), (0.75, 0.5)] {
                 audit.context = format!("seed={seed} transform={kind} uv={u},{v} {tr:?}");
-                let p = [u, v, u * u + v * v];
-                let d = 1. + 4. * u * u + 4. * v * v;
-                let normal = mul([-2. * u, -2. * v, 1.], 1. / d.sqrt());
-                let mean = (1. + d) / d.powf(1.5);
-                let gaussian = 4. / d.powi(2);
+                let p = [u, v, a * u * u + b * v * v];
+                let e = 1. + (2. * a * u).powi(2);
+                let g = 1. + (2. * b * v).powi(2);
+                let d: f64 = e + g - 1.;
+                let normal = mul([-2. * a * u, -2. * b * v, 1.], 1. / d.sqrt());
+                let mean = (a * g + b * e) / d.powf(1.5);
+                let gaussian = 4. * a * b / d.powi(2);
                 for (g, a, b, orientation) in [
                     (&surface, u, v, tr.det),
                     (&transpose, v, u, -tr.det),
@@ -294,7 +299,12 @@ fn seeded_surface_orientation_and_curvature_laws() {
                 )
                 .unwrap(),
             );
-            audit.scalar("surface area", plane.area(16, &|| false).unwrap(), 6. * s * s, 6. * s * s);
+            audit.scalar(
+                "surface area",
+                plane.area(16, &|| false).unwrap(),
+                6. * s * s,
+                6. * s * s,
+            );
         }
     }
     audit.report();
@@ -365,7 +375,12 @@ fn seeded_intersection_line_and_mesh_mass_laws() {
                 face.swap(1, 2);
             }
             audit.scalar("mesh reversed volume", mesh.measure().volume, -tr.det * volume, volume);
-            audit.scalar("mesh reversed mass", mesh.mass_properties().unwrap().volume, volume, volume);
+            audit.scalar(
+                "mesh reversed mass",
+                mesh.mass_properties().unwrap().volume,
+                volume,
+                volume,
+            );
             mesh.triangles.pop();
             assert!(mesh.mass_properties().is_none(), "{}", audit.context);
         }
@@ -403,7 +418,12 @@ fn box_boolean_order_and_scaling_on_supported_domain() {
             let (lo, hi) = bounds(tr, [1., 0., 0.], [3., 4., 5.]);
             for (left, right) in [(&a, &b), (&b, &a)] {
                 let i = left.intersection(right).unwrap();
-                audit.scalar("box intersection volume", i.volume(), 40. * s.powi(3), 40. * s.powi(3));
+                audit.scalar(
+                    "box intersection volume",
+                    i.volume(),
+                    40. * s.powi(3),
+                    40. * s.powi(3),
+                );
                 audit.scalar("box intersection area", i.area(), 76. * s.powi(2), 76. * s.powi(2));
                 let brep = i.brep();
                 assert_eq!(brep.vertices().len(), 8);
@@ -426,8 +446,18 @@ fn box_boolean_order_and_scaling_on_supported_domain() {
                 let union = left.union_box(right).unwrap();
                 audit.scalar("box union", union.volume(), 100. * s.powi(3), 100. * s.powi(3));
             }
-            audit.scalar("cut A-B", a.difference_box(&b).unwrap().volume(), 20. * s.powi(3), 20. * s.powi(3));
-            audit.scalar("cut B-A", b.difference_box(&a).unwrap().volume(), 40. * s.powi(3), 40. * s.powi(3));
+            audit.scalar(
+                "cut A-B",
+                a.difference_box(&b).unwrap().volume(),
+                20. * s.powi(3),
+                20. * s.powi(3),
+            );
+            audit.scalar(
+                "cut B-A",
+                b.difference_box(&a).unwrap().volume(),
+                40. * s.powi(3),
+                40. * s.powi(3),
+            );
             let disjoint = make([6., 0., 0.], [7., 4., 5.]);
             assert!(a.intersection(&disjoint).is_err());
         }
@@ -460,9 +490,16 @@ fn dispatch_pairs_geometry_by_port_path_and_input_order() {
             graph
                 .bake_node(mask, &tree(flags.into_iter().map(Value::Number).collect()))
                 .unwrap();
-            let a = PortRef { node: dispatch, port: DISPATCH_A_PORT };
-            let b = PortRef { node: dispatch, port: DISPATCH_B_PORT };
-            let mut doc = PortProject::from_legacy(Project::new("Metamorphic dispatch", graph)).unwrap();
+            let a = PortRef {
+                node: dispatch,
+                port: DISPATCH_A_PORT,
+            };
+            let b = PortRef {
+                node: dispatch,
+                port: DISPATCH_B_PORT,
+            };
+            let mut doc =
+                PortProject::from_legacy(Project::new("Metamorphic dispatch", graph)).unwrap();
             doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
             doc.connect(PortRef::primary(mask), dispatch, "pattern").unwrap();
             let mut evaluator = PortEvaluator::default();
@@ -470,7 +507,9 @@ fn dispatch_pairs_geometry_by_port_path_and_input_order() {
                 let e = evaluator.evaluate_safe(&doc, &request, &|| false).unwrap();
                 assert!(!e.cancelled);
                 for (port, indices) in [(a, [0, 2]), (b, [1, 3])] {
-                    let mut expected = indices.map(|i| Value::Point(tr.point(points[i]))).to_vec();
+                    let mut expected = indices
+                        .map(|i| Value::Point(tr.point(points[i])))
+                        .to_vec();
                     if reverse {
                         expected.reverse();
                     }
@@ -491,14 +530,25 @@ fn radius_parameter_a_b_a_matches_fresh_evaluation() {
     let mut evaluator = Evaluator::default();
     let mut audit = Audit::default();
     for radius in [2., 8., 0.5, 2.] {
-        graph.node_mut(sphere).unwrap().params.insert("radius".into(), radius);
+        graph
+            .node_mut(sphere)
+            .unwrap()
+            .params
+            .insert("radius".into(), radius);
         audit.context = format!("radius={radius}");
         let warm = evaluator.evaluate(&graph, &|| false);
         let fresh = Evaluator::default().evaluate(&graph, &|| false);
         assert_eq!(warm.outputs, fresh.outputs);
         let tree = warm.outputs[&curvature].as_ref().unwrap();
         assert_eq!(tree.item_count(), 1);
-        let got = tree.branches.values().flatten().next().unwrap().number().unwrap();
+        let got = tree
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .unwrap()
+            .number()
+            .unwrap();
         audit.scalar("parameter reset mean", got, -1. / radius, 1. / radius);
     }
     audit.report();
@@ -506,8 +556,12 @@ fn radius_parameter_a_b_a_matches_fresh_evaluation() {
 
 #[test]
 fn minimal_degenerate_and_oracle_mutation_examples() {
-    assert!(CurveGeometry::arc([0.; 3], [1., 0., 0.], [2., 0., 0.], 0., PI / 2.).is_err());
-    let singular = Surface::nurbs(NurbsSurface::bilinear([0.; 3], [0.; 3], [0.; 3], [0.; 3]).unwrap());
+    assert!(
+        CurveGeometry::arc([0.; 3], [1., 0., 0.], [2., 0., 0.], 0., PI / 2.).is_err()
+    );
+    let singular = Surface::nurbs(
+        NurbsSurface::bilinear([0.; 3], [0.; 3], [0.; 3], [0.; 3]).unwrap(),
+    );
     assert!(singular.curvature(0.5, 0.5, &|| false).is_err());
 
     // Negative controls: deliberately substitute the wrong scale power,
@@ -517,4 +571,87 @@ fn minimal_degenerate_and_oracle_mutation_examples() {
     assert!(residual(1., -1., 1.) > TOL);
     assert!(residual(0., 8., 1.) > TOL);
     assert!(!residual(f64::NAN, 1., 1.).is_finite());
+}
+
+#[test]
+fn native_kernel_box_boolean_similarity() {
+    // Independent kernel route, not just the legacy restricted ClosedSolid API.
+    let mut audit = Audit::default();
+    for (kind, mut tr) in cases(0).into_iter().enumerate() {
+        if tr.tilt {
+            tr.c = 0.;
+            tr.s = 1.;
+        }
+        let s = tr.scale;
+        audit.context = format!("native kernel transform={kind} {tr:?}");
+        let make = |lo, hi| {
+            let (lo, hi) = bounds(tr, lo, hi);
+            box_solid(vec3(lo), vec3(hi)).unwrap()
+        };
+        let a = make([0., 0., 0.], [3., 4., 5.]);
+        let b = make([1., 0., 0.], [5., 4., 5.]);
+        for (left, right) in [(&a, &b), (&b, &a)] {
+            let intersection = boolean(left, right, BoolOp::Intersect)
+                .unwrap()
+                .expect("positive-volume intersection");
+            let mass = measure_mass(&intersection).unwrap();
+            let volume = 40. * s.powi(3);
+            audit.scalar("native Boolean volume", mass.volume, volume, volume);
+            let area = 76. * s.powi(2);
+            audit.scalar("native Boolean area", mass.area, area, area);
+            audit.point(
+                "native Boolean centroid",
+                xyz(mass.centroid),
+                tr.point([2., 2., 2.5]),
+                s,
+            );
+        }
+        let ab = boolean(&a, &b, BoolOp::Cut).unwrap().unwrap();
+        let ba = boolean(&b, &a, BoolOp::Cut).unwrap().unwrap();
+        for (body, expected) in [(&ab, 20.), (&ba, 40.)] {
+            let volume = expected * s.powi(3);
+            audit.scalar(
+                "native cut volume",
+                measure_mass(body).unwrap().volume,
+                volume,
+                volume,
+            );
+        }
+    }
+    audit.report();
+}
+
+#[test]
+fn actual_geometry_evaluation_rejects_injected_transform_defects() {
+    let tr = cases(0)[4];
+    let radius = 2.;
+    let curve = CurveGeometry::arc(
+        [0.; 3],
+        [radius, 0., 0.],
+        [0., radius, 0.],
+        0.,
+        PI / 2.,
+    )
+    .unwrap();
+    let t = 0.375;
+    let p = quarter_point(radius, t);
+    let expected = tr.point(p);
+    let correct = curve.affine(|p| tr.point(p)).unwrap();
+    let missing_translation = curve.affine(|p| tr.vector(p)).unwrap();
+    let missing_reflection = curve
+        .affine(|p| Similarity { det: 1., ..tr }.point(p))
+        .unwrap();
+    let feature = radius * tr.scale;
+    let error = |g: &CurveGeometry| norm(sub(g.point(t).unwrap(), expected)) / feature;
+    assert!(error(&correct) <= TOL);
+    assert!(error(&missing_translation) > TOL);
+    assert!(error(&missing_reflection) > TOL);
+
+    // Reflection with unchanged UV order must flip signed mean curvature.
+    let reflected = bowl(tr, 1., 1.);
+    let k = reflected.curvature(0.25, 0.5, &|| false).unwrap();
+    let d: f64 = 2.25;
+    let positive = (1. + d) / d.powf(1.5) / tr.scale;
+    assert!(residual(k.mean, -positive, 1. / tr.scale) <= TOL);
+    assert!(residual(k.mean, positive, 1. / tr.scale) > TOL);
 }
