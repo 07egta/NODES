@@ -332,54 +332,55 @@ fn weave(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
-    for v in pattern {
+    let mut selected = [false; 2];
+    for (index, v) in pattern.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
         let x = v.number()?;
-        if x == 0. {
-            order.push(0usize);
+        let side = if x == 0. {
+            0
         } else if x == 1. {
-            order.push(1usize);
+            1
         } else {
             return Err("パターンは 0（A）か 1（B）にしてください。".into());
-        }
+        };
+        order.push(side);
+        selected[side] = true;
     }
     if order.is_empty() {
         return Err("パターンが空です。".into());
     }
     too_many(a.len().saturating_add(b.len()))?;
-    let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
-    let mut step = 0usize;
-    let mut stalled = 0usize;
-    while taken_a < a.len() || taken_b < b.len() {
-        if step.is_multiple_of(256) {
-            cancelled(stop)?;
+    let mut remaining = [a.iter(), b.iter()];
+
+    // While both selected streams have items, every selector consumes one.
+    // After either runs out, skipping its selectors leaves only the other
+    // stream in its original order; do not scan the pattern for every item.
+    if selected == [true, true] {
+        for (step, &side) in order.iter().cycle().enumerate() {
+            if remaining[0].as_slice().is_empty() || remaining[1].as_slice().is_empty() {
+                break;
+            }
+            if step.is_multiple_of(256) {
+                cancelled(stop)?;
+            }
+            if let Some(value) = remaining[side].next() {
+                out.push(value.clone());
+            }
         }
-        let side = order.get(step % order.len()).copied().unwrap_or(0);
-        step += 1;
-        let next = if side == 0 {
-            let v = a.get(taken_a);
-            if v.is_some() {
-                taken_a += 1;
-            }
-            v
-        } else {
-            let v = b.get(taken_b);
-            if v.is_some() {
-                taken_b += 1;
-            }
-            v
-        };
-        match next {
-            Some(v) => {
-                out.push(v.clone());
-                stalled = 0;
-            }
-            None => {
-                // The pattern only names a list that has run out: nothing more can be taken.
-                stalled += 1;
-                if stalled > order.len() {
-                    break;
+    }
+
+    // An unmentioned stream is never consumed. Retain cancellation checks
+    // during the tail copy, including when one stream was empty from the start.
+    for (stream, is_selected) in remaining.into_iter().zip(selected) {
+        if is_selected {
+            for (index, value) in stream.enumerate() {
+                if index.is_multiple_of(256) {
+                    cancelled(stop)?;
                 }
+                out.push(value.clone());
             }
         }
     }
