@@ -1,0 +1,74 @@
+name: Tree Statistics focused exact-head checks
+
+on:
+  push:
+    branches:
+      - test/tree-statistics-observability-dec08
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tree-statistics-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting of changed Rust files
+        run: rustfmt --edition 2024 --check src/gh_tree_outputs.rs tests/gh_tree_output_contracts_1410.rs
+      - name: Run Tree and Sets contract tests
+        run: cargo test --locked --test gh_tree_output_contracts_1410
+      - name: Check Clippy for the focused test target
+        run: cargo clippy --locked --test gh_tree_output_contracts_1410 -- -D warnings
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify exact checked-out head
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:GITHUB_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Check formatting of changed Rust files
+        run: rustfmt --edition 2024 --check src/gh_tree_outputs.rs tests/gh_tree_output_contracts_1410.rs
+      - name: Run Tree and Sets contract tests
+        run: cargo test --locked --test gh_tree_output_contracts_1410
