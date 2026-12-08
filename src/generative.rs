@@ -4,7 +4,7 @@ mod panels;
 
 use crate::engine::{cancelled, cross, dot, finite_point, length, map_shape, num, shape, sub};
 use crate::model::*;
-use crate::robust_geometry::{compare_squared_distances, incircle2d, orient2d};
+use crate::robust_geometry::{incircle2d, orient2d};
 use std::cmp::Ordering;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -939,7 +939,7 @@ fn clip_voronoi_half_plane(
     let mut clipped = Vec::with_capacity(poly.len() + 1);
     for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
         let order = |point: P2| {
-            compare_squared_distances(
+            crate::robust_geometry::compare_squared_distances(
                 [point[0], point[1], 0.],
                 [a[0], a[1], 0.],
                 [b[0], b[1], 0.],
