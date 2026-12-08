@@ -730,7 +730,9 @@ mod tests {
         let (mut graph, source, _, receiver, mut end) = remote_failure_graph();
         graph.node_mut(source).unwrap().name = "実際の原因".into();
         for i in 0..260 {
-            let next = graph.add(NodeKind::Reroute, [800. + 8. * i as f32, 0.]).unwrap();
+            let next = graph
+                .add(NodeKind::Reroute, [800. + 8. * i as f32, 0.])
+                .unwrap();
             graph.connect(end, next, "value").unwrap();
             end = next;
         }
@@ -741,7 +743,11 @@ mod tests {
         assert_eq!(remote.get(&receiver), Some(&source));
         assert_eq!(root_cause(&graph, &failed, &remote, end), source);
 
-        graph.node_mut(source).unwrap().params.insert("b".into(), 2.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("b".into(), 2.);
         let recovered = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
         let failed = |id| recovered.outputs.get(&id).is_some_and(Result::is_err);
         let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
