@@ -93,7 +93,6 @@ impl SidebarWidths {
             if *was_visible
                 && let Some(old) = *previous_bounds
                 && observed.is_finite()
-                && old.max >= old.min
                 && old.max > old.min
                 && observed >= old.min
                 && observed <= old.max
