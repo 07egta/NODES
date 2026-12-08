@@ -34,6 +34,8 @@ References:
 
 The public descriptions do not specify a stable output ordering or a numeric comparison tolerance. They also do not document a complete equality relation for every possible generic runtime value. Therefore the tests do not claim exact Rhino / Grasshopper runtime parity for those details.
 
+A [McNeel forum discussion about Set Difference on points](https://discourse.mcneel.com/t/set-difference-component-tolerance/123185) reports that changing Rhino document tolerance did not change the result; the suggested workaround is to use CullPt with its explicit tolerance input before set comparison. This is community-reported behavior rather than a formal component specification, so it is treated as supporting evidence only. The NODES fixtures keep set equality explicit and do not silently inherit Rhino document tolerance.
+
 ## Explicit NODES fixture policy
 
 The fixtures make NODES' observable behavior explicit rather than inferring undocumented Grasshopper behavior:
