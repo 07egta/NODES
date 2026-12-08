@@ -1733,17 +1733,34 @@ impl CurveGeometry {
             return self.closest_linear_parameter(curve, p, cancel);
         }
         let mut ts = self.breaks();
+        // Keep all legacy samples. A short knot span may contain no interior
+        // uniform sample at all, even when its spatial extent is large.
+        // Add a degree-dependent local grid only to undersampled NURBS spans.
+        if let Some(curve) = self.as_nurbs() {
+            let subdivisions = 2 * curve.degree();
+            let mut extra = Vec::new();
+            for span in ts.windows(2) {
+                let [lo, hi] = [span[0], span[1]];
+                let width = hi - lo;
+                if width < subdivisions as f64 / 128. {
+                    for i in 1..subdivisions {
+                        let t = lo + width * (i as f64 / subdivisions as f64);
+                        if lo < t && t < hi {
+                            extra.push(t);
+                        }
+                    }
+                }
+            }
+            ts.extend(extra);
+        }
         ts.extend((0..=128).map(|i| i as f64 / 128.));
         ts.sort_by(f64::total_cmp);
         ts.dedup();
-        let dist = |t| -> R<f64> { Ok(norm(sub(self.point(t)?, p))) };
-        let ds = ts
-            .iter()
-            .map(|&t| {
-                stopped(cancel)?;
-                dist(t)
-            })
-            .collect::<R<Vec<_>>>()?;
+        let dist = |t| -> R<f64> {
+            stopped(cancel)?;
+            Ok(norm(sub(self.point(t)?, p)))
+        };
+        let ds = ts.iter().map(|&t| dist(t)).collect::<R<Vec<_>>>()?;
         let mut best = (ts[0], ds[0]);
         for (i, &d) in ds.iter().enumerate() {
             if d < best.1 {
@@ -1754,27 +1771,54 @@ impl CurveGeometry {
             if d > ds[left] || d > ds[right] || d == ds[left] && d == ds[right] {
                 continue;
             }
-            // The endpoint can be the best sample even when the true minimum
-            // lies just inside the first/last sample interval. Refine that
-            // one-sided bracket while retaining the exact endpoint candidate.
+            // Keep every sampled candidate, including the endpoints. Refine
+            // each apparent basin, not just the best coarse sample.
             let (mut a, mut b) = (ts[left], ts[right]);
-            for _ in 0..36 {
-                stopped(cancel)?;
-                let x = a + (b - a) / 3.;
-                let y = b - (b - a) / 3.;
-                if dist(x)? < dist(y)? {
-                    b = y;
-                } else {
-                    a = x;
+            let mut probe = |t| -> R<f64> {
+                let d = dist(t)?;
+                if d < best.1 {
+                    best = (t, d);
+                }
+                Ok(d)
+            };
+            const GOLDEN: f64 = 0.618_033_988_749_894_9;
+            let mut x = b - (b - a) * GOLDEN;
+            let mut y = a + (b - a) * GOLDEN;
+            if a < x && x < y && y < b {
+                let (mut dx, mut dy) = (probe(x)?, probe(y)?);
+                // Golden-section search reuses one distance per iteration.
+                // 34 steps contract more than the old 36 ternary steps.
+                for _ in 0..34 {
+                    if dx < dy {
+                        b = y;
+                        y = x;
+                        dy = dx;
+                        x = b - (b - a) * GOLDEN;
+                        if !(a < x && x < y) {
+                            break;
+                        }
+                        dx = probe(x)?;
+                    } else {
+                        a = x;
+                        x = y;
+                        dx = dy;
+                        y = a + (b - a) * GOLDEN;
+                        if !(x < y && y < b) {
+                            break;
+                        }
+                        dy = probe(y)?;
+                    }
                 }
             }
-            let t = (a + b) / 2.;
-            let d = dist(t)?;
-            if d < best.1 {
-                best = (t, d);
-            }
+            // Retain the best evaluated point even if the remaining bracket
+            // collapses to adjacent representable floating-point parameters.
+            probe(a + (b - a) * 0.5)?;
         }
-        Ok(best.0)
+        if best.1.is_finite() {
+            Ok(best.0)
+        } else {
+            Err("最近接点の計算範囲を超えました。".into())
+        }
     }
 }
 
