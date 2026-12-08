@@ -1064,9 +1064,7 @@ fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
                 inode: metadata.ino(),
             })
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(DestinationState::Missing)
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DestinationState::Missing),
         Err(error) => Err(format!("保存先を確認できませんでした: {error}")),
     }
 }
@@ -1146,8 +1144,7 @@ fn prepare_split(
             ));
         }
         originals.push(
-            inspect_destination(target)
-                .map_err(|message| WriteFailure::at(target, message))?,
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
         );
     }
     let mut prepared = Vec::with_capacity(bodies.len());
@@ -1809,10 +1806,7 @@ mod batch_commit_tests {
         assert_eq!(error.completed.triangles, 4);
         assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
         assert_eq!(fs::read(&fixture.targets[0]).unwrap().len(), 84 + 4 * 50);
-        assert_eq!(
-            fs::read(&fixture.targets[1]).unwrap(),
-            b"CONCURRENT OUTPUT"
-        );
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CONCURRENT OUTPUT");
         assert!(!fixture.targets[2].exists());
         fixture.assert_source_and_no_stages();
     }
@@ -1830,6 +1824,70 @@ mod batch_commit_tests {
         assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
         assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CHANGED CONTENT");
         assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"OLD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_read_only_target_preserves_remaining_files() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = commit_prepared(prepared);
+        fs::set_permissions(target, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn split_locked_windows_destination_preserves_remaining_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let result = commit_prepared(prepared);
+        drop(lock);
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_missing_parent_does_not_create_files_or_touch_source() {
+        let fixture = FaultFixture::new();
+        let missing = fixture.root.join("missing").join("parts.stl");
+        let error = write_bodies_detailed(
+            OutputFormat::StlBinary,
+            &missing,
+            &fixture.bodies,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.completed.files.is_empty());
+        assert!(!missing.parent().unwrap().exists());
         fixture.assert_source_and_no_stages();
     }
 
