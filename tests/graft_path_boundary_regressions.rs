@@ -6,7 +6,8 @@ use nodes::model::{MAX_ITEMS, Tree, Value};
 use std::collections::BTreeMap;
 
 fn tree(branches: impl IntoIterator<Item = (Vec<u32>, Vec<Value>)>) -> Tree {
-    Tree { branches: branches.into_iter().collect() }
+    Tree {
+        branches: branches.into_iter().collect(),\n    }
 }
 
 fn numbers(count: usize) -> Vec<Value> {
@@ -89,10 +90,10 @@ fn graft_keeps_negative_zero_and_heterogeneous_payloads() {
     let original = tree([(vec![4], vec![
         Value::Number(-0.),
         Value::Number(0.),
-        Value::Number(42.),
+        Value::Point([1., 2., 3.]),
     ])]);
     let out = graft(&original).unwrap();
     assert_eq!(out.branches[&vec![4, 0]][0].number().unwrap().to_bits(), (-0.0f64).to_bits());
     assert_eq!(out.branches[&vec![4, 1]][0].number().unwrap().to_bits(), 0.0f64.to_bits());
-    assert_eq!(out.branches[&vec![4, 2]], vec![Value::Number(42.)]);
+    assert_eq!(out.branches[&vec![4, 2]], vec![Value::Point([1., 2., 3.])]);
 }
