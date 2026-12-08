@@ -122,14 +122,18 @@ mod tests {
             assert_eq!(state.save_label(), saved);
             assert_eq!(state.evaluation_label(), "更新済み");
         }
-        assert_eq!(StatusMetrics {
-            selected: 0,
-            nodes: 0,
-            connections: 0,
-            evaluation: EvaluationStatus::Stopped,
-            dirty: true,
-            has_path: false,
-        }.evaluation_label(), "計算停止 · 保存して再起動してください");
+        assert_eq!(
+            StatusMetrics {
+                selected: 0,
+                nodes: 0,
+                connections: 0,
+                evaluation: EvaluationStatus::Stopped,
+                dirty: true,
+                has_path: false,
+            }
+            .evaluation_label(),
+            "計算停止 · 保存して再起動してください"
+        );
         assert_eq!(evaluation_status(false, true, true), EvaluationStatus::Running);
         assert_eq!(evaluation_status(true, true, true), EvaluationStatus::Stopped);
         assert_eq!(evaluation_status(false, false, false), EvaluationStatus::Waiting);
