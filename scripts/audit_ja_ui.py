@@ -33,7 +33,7 @@ def check_sources(sources: dict[str, str]) -> list[str]:
         "Graft": ("ブランチ", "グラフト"),
     }.items():
         match = re.search(
-            rf"NodeKind::{node},\\s*\\n\\s*\\\"([^\\\"]*)\\\"", help_text
+            rf'NodeKind::{node},\s*"([^"]*)"', help_text
         )
         if not match:
             problems.append(f"missing node-specific help: {node}")
