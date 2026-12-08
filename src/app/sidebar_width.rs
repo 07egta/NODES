@@ -94,6 +94,7 @@ impl SidebarWidths {
                 && let Some(old) = *previous_bounds
                 && observed.is_finite()
                 && old.max > old.min
+                && (old.max - old.min) > 0.5
                 && observed >= old.min
                 && observed <= old.max
                 && !stored.is_some_and(|saved| saved > old.max)
