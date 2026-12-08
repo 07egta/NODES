@@ -28,7 +28,7 @@ impl FrameBudget {
         self.over_budget && !previous
     }
 
-    /// Returns whether the presentation cache needs rebuilding. EgUI time is
+    /// Returns whether the presentation cache needs rebuilding. egui time is
     /// supplied by the caller so debounce boundaries can be tested exactly.
     pub(super) fn update(&mut self, now: f64, active: bool) -> bool {
         let previous = self.reduced;
@@ -38,10 +38,7 @@ impl FrameBudget {
         } else if active {
             self.last_active = Some(now);
             self.reduced |= self.over_budget;
-        } else if self
-            .last_active
-            .is_none_or(|last| now - last >= RECOVERY_SECONDS)
-        {
+        } else if self.last_active.is_none_or(|last| now - last >= RECOVERY_SECONDS) {
             self.reduced = false;
             self.last_active = None;
         }

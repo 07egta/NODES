@@ -67,6 +67,7 @@ fn adaptive_shading_preserves_raster_owners_and_painter_hit_geometry() {
                     .map(|p| v.pick(p))
                     .collect::<Vec<_>>()
             };
+            let original_pixels = full.image.as_ref().map(|image| image.pixels.clone());
             viewport.projected = Some(full);
             let expected = samples(&viewport);
             assert!(expected.iter().any(Option::is_some));
@@ -75,15 +76,12 @@ fn adaptive_shading_preserves_raster_owners_and_painter_hit_geometry() {
             assert!(viewport.frame_budget.update(1.16, false));
             assert!(!viewport.frame_budget.reduced());
             let restored = viewport.project(camera, rect, 1.0, true, hash);
+            assert_eq!(
+                restored.image.as_ref().map(|image| &image.pixels),
+                original_pixels.as_ref()
+            );
+            viewport.projected = Some(restored);
             assert_eq!(samples(&viewport), expected);
-            if raster {
-                // Fresh full shading is bit-for-bit repeatable.
-                let full_again = viewport.project(camera, rect, 1.0, true, hash);
-                assert_eq!(
-                    restored.image.unwrap().pixels,
-                    full_again.image.unwrap().pixels
-                );
-            }
             viewport.projected = None;
         }
     }
@@ -96,7 +94,7 @@ fn interactive_preview_restores_without_new_geometry_or_input() {
     viewport.frame_budget.observe_full(Duration::from_millis(30));
     viewport.auto_rotate = true;
     let context = egui::Context::default();
-    let frame = |viewport: &mut Viewport, time| {
+    let frame = |viewport: &mut Viewport, time, pending| {
         let _ = context.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 300.))),
@@ -105,19 +103,26 @@ fn interactive_preview_restores_without_new_geometry_or_input() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    viewport.show_snapshot(ui, Some(&[]), true, false);
+                    let items = if pending {
+                        None
+                    } else {
+                        Some(&[][..])
+                    };
+                    viewport.show_snapshot(ui, items, true, false);
                 });
             },
         );
     };
-    frame(&mut viewport, 1.0);
+    frame(&mut viewport, 1.0, false);
     assert!(viewport.frame_budget.reduced());
     let generation = viewport.generation;
     viewport.auto_rotate = false;
-    frame(&mut viewport, 1.05);
+    frame(&mut viewport, 1.05, true);
     assert!(viewport.frame_budget.reduced());
-    assert!(viewport.frame_budget.recovery_delay(1.05, false).is_some());
-    frame(&mut viewport, 1.2);
+    frame(&mut viewport, 1.1, false);
+    assert!(viewport.frame_budget.reduced());
+    assert!(viewport.frame_budget.recovery_delay(1.1, false).is_some());
+    frame(&mut viewport, 1.25, false);
     assert!(!viewport.frame_budget.reduced());
     assert_eq!(viewport.generation, generation);
 }
@@ -143,7 +148,7 @@ fn benchmark_adaptive_shading_projection() {
     }
     let mut full = Vec::new();
     let mut reduced = Vec::new();
-    for frame in 0..120 {
+    for frame in 0..240 {
         viewport.yaw = -1.0 + f64::from(frame / 2) * 0.004;
         viewport.frame_budget = frame_budget::FrameBudget::default();
         if frame % 2 == 1 {

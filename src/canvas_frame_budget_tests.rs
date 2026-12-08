@@ -32,6 +32,13 @@ fn graph(count: usize) -> Graph {
     graph
 }
 
+#[derive(Clone, Copy)]
+struct FrameSample {
+    ms: f64,
+    shapes: usize,
+    primitives: usize,
+}
+
 struct Fixture {
     ctx: egui::Context,
     canvas: GraphCanvas,
@@ -52,7 +59,7 @@ impl Fixture {
         }
     }
 
-    fn frame(&mut self, events: Vec<egui::Event>) -> f64 {
+    fn frame(&mut self, events: Vec<egui::Event>) -> FrameSample {
         self.time += 0.016;
         let started = Instant::now();
         let output = self.ctx.run(
@@ -68,11 +75,15 @@ impl Fixture {
                 });
             },
         );
-        black_box(
-            self.ctx
-                .tessellate(output.shapes, output.pixels_per_point),
-        );
-        started.elapsed().as_secs_f64() * 1_000.
+        let shapes = output.shapes.len();
+        let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        let primitive_count = primitives.len();
+        black_box(primitives);
+        FrameSample {
+            ms: started.elapsed().as_secs_f64() * 1_000.,
+            shapes,
+            primitives: primitive_count,
+        }
     }
 
     fn focus(&mut self, id: NodeId) {
@@ -92,7 +103,7 @@ impl Fixture {
         ) + egui::vec2(50., 20.) * self.project.zoom
     }
 
-    fn click(&mut self, at: Pos2) -> [f64; 3] {
+    fn click(&mut self, at: Pos2) -> [FrameSample; 3] {
         self.time += 0.5; // independent click, not a double-click
         [
             self.frame(vec![egui::Event::PointerMoved(at)]),
@@ -101,7 +112,7 @@ impl Fixture {
         ]
     }
 
-    fn drag(&mut self, at: Pos2, delta: Vec2) -> [f64; 4] {
+    fn drag(&mut self, at: Pos2, delta: Vec2) -> [FrameSample; 4] {
         self.time += 0.5;
         [
             self.frame(vec![egui::Event::PointerMoved(at)]),
@@ -148,15 +159,19 @@ fn ten_thousand_nodes_keep_selection_and_drag_correct_after_camera_changes() {
     assert!(test.project.graph.validate().is_ok());
 }
 
-fn report(count: usize, mode: &str, samples: &mut [f64]) {
-    samples.sort_unstable_by(f64::total_cmp);
-    let q = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+fn report(count: usize, mode: &str, samples: &mut [FrameSample]) {
+    samples.sort_unstable_by(|a, b| a.ms.total_cmp(&b.ms));
+    let q = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1].ms;
+    let shapes = samples.iter().map(|s| s.shapes).sum::<usize>();
+    let primitives = samples.iter().map(|s| s.primitives).sum::<usize>();
     println!(
-        "canvas nodes={count} edges={count} mode={mode} frames={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3}",
+        "canvas nodes={count} edges={count} mode={mode} frames={} p50_ms={:.3} p95_ms={:.3} p99_ms={:.3} shapes_mean={:.1} primitives_mean={:.1}",
         samples.len(),
         q(50),
         q(95),
-        q(99)
+        q(99),
+        shapes as f64 / samples.len() as f64,
+        primitives as f64 / samples.len() as f64,
     );
 }
 
