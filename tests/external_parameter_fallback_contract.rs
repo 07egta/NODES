@@ -1,16 +1,13 @@
-//! CLI v1 contract for saved numeric fallbacks on wired inputs.
-//! This is not a typed string/bool API: toggles accept the numeric values 0/1.
-//! Read back stored values through the existing diff command, independently of
-//! the evaluator's output preview. No UI, graph model or evaluator changes.
+//! External CLI readback of exact IEEE-754 parameter changes.
+//! Complements #1733's ordinary parameter/type/range fixtures: this exercises
+//! signed zero and a one-ULP change in a shadowed input through diff/diff-content.
+//! No new getter or product code.
 
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 struct Workspace(PathBuf);
 
@@ -20,9 +17,8 @@ impl Workspace {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "nodes-param-fallback-{}-{stamp}-{sequence}",
+            "nodes-param-diff-{}-{stamp}",
             std::process::id()
         ));
         fs::create_dir(&path).unwrap();
@@ -40,7 +36,7 @@ impl Drop for Workspace {
     }
 }
 
-fn invoke(command: &str, paths: &[&Path]) -> (Output, Json) {
+fn cli(command: &str, paths: &[&Path]) -> Json {
     let output = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
         .arg(command)
         .args(paths)
@@ -53,34 +49,11 @@ fn invoke(command: &str, paths: &[&Path]) -> (Output, Json) {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    assert_eq!(report["cli_version"], 1);
-    assert_eq!(report["api_version"], 1);
-    assert_eq!(report["command"], command);
-    (output, report)
-}
-
-fn success(command: &str, paths: &[&Path]) -> Json {
-    let (output, report) = invoke(command, paths);
     assert!(output.status.success(), "{command}: {report}");
     assert_eq!(report["ok"], true);
+    assert_eq!(report["api_version"], 1);
+    assert_eq!(report["command"], command);
     report["result"].clone()
-}
-
-fn assert_scalar(report: &Json, id: u64, expected: f64) {
-    let node = report["evaluation"]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|node| node["node_id"] == id)
-        .unwrap();
-    let data = &node["data"];
-    assert_eq!(data["item_count"], 1);
-    assert_eq!(data["preview"][0]["kind"], "number");
-    assert_eq!(
-        data["preview"][0]["value"].as_f64(),
-        Some(expected),
-        "node {id}: {data}"
-    );
 }
 
 fn write_request(path: &Path, edits: Json) {
@@ -91,163 +64,118 @@ fn write_request(path: &Path, edits: Json) {
     .unwrap();
 }
 
-fn baseline(workspace: &Workspace) -> PathBuf {
-    let request = workspace.path("build.json");
-    let source = workspace.path("source.morph");
-    write_request(
-        &request,
-        json!([
-            {"op":"add","alias":"number","kind":"number","position":[0,0]},
-            {"op":"add","alias":"toggle","kind":"param_toggle","position":[0,100]},
-            {"op":"add","alias":"sum","kind":"add","position":[200,0]},
-            {"op":"set","node":"number","input":"value","value":4},
-            {"op":"connect","from":"number","to":"sum","input":"a"},
-            {"op":"connect","from":"toggle","to":"sum","input":"b"}
-        ]),
-    );
-    let report = success("build", &[&request, &source]);
-    assert_scalar(&report, 0, 4.0);
-    assert_scalar(&report, 1, 0.0);
-    assert_scalar(&report, 2, 4.0);
-    source
+fn assert_bits(value: &Json, expected: f64) {
+    assert_eq!(value.as_f64().unwrap().to_bits(), expected.to_bits());
 }
 
-fn apply(request: &Path, source: &Path, destination: &Path, edits: Json) -> Json {
-    write_request(request, edits);
-    success("apply", &[source, request, destination])
+fn assert_output(report: &Json, id: u64, expected: f64) {
+    let node = report["evaluation"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_id"] == id)
+        .unwrap();
+    assert_eq!(node["data"]["item_count"], 1);
+    assert_eq!(node["data"]["preview"][0]["kind"], "number");
+    assert_bits(&node["data"]["preview"][0]["value"], expected);
 }
 
-fn assert_parameter_change(report: &Json, id: u64, field: &str, before: f64, after: f64) {
-    let changes = report["changes"].as_array().unwrap();
-    let change = changes
+fn assert_change(report: &Json, id: u64, field: &str, before: f64, after: f64) {
+    let change = report["changes"]
+        .as_array()
+        .unwrap()
         .iter()
         .find(|change| change["node_id"] == id && change["field"] == field)
         .unwrap_or_else(|| panic!("missing {id}:{field} in {report}"));
     assert_eq!(change["scope"], "node");
     assert_eq!(change["class"], "evaluation");
     assert_eq!(change["operation"], "change");
-    assert_eq!(change["before"].as_f64(), Some(before));
-    assert_eq!(change["after"].as_f64(), Some(after));
+    assert_bits(&change["before"], before);
+    assert_bits(&change["after"], after);
 }
 
 #[test]
-fn stored_fallbacks_are_readable_but_wires_win_until_disconnected() {
+fn cli_parameter_diff_preserves_signed_zero_and_one_ulp_fallback() {
     let workspace = Workspace::new();
-    let source = baseline(&workspace);
-    let source_bytes = fs::read(&source).unwrap();
     let request = workspace.path("edit.json");
-    let wired = workspace.path("wired.morph");
-    let unwired = workspace.path("unwired.morph");
-    let reset = workspace.path("reset.morph");
+    let source = workspace.path("source.morph");
+    let edited = workspace.path("edited.morph");
+    let restored = workspace.path("restored.morph");
+    let next = f64::from_bits(1.0_f64.to_bits() + 1);
 
-    let edited = apply(
+    write_request(
         &request,
-        &source,
-        &wired,
         json!([
-            {"op":"set","node":"2","input":"a","value":2.25},
-            {"op":"set","node":"2","input":"b","value":3.5},
-            {"op":"set","node":"1","input":"on","value":1}
+            {"op":"add","alias":"source","kind":"number","position":[0,0]},
+            {"op":"add","alias":"sum","kind":"add","position":[200,0]},
+            {"op":"set","node":"source","input":"value","value":0.0},
+            {"op":"set","node":"sum","input":"a","value":1.0},
+            {"op":"connect","from":"source","to":"sum","input":"a"}
         ]),
     );
-    assert_scalar(&edited, 0, 4.0);
-    assert_scalar(&edited, 1, 1.0);
-    assert_scalar(&edited, 2, 5.0); // Not 2.25 + 3.5.
-    let stored = success("diff", &[&source, &wired]);
-    assert_eq!(stored["evaluation_performed"], false);
-    assert_eq!(stored["change_count"], 3);
-    assert_parameter_change(&stored, 1, "params.on", 0.0, 1.0);
-    assert_parameter_change(&stored, 2, "params.a", 0.0, 2.25);
-    assert_parameter_change(&stored, 2, "params.b", 10.0, 3.5);
-    assert_scalar(&success("evaluate", &[&wired]), 2, 5.0);
+    let initial = cli("build", &[&request, &source]);
+    assert_output(&initial, 0, 0.0);
+    assert_output(&initial, 1, 10.0);
+    let source_bytes = fs::read(&source).unwrap();
 
-    let disconnected = apply(
+    // Use raw JSON decimals to exercise the external request parser, rather
+    // than constructing the Graph API's in-memory f64 values.
+    fs::write(
         &request,
-        &wired,
-        &unwired,
-        json!([
-            {"op":"disconnect","to":"2","input":"a"},
-            {"op":"disconnect","to":"2","input":"b"}
-        ]),
-    );
-    assert_scalar(&disconnected, 2, 5.75);
-    assert_scalar(&success("evaluate", &[&unwired]), 2, 5.75);
-    let changes = success("diff", &[&wired, &unwired]);
-    assert_eq!(changes["change_count"], 2);
-    for change in changes["changes"].as_array().unwrap() {
-        assert_eq!(change["node_id"], 2);
-        assert!(matches!(
-            change["field"].as_str(),
-            Some("inputs.a" | "inputs.b")
-        ));
-        assert_eq!(change["operation"], "remove");
+        br#"{"api_version":1,"edits":[
+            {"op":"set","node":"0","input":"value","value":-0.0},
+            {"op":"set","node":"1","input":"a","value":1.0000000000000002}
+        ]}"#,
+    )
+    .unwrap();
+    let applied = cli("apply", &[&source, &request, &edited]);
+    assert_output(&applied, 0, -0.0);
+    assert_output(&applied, 1, 10.0);
+    let edited_bytes = fs::read(&edited).unwrap();
+
+    // Both existing read interfaces must expose the stored exact bits, even
+    // though neither change alters the downstream arithmetic result.
+    for command in ["diff", "diff-content"] {
+        let report = cli(command, &[&source, &edited]);
+        assert_eq!(report["changed"], true);
+        assert_eq!(report["change_count"], 2);
+        assert_eq!(report["evaluation_performed"], false);
+        assert_eq!(report["evaluation_roots"], json!([0, 1]));
+        assert_eq!(report["affected_before"], json!([0, 1]));
+        assert_eq!(report["affected_after"], json!([0, 1]));
+        assert_change(&report, 0, "params.value", 0.0, -0.0);
+        assert_change(&report, 1, "params.a", 1.0, next);
+
+        let reverse = cli(command, &[&edited, &source]);
+        assert_eq!(reverse["change_count"], 2);
+        assert_change(&reverse, 0, "params.value", -0.0, 0.0);
+        assert_change(&reverse, 1, "params.a", next, 1.0);
     }
-
-    let restored = apply(
-        &request,
-        &unwired,
-        &reset,
-        json!([
-            {"op":"reset","node":"2","input":"a"},
-            {"op":"reset","node":"2","input":"b"},
-            {"op":"reset","node":"1","input":"on"}
-        ]),
-    );
-    assert_scalar(&restored, 1, 0.0);
-    assert_scalar(&restored, 2, 10.0);
-    assert_scalar(&success("evaluate", &[&reset]), 2, 10.0);
-    let restored_params = success("diff", &[&unwired, &reset]);
-    assert_eq!(restored_params["change_count"], 3);
-    assert_parameter_change(&restored_params, 1, "params.on", 1.0, 0.0);
-    assert_parameter_change(&restored_params, 2, "params.a", 2.25, 0.0);
-    assert_parameter_change(&restored_params, 2, "params.b", 3.5, 10.0);
+    let evaluated = cli("evaluate", &[&edited]);
+    assert_output(&evaluated, 0, -0.0);
+    assert_output(&evaluated, 1, 10.0);
     assert_eq!(fs::read(&source).unwrap(), source_bytes);
-}
+    assert_eq!(fs::read(&edited).unwrap(), edited_bytes);
 
-#[test]
-fn invalid_wired_fallbacks_and_toggle_values_do_not_commit_any_edit() {
-    let workspace = Workspace::new();
-    let source = baseline(&workspace);
-    let before = fs::read(&source).unwrap();
-    let request = workspace.path("bad.json");
-    let destination = workspace.path("existing.morph");
-    fs::write(&destination, &before).unwrap();
-    // The string/boolean JSON values are not supported by Edit::Set in v1.
-    // Validation of numeric range/integrality still applies to shadowed fallbacks.
-    let cases = [
-        ("2", "a", r#""日本語""#, "invalid_request"),
-        ("2", "a", r#""2.25""#, "invalid_request"),
-        ("2", "a", "null", "invalid_request"),
-        ("2", "a", "[]", "invalid_request"),
-        ("2", "a", "{}", "invalid_request"),
-        ("2", "a", "1e400", "invalid_request"),
-        ("2", "a", "1000001", "apply_failed"),
-        ("2", "a", "-1000001", "apply_failed"),
-        ("1", "on", "true", "invalid_request"),
-        ("1", "on", "false", "invalid_request"),
-        ("1", "on", "0.5", "apply_failed"),
-        ("1", "on", "-1", "apply_failed"),
-        ("1", "on", "2", "apply_failed"),
-    ];
-    for (node, input, value, code) in cases {
-        let bytes = format!(
-            r#"{{"api_version":1,"edits":[{{"op":"set","node":"0","input":"value","value":8}},{{"op":"set","node":"{node}","input":"{input}","value":{value}}}]}}"#
-        );
-        fs::write(&request, bytes).unwrap();
-        for target in [&source, &destination] {
-            let (output, report) = invoke("apply", &[&source, &request, target]);
-            assert_eq!(output.status.code(), Some(1), "{input}={value}: {report}");
-            assert_eq!(report["ok"], false);
-            assert_eq!(report["error"]["code"], code, "{input}={value}: {report}");
-            assert!(
-                report["error"]["message"]
-                    .as_str()
-                    .is_some_and(|message| !message.is_empty())
-            );
-            assert_eq!(fs::read(&source).unwrap(), before);
-            assert_eq!(fs::read(&destination).unwrap(), before);
-        }
+    write_request(
+        &request,
+        json!([
+            {"op":"set","node":"0","input":"value","value":0.0},
+            {"op":"set","node":"1","input":"a","value":1.0}
+        ]),
+    );
+    let result = cli("apply", &[&edited, &request, &restored]);
+    assert_output(&result, 0, 0.0);
+    assert_output(&result, 1, 10.0);
+    let before = fs::read(&restored).unwrap();
+    for command in ["diff", "diff-content"] {
+        let report = cli(command, &[&source, &restored]);
+        assert_eq!(report["changed"], false);
+        assert_eq!(report["change_count"], 0);
+        assert_eq!(report["changes"], json!([]));
+        assert_eq!(report["evaluation_roots"], json!([]));
     }
-    assert_scalar(&success("evaluate", &[&source]), 2, 4.0);
-    assert_scalar(&success("evaluate", &[&destination]), 2, 4.0);
+    assert_eq!(fs::read(&source).unwrap(), source_bytes);
+    assert_eq!(fs::read(&edited).unwrap(), edited_bytes);
+    assert_eq!(fs::read(&restored).unwrap(), before);
 }
