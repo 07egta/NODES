@@ -25,6 +25,9 @@ mod tutorial;
 mod typed_port_editor;
 mod ui_polish;
 mod ui_profile;
+#[cfg(test)]
+#[path = "ui_resource_fixture_tests.rs"]
+mod ui_resource_fixture_tests;
 mod viewport;
 
 use nodes::{engine::Evaluator, model::NodeKind, persistence, templates};
