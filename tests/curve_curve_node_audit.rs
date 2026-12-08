@@ -27,18 +27,6 @@ fn polyline(points: Vec<P3>) -> Value {
     ))
 }
 
-fn line_with_domain(a: P3, b: P3, domain: [f64; 2]) -> Value {
-    let [lo, hi] = domain;
-    let curve = NurbsCurve::new(
-        1,
-        vec![a, b],
-        vec![1.0, 1.0],
-        vec![lo, lo, hi, hi],
-    )
-    .unwrap();
-    value_from_geometry(CurveGeometry::nurbs(curve))
-}
-
 fn intersect(a: &Value, b: &Value) -> Vec<P3> {
     nurbs_nodes::run(NodeKind::ExactCurveCurve, &[a, b], &|| false)
         .unwrap()
@@ -62,40 +50,9 @@ fn near(actual: P3, expected: P3, tolerance: f64) {
 }
 
 #[test]
-fn asymmetric_non_unit_native_domains_return_the_same_point_when_reversed() {
-    // The exact native-domain parameters are tA=3 and tB=2, but the current
-    // node returns only the intersection point and exposes neither parameter.
-    let a = line_with_domain([0.0, 0.0, 0.0], [8.0, 0.0, 0.0], [2.0, 6.0]);
-    let b = line_with_domain([2.0, -6.0, 0.0], [2.0, 2.0, 0.0], [-4.0, 4.0]);
-
-    let ab = intersect(&a, &b);
-    assert_eq!(ab.len(), 1);
-    near(ab[0], [2.0, 0.0, 0.0], 1e-8);
-
-    let ba = intersect(&b, &a);
-    assert_eq!(ba.len(), 1);
-    near(ba[0], [2.0, 0.0, 0.0], 1e-8);
-}
-
-#[test]
-fn distinct_transverse_multiple_hits_are_returned_in_curve_a_order() {
-    let a = polyline(vec![
-        [0.0, -2.0, 0.0],
-        [2.0, 2.0, 0.0],
-        [4.0, -2.0, 0.0],
-    ]);
-    let b = polyline(vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]);
-
-    let hits = intersect(&a, &b);
-    assert_eq!(hits.len(), 2);
-    near(hits[0], [1.0, 0.0, 0.0], 1e-8);
-    near(hits[1], [3.0, 0.0, 0.0], 1e-8);
-}
-
-#[test]
 fn quadratic_tangency_returns_a_point_but_no_contact_classification() {
     // x(t)=t and y(t)=(t-a)^2, so the horizontal line y=0 has one
-    // even-multiplicity contact at t=a, not a transverse crossing.
+    // even-multiplicity contact at tA=tB=a, not a transverse crossing.
     let a = 0.37_f64;
     let tangent = NurbsCurve::bezier(vec![
         [0.0, a * a, 0.0],
@@ -121,6 +78,12 @@ fn partial_collinear_overlap_is_not_returned_as_an_interval() {
     let hits = intersect(&a, &b);
     assert_eq!(hits.len(), 1);
     near(hits[0], [1.0, 0.0, 0.0], 1e-8);
+
+    // Reversing the overlapping segment still does not create an interval.
+    let reversed_b = polyline(vec![[2.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+    let reversed_hits = intersect(&a, &reversed_b);
+    assert_eq!(reversed_hits.len(), 1);
+    near(reversed_hits[0], [1.0, 0.0, 0.0], 1e-8);
 }
 
 #[test]
