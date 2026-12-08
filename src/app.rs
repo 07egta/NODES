@@ -6577,7 +6577,10 @@ mod tests {
         );
         let started = Instant::now();
         while !gate.is_file() {
-            assert!(started.elapsed() < Duration::from_secs(30), "no Job Object gate");
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no Job Object gate"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let root = gate.parent().unwrap();
@@ -6589,7 +6592,7 @@ mod tests {
         println!("MEMORY_FIXTURE allocation_refused");
         // Hold a modest committed buffer for both real application boundary calls.
         let ballast = vec![0x5a_u8; 64 * 1024 * 1024];
-        std::hint::black_box(&ballast);
+        assert_eq!(std::hint::black_box(&ballast)[0], 0x5a);
 
         let current = root.join("current.morph");
         let oversized_project = root.join("oversized.morph");
@@ -6653,8 +6656,7 @@ mod tests {
         assert!(app.dirty);
         println!("MEMORY_FIXTURE oversized_mesh_rejected");
 
-        app.project.graph.node_mut(mesh).unwrap().script =
-            small_mesh.to_str().unwrap().to_owned();
+        app.project.graph.node_mut(mesh).unwrap().script = small_mesh.to_str().unwrap().to_owned();
         let result = evaluator.evaluate(&app.project.graph, &|| false);
         assert!(result.outputs[&mesh].is_ok(), "{:?}", result.outputs[&mesh]);
         assert_eq!(result.outputs[&number].as_ref().unwrap(), &number_before);
