@@ -348,10 +348,7 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(
-                            self.job.is_none(),
-                            egui::Button::new("プレビュー (Enter)"),
-                        )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -458,7 +455,11 @@ impl CommandUi {
         } else if composing
             && matches!(
                 modal.inner,
-                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+                Action::Start(_)
+                    | Action::Repeat
+                    | Action::Submit(_)
+                    | Action::Preview
+                    | Action::Confirm
             )
         {
             Action::None

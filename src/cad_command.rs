@@ -191,7 +191,9 @@ impl Arg {
             .into_iter()
             .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|n| (n.trim(), scale)))
             .unwrap_or((text.as_str(), 1.));
-            let value: f64 = numeric.parse().map_err(|_| "数値と単位を確認してください。")?;
+            let value: f64 = numeric
+                .parse()
+                .map_err(|_| "数値と単位を確認してください。")?;
             let value = value * scale;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
@@ -749,7 +751,10 @@ mod tests {
     fn command_search_is_ranked_and_never_executes_partial_names() {
         assert_eq!(CommandKind::search(""), CommandKind::ALL.to_vec());
         assert_eq!(CommandKind::search(" LIN "), vec![CommandKind::Line]);
-        assert_eq!(CommandKind::search("ちょく"), vec![CommandKind::Line, CommandKind::Box]);
+        assert_eq!(
+            CommandKind::search("ちょく"),
+            vec![CommandKind::Line, CommandKind::Box]
+        );
         assert_eq!(CommandKind::search("cad.move"), vec![CommandKind::MoveBrep]);
         assert!(CommandKind::search("not-a-command").is_empty());
         assert_eq!(CommandKind::from_name("lin"), None);
@@ -766,7 +771,10 @@ mod tests {
             ("1in", 25.4),
             ("1ft", 304.8),
         ] {
-            assert_eq!(Arg::parse_numeric(ArgType::Length, text), Ok(Arg::Length(mm)));
+            assert_eq!(
+                Arg::parse_numeric(ArgType::Length, text),
+                Ok(Arg::Length(mm))
+            );
         }
         assert_eq!(
             Arg::parse_numeric(ArgType::Point, "1 cm, 0.02m, 30mm"),
