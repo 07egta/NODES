@@ -332,21 +332,19 @@ fn weave(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
-    let mut selected = [false; 2];
     for (index, v) in pattern.iter().enumerate() {
-        if index.is_multiple_of(256) {
+        // run_list already checks cancellation before entering this adapter.
+        if index != 0 && index.is_multiple_of(1024) {
             cancelled(stop)?;
         }
         let x = v.number()?;
-        let side = if x == 0. {
-            0usize
+        if x == 0. {
+            order.push(0usize);
         } else if x == 1. {
-            1usize
+            order.push(1usize);
         } else {
             return Err("パターンは 0（A）か 1（B）にしてください。".into());
-        };
-        selected[side] = true;
-        order.push(side);
+        }
     }
     if order.is_empty() {
         return Err("パターンが空です。".into());
@@ -355,34 +353,39 @@ fn weave(
     let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
     let mut step = 0usize;
-    // While both streams have items, every pattern slot produces one item.
-    while taken_a < a.len() && taken_b < b.len() {
+    let mut stalled = 0usize;
+    while taken_a < a.len() || taken_b < b.len() {
         if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
-        if order[step % order.len()] == 0 {
-            out.push(a[taken_a].clone());
-            taken_a += 1;
-        } else {
-            out.push(b[taken_b].clone());
-            taken_b += 1;
-        }
+        let side = order.get(step % order.len()).copied().unwrap_or(0);
         step += 1;
-    }
-    // Once a stream is depleted, every remaining output comes from the other
-    // stream, if the pattern names it at all. Avoid rescanning empty slots.
-    let rest = if selected[0] && taken_a < a.len() {
-        &a[taken_a..]
-    } else if selected[1] && taken_b < b.len() {
-        &b[taken_b..]
-    } else {
-        &[]
-    };
-    for (index, value) in rest.iter().enumerate() {
-        if index.is_multiple_of(256) {
-            cancelled(stop)?;
+        let next = if side == 0 {
+            let v = a.get(taken_a);
+            if v.is_some() {
+                taken_a += 1;
+            }
+            v
+        } else {
+            let v = b.get(taken_b);
+            if v.is_some() {
+                taken_b += 1;
+            }
+            v
+        };
+        match next {
+            Some(v) => {
+                out.push(v.clone());
+                stalled = 0;
+            }
+            None => {
+                // The pattern only names a list that has run out: nothing more can be taken.
+                stalled += 1;
+                if stalled > order.len() {
+                    break;
+                }
+            }
         }
-        out.push(value.clone());
     }
     Ok(out)
 }
