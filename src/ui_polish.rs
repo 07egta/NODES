@@ -1000,8 +1000,8 @@ fn replace_settings(old: &str, lines: &[&str]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Favorites are stored separately from the project and theme, using stable enum IDs.
-/// Corrupt or missing settings are harmless; the list is limited to real library nodes.
+/// Legacy favourites JSON, read only when the settings favourites key is absent.
+/// Corrupt or missing files are harmless; the list is limited to real library nodes.
 fn favorites_path() -> Option<PathBuf> {
     settings_path().map(|p| p.with_file_name("favorites.json"))
 }
@@ -1014,15 +1014,6 @@ pub fn load_favorites() -> BTreeSet<NodeKind> {
         .into_iter()
         .filter(|k| NodeKind::all().contains(k))
         .collect()
-}
-
-pub fn save_favorites(kinds: &BTreeSet<NodeKind>) -> Result<(), String> {
-    let path = favorites_path().ok_or("設定を保存する場所が見つかりません。")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("設定フォルダーを作れません: {e}"))?;
-    }
-    let text = serde_json::to_string(kinds).map_err(|e| e.to_string())?;
-    nodes::persistence::save_bytes_atomic(&path, text.as_bytes())
 }
 
 /// Shortcut cheat-sheet rows: (keys, what it does).
@@ -1661,6 +1652,99 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), vec![0xff, 0xfe]);
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn palette_lists_migrate_once_and_empty_favorites_survive_restart() {
+        use crate::node_shelf::{list_setting_lines, restore_lists, toggle_favorite};
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-palette-lists-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("settings.txt");
+        std::fs::write(
+            &path,
+            "theme=dark\nunknown=keep\nrecent=box,circle,box,missing\n",
+        )
+        .unwrap();
+        let read = || SettingsSnapshot::from_text(&std::fs::read_to_string(&path).unwrap());
+        let write = |favorites: &[NodeKind], recent: &[NodeKind]| {
+            let [favorites, recent] = list_setting_lines(favorites, recent);
+            save_setting_lines_to(&path, &[&favorites, &recent])
+        };
+        let now = std::time::Instant::now();
+        let legacy = || BTreeSet::from([NodeKind::Box]);
+        let (mut favorites, mut recent, mut persistence) = restore_lists(&read(), legacy);
+        assert_eq!(favorites, vec![NodeKind::Box]);
+        assert_eq!(recent.kinds(), &[NodeKind::Box, NodeKind::Circle]);
+        // Simulate a failed migration write, followed by removing the legacy entry.
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, |_, _| {
+                Err("disk".into())
+            }),
+            Some("disk".into())
+        );
+        toggle_favorite(&mut favorites, NodeKind::Box);
+        // A forced flush must write the empty key, even with recents unchanged.
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, true, write),
+            None
+        );
+        recent.record(NodeKind::Circle);
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, write),
+            None
+        );
+        let (favorites, recent, _) = restore_lists(&read(), || panic!("legacy must not be read"));
+        assert!(favorites.is_empty());
+        assert_eq!(recent.kinds(), &[NodeKind::Circle, NodeKind::Box]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme=dark\nunknown=keep\n"));
+        assert!(text.contains("favorites=\n"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn untouched_legacy_favorites_migrate_without_a_user_edit() {
+        use crate::node_shelf::{list_setting_lines, restore_lists};
+        let settings = SettingsSnapshot::from_text("theme=dark\n");
+        let (favorites, recent, mut persistence) =
+            restore_lists(&settings, || BTreeSet::from([NodeKind::Circle]));
+        let now = std::time::Instant::now();
+        let mut written = None;
+        assert_eq!(
+            persistence.flush(&favorites, recent.kinds(), now, false, |f, r| {
+                let [favorites, recent] = list_setting_lines(f, r);
+                written = Some(replace_settings("theme=dark\n", &[&favorites, &recent])?);
+                Ok(())
+            }),
+            None
+        );
+        let written = written.unwrap();
+        let (restored, _, _) = restore_lists(&SettingsSnapshot::from_text(&written), || {
+            panic!("migration is complete")
+        });
+        assert_eq!(restored, vec![NodeKind::Circle]);
+    }
+
+    #[test]
+    fn explicit_favorite_order_and_recent_limit_survive_settings_reload() {
+        use crate::node_shelf::{format_kinds, restore_lists};
+        let kinds = NodeKind::all();
+        let text = format!(
+            "favorites=circle,box,circle,missing\nrecent={}\n",
+            format_kinds(&kinds[..RECENT_LIMIT + 2])
+        );
+        let (favorites, recent, _) = restore_lists(&SettingsSnapshot::from_text(&text), || {
+            panic!("explicit list wins")
+        });
+        assert_eq!(favorites, vec![NodeKind::Circle, NodeKind::Box]);
+        assert_eq!(recent.kinds(), &kinds[..RECENT_LIMIT]);
     }
 
     #[test]
