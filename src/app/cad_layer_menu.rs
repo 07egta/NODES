@@ -120,6 +120,76 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
     });
 }
 
+
+/// Transactional inline rename. Drafts live only in egui temporary memory.
+fn object_name_editor(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    id: nodes::cad_scene::ObjectId,
+) -> Option<String> {
+    let committed = project.cad_scene.get(id)?.metadata().name.clone();
+    let root = ui.make_persistent_id(("cad_object_name", id.0));
+    let is_editing = root.with("editing");
+    let draft_id = root.with("draft");
+    let mut editing = ui.data(|data| data.get_temp::<bool>(is_editing).unwrap_or_default());
+    let mut draft = ui.data(|data| {
+        data.get_temp::<String>(draft_id)
+            .unwrap_or_else(|| committed.clone())
+    });
+    let mut error = None;
+    if !editing {
+        ui.horizontal(|ui| {
+            ui.label(if committed.is_empty() { "(無題)" } else { &committed });
+            if ui.small_button("名前を変更").clicked() {
+                editing = true;
+                draft = committed.clone();
+                ui.memory_mut(|memory| memory.request_focus(root.with("input")));
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut draft)
+                    .id(root.with("input"))
+                    .desired_width(180.0),
+            );
+            let enter = response.has_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && !ui.input(|input| input.events.iter().any(|event| {
+                    matches!(event, egui::Event::CompositionStart | egui::Event::CompositionUpdate(_))
+                }));
+            let escape = response.has_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let confirm = ui.small_button("確定").clicked() || enter;
+            let cancel = ui.small_button("キャンセル").clicked() || escape;
+            if cancel {
+                editing = false;
+            } else if confirm {
+                if draft == committed {
+                    editing = false;
+                } else if let Some(object) = project.cad_scene.get(id) {
+                    let mut metadata = object.metadata().clone();
+                    metadata.name = draft.clone();
+                    match project.cad_set_metadata(id, metadata) {
+                        Ok(()) => editing = false,
+                        Err(message) => error = Some(message),
+                    }
+                }
+            }
+        });
+    }
+    ui.data_mut(|data| {
+        if editing {
+            data.insert_temp(draft_id, draft);
+            data.insert_temp(is_editing, true);
+        } else {
+            data.remove::<String>(draft_id);
+            data.remove::<bool>(is_editing);
+        }
+    });
+    error
+}
+
 pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
@@ -176,8 +246,9 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                         let before = (metadata.clone(), local.clone());
                         ui.push_id(id.0, |ui| {
                             ui.menu_button(format!("{}: {}", id.0, metadata.name), |ui| {
-                                ui.label("名前");
-                                ui.text_edit_singleline(&mut metadata.name);
+                                if let Some(message) = object_name_editor(ui, project, id) {
+                                    error = Some(message);
+                                }
                                 egui::ComboBox::from_id_salt("object_layer")
                                     .selected_text(&metadata.layer)
                                     .show_ui(ui, |ui| {
@@ -228,6 +299,46 @@ mod tests {
     use super::*;
     use nodes::model::Graph;
     use nodes::persistence;
+
+
+    #[test]
+    fn object_rename_fixture_preserves_identity_and_cancels() {
+        use nodes::cad_scene::{CadMetadata, ObjectId};
+        use nodes::model::Value;
+
+        let ctx = egui::Context::default();
+        let mut project = Project::new("GUI", Graph::default());
+        let first = project
+            .cad_insert(&Value::Point([1.0, 2.0, 3.0]), CadMetadata::default(), &|| false)
+            .unwrap();
+        let second = project
+            .cad_insert(&Value::Point([4.0, 5.0, 6.0]), CadMetadata::default(), &|| false)
+            .unwrap();
+        assert_ne!(first, second);
+        fn apply(project: &mut Project, id: ObjectId, name: &str) {
+            let mut metadata = project.cad_scene.get(id).unwrap().metadata().clone();
+            metadata.name = name.into();
+            project.cad_set_metadata(id, metadata).unwrap();
+        }
+        apply(&mut project, first, "部品 A");
+        apply(&mut project, second, "部品 A"); // Duplicate labels are legal, IDs are not labels.
+        assert_eq!(project.cad_scene.get(first).unwrap().metadata().name, "部品 A");
+        assert_eq!(project.cad_scene.get(second).unwrap().metadata().name, "部品 A");
+        let before = project.clone();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                object_name_editor(ui, &mut project, first);
+            });
+        });
+        assert_eq!(project, before); // Display-only frame/cancel path cannot mutate the scene.
+        apply(&mut project, first, "  日本語 名前  ");
+        assert_eq!(project.cad_scene.get(first).unwrap().metadata().name, "  日本語 名前  ");
+        assert_eq!(project.cad_scene.get(second).unwrap().metadata().name, "部品 A");
+        assert_eq!(project.cad_scene.get(first).unwrap().metadata().layer, "Default");
+        let restored = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
+        assert_eq!(restored.cad_scene.get(first).unwrap().metadata().name, "  日本語 名前  ");
+        assert_eq!(restored.cad_scene.get(second).unwrap().metadata().name, "部品 A");
+    }
 
     #[test]
     fn layer_editor_pointer_actions_commit_and_reload() {
