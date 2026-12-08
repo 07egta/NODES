@@ -115,17 +115,16 @@ fn validate_request(request: &Value) -> Result<(), InputError> {
         // Check the original JSON number before the graph API narrows the
         // position to f32; rounding must not admit values outside the canvas.
         if matches!(edit["op"].as_str(), Some("add" | "move")) {
-            if let Some(position) = edit["position"].as_array() {
-                for coordinate in position {
-                    if let Some(value) = coordinate.as_f64() {
-                        if !value.is_finite() || value.abs() > 1_000_000.0 {
-                            return Err(InputError::new(
-                                "out_of_range",
-                                "position",
-                                "node position is outside the canvas range",
-                            ));
-                        }
-                    }
+            for coordinate in edit["position"].as_array().into_iter().flatten() {
+                if coordinate
+                    .as_f64()
+                    .is_some_and(|value| !value.is_finite() || value.abs() > 1_000_000.0)
+                {
+                    return Err(InputError::new(
+                        "out_of_range",
+                        "position",
+                        "node position is outside the canvas range",
+                    ));
                 }
             }
         }
@@ -137,11 +136,7 @@ fn validate_request(request: &Value) -> Result<(), InputError> {
     Ok(())
 }
 
-pub(super) fn validate(
-    workspace: &Workspace,
-    name: &str,
-    args: &Value,
-) -> Result<(), InputError> {
+pub(super) fn validate(workspace: &Workspace, name: &str, args: &Value) -> Result<(), InputError> {
     let (required, optional): (&[&'static str], &[&str]) = match name {
         "agent_catalog" => (&[], &["offset"]),
         "agent_status" => (&[], &[]),
@@ -342,6 +337,18 @@ mod tests {
                 "invalid_request",
                 "request",
             );
+            let extreme = call(
+                &mut workspace,
+                name,
+                json!({"project":project,"revision":1,"request":{"api_version":1,"edits":[
+                    {"op":"set","node":node,"input":"value","value":1e300}
+                ]}}),
+            );
+            assert_eq!(extreme["isError"], json!(true), "{extreme}");
+            let payload: Value =
+                serde_json::from_str(extreme["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["code"], "tool_error");
+            assert!(extreme.get("structuredContent").is_none());
             assert_eq!(workspace.graph, before);
             assert_eq!(workspace.revision, 1);
             assert!(workspace.evaluated.is_some());
