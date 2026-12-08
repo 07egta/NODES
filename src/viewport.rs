@@ -25,6 +25,9 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod named_views;
+use named_views::NamedViews;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -237,6 +240,7 @@ pub struct Viewport {
     pitch: f64,
     target: V3,
     span: f64,
+    named_views: NamedViews,
     last_size: Vec2,
     geometry_hash: Option<u64>,
     selection_hash: Option<u64>,
@@ -283,6 +287,7 @@ impl Default for Viewport {
             pitch: 0.48,
             target: [0.0; 3],
             span: 140.0,
+            named_views: NamedViews::default(),
             last_size: Vec2::new(700.0, 600.0),
             geometry_hash: None,
             selection_hash: None,
@@ -1293,6 +1298,7 @@ impl Viewport {
                 }
             }
         });
+        self.named_view_controls(ui);
     }
 
     fn upload(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
