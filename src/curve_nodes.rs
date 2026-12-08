@@ -886,7 +886,6 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveExtremes => {
             let raw_mode = num(a, 3)?;
             if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0.0..=3.0).contains(&raw_mode) {
-
                 return Err("Extremes: modeは0〜3の整数です。".into());
             }
             // Origin shifts all projected heights equally; it cannot change the extrema.
