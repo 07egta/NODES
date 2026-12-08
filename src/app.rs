@@ -4441,22 +4441,26 @@ impl NodesApp {
             });
         self.values_open = open;
     }
+    fn write_recovery_snapshot(
+        &mut self,
+        path: impl FnOnce() -> Option<PathBuf>,
+    ) -> Result<(), String> {
+        let missing_path = || "自動保存先が見つかりません。".to_string();
+        if self.recovery_slot.is_none() {
+            let legacy_path = path().ok_or_else(missing_path)?;
+            self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+        }
+        self.recovery_slot
+            .as_ref()
+            .ok_or_else(missing_path)?
+            .save(&self.project)
+    }
+
     fn save_recovery(&mut self) {
         if !self.dirty || self.last_autosave.elapsed() < Duration::from_secs(20) {
             return;
         }
-        let result = (|| {
-            if self.recovery_slot.is_none() {
-                let legacy_path =
-                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
-                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
-            }
-            self.recovery_slot
-                .as_ref()
-                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save(&self.project)
-        })();
-        if let Err(error) = result {
+        if let Err(error) = self.write_recovery_snapshot(recovery_path) {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
@@ -4464,9 +4468,35 @@ impl NodesApp {
         }
         self.last_autosave = Instant::now();
     }
+
+    /// eframe may shut down after a rendering error without a close request.
+    /// Save the last committed CPU document once, even inside the autosave
+    /// interval. Explicit Save/Discard-and-exit and clean documents are exempt.
+    fn recover_on_unexpected_exit(
+        &mut self,
+        path: impl FnOnce() -> Option<PathBuf>,
+    ) -> Result<bool, String> {
+        if !self.dirty || self.allow_close {
+            return Ok(false);
+        }
+        self.write_recovery_snapshot(path)?;
+        Ok(true)
+    }
 }
 
 impl eframe::App for NodesApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Never query a possibly lost GL context, request a repaint, open a
+        // dialog, or retry a failed write during renderer teardown.
+        use std::io::Write as _;
+        let message = match self.recover_on_unexpected_exit(recovery_path) {
+            Ok(true) => "NODES: 終了時の復旧保存が完了しました。".to_owned(),
+            Ok(false) => return,
+            Err(error) => format!("NODES: 終了時の復旧保存に失敗しました: {error}"),
+        };
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
@@ -4730,6 +4760,9 @@ impl eframe::App for NodesApp {
         }
     }
 }
+
+#[cfg(test)]
+mod runtime_recovery_tests;
 
 /// Copies the chosen subgraph atomically. A duplicate retains upstream links;
 /// a paste only retains links inside the copied selection. Cluster definitions remain
