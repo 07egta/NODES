@@ -840,7 +840,19 @@ pub fn run_list(
                         neighbours += 1.;
                     }
                     if neighbours > 0. {
-                        *slot = old[k] * (1. - strength) + strength * sum / neighbours;
+                        let mixed = old[k] * (1. - strength) + strength * sum / neighbours;
+                        *slot = if mixed.is_finite() {
+                            mixed
+                        } else {
+                            // A convex blend of finite values is finite, even
+                            // if adding the two neighbours overflowed first.
+                            let average = if neighbours == 2. {
+                                old[k - 1].midpoint(old[k + 1])
+                            } else {
+                                sum
+                            };
+                            lerp(old[k], average, strength)
+                        };
                     }
                 }
             }
