@@ -1,4 +1,6 @@
-use nodes::paper_patterns::{Layout, LineKind, PanelMesh, from_layout, miura, unfold};
+use nodes::paper_patterns::{
+    AssemblyStep, Layout, LineKind, PanelMesh, from_layout, miura, unfold,
+};
 use solidcraft_geom::{Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -23,6 +25,34 @@ fn check_cube(pattern: &nodes::paper_patterns::Pattern) {
     close(m.max_distance_error_mm, 0.0);
     close(m.max_reconstruction_error_mm, 0.0);
     close(m.max_seam_gap_mm, 0.0);
+    close(m.max_hinge_reconstruction_error_mm, 0.0);
+    close(m.max_hinge_seam_gap_mm, 0.0);
+    assert_eq!(m.hinge_components, 1);
+    let mesh = cube();
+    for (ids, rebuilt) in mesh.faces.iter().zip(pattern.reconstructed_panels()) {
+        for (&id, &v) in ids.iter().zip(rebuilt) {
+            close(v.dist(mesh.vertices[id]), 0.0);
+        }
+    }
+    assert_eq!(pattern.assembly_steps().len(), 13);
+    assert!(matches!(
+        pattern.assembly_steps().first(),
+        Some(AssemblyStep::StartPanel { panel: 0 })
+    ));
+    let mut assembled = BTreeSet::from([0]);
+    for step in pattern.assembly_steps().iter().skip(1) {
+        match step {
+            AssemblyStep::FoldPanel { parent, panel, .. } => {
+                assert!(assembled.contains(parent));
+                assert!(assembled.insert(*panel));
+            }
+            AssemblyStep::CloseSeam { panels, .. } => {
+                assert_eq!(assembled.len(), 6);
+                assert!(panels.iter().all(|p| assembled.contains(p)));
+            }
+            _ => panic!("unexpected cube assembly step"),
+        }
+    }
     assert_eq!(pattern.hinges().len(), 5);
     assert_eq!(pattern.seams().len(), 7);
     for h in pattern.hinges() {
@@ -101,6 +131,17 @@ fn miura_analytic_vertices_have_both_fold_signs_and_preserve_area() {
         close(pattern.metrics().flat_area_mm2, 6.0 * 13.0 * 21.0 * 55_f64.to_radians().sin());
         close(pattern.metrics().max_distance_error_mm, 0.0);
         close(pattern.metrics().max_seam_gap_mm, 0.0);
+        close(pattern.metrics().max_hinge_reconstruction_error_mm, 0.0);
+        close(pattern.metrics().max_hinge_seam_gap_mm, 0.0);
+        assert_eq!(pattern.metrics().hinge_components, 1);
+        assert_eq!(
+            pattern
+                .assembly_steps()
+                .iter()
+                .filter(|step| matches!(step, AssemblyStep::CheckHinge { .. }))
+                .count(),
+            2
+        );
         if fold == 0.0 {
             assert!(pattern.hinges().iter().all(|h| h.angle_rad.abs() < 1e-9));
         } else {
@@ -117,6 +158,11 @@ fn kirigami_slit_changes_hinge_to_one_cut_without_a_tab() {
     assert_eq!(pattern.seams().len(), 1);
     assert_eq!(pattern.seams()[0].edge, [1, 4]);
     assert_eq!(pattern.seams()[0].tab_panel, None);
+    assert!(pattern.seams()[0].coincident_slit);
+    assert!(!pattern
+        .assembly_steps()
+        .iter()
+        .any(|step| matches!(step, AssemblyStep::CloseSeam { .. })));
     assert!(pattern.tabs().is_empty());
     assert_eq!(
         pattern.lines().iter().filter(|l| l.seam == Some(1)).count(),

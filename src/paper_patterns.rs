@@ -81,6 +81,31 @@ pub struct Seam {
     pub panels: [usize; 2],
     /// None means a collision-free tab could not be placed or tabs were disabled.
     pub tab_panel: Option<usize>,
+    /// True for a slit drawn once, which is not a glue-join instruction.
+    pub coincident_slit: bool,
+}
+
+/// Geometric assembly guide, not a guaranteed collision-free physical folding sequence.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssemblyStep {
+    StartPanel {
+        panel: usize,
+    },
+    FoldPanel {
+        parent: usize,
+        panel: usize,
+        edge: Edge,
+        angle_rad: f64,
+    },
+    CheckHinge {
+        edge: Edge,
+        panels: [usize; 2],
+    },
+    CloseSeam {
+        number: usize,
+        panels: [usize; 2],
+        tab_panel: Option<usize>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +126,11 @@ pub struct Metrics {
     pub closed_edge_incidence: bool,
     /// Maximum reconstructed endpoint gap across all shared edges, including cut seams.
     pub max_seam_gap_mm: f64,
+    /// Count of islands linked by retained hinges; each has its own root alignment.
+    pub hinge_components: usize,
+    /// Reconstruction from one root per island and relative signed dihedral angles.
+    pub max_hinge_reconstruction_error_mm: f64,
+    pub max_hinge_seam_gap_mm: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +141,8 @@ pub struct Pattern {
     seams: Vec<Seam>,
     tabs: Vec<Tab>,
     assembly: Vec<usize>,
+    assembly_steps: Vec<AssemblyStep>,
+    reconstructed: Vec<Vec<Vec3>>,
     metrics: Metrics,
     seam_labels: Vec<(Vec2, String)>,
 }
@@ -129,6 +161,42 @@ struct Side {
     corner: usize,
     a: usize,
     b: usize,
+}
+
+#[derive(Clone, Copy)]
+struct FoldPose {
+    origin2: Vec2,
+    axis2: Vec2,
+    origin3: Vec3,
+    x3: Vec3,
+    y3: Vec3,
+}
+
+impl FoldPose {
+    fn map(self, p: Vec2) -> Vec3 {
+        let v = p - self.origin2;
+        self.origin3 + self.x3 * self.axis2.dot(v) + self.y3 * self.axis2.perp().dot(v)
+    }
+
+    fn across(self, edge: [Vec2; 2], child: [Vec2; 2], angle: f64) -> Result<Self> {
+        let start = self.map(edge[0]);
+        let end = self.map(edge[1]);
+        let axis = unit(end - start)?;
+        let normal = self.x3.cross(self.y3);
+        let (sin, cos) = angle.sin_cos();
+        // Rodrigues rotation: the child's normal turns about the parent's directed edge.
+        let next_normal = unit(
+            normal * cos + axis.cross(normal) * sin + axis * (axis.dot(normal) * (1.0 - cos)),
+        )?;
+        let x3 = -axis;
+        Ok(Self {
+            origin2: child[0],
+            axis2: (child[1] - child[0]) / child[1].dist(child[0]),
+            origin3: end,
+            x3,
+            y3: next_normal.cross(x3),
+        })
+    }
 }
 
 struct Prepared {
@@ -435,6 +503,9 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         max_reconstruction_error_mm: 0.0,
         closed_edge_incidence: p.edges.values().all(|s| s.len() == 2),
         max_seam_gap_mm: 0.0,
+        hinge_components: 0,
+        max_hinge_reconstruction_error_mm: 0.0,
+        max_hinge_seam_gap_mm: 0.0,
     };
     let mut restored = Vec::new();
     for (id, (poly, local)) in layout.panels.iter().zip(&p.local).enumerate() {
@@ -519,7 +590,8 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         let number = seams.len() + 1;
         let mut tab_panel = None;
         // Coincident slit sides are one physical cut, not a glue flap.
-        if same_segment(ab, ba) {
+        let coincident_slit = same_segment(ab, ba);
+        if coincident_slit {
             add_line(&mut lines, ab, LineKind::Cut, Some(number));
             seam_labels.push(((ab[0] + ab[1]) * 0.5, format!("S{number}")));
         } else {
@@ -567,6 +639,7 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             edge: *edge,
             panels: [a.face, b.face],
             tab_panel,
+            coincident_slit,
         });
     }
     // Detect overlapping tool paths after hinges and paired slit sides have been deduplicated.
@@ -576,22 +649,95 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         }
     }
     let links = neighbors(&p, &cut);
+    let angles: BTreeMap<_, _> = hinges.iter().map(|h| (h.edge, h.angle_rad)).collect();
     let mut assembly = Vec::new();
-    let mut visited = vec![false; p.local.len()];
-    for root in 0..visited.len() {
-        if visited[root] {
+    let mut assembly_steps = Vec::new();
+    let mut poses = vec![None; p.local.len()];
+    let mut tree_hinges = BTreeSet::new();
+    for root in 0..poses.len() {
+        if poses[root].is_some() {
             continue;
         }
-        visited[root] = true;
+        metrics.hinge_components += 1;
+        let poly = &layout.panels[root];
+        let frame = p.frames[root];
+        poses[root] = Some(FoldPose {
+            origin2: poly[0],
+            axis2: (poly[1] - poly[0]) / poly[1].dist(poly[0]),
+            origin3: frame.origin,
+            x3: frame.x,
+            y3: frame.y,
+        });
+        assembly_steps.push(AssemblyStep::StartPanel { panel: root });
         let mut queue = VecDeque::from([root]);
         while let Some(id) = queue.pop_front() {
             assembly.push(id);
-            for &(_, b) in &links[id] {
-                if !visited[b.face] {
-                    visited[b.face] = true;
-                    queue.push_back(b.face);
+            let pose = poses[id].ok_or("missing assembly pose")?;
+            for &(a, b) in &links[id] {
+                if poses[b.face].is_some() {
+                    continue;
                 }
+                let edge = key(a.a, a.b);
+                let angle = *angles.get(&edge).ok_or("missing hinge angle")?;
+                // Reversing both the directed edge and the normal order preserves the sign.
+                poses[b.face] = Some(pose.across(
+                    segment(&layout.panels[id], a),
+                    segment(&layout.panels[b.face], b),
+                    angle,
+                )?);
+                tree_hinges.insert(edge);
+                assembly_steps.push(AssemblyStep::FoldPanel {
+                    parent: id,
+                    panel: b.face,
+                    edge,
+                    angle_rad: angle,
+                });
+                queue.push_back(b.face);
             }
+        }
+    }
+    let mut reconstructed = Vec::new();
+    for (id, poly) in layout.panels.iter().enumerate() {
+        let pose = poses[id].ok_or("missing assembly pose")?;
+        let points: Vec<_> = poly.iter().map(|&v| pose.map(v)).collect();
+        for (&v, &source) in points.iter().zip(&mesh.faces[id]) {
+            let error = v.dist(mesh.vertices[source]);
+            metrics.max_hinge_reconstruction_error_mm =
+                metrics.max_hinge_reconstruction_error_mm.max(error);
+        }
+        reconstructed.push(points);
+    }
+    for (edge, uses) in &p.edges {
+        if let [a, b] = uses.as_slice() {
+            let ra = &reconstructed[a.face];
+            let rb = &reconstructed[b.face];
+            let gap = ra[a.corner]
+                .dist(rb[(b.corner + 1) % rb.len()])
+                .max(ra[(a.corner + 1) % ra.len()].dist(rb[b.corner]));
+            metrics.max_hinge_seam_gap_mm = metrics.max_hinge_seam_gap_mm.max(gap);
+            if gap > EPS {
+                return Err(format!("折線伝播後の辺 {edge:?} が閉じません。"));
+            }
+        }
+    }
+    if metrics.max_hinge_reconstruction_error_mm > EPS {
+        return Err("折線伝播による復元誤差が許容範囲外です。".into());
+    }
+    for hinge in &hinges {
+        if !tree_hinges.contains(&hinge.edge) {
+            assembly_steps.push(AssemblyStep::CheckHinge {
+                edge: hinge.edge,
+                panels: hinge.panels,
+            });
+        }
+    }
+    for seam in &seams {
+        if !seam.coincident_slit {
+            assembly_steps.push(AssemblyStep::CloseSeam {
+                number: seam.number,
+                panels: seam.panels,
+                tab_panel: seam.tab_panel,
+            });
         }
     }
     Ok(Pattern {
@@ -601,6 +747,8 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         seams,
         tabs,
         assembly,
+        assembly_steps,
+        reconstructed,
         metrics,
         seam_labels,
     })
@@ -643,6 +791,15 @@ impl Pattern {
     /// Deterministic panel visitation order; seam numbers give pairing, not a collision-free path.
     pub fn assembly(&self) -> &[usize] {
         &self.assembly
+    }
+
+    pub fn assembly_steps(&self) -> &[AssemblyStep] {
+        &self.assembly_steps
+    }
+
+    /// Panels rebuilt via retained hinges, using a single source root frame per island.
+    pub fn reconstructed_panels(&self) -> &[Vec<Vec3>] {
+        &self.reconstructed
     }
 
     pub fn metrics(&self) -> &Metrics {
