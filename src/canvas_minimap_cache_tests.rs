@@ -31,8 +31,8 @@ fn drawing(graph: &Graph) -> MinimapDrawing {
 
 fn observed_match(graph: &Graph, cached: &MinimapDrawing) -> bool {
     let mut check = MinimapNodeCheck::new(Some(cached), graph.nodes.len());
-    for (index, node) in graph.nodes.iter().enumerate() {
-        check.observe(index, node);
+    for node in &graph.nodes {
+        check.observe(node);
     }
     check.matches()
 }
@@ -42,6 +42,9 @@ fn minimap_cache_observation_matches_exact_snapshot() {
     let mut graph = graph_with_nodes(10_000);
     let cached = drawing(&graph);
     assert!(observed_match(&graph, &cached));
+    let mut partial = MinimapNodeCheck::new(Some(&cached), graph.nodes.len());
+    partial.observe(&graph.nodes[0]);
+    assert!(!partial.matches());
 
     graph.nodes[9_999].name.push('!');
     assert!(observed_match(&graph, &cached));
@@ -96,6 +99,10 @@ fn assert_current_snapshot(canvas: &GraphCanvas, project: &Project) {
             .eq(cached.nodes.iter().copied())
     );
     assert_eq!(cached.selected, canvas.selected);
+    let bounds = project.graph.nodes.iter().fold(Rect::NOTHING, |bounds, node| {
+        bounds.union(Rect::from_min_size(node.position.into(), node_size(node)))
+    });
+    assert_eq!(cached.bounds, bounds);
 }
 
 #[test]
@@ -116,11 +123,18 @@ fn minimap_cache_real_frames_reuse_and_invalidate() {
     project.zoom = 0.5;
     frame(&ctx, &mut canvas, &mut project);
     assert!(Arc::ptr_eq(&initial, &mesh(&canvas)));
+    assert_current_snapshot(&canvas, &project);
+
+    canvas.select_only(project.graph.nodes[0].id);
+    frame(&ctx, &mut canvas, &mut project);
+    let selected = mesh(&canvas);
+    assert!(!Arc::ptr_eq(&initial, &selected));
+    assert_current_snapshot(&canvas, &project);
 
     let added = project.graph.add(NodeKind::Reroute, [-400., -600.]).unwrap();
     frame(&ctx, &mut canvas, &mut project);
     let after_add = mesh(&canvas);
-    assert!(!Arc::ptr_eq(&initial, &after_add));
+    assert!(!Arc::ptr_eq(&selected, &after_add));
     assert_current_snapshot(&canvas, &project);
 
     project.graph.remove(added);
@@ -166,10 +180,9 @@ fn validation_pass(graph: &Graph, cached: &MinimapDrawing, fused: bool) -> (usiz
     let visible = graph
         .nodes
         .iter()
-        .enumerate()
-        .filter(|(index, node)| {
+        .filter(|node| {
             if fused {
-                check.observe(*index, node);
+                check.observe(node);
             }
             Rect::from_min_size(
                 to_screen(node.position, canvas, [0., 0.], 1.),

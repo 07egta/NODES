@@ -138,16 +138,19 @@ impl<'a> MinimapNodeCheck<'a> {
         }
     }
 
-    fn observe(&mut self, index: usize, node: &Node) {
-        if let Some(nodes) = self.nodes
-            && nodes.get(index).is_none_or(|old| *old != MinimapNode::from(node))
-        {
-            self.nodes = None;
+    fn observe(&mut self, node: &Node) {
+        if let Some(nodes) = self.nodes {
+            self.nodes = match nodes.split_first() {
+                Some((old, rest)) if *old == MinimapNode::from(node) => Some(rest),
+                _ => None,
+            };
         }
     }
 
     fn matches(self) -> bool {
-        self.nodes.is_some()
+        // A partial traversal (e.g. a future culling path) must not certify
+        // a complete snapshot, even if the observed prefix was unchanged.
+        self.nodes.is_some_and(|nodes| nodes.is_empty())
     }
 }
 
@@ -1472,7 +1475,7 @@ impl GraphCanvas {
             .iter()
             .enumerate()
             .filter_map(|(index, n)| {
-                minimap_check.observe(index, n);
+                minimap_check.observe(n);
                 let bounds = Rect::from_min_size(
                     to_screen(n.position, rect, p.pan, p.zoom),
                     node_size(n) * p.zoom,
