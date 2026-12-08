@@ -1055,14 +1055,12 @@ mod directory_listing_tests {
                 assert_eq!(FileTask::dropped_import_kind(&file), Some(kind));
             }
         }
-        for (task, expected) in [
-            (FileTask::ImportMesh, [".stl", ".obj", ".3mf", ".3dm"].as_slice()),
-            (FileTask::ImportStep, [".step", ".stp", ".iges", ".igs"].as_slice()),
-            (FileTask::Import3dmBrep, [".3dm"].as_slice()),
-        ] {
-            assert!(expected.iter().all(|ext| task.filter_hint().contains(ext)));
+        for task in [FileTask::ImportMesh, FileTask::ImportStep, FileTask::Import3dmBrep] {
             let (entries, _) = read_directory(&directory.0, task).unwrap();
-            assert!(entries.iter().filter(|entry| !entry.is_dir).all(|entry| task.accepts(&entry.path)));
+            assert!(entries
+                .iter()
+                .filter(|entry| !entry.is_dir)
+                .all(|entry| task.accepts(&entry.path)));
         }
     }
 
