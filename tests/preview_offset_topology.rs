@@ -81,6 +81,9 @@ fn concave_neck_contact_and_crossing_are_not_single_curve_results() {
         let error = preview(&NECK, true, d, &|| false).unwrap_err();
         assert!(error.contains("自己"), "{error}");
     }
+    // An open version of the same profile has no implicit closing segment,
+    // but its non-adjacent interior edges still cross.
+    assert!(preview(&NECK, false, 0.6, &|| false).is_err());
     let mut reversed = NECK;
     reversed.reverse();
     assert!(preview(&reversed, true, -0.6, &|| false).is_err());
@@ -177,6 +180,12 @@ fn many_collinear_edges_and_ordinary_joint_contacts_are_valid() {
         }
     }
     assert!(preview(&NECK, true, 0.25, &|| true).is_err());
+    let calls = std::cell::Cell::new(0_usize);
+    let cancel = || {
+        calls.set(calls.get() + 1);
+        calls.get() > NECK.len() + 1
+    };
+    assert!(preview(&NECK, true, 0.25, &cancel).is_err());
 }
 
 /// Copy this test file into a worktree at the pinned base and run the same
