@@ -1,6 +1,6 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::FileTask;
+use crate::file_picker::{FileTask, export_destination_exists};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
@@ -376,6 +376,11 @@ impl StlExportUi {
     ) -> Result<Vec<PathBuf>, String> {
         let mut existing = Vec::new();
         if !self.options.split_bodies {
+            // Ordinary picker approval covers this exact base. Quick export
+            // bypasses the picker and must check even a single-file destination.
+            if include_single_base && export_destination_exists(base)? {
+                existing.push(base.to_path_buf());
+            }
             return Ok(existing);
         }
         let (bodies, _) = self.prepared(sources)?;
@@ -386,29 +391,8 @@ impl StlExportUi {
         }
         for index in 1..=bodies.len() {
             let target = numbered_path(base, index, bodies.len());
-            match std::fs::symlink_metadata(&target) {
-                Ok(metadata) if metadata.is_file() && !metadata.permissions().readonly() => {
-                    existing.push(target);
-                }
-                Ok(metadata) if metadata.is_file() => {
-                    return Err(format!(
-                        "分割の保存先が読み取り専用です: {}",
-                        target.display()
-                    ));
-                }
-                Ok(_) => {
-                    return Err(format!(
-                        "分割の保存先が通常のファイルではありません: {}",
-                        target.display()
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!(
-                        "分割の保存先を確認できませんでした: {}: {error}",
-                        target.display()
-                    ));
-                }
+            if export_destination_exists(&target)? {
+                existing.push(target);
             }
         }
         Ok(existing)
@@ -1311,6 +1295,39 @@ mod split_overwrite_tests {
         // After this project explicitly wrote the base, hot reload is one step again.
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_after_disabling_split_requires_approval_for_unwritten_base() {
+        let dir = Temp::new("quick-disable-split");
+        let base = dir.0.join("part.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+
+        std::fs::write(&base, b"unrelated base").unwrap();
+        ui.options.split_bodies = false;
+        assert!(ui.quick(&src).is_none());
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&base)
+        );
+        ui.cancel_picker();
+        ui.approve_split_overwrite(&src);
+        assert_eq!(std::fs::read(&base).unwrap(), b"unrelated base");
+        assert!(!ui.take_output_stl_success());
+
+        assert!(ui.quick(&src).is_none());
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+        assert!(std::fs::read(&base).unwrap().starts_with(b"NODES binary STL"));
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
     }
 
     #[cfg(unix)]
