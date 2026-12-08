@@ -87,6 +87,159 @@ fn distance_and_self_intersection() {
     }
 }
 
+fn point_coordinates(value: &Value) -> [f64; 3] {
+    match value {
+        Value::Point(point) => *point,
+        other => panic!("expected point, got {other:?}"),
+    }
+}
+
+fn assert_point_near(actual: [f64; 3], expected: [f64; 3], tolerance: f64) {
+    for axis in 0..3 {
+        assert!(
+            (actual[axis] - expected[axis]).abs() <= tolerance,
+            "axis {axis}: {actual:?} vs {expected:?} (tol {tolerance})"
+        );
+    }
+}
+
+fn assert_segment_proximity(
+    a: [[f64; 3]; 2],
+    b: [[f64; 3]; 2],
+    expected_a: [f64; 3],
+    expected_b: [f64; 3],
+    expected_distance: f64,
+    tolerance: f64,
+) {
+    let curve_a = poly(&a, false);
+    let curve_b = poly(&b, false);
+    let distance = numbers(&item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap())[0];
+    assert!(
+        (distance - expected_distance).abs() <= tolerance,
+        "distance {distance} vs {expected_distance} (tol {tolerance})"
+    );
+
+    let nearest = item(K::CurveNearestPoints, &[curve_a, curve_b]).unwrap();
+    assert_eq!(nearest.len(), 2);
+    let actual_a = point_coordinates(&nearest[0]);
+    let actual_b = point_coordinates(&nearest[1]);
+    assert_point_near(actual_a, expected_a, tolerance);
+    assert_point_near(actual_b, expected_b, tolerance);
+
+    let measured = (actual_a[0] - actual_b[0])
+        .hypot(actual_a[1] - actual_b[1])
+        .hypot(actual_a[2] - actual_b[2]);
+    assert!(
+        (measured - distance).abs() <= tolerance,
+        "nearest-point distance {measured} disagrees with Curve Distance {distance}"
+    );
+}
+
+#[test]
+fn analytic_segment_proximity_covers_skew_parallel_collinear_endpoints_and_degeneracy() {
+    // Skew supporting lines: the interior nearest pair is separated in Z.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., -1., 3.], [2., 2., 3.]],
+        [2., 0., 0.],
+        [2., 0., 3.],
+        3.,
+        1e-10,
+    );
+
+    // Reversing both segment directions and swapping the inputs preserves the
+    // geometric pair while keeping the two output points in input order.
+    assert_segment_proximity(
+        [[4., 0., 0.], [0., 0., 0.]],
+        [[2., 2., 3.], [2., -1., 3.]],
+        [2., 0., 0.],
+        [2., 0., 3.],
+        3.,
+        1e-10,
+    );
+    assert_segment_proximity(
+        [[2., -1., 3.], [2., 2., 3.]],
+        [[0., 0., 0.], [4., 0., 0.]],
+        [2., 0., 3.],
+        [2., 0., 0.],
+        3.,
+        1e-10,
+    );
+
+    // Parallel, disjoint finite segments have an endpoint-to-endpoint minimum.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[3., 2., 0.], [4., 2., 0.]],
+        [1., 0., 0.],
+        [3., 2., 0.],
+        8_f64.sqrt(),
+        1e-10,
+    );
+
+    // Collinear overlap has infinitely many zero-distance pairs; the solver's
+    // deterministic boundary order selects the first endpoint pair found.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., 0., 0.], [6., 0., 0.]],
+        [4., 0., 0.],
+        [4., 0., 0.],
+        0.,
+        1e-10,
+    );
+
+    // Collinear but disjoint segments meet only at the closest endpoints.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[2., 0., 0.], [3., 0., 0.]],
+        [1., 0., 0.],
+        [2., 0., 0.],
+        1.,
+        1e-10,
+    );
+
+    // The supporting lines' closest pair lies outside both finite intervals.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1., 0., 0.]],
+        [[2., 1., 0.], [2., 3., 0.]],
+        [1., 0., 0.],
+        [2., 1., 0.],
+        2_f64.sqrt(),
+        1e-10,
+    );
+
+    // A zero-length segment is a point, not an invalid curve or an empty path.
+    assert_segment_proximity(
+        [[1., 2., 3.], [1., 2., 3.]],
+        [[0., 2., 3.], [2., 2., 3.]],
+        [1., 2., 3.],
+        [1., 2., 3.],
+        0.,
+        1e-10,
+    );
+
+    // Nonzero segments shorter than the old 1e-9 path-dedup threshold survive.
+    assert_segment_proximity(
+        [[0., 0., 0.], [1e-15, 0., 0.]],
+        [[0., 2e-15, 0.], [1e-15, 2e-15, 0.]],
+        [0., 0., 0.],
+        [0., 2e-15, 0.],
+        2e-15,
+        1e-27,
+    );
+
+    // Shallow, nearly parallel lines still produce their analytic interior pair.
+    let length = 2_f64.powi(20);
+    let half_gap = 2_f64.powi(-5);
+    assert_segment_proximity(
+        [[0., 0., 0.], [length, 0., 0.]],
+        [[0., -half_gap, 0.25], [length, half_gap, 0.25]],
+        [length / 2., 0., 0.],
+        [length / 2., 0., 0.25],
+        0.25,
+        1e-7,
+    );
+}
+
 #[test]
 fn chord_division_dashes_and_contours() {
     let line = poly(&[[0., 0., 0.], [10., 0., 0.]], false);
