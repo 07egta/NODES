@@ -589,8 +589,10 @@ impl FilePicker {
             return None;
         }
         let extension = self.task.extension();
+        // Import/open tasks must never invent an extension for a selected file.
+        // Save/export tasks retain their filename-completion behavior.
         if !self.task.accepts(&path) {
-            if path.extension().is_some() {
+            if self.task.picks_existing() || path.extension().is_some() {
                 self.error = Some(format!(
                     "対応する拡張子は {} です。ファイル名を確認してください。",
                     self.task.filter_hint()
@@ -1023,6 +1025,77 @@ mod directory_listing_tests {
         for name in ["project.morph", "part.step.txt", "part.igs.old", "part"] {
             assert_eq!(FileTask::dropped_import_kind(Path::new(name)), None);
         }
+    }
+
+    #[test]
+    fn geometry_import_dialog_filters_and_accepts_real_existing_files() {
+        use nodes::model::NodeKind;
+        let directory = temp_directory("geometry-import-selection");
+        let supported = [
+            ("形状 data.STL", FileTask::ImportMesh, NodeKind::ImportMesh),
+            ("形状.OBJ", FileTask::ImportMesh, NodeKind::ImportMesh),
+            ("部品.3MF", FileTask::ImportMesh, NodeKind::ImportMesh),
+            ("model.3dm", FileTask::ImportMesh, NodeKind::ImportMesh),
+            ("部品.STP", FileTask::ImportStep, NodeKind::ExactStepImport),
+            ("model.step", FileTask::ImportStep, NodeKind::ExactStepImport),
+            ("part.IGES", FileTask::ImportStep, NodeKind::ExactStepImport),
+            ("part.igs", FileTask::ImportStep, NodeKind::ExactStepImport),
+            ("部品.3DM", FileTask::Import3dmBrep, NodeKind::Exact3dmImport),
+        ];
+        for (name, task, kind) in supported {
+            let file = directory.0.join(name);
+            fs::write(&file, b"fixture").unwrap();
+            assert!(task.accepts(&file), "{name}");
+            let mut picker = FilePicker::new(task, directory.0.clone(), name.into());
+            assert!(picker.entries.iter().any(|entry| entry.path == file));
+            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(chosen)) if chosen == file));
+            if task == FileTask::Import3dmBrep {
+                assert_eq!(kind, NodeKind::Exact3dmImport);
+            } else {
+                assert_eq!(FileTask::dropped_import_kind(&file), Some(kind));
+            }
+        }
+        for (task, expected) in [
+            (FileTask::ImportMesh, [".stl", ".obj", ".3mf", ".3dm"].as_slice()),
+            (FileTask::ImportStep, [".step", ".stp", ".iges", ".igs"].as_slice()),
+            (FileTask::Import3dmBrep, [".3dm"].as_slice()),
+        ] {
+            assert!(expected.iter().all(|ext| task.filter_hint().contains(ext)));
+            let (entries, _) = read_directory(&directory.0, task).unwrap();
+            assert!(entries.iter().filter(|entry| !entry.is_dir).all(|entry| task.accepts(&entry.path)));
+        }
+    }
+
+    #[test]
+    fn geometry_import_rejects_wrong_extension_or_missing_file_without_rewriting() {
+        let directory = temp_directory("geometry-import-bad-file");
+        for task in [FileTask::ImportMesh, FileTask::ImportStep, FileTask::Import3dmBrep] {
+            for filename in ["unknown.txt", "shape.step.bak", "shape", "missing"] {
+                let mut picker = FilePicker::new(task, directory.0.clone(), filename.into());
+                assert!(picker.choose().is_none(), "{task:?}: {filename}");
+                assert!(picker.error.is_some());
+                assert!(picker.overwrite.is_none());
+            }
+        }
+        let file = directory.0.join("対象.stl");
+        fs::write(&file, b"sentinel").unwrap();
+        let mut picker = FilePicker::new(FileTask::ImportStep, directory.0.clone(), "対象.stl".into());
+        assert!(picker.choose().is_none());
+        assert_eq!(fs::read(file).unwrap(), b"sentinel");
+    }
+
+    #[test]
+    fn geometry_import_escape_cancels_without_choosing_or_touching_source() {
+        let directory = temp_directory("geometry-import-cancel");
+        let path = directory.0.join("作品 1.obj");
+        fs::write(&path, b"unchanged").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::ImportMesh, directory.0.clone(), "作品 1.obj".into());
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        let escape = picker_key_event(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(matches!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![escape]), Some(PickerEvent::Cancelled)));
+        assert_eq!(fs::read(path).unwrap(), b"unchanged");
     }
 
     #[test]
