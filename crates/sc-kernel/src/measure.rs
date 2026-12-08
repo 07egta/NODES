@@ -151,13 +151,7 @@ impl MomentSum {
 /// The returned moment is in world coordinates, scaled by six, not twenty-four.
 /// Never combine a small local moment with a large translation before compensation.
 /// In particular, the assembly AABB midpoint need not be near its volume centroid.
-fn closed_shell_moments(
-    fine: &[FaceSums],
-    medium: &[FaceSums],
-    coarse: &[FaceSums],
-    counts: &[usize],
-    origins: &[Vec3],
-) -> (f64, f64, Vec3) {
+fn closed_shell_moments(fine: &[FaceSums], medium: &[FaceSums], coarse: &[FaceSums], counts: &[usize], origins: &[Vec3]) -> (f64, f64, Vec3) {
     let mut area = 0.0;
     let mut volume = MomentSum::default();
     let mut world: [MomentSum; 3] = Default::default();
@@ -715,6 +709,23 @@ mod tests {
             let expected = tiny_center * (tiny_v / expected_v);
             assert!((moment / v6 - expected).len() < 1e-15, "{:?} vs {expected:?}", moment / v6);
         }
+    }
+
+    #[test]
+    fn separated_box_and_sphere_measure_against_analytic_reference() {
+        let box_center = Vec3::new(0.125, 2.0, -3.0);
+        let half = Vec3::new(4.0, 3.0, 2.0);
+        let block = crate::box_solid(box_center - half, box_center + half).unwrap();
+        let ball_center = Vec3::new(4096.0, 1.0, -1.0);
+        let ball = crate::sphere(ball_center, 1.0).unwrap();
+        let compound = crate::union_apart(&[block, ball]).unwrap().unwrap();
+        let result = measure_mass(&compound).unwrap();
+        let box_v = 8.0 * 6.0 * 4.0;
+        let ball_v = 4.0 * PI / 3.0;
+        let expected = (box_center * box_v + ball_center * ball_v) / (box_v + ball_v);
+        // Curved surfaces are still tessellated; allow the existing approximation.
+        assert!((result.volume - (box_v + ball_v)).abs() < 0.02, "{result:?}");
+        assert!((result.centroid - expected).len() < 0.5, "{result:?} vs {expected:?}");
     }
 
     #[test]
