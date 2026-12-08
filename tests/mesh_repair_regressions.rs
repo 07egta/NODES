@@ -446,6 +446,22 @@ fn a_reversed_inner_shell_still_subtracts_volume() {
     assert_volume_and_roundtrip(&outer, (64. - 1.) / 6.);
 }
 
+#[test]
+fn remesh_rejects_a_target_edge_longer_than_the_input_quickly() {
+    // A 1 mm cube remeshed to 100 m edges used to collapse into hub vertices and take minutes.
+    let small = cube(1., [0., 0., 0.]);
+    let started = std::time::Instant::now();
+    let error = nodes::mesh_tools::remesh(&small, 1e5, 5, &|| false).unwrap_err();
+    assert!(error.contains("形状の大きさ"), "{error}");
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "took {:?}",
+        started.elapsed()
+    );
+    // A normal target on the same cube still remeshes.
+    assert!(nodes::mesh_tools::remesh(&small, 0.5, 2, &|| false).is_ok());
+}
+
 /// Regression tests moved from mesh_closest_distance_ranking.rs.
 mod mesh_closest_distance_ranking {
     use nodes::engine::Evaluator;
@@ -456,7 +472,9 @@ mod mesh_closest_distance_ranking {
     fn saved_mesh_nearest_distinguishes_gap_edges_regardless_of_face_order() {
         let p =
             decode_project(include_bytes!("fixtures/mesh_closest_normal_offset.morph")).unwrap();
-        let r = Evaluator::default().evaluate(&p.graph, &|| false);
+        let saved = serde_json::to_vec(&p).unwrap();
+        let reopened = decode_project(&saved).unwrap();
+        let r = Evaluator::default().evaluate(&reopened.graph, &|| false);
         for (id, expected) in [
             (13, [0.001, 0., 0.]), // Far, left triangle enumerated first
             (14, [0.001, 0., 0.]), // Far, right triangle enumerated first

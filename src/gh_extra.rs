@@ -11,7 +11,9 @@
 use crate::engine::{
     cancelled, cross, dot, finite_point, length, map_affine_shape, num, shape, sub,
 };
-use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::model::{
+    Curve, DataType, MAX_ITEMS, MAX_TOTAL_WEIGHT, Mesh, NodeKind as K, NodeSpec, Value, g, i, n,
+};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -1268,46 +1270,72 @@ pub fn run_list(
             }
             Ok(vec![Value::Number(1.)])
         }
-        K::MeshDeleteFaces | K::MeshCullFaces => {
-            let mesh = mesh_of(list)?;
-            too_many(mesh.triangles.len(), MAX_FACES)?;
-            let remove = if kind == K::MeshDeleteFaces {
-                index_set(other, mesh.triangles.len(), "面")?
-            } else {
-                pattern_flags(other, mesh.triangles.len())?
-            };
-            let keep: Vec<bool> = remove.iter().map(|r| !r).collect();
-            Ok(vec![keep_faces(mesh, &keep, stop)?])
-        }
-        K::MeshDeleteVertices | K::MeshCullVertices => {
-            let mesh = mesh_of(list)?;
-            too_many(mesh.triangles.len(), MAX_FACES)?;
-            let remove = if kind == K::MeshDeleteVertices {
-                index_set(other, mesh.vertices.len(), "頂点")?
-            } else {
-                pattern_flags(other, mesh.vertices.len())?
-            };
-            let mut keep = Vec::with_capacity(mesh.triangles.len());
-            for t in &mesh.triangles {
-                let mut ok = true;
-                for k in t {
-                    ok &= !*remove
-                        .get(*k as usize)
-                        .ok_or("メッシュの面が存在しない頂点を参照しています。")?;
-                }
-                keep.push(ok);
-            }
-            Ok(vec![keep_faces(mesh, &keep, stop)?])
+        K::MeshDeleteFaces | K::MeshCullFaces | K::MeshDeleteVertices | K::MeshCullVertices => {
+            edit_mesh_branch(kind, list, other, stop)
         }
         _ => Err("未対応のノードです。".into()),
     }
 }
 
-fn mesh_of(list: &[Value]) -> Result<&Arc<Mesh>, String> {
-    match list.first() {
-        Some(Value::Mesh(m)) => Ok(m),
-        _ => Err("メッシュを接続してください。".into()),
+fn edit_mesh_branch(
+    kind: K,
+    meshes: &[Value],
+    selection: &[Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    too_many(meshes.len(), MAX_ITEMS)?;
+    too_many(selection.len(), MAX_ITEMS)?;
+    if meshes.len().saturating_mul(selection.len()) > MAX_TOTAL_WEIGHT {
+        return Err("メッシュと選択項目の組み合わせが多すぎます。枝に分けてください。".into());
     }
+    let mut weight = 0_usize;
+    for item in meshes {
+        cancelled(stop)?;
+        let Value::Mesh(mesh) = item else {
+            return Err("メッシュを接続してください。".into());
+        };
+        too_many(mesh.triangles.len(), MAX_FACES)?;
+        weight = weight.saturating_add(item.weight());
+        if weight > MAX_TOTAL_WEIGHT / 2 {
+            return Err("メッシュのリストが容量の上限を超えました。".into());
+        }
+    }
+    let edit_vertices = matches!(kind, K::MeshDeleteVertices | K::MeshCullVertices);
+    let use_pattern = matches!(kind, K::MeshCullFaces | K::MeshCullVertices);
+    let mut out = Vec::with_capacity(meshes.len());
+    for item in meshes {
+        cancelled(stop)?;
+        let Value::Mesh(mesh) = item else {
+            return Err("メッシュを接続してください。".into());
+        };
+        let (count, name) = if edit_vertices {
+            (mesh.vertices.len(), "頂点")
+        } else {
+            (mesh.triangles.len(), "面")
+        };
+        let remove = if use_pattern {
+            pattern_flags(selection, count)?
+        } else {
+            index_set(selection, count, name)?
+        };
+        let keep: Vec<bool> = if edit_vertices {
+            let mut keep = Vec::with_capacity(mesh.triangles.len());
+            for triangle in &mesh.triangles {
+                let mut ok = true;
+                for &index in triangle {
+                    ok &= !*remove
+                        .get(index as usize)
+                        .ok_or("メッシュの面が存在しない頂点を参照しています。")?;
+                }
+                keep.push(ok);
+            }
+            keep
+        } else {
+            remove.iter().map(|r| !r).collect()
+        };
+        out.push(keep_faces(mesh, &keep, stop)?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

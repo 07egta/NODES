@@ -113,6 +113,36 @@ pub(super) fn direction(cx: &Ctx, id: u64) -> R<mt::Vector3> {
     if m > 1e-12 && m.is_finite() { Ok(v / m) } else { Err(format!("#{id}: zero direction")) }
 }
 
+/// ISO 10303-42 base_axis for a 3D Cartesian transformation operator.
+/// The direction ratios are hints for an orthonormal basis, not affine columns.
+pub(super) fn transformation_basis(
+    axis1: Option<mt::Vector3>,
+    axis2: Option<mt::Vector3>,
+    axis3: Option<mt::Vector3>,
+) -> R<(mt::Vector3, mt::Vector3, mt::Vector3)> {
+    let z = axis3.unwrap_or_else(mt::Vector3::unit_z);
+    let hint_x = axis1.unwrap_or_else(|| {
+        let ex = mt::Vector3::unit_x();
+        if z.cross(ex).magnitude2() == 0.0 { mt::Vector3::unit_y() } else { ex }
+    });
+    // Two cross products project onto Z's normal plane without subtracting
+    // nearly equal parallel components.
+    let normal = z.cross(hint_x);
+    let normal_len = normal.magnitude();
+    if !normal_len.is_finite() || normal_len <= 1e-12 {
+        return Err("transformation axis 1 is parallel to axis 3".into());
+    }
+    let y = normal / normal_len;
+    let x = y.cross(z);
+    // The orthogonal complement of X and Z is one-dimensional. Projecting
+    // axis 2 therefore selects a sign, including an explicitly mirrored basis.
+    let side = axis2.unwrap_or_else(mt::Vector3::unit_y).dot(y);
+    if !side.is_finite() || side.abs() <= 1e-12 {
+        return Err("transformation axis 2 is in the plane of axes 1 and 3".into());
+    }
+    Ok((x, if side < 0.0 { -y } else { y }, z))
+}
+
 fn any_perpendicular(z: mt::Vector3) -> mt::Vector3 {
     let a = if z.x.abs() < 0.9 { mt::Vector3::unit_x() } else { mt::Vector3::unit_y() };
     let x = a - z * a.dot(z);

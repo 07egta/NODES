@@ -25,7 +25,8 @@ static LIST_ITEM: NodeSpec = NodeSpec {
     keywords: "list item index pick get element リスト 項目 番号 取り出す 要素",
     inputs: &[
         LIST,
-        i("index", "番号", 0., -8192., 8192.),
+        // All supported item positions, including one full negative/positive wrap.
+        i("index", "番号", 0., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -452,7 +453,15 @@ pub fn run_list(
                     let mut t = if span == 0. {
                         0.5
                     } else {
-                        (v - source[0]) / span
+                        let delta = v - source[0];
+                        if span.is_finite() && delta.is_finite() {
+                            delta / span
+                        } else {
+                            // A difference of finite endpoints may overflow,
+                            // even when its ratio is representable. Halve
+                            // before subtraction and cancel the common scale.
+                            (v * 0.5 - source[0] * 0.5) / (source[1] * 0.5 - source[0] * 0.5)
+                        }
                     };
                     if clamp {
                         t = t.clamp(0., 1.);
