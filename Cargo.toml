@@ -21,6 +21,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # Already locked via the geometry kernel; large planar Delaunay backend.
 spade = "=2.15.1"
+# Existing locked MIT/Apache font parser; outlines only, no shaping engine.
+ttf-parser = "=0.25.1"
 # Already present in Cargo.lock via desktop dependencies; no proprietary GH SDK.
 xml-rs = "=1.0.0"
 # Existing locked permissively licensed package, used for bounded 3MF DEFLATE.
