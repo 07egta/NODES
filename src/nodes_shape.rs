@@ -1352,8 +1352,9 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
     let mut out = Mesh::default();
     let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
     let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+    let mut previous = None;
     for (k, p) in m.vertices.iter().enumerate() {
-        if k % 512 == 0 {
+        if k.is_multiple_of(512) {
             cancelled(cancel)?;
         }
         let key = [
@@ -1361,17 +1362,24 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
             (p[1] / tolerance).round() as i64,
             (p[2] / tolerance).round() as i64,
         ];
-        let index = match cells.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = out.vertices.len() as u32;
-                out.vertices.push(*p);
-                cells.insert(key, index);
+        // Adjacent vertices in the same rounded cell share the first representative.
+        // For other cells, entry avoids a second lookup on insertion.
+        let index = match previous {
+            Some((last_key, index)) if last_key == key => index,
+            _ => {
+                let index = *cells.entry(key).or_insert_with(|| {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    index
+                });
+                previous = Some((key, index));
                 index
             }
         };
         remap.push(index);
     }
+    // The cell index is no longer needed while remapping faces.
+    drop(cells);
     for t in &m.triangles {
         let [Some(a), Some(b), Some(c)] = t.map(|v| remap.get(v as usize).copied()) else {
             return Err("メッシュの頂点番号が無効です。".into());
@@ -1380,6 +1388,7 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
             out.triangles.push([a, b, c]);
         }
     }
+    drop(remap);
     validate_mesh(&out, cancel)?;
     Ok(out)
 }
@@ -1801,3 +1810,6 @@ mod tests {
         assert!(!segments_touch([0., 0.], [2., 0.], [0., 1.], [2., 1.]));
     }
 }
+
+#[cfg(test)]
+mod weld_tests;
