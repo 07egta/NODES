@@ -1,0 +1,60 @@
+name: Compact desktop exact-head fixtures
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'src/app.rs'
+      - 'src/app/toolbar_layout.rs'
+      - 'src/app/sidebar_width.rs'
+      - 'tests/fixtures/sidebar_screen_sizes.json'
+      - '.github/workflows/compact-desktop-fixtures.yml'
+permissions:
+  contents: read
+concurrency:
+  group: compact-desktop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  compact-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "Compact desktop fixture head: $EXPECTED_HEAD"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Toolbar overflow
+        run: cargo test --locked --bin NODES toolbar_layout::tests -- --nocapture
+      - name: Panel size and restore
+        run: cargo test --locked --bin NODES sidebar_width::tests -- --nocapture
+      - name: Integrated compact display
+        run: cargo test --locked --bin NODES compact_display_fixture -- --nocapture
+      - name: Native UI clippy
+        run: cargo clippy --locked --bin NODES -- -D warnings

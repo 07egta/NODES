@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod toolbar_layout;
 
 struct ComputeRequest {
     revision: u64,
@@ -320,6 +321,7 @@ pub struct NodesApp {
     show_library: bool,
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
+    sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
@@ -505,6 +507,7 @@ impl NodesApp {
             show_library: layout.0,
             workspace_mode,
             show_workspace: layout.1,
+            sidebar_widths: Default::default(),
             show_inspector: layout.2,
             focus_mode: false,
             saved_workspace: layout,
@@ -2022,6 +2025,203 @@ impl NodesApp {
         }
     }
 
+    fn toggle_library_for_width(&mut self, width: f32) {
+        (self.show_library, self.show_workspace) =
+            library_toggle(self.focus_mode, self.show_library, self.show_workspace, width);
+        self.focus_mode = false;
+    }
+
+    fn toolbar_secondary_menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button("編集", |ui| {
+            if ui
+                .add_enabled(
+                    self.history.can_undo(),
+                    egui::Button::new("元に戻す  Ctrl+Z"),
+                )
+                .clicked()
+            {
+                self.undo(ctx);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.history.can_redo(),
+                    egui::Button::new("やり直す  Ctrl+Y"),
+                )
+                .clicked()
+            {
+                self.redo(ctx);
+                ui.close();
+            }
+            ui.separator();
+            let selected = !self.canvas.selected.is_empty();
+            if ui
+                .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
+                .clicked()
+            {
+                self.copy_selected(ctx);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    !self.clipboard.is_empty(),
+                    egui::Button::new("貼り付け  Ctrl+V"),
+                )
+                .clicked()
+            {
+                self.paste_selected();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("複製  Ctrl+D"))
+                .clicked()
+            {
+                self.duplicate_selected();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
+                .clicked()
+            {
+                self.make_group();
+                ui.close();
+            }
+            if ui
+                .add_enabled(selected, egui::Button::new("削除  Delete"))
+                .clicked()
+            {
+                self.delete_selected();
+                ui.close();
+            }
+        });
+        ui.menu_button("表示", |ui| {
+            ui.label("操作モード");
+            for mode in WorkspaceMode::ALL {
+                if ui
+                    .selectable_label(self.workspace_mode == mode, mode.label())
+                    .clicked()
+                {
+                    self.switch_workspace(mode);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
+                .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
+            let mut hover_labels = ui_polish::hover_labels_enabled();
+            if ui
+                .checkbox(&mut hover_labels, "カーソル下の種類を表示")
+                .on_hover_text("3Dの点・曲線や経路・面と、ノードやポートの種類を表示")
+                .changed()
+            {
+                ui_polish::set_hover_labels(hover_labels);
+                if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
+                    self.notify(error, true);
+                }
+            }
+            ui.add_enabled_ui(!self.focus_mode, |ui| {
+                let width = ctx.content_rect().width();
+                let mut library =
+                    visible_panels(false, self.show_library, self.show_workspace, width).0;
+                if ui.checkbox(&mut library, "ノードライブラリ").changed() {
+                    self.toggle_library_for_width(width);
+                }
+                ui.checkbox(&mut self.show_workspace, "3D と設定");
+                ui.checkbox(&mut self.show_inspector, "詳細設定");
+            });
+            ui.separator();
+            ui.menu_button("選択外の線の濃さ", |ui| {
+                for (mode, label) in [
+                    (crate::canvas::WireFocus::Off, "そのまま"),
+                    (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
+                    (crate::canvas::WireFocus::Fainter, "かなり薄く"),
+                ] {
+                    let response = ui
+                        .selectable_value(&mut self.canvas.wire_focus, mode, label)
+                        .on_hover_text(
+                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
+                        );
+                    if response.changed() {
+                        let line = format!("wire_focus={}", mode.setting());
+                        if let Err(e) = ui_polish::save_setting_line(&line) {
+                            self.notify(e, true);
+                        }
+                    }
+                }
+            });
+            let mut recommendations = self.shelf.recommendations_enabled();
+            if ui
+                .checkbox(&mut recommendations, "ローカル推薦")
+                .on_hover_text("使用頻度・選択・作業モードから候補を表示。無効時は頻度を記録しません")
+                .changed()
+            {
+                self.shelf.set_recommendations(recommendations);
+            }
+            if ui.button("推薦の使用頻度を消去").clicked() {
+                self.shelf.clear_usage();
+                ui.close();
+            }
+            if ui.button("配置を初期化").clicked() {
+                self.focus_mode = false;
+                (self.show_library, self.show_workspace) =
+                    self.workspace_mode.panels();
+                self.show_inspector =
+                    self.workspace_mode != WorkspaceMode::Presentation;
+                ui.close();
+            }
+            if ui.button("操作盤").clicked() {
+                self.control_panel.open = true;
+                ui.close();
+            }
+            if ui.button("診断と処理時間").clicked() {
+                self.diagnostics_window.open = true;
+                ui.close();
+            }
+            if ui.button("選択にズーム  Shift+F").clicked() {
+                self.canvas.fit_selection_requested = true;
+                ui.close();
+            }
+            if ui.button("全体表示  F").clicked() {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+                ui.close();
+            }
+            ui.menu_button("テーマ", |ui| {
+                for mode in theme::Mode::ALL {
+                    if ui
+                        .selectable_label(self.theme_mode == mode, mode.label())
+                        .clicked()
+                    {
+                        self.set_theme(mode, ctx);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        ui.menu_button("ヘルプ", |ui| {
+            if ui.button("作品例を開く").clicked() {
+                self.template_open = true;
+                ui.close();
+            }
+            if ui.button("5ステップで覚える").clicked() {
+                self.tutorial.start();
+                ui.close();
+            }
+            if ui.button("ノード辞典  F1").clicked() {
+                self.help_window.open_index();
+                ui.close();
+            }
+            if ui.button("はじめての使い方").clicked() {
+                self.help_open = true;
+                ui.close();
+            }
+            if ui.button("ショートカット一覧").clicked() {
+                self.shortcuts_open = true;
+                ui.close();
+            }
+        });
+    }
+
     fn topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
@@ -2031,15 +2231,14 @@ impl NodesApp {
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| {
-                let full = ui.available_rect_before_wrap();
-                let wide = full.width() >= 1100.;
-                let labels = full.width() >= 900.;
-                // File commands on the left, view controls on the right.
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(full)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
+                let plan = toolbar_layout::plan(ui.available_width());
+                // Minimum supported logical width is 180pt. Below this,
+                // egui may clip the File / overflow pair rather than wrap it.
+                // One flow avoids the old independent left/right layouts painting
+                // into each other at narrow widths.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = toolbar_layout::GAP;
+                    if plan.brand {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
                         let a = r.left_bottom() + egui::vec2(3., -4.);
                         let b = r.center_top() + egui::vec2(0., 4.);
@@ -2057,397 +2256,311 @@ impl NodesApp {
                                 .size(18.)
                                 .color(theme::ink()),
                         );
+                    }
+                    // The File menu is always available, even at the minimum width.
+                    ui.menu_button("ファイル", |ui| {
+                        if ui.button("新規作品").clicked() {
+                            self.request(PendingAction::New, ctx);
+                            ui.close();
+                        }
+                        if ui.button("開く  Ctrl+O").clicked() {
+                            self.open_dialog(ctx);
+                            ui.close();
+                        }
+                        if ui.button("保存  Ctrl+S").clicked() {
+                            self.save(false);
+                            ui.close();
+                        }
+                        if ui.button("名前を付けて保存").clicked() {
+                            self.save(true);
+                            ui.close();
+                        }
                         ui.separator();
-                        ui.menu_button("ファイル", |ui| {
-                            if ui.button("新規作品").clicked() {
-                                self.request(PendingAction::New, ctx);
-                                ui.close();
-                            }
-                            if ui.button("開く  Ctrl+O").clicked() {
-                                self.open_dialog(ctx);
-                                ui.close();
-                            }
-                            if ui.button("保存  Ctrl+S").clicked() {
-                                self.save(false);
-                                ui.close();
-                            }
-                            if ui.button("名前を付けて保存").clicked() {
-                                self.save(true);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
-                                self.stl_export.open_dialog();
-                                ui.close();
-                            }
-                            if ui.button("3DM に書き出す").clicked() {
-                                self.file_picker = Some(FilePicker::new(
-                                    FileTask::Export3dm,
-                                    self.start_directory(),
-                                    export_3dm_file_name(&self.project.name),
-                                ));
-                                ui.close();
-                            }
-                            if ui.button("G-code（花瓶モード・未検証）").clicked() {
-                                self.gcode.open();
-                                ui.close();
-                            }
+                        ui.horizontal(|ui| {
+                            ui.label("作品名");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.project.name)
+                                    .desired_width(160.0),
+                            )
+                            .on_hover_text("作品名を編集");
                         });
-                        ui.menu_button("編集", |ui| {
-                            if ui
-                                .add_enabled(
-                                    self.history.can_undo(),
-                                    egui::Button::new("元に戻す  Ctrl+Z"),
-                                )
-                                .clicked()
-                            {
-                                self.undo(ctx);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.history.can_redo(),
-                                    egui::Button::new("やり直す  Ctrl+Y"),
-                                )
-                                .clicked()
-                            {
-                                self.redo(ctx);
-                                ui.close();
-                            }
-                            ui.separator();
-                            let selected = !self.canvas.selected.is_empty();
-                            if ui
-                                .add_enabled(selected, egui::Button::new("コピー  Ctrl+C"))
-                                .clicked()
-                            {
-                                self.copy_selected(ctx);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(
-                                    !self.clipboard.is_empty(),
-                                    egui::Button::new("貼り付け  Ctrl+V"),
-                                )
-                                .clicked()
-                            {
-                                self.paste_selected();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("複製  Ctrl+D"))
-                                .clicked()
-                            {
-                                self.duplicate_selected();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
-                                .clicked()
-                            {
-                                self.make_group();
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(selected, egui::Button::new("削除  Delete"))
-                                .clicked()
-                            {
-                                self.delete_selected();
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button("表示", |ui| {
-                            ui.label("操作モード");
-                            for mode in WorkspaceMode::ALL {
-                                if ui
-                                    .selectable_label(self.workspace_mode == mode, mode.label())
-                                    .clicked()
-                                {
-                                    self.switch_workspace(mode);
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
-                                .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
-                            let mut hover_labels = ui_polish::hover_labels_enabled();
-                            if ui
-                                .checkbox(&mut hover_labels, "カーソル下の種類を表示")
-                                .on_hover_text("3Dの点・曲線や経路・面と、ノードやポートの種類を表示")
-                                .changed()
-                            {
-                                ui_polish::set_hover_labels(hover_labels);
-                                if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
-                                    self.notify(error, true);
-                                }
-                            }
-                            ui.add_enabled_ui(!self.focus_mode, |ui| {
-                                ui.checkbox(&mut self.show_library, "ノードライブラリ");
-                                ui.checkbox(&mut self.show_workspace, "3D と設定");
-                                ui.checkbox(&mut self.show_inspector, "詳細設定");
-                            });
-                            ui.separator();
-                            ui.menu_button("選択外の線の濃さ", |ui| {
-                                for (mode, label) in [
-                                    (crate::canvas::WireFocus::Off, "そのまま"),
-                                    (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
-                                    (crate::canvas::WireFocus::Fainter, "かなり薄く"),
-                                ] {
-                                    let response = ui
-                                        .selectable_value(&mut self.canvas.wire_focus, mode, label)
-                                        .on_hover_text(
-                                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
-                                        );
-                                    if response.changed() {
-                                        let line = format!("wire_focus={}", mode.setting());
-                                        if let Err(e) = ui_polish::save_setting_line(&line) {
-                                            self.notify(e, true);
-                                        }
-                                    }
-                                }
-                            });
-                            let mut recommendations = self.shelf.recommendations_enabled();
-                            if ui
-                                .checkbox(&mut recommendations, "ローカル推薦")
-                                .on_hover_text("使用頻度・選択・作業モードから候補を表示。無効時は頻度を記録しません")
-                                .changed()
-                            {
-                                self.shelf.set_recommendations(recommendations);
-                            }
-                            if ui.button("推薦の使用頻度を消去").clicked() {
-                                self.shelf.clear_usage();
-                                ui.close();
-                            }
-                            if ui.button("配置を初期化").clicked() {
-                                self.focus_mode = false;
-                                (self.show_library, self.show_workspace) =
-                                    self.workspace_mode.panels();
-                                self.show_inspector =
-                                    self.workspace_mode != WorkspaceMode::Presentation;
-                                ui.close();
-                            }
-                            if ui.button("操作盤").clicked() {
-                                self.control_panel.open = true;
-                                ui.close();
-                            }
-                            if ui.button("診断と処理時間").clicked() {
-                                self.diagnostics_window.open = true;
-                                ui.close();
-                            }
-                            if ui.button("選択にズーム  Shift+F").clicked() {
-                                self.canvas.fit_selection_requested = true;
-                                ui.close();
-                            }
-                            if ui.button("全体表示  F").clicked() {
-                                self.canvas.fit_requested = true;
-                                self.fit_preview();
-                                ui.close();
-                            }
-                            ui.menu_button("テーマ", |ui| {
-                                for mode in theme::Mode::ALL {
-                                    if ui
-                                        .selectable_label(self.theme_mode == mode, mode.label())
-                                        .clicked()
-                                    {
-                                        self.set_theme(mode, ctx);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        });
-                        ui.menu_button("ヘルプ", |ui| {
-                            if ui.button("作品例を開く").clicked() {
-                                self.template_open = true;
-                                ui.close();
-                            }
-                            if ui.button("5ステップで覚える").clicked() {
-                                self.tutorial.start();
-                                ui.close();
-                            }
-                            if ui.button("ノード辞典  F1").clicked() {
-                                self.help_window.open_index();
-                                ui.close();
-                            }
-                            if ui.button("はじめての使い方").clicked() {
-                                self.help_open = true;
-                                ui.close();
-                            }
-                            if ui.button("ショートカット一覧").clicked() {
-                                self.shortcuts_open = true;
-                                ui.close();
-                            }
-                        });
-                        ui.separator();
-                        if melt::tool_button(
+                        if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
+                            self.stl_export.open_dialog();
+                            ui.close();
+                        }
+                        if ui.button("3DM に書き出す").clicked() {
+                            self.file_picker = Some(FilePicker::new(
+                                FileTask::Export3dm,
+                                self.start_directory(),
+                                export_3dm_file_name(&self.project.name),
+                            ));
+                            ui.close();
+                        }
+                        if ui.button("G-code（花瓶モード・未検証）").clicked() {
+                            self.gcode.open();
+                            ui.close();
+                        }
+                    });
+                    if plan.menus {
+                        self.toolbar_secondary_menus(ui, ctx);
+                    }
+                    if plan.show(toolbar_layout::Action::Add)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Plus,
                             "ノード",
                             "ノードを追加  Tab / Ctrl+K",
                             false,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.open_palette(self.canvas.center_for_add(&self.project), None);
-                        }
-                        if melt::tool_button(
+                    {
+                        self.open_palette(self.canvas.center_for_add(&self.project), None);
+                    }
+                    if plan.show(toolbar_layout::Action::Open)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Open,
                             "開く",
                             "開く  Ctrl+O",
                             false,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.open_dialog(ctx);
-                        }
-                        if melt::tool_button(
+                    {
+                        self.open_dialog(ctx);
+                    }
+                    if plan.show(toolbar_layout::Action::Save)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Save,
                             "保存",
                             "保存  Ctrl+S",
                             false,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.save(false);
-                        }
-                        if melt::tool_button(
+                    {
+                        self.save(false);
+                    }
+                    if plan.show(toolbar_layout::Action::Export)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Export,
                             "書き出し",
                             "形をファイルに書き出す（STL・OBJ・3MF）",
                             false,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.stl_export.open_dialog();
-                        }
-                        let name_width = (full.width() * 0.5 - ui.cursor().left() + full.left()
-                            - 150.)
-                            .clamp(0., 170.);
-                        if name_width >= 80. {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.project.name)
-                                    .desired_width(name_width)
-                                    .frame(false),
-                            )
-                            .on_hover_text("作品名を編集");
-                            if self.dirty {
-                                ui.label(theme::small("未保存"));
-                            }
-                        }
-                    },
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(full)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        if melt::tool_button(
+                    {
+                        self.stl_export.open_dialog();
+                    }
+                    if plan.show(toolbar_layout::Action::Fit)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Fit,
                             "全体",
                             "すべてのノードを画面に収める  F",
                             false,
-                            wide,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.canvas.fit_requested = true;
-                            self.fit_preview();
-                        }
-                        if melt::tool_button(
+                    {
+                        self.canvas.fit_requested = true;
+                        self.fit_preview();
+                    }
+                    if plan.show(toolbar_layout::Action::Diagnostics)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Diag,
                             "診断",
                             "エラーの原因と、時間のかかったノードを見る",
                             self.diagnostics_window.open,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.diagnostics_window.open = !self.diagnostics_window.open;
-                        }
-                        if melt::tool_button(
+                    {
+                        self.diagnostics_window.open = !self.diagnostics_window.open;
+                    }
+                    if plan.show(toolbar_layout::Action::Map)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Map,
                             "地図",
                             "全体の小さな地図を出す・隠す",
                             !self.canvas.hide_minimap,
-                            wide,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.canvas.hide_minimap = !self.canvas.hide_minimap;
-                        }
-                        if melt::tool_button(
+                    {
+                        self.canvas.hide_minimap = !self.canvas.hide_minimap;
+                    }
+                    if plan.show(toolbar_layout::Action::Grid)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Grid,
                             "格子",
                             "背景の点（格子）を出す・隠す",
                             !self.canvas.hide_grid,
-                            wide,
+                            false,
                         )
                         .clicked()
-                        {
-                            self.canvas.hide_grid = !self.canvas.hide_grid;
-                            let line = if self.canvas.hide_grid {
-                                "grid=off"
-                            } else {
-                                "grid=on"
-                            };
-                            if let Err(e) = ui_polish::save_setting_line(line) {
-                                self.notify(e, true);
-                            }
+                    {
+                        self.canvas.hide_grid = !self.canvas.hide_grid;
+                        let line = if self.canvas.hide_grid {
+                            "grid=off"
+                        } else {
+                            "grid=on"
+                        };
+                        if let Err(e) = ui_polish::save_setting_line(line) {
+                            self.notify(e, true);
                         }
-                        if melt::tool_button(
+                    }
+                    if plan.show(toolbar_layout::Action::Workspace)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Cube,
                             "3D",
                             "3D プレビューと設定パネルを出す・隠す",
                             self.show_workspace && !self.focus_mode,
-                            labels,
+                            false,
                         )
                         .clicked()
-                        {
-                            if self.focus_mode {
-                                self.focus_mode = false;
-                                self.show_workspace = true;
-                            } else {
-                                self.show_workspace = !self.show_workspace;
-                            }
+                    {
+                        if self.focus_mode {
+                            self.focus_mode = false;
+                            self.show_workspace = true;
+                        } else {
+                            self.show_workspace = !self.show_workspace;
                         }
-                        if melt::tool_button(
+                    }
+                    if plan.show(toolbar_layout::Action::Library)
+                        && melt::tool_button(
                             ui,
                             melt::Tool::Library,
                             "ライブラリ",
                             "ノード一覧（ライブラリ）を出す・隠す",
-                            self.show_library && !self.focus_mode,
-                            labels,
+                            visible_panels(
+                                self.focus_mode,
+                                self.show_library,
+                                self.show_workspace,
+                                ctx.content_rect().width(),
+                            )
+                            .0,
+                            false,
                         )
                         .clicked()
-                        {
-                            if self.focus_mode {
-                                self.focus_mode = false;
-                                self.show_library = true;
-                            } else {
-                                self.show_library = !self.show_library;
-                            }
+                    {
+                        self.toggle_library_for_width(ctx.content_rect().width());
+                    }
+                    if plan.name_edit {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.project.name)
+                                .desired_width(150.0)
+                                .frame(false),
+                        )
+                        .on_hover_text("作品名を編集");
+                        if self.dirty {
+                            ui.label(theme::small("未保存"));
                         }
-                    },
-                );
+                    }
+                    if plan.overflow {
+                        ui.menu_button("その他 ▾", |ui| {
+                            ui.set_min_width(160.0);
+                            if !plan.menus {
+                                ui.label("メニュー");
+                                self.toolbar_secondary_menus(ui, ctx);
+                                ui.separator();
+                            }
+                            if !plan.show(toolbar_layout::Action::Add)
+                                && ui.button("＋ ノードを追加  Tab / Ctrl+K").clicked()
+                            {
+                                self.open_palette(self.canvas.center_for_add(&self.project), None);
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Open)
+                                && ui.button("開く  Ctrl+O").clicked()
+                            {
+                                self.open_dialog(ctx);
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Save)
+                                && ui.button("保存  Ctrl+S").clicked()
+                            {
+                                self.save(false);
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Export)
+                                && ui.button("書き出し（STL・OBJ・3MF）").clicked()
+                            {
+                                self.stl_export.open_dialog();
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Fit)
+                                && ui.button("全体表示  F").clicked()
+                            {
+                                self.canvas.fit_requested = true;
+                                self.fit_preview();
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Diagnostics)
+                                && ui.button("診断と処理時間").clicked()
+                            {
+                                self.diagnostics_window.open = !self.diagnostics_window.open;
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Map) {
+                                let mut show_map = !self.canvas.hide_minimap;
+                                if ui.checkbox(&mut show_map, "ミニマップを表示").changed()
+                                {
+                                    self.canvas.hide_minimap = !show_map;
+                                    ui.close();
+                                }
+                            }
+                            if !plan.show(toolbar_layout::Action::Grid) {
+                                let old = self.canvas.hide_grid;
+                                ui.checkbox(&mut self.canvas.hide_grid, "格子を隠す");
+                                if old != self.canvas.hide_grid {
+                                    let line = if self.canvas.hide_grid {
+                                        "grid=off"
+                                    } else {
+                                        "grid=on"
+                                    };
+                                    if let Err(e) = ui_polish::save_setting_line(line) {
+                                        self.notify(e, true);
+                                    }
+                                    ui.close();
+                                }
+                            }
+                            if !plan.show(toolbar_layout::Action::Workspace)
+                                && ui.button("3D プレビューを切り替え").clicked()
+                            {
+                                if self.focus_mode {
+                                    self.focus_mode = false;
+                                    self.show_workspace = true;
+                                } else {
+                                    self.show_workspace = !self.show_workspace;
+                                }
+                                ui.close();
+                            }
+                            if !plan.show(toolbar_layout::Action::Library)
+                                && ui.button("ライブラリを切り替え").clicked()
+                            {
+                                self.toggle_library_for_width(ctx.content_rect().width());
+                                ui.close();
+                            }
+                        });
+                    }
+                });
             });
     }
     fn library(&mut self, ctx: &egui::Context) {
-        let width = ctx.available_rect().width();
-        let maximum = (width * 0.33).clamp(140., 290.);
+        let bounds = sidebar_width::library(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "library", bounds);
         egui::SidePanel::left("library")
-            .default_width(205_f32.min(maximum))
-            .min_width(140.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(
                 egui::Frame::new()
@@ -3291,12 +3404,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
-        let remaining = ctx.available_rect().width();
-        let maximum = (remaining - 220.).clamp(150., 850.);
+        let bounds = sidebar_width::workspace(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
-            .default_width((remaining * 0.42).clamp(150., maximum))
-            .min_width(150.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(egui::Frame::new().fill(theme::workspace_bg()))
             .show(ctx, |ui| {
@@ -3337,7 +3449,9 @@ impl NodesApp {
                     self.discard_outdated_preview();
                 }
                 let fraction = if self.show_inspector { 0.48 } else { 0.90 };
-                let h = (ui.available_height() * fraction).max(48.);
+                let remaining_height = ui.available_height().max(0.);
+                let preview_limit = (remaining_height - 34.).max(0.);
+                let h = (remaining_height * fraction).max(48.).min(preview_limit);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -4042,12 +4156,7 @@ impl NodesApp {
             ToggleSnap => self.toggle_snap(),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
-                if self.focus_mode {
-                    self.focus_mode = false;
-                    self.show_library = true;
-                } else {
-                    self.show_library = !self.show_library;
-                }
+                self.toggle_library_for_width(ctx.content_rect().width());
             }
             ToggleWorkspacePanel => {
                 if self.focus_mode {
@@ -4495,7 +4604,10 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
-        if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
+        if !self.focus_mode
+            && self.workspace_mode != WorkspaceMode::Easy
+            && ctx.content_rect().height() >= 420.
+        {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
@@ -4508,9 +4620,13 @@ impl eframe::App for NodesApp {
         );
         if library {
             self.library(ctx);
+        } else {
+            self.sidebar_widths.hidden("library");
         }
         if workspace {
             self.right_panel(ctx);
+        } else {
+            self.sidebar_widths.hidden("workspace");
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -5072,6 +5188,8 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
                 && x.baked == y.baked
         })
 }
+mod sidebar_width;
+
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
@@ -5143,6 +5261,16 @@ fn visible_panels(focus: bool, library: bool, workspace: bool, width: f32) -> (b
         (false, false)
     } else {
         (library && (!workspace || width >= 850.), workspace)
+    }
+}
+
+/// Explicitly open the requested panel in a compact window without mutating
+/// workspace choices merely because the window was resized.
+fn library_toggle(focus: bool, library: bool, workspace: bool, width: f32) -> (bool, bool) {
+    if !focus && visible_panels(false, library, workspace, width).0 {
+        (false, workspace)
+    } else {
+        (true, workspace && width >= 850.)
     }
 }
 
@@ -6562,6 +6690,76 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_display_fixture_library_switch() {
+        for width in [480., 683., 768., 849.] {
+            let saved = (true, true);
+            assert_eq!(visible_panels(false, saved.0, saved.1, width), (false, true));
+            let chosen = library_toggle(false, saved.0, saved.1, width);
+            assert_eq!(chosen, (true, false));
+            assert_eq!(visible_panels(false, chosen.0, chosen.1, width), chosen);
+            assert_eq!(library_toggle(false, chosen.0, chosen.1, width), (false, false));
+            assert_eq!(library_toggle(true, false, true, width), (true, false));
+        }
+        assert_eq!(library_toggle(false, false, true, 850.), (true, true));
+        assert_eq!(library_toggle(false, true, true, 1100.), (false, true));
+    }
+
+    #[test]
+    fn compact_display_fixture_actual_toolbar_at_windows_dpi() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
+        theme::configure(&ctx, theme::Mode::Melt);
+        app.theme_mode = theme::Mode::Melt;
+        for (width, height) in [(1024., 768.), (1366., 768.), (1920., 1080.)] {
+            for dpi in [1., 1.25, 1.5, 1.75, 2., 1.] {
+                let screen = egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width / dpi, height / dpi),
+                );
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(dpi);
+                let _ = ctx.run(raw.clone(), |ctx| app.topbar(ctx));
+                let output = ctx.run(raw, |ctx| app.topbar(ctx));
+                let buttons: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        egui::Shape::Rect(rect)
+                            if (rect.rect.height() - 28.).abs() < 0.01
+                                && rect.stroke.width == 1.
+                                && rect.rect.width() >= 28. =>
+                        {
+                            assert!(
+                                shape.clip_rect.expand(0.5).contains_rect(rect.rect),
+                                "clipped icon at {width}px / {dpi}"
+                            );
+                            Some(rect.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert!(!buttons.is_empty(), "no toolbar icons at {width}px / {dpi}");
+                for (index, button) in buttons.iter().enumerate() {
+                    assert!(screen.expand(0.5).contains_rect(*button));
+                    for other in &buttons[..index] {
+                        assert!(
+                            !button.shrink(0.5).intersects(other.shrink(0.5)),
+                            "overlapping icons at {width}px / {dpi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
