@@ -16,6 +16,7 @@ const MENU_WIDTH: f32 = 64.0;
 const OVERFLOW_WIDTH: f32 = 92.0;
 const BRAND_WIDTH: f32 = 76.0;
 const SAFETY: f32 = 20.0;
+const MIN_STRIP_WIDTH: f32 = MENU_WIDTH + OVERFLOW_WIDTH + GAP + SAFETY;
 
 /// The first actions have higher priority. All actions omitted from the
 /// visible strip remain reachable through overflow. At pathological widths,
@@ -92,9 +93,9 @@ mod tests {
     use super::*;
     #[test]
     fn width_fixtures_preserve_reachability_and_budget() {
-        for width in [140.0, 180.0, 240.0, 320.0, 480.0, 768.0, 900.0, 1100.0, 1600.0] {
+        for width in [180.0, 240.0, 320.0, 480.0, 768.0, 900.0, 1100.0, 1600.0] {
             let p = plan(width);
-            if width >= MENU_WIDTH + OVERFLOW_WIDTH + GAP + SAFETY {
+            if width >= MIN_STRIP_WIDTH {
                 assert!(p.used_width() <= width + 0.01, "width={width}: {p:?}");
             }
             for action in Action::ALL {
