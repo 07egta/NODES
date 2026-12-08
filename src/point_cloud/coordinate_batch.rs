@@ -51,11 +51,21 @@ fn distances_with(
     stop: &dyn Fn() -> bool,
     permit_simd: bool,
 ) -> Result<Vec<f64>, String> {
+    let simd = select_simd(points.len(), permit_simd, avx2_available());
+    distances_kernel(points, origin, normal, stop, simd)
+}
+
+fn distances_kernel(
+    points: &[Point],
+    origin: Point,
+    normal: Point,
+    stop: &dyn Fn() -> bool,
+    simd: bool,
+) -> Result<Vec<f64>, String> {
     if points.is_empty() {
         return Ok(Vec::new());
     }
     tick(0, stop)?;
-    let simd = select_simd(points.len(), permit_simd, avx2_available());
     let mut output = vec![0.; points.len()];
     for (block, (input, out)) in points
         .chunks(BLOCK)
@@ -80,11 +90,14 @@ fn try_simd(
     output: &mut [f64],
     enabled: bool,
 ) -> bool {
-    if !enabled || points.len() < 4 {
+    if !enabled
+        || !avx2_available()
+        || !(4..=BLOCK).contains(&points.len())
+        || output.len() != points.len()
+    {
         return false;
     }
-    // SAFETY: enabled comes from the runtime AVX2 probe; the private caller
-    // supplies matching input/output slices of at most BLOCK elements.
+    // SAFETY: CPU support and matching, bounded slice lengths were checked.
     unsafe { avx2_block(points, origin, normal, output) };
     true
 }
@@ -111,7 +124,9 @@ unsafe fn avx2_block(points: &[Point], origin: Point, normal: Point, output: &mu
     let mut z = [0.; BLOCK];
     // One bounded AoSoA tile (6 KiB); no cloud-wide conversion or heap scratch.
     for (i, point) in points[..full].iter().enumerate() {
-        [x[i], y[i], z[i]] = *point;
+        x[i] = point[0];
+        y[i] = point[1];
+        z[i] = point[2];
     }
     let ox = _mm256_set1_pd(origin[0]);
     let oy = _mm256_set1_pd(origin[1]);
@@ -234,6 +249,66 @@ mod tests {
                 "点群処理を中断しました。"
             );
             assert_eq!(calls.get(), 3);
+        }
+    }
+
+    #[test]
+    fn simd_wrapper_rejects_invalid_slice_shapes() {
+        let points = cloud(BLOCK + 1);
+        let mut output = vec![0.; BLOCK + 1];
+        assert!(!try_simd(&points, [0.; 3], [1.; 3], &mut output, true));
+        assert!(!try_simd(
+            &points[..4],
+            [0.; 3],
+            [1.; 3],
+            &mut output[..3],
+            true
+        ));
+    }
+
+    #[test]
+    #[ignore = "same-host Release timing; not a performance assertion"]
+    fn benchmark_coordinate_tiles() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let supported = avx2_available();
+        println!("avx2_available={supported}");
+        for n in [10_000, 100_000, 1_000_000] {
+            let points = cloud(n);
+            let origin = [1.5, -2., 3.];
+            let normal = [0.2, -0.8, 0.4];
+            let expected: Vec<_> = points.iter().map(|p| scalar(p, origin, normal)).collect();
+            let mut samples = [Vec::new(), Vec::new()];
+            for trial in 0..21 {
+                for offset in 0..2 {
+                    let mode = (trial + offset) % 2;
+                    let start = Instant::now();
+                    let actual = distances_kernel(
+                        black_box(&points),
+                        origin,
+                        normal,
+                        &|| false,
+                        mode == 1 && supported,
+                    )
+                    .unwrap();
+                    let elapsed = start.elapsed().as_secs_f64() * 1e3;
+                    assert_same(&actual, &expected);
+                    samples[mode].push(elapsed);
+                }
+            }
+            for (mode, values) in samples.iter_mut().enumerate() {
+                values.sort_by(f64::total_cmp);
+                let label = if mode == 0 || !supported {
+                    "scalar"
+                } else {
+                    "packed_avx2"
+                };
+                println!(
+                    "n={n} mode={label} p50_ms={:.6} p95_ms={:.6}",
+                    values[10], values[19]
+                );
+            }
         }
     }
 
