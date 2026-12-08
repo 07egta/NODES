@@ -93,6 +93,11 @@ pub(super) fn show_details(
             )));
         }
     }
+    ui.label(crate::theme::small(if entry.upstream_root_count > 0 {
+        "原因候補の入力と設定を確認してください。"
+    } else {
+        "このノードの入力と設定を確認してください。"
+    }));
 }
 
 pub(super) fn show_fallback(ui: &mut egui::Ui, blocked: bool, name: &str, message: &str) {
@@ -108,6 +113,11 @@ pub(super) fn show_fallback(ui: &mut egui::Ui, blocked: bool, name: &str, messag
     if truncated {
         ui.label(crate::theme::small("長いメッセージの一部を省略しています。"));
     }
+    ui.label(crate::theme::small(if blocked {
+        "原因ノードの入力と設定を確認してください。"
+    } else {
+        "このノードの入力と設定を確認してください。"
+    }));
 }
 
 #[cfg(test)]
@@ -122,18 +132,36 @@ mod tests {
         persistence::Project,
     };
 
-    type PaintedCircle = (Color32, f32, Pos2);
+    #[derive(Default)]
+    struct Paint {
+        labels: Vec<String>,
+        circles: Vec<(Color32, f32, Pos2)>,
+        triangles: Vec<(Color32, Pos2)>,
+    }
 
-    fn collect(shape: &Shape, text: &mut Vec<String>, colors: &mut Vec<PaintedCircle>) {
-        match shape {
-            Shape::Text(shape) => text.push(shape.galley.text().to_owned()),
-            Shape::Circle(shape) => colors.push((shape.fill, shape.radius, shape.center)),
-            Shape::Vec(shapes) => {
-                for shape in shapes {
-                    collect(shape, text, colors);
+    impl Paint {
+        fn collect(&mut self, shape: &Shape) {
+            match shape {
+                Shape::Text(shape) => self.labels.push(shape.galley.text().to_owned()),
+                Shape::Circle(shape) => self.circles.push((shape.fill, shape.radius, shape.center)),
+                Shape::Path(shape) if shape.points.len() == 3 => {
+                    self.triangles.push((shape.fill, shape.points[0]));
                 }
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        self.collect(shape);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+        }
+
+        fn from_frame(frame: &egui::FullOutput) -> Self {
+            let mut paint = Self::default();
+            for shape in &frame.shapes {
+                paint.collect(&shape.shape);
+            }
+            paint
         }
     }
 
@@ -144,7 +172,7 @@ mod tests {
         evaluation: &Evaluation,
         report: &DiagnosticReport,
         stale: bool,
-    ) -> (Vec<String>, Vec<PaintedCircle>) {
+    ) -> Paint {
         let frame = ctx.run(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(950., 650.))),
@@ -163,12 +191,7 @@ mod tests {
                 });
             },
         );
-        let mut labels = Vec::new();
-        let mut colors = Vec::new();
-        for shape in &frame.shapes {
-            collect(&shape.shape, &mut labels, &mut colors);
-        }
-        (labels, colors)
+        Paint::from_frame(&frame)
     }
 
     #[test]
@@ -196,22 +219,35 @@ mod tests {
         assert_eq!(failure(&report, joined).unwrap().upstream_root_count, 2);
 
         for stale in [false, true] {
-            let (labels, colors) =
-                render(&ctx, &mut canvas, &mut project, &failed, &report, stale);
-            assert_eq!(labels.iter().any(|s| s == "×2"), !stale, "{labels:?}");
-            let node = project.graph.node(a).unwrap();
-            let corner = to_screen(
-                node.position,
-                canvas.last_rect.unwrap(),
-                project.pan,
-                project.zoom,
-            ) + egui::vec2(node_size(node).x, 0.);
-            let center = corner - egui::vec2(7.5, 7.5);
+            let paint = render(&ctx, &mut canvas, &mut project, &failed, &report, stale);
             assert_eq!(
-                colors.iter().any(|(fill, radius, pos)| {
+                paint.labels.iter().any(|s| s == "×2"),
+                !stale,
+                "{:?}",
+                paint.labels
+            );
+            let corner = |id| {
+                let node = project.graph.node(id).unwrap();
+                to_screen(
+                    node.position,
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    project.zoom,
+                ) + egui::vec2(node_size(node).x, 0.)
+            };
+            let center = corner(a) - egui::vec2(7.5, 7.5);
+            assert_eq!(
+                paint.circles.iter().any(|(fill, radius, pos)| {
                     *fill == crate::theme::error()
                         && (*radius - 5.5).abs() < 0.01
                         && pos.distance(center) < 0.1
+                }),
+                !stale
+            );
+            let triangle_tip = corner(joined) - egui::vec2(7.5, 13.);
+            assert_eq!(
+                paint.triangles.iter().any(|(fill, tip)| {
+                    *fill == crate::theme::muted() && tip.distance(triangle_tip) < 0.1
                 }),
                 !stale
             );
@@ -227,22 +263,29 @@ mod tests {
                 .insert("b".into(), 2.);
             let evaluation = evaluator.evaluate(&project.graph, &|| false);
             let report = diagnose(&project.graph, &evaluation);
-            let (labels, colors) = render(
-                &ctx,
-                &mut canvas,
-                &mut project,
-                &evaluation,
-                &report,
-                false,
-            );
-            assert!(!labels.iter().any(|s| s == "×2"), "{labels:?}");
-            let red_badges = colors
+            let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
+            assert!(!paint.labels.iter().any(|s| s == "×2"), "{:?}", paint.labels);
+            let red_badges = paint
+                .circles
                 .iter()
                 .filter(|(fill, radius, _)| {
                     *fill == crate::theme::error() && (*radius - 5.5).abs() < 0.01
                 })
                 .count();
             assert_eq!(red_badges, 1 - index);
+            let node = project.graph.node(joined).unwrap();
+            let triangle_tip = to_screen(
+                node.position,
+                canvas.last_rect.unwrap(),
+                project.pan,
+                project.zoom,
+            ) + egui::vec2(node_size(node).x - 7.5, -13.);
+            assert_eq!(
+                paint.triangles.iter().any(|(fill, tip)| {
+                    *fill == crate::theme::muted() && tip.distance(triangle_tip) < 0.1
+                }),
+                index == 0
+            );
             assert_eq!(
                 failure(&report, joined).map(|entry| entry.upstream_root_count),
                 (index == 0).then_some(1)
@@ -258,10 +301,16 @@ mod tests {
         assert_eq!(short.chars().count(), MAX_MESSAGE_CHARS);
         assert!(short.contains("日本語🚀"));
         assert!(!short.contains('\n'));
-        assert_eq!(
-            preview("短文", MAX_MESSAGE_CHARS),
-            ("短文".into(), false)
-        );
+        assert_eq!(preview("短文", MAX_MESSAGE_CHARS), ("短文".into(), false));
+
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
+        // Exercise the real report's bounded message as well as the raw fallback.
+        let mut evaluation = Evaluation::default();
+        evaluation.outputs.insert(id, Err(raw.clone()));
+        let report = diagnose(&graph, &evaluation);
+        let entry = failure(&report, id).unwrap();
+        assert!(entry.message_truncated);
 
         let ctx = egui::Context::default();
         let frame = ctx.run(
@@ -271,18 +320,95 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    show_details(ui, &graph, &report, entry);
                     show_fallback(ui, false, "長文テスト", &raw);
                 });
             },
         );
-        let mut labels = Vec::new();
-        let mut colors = Vec::new();
-        for shape in &frame.shapes {
-            collect(&shape.shape, &mut labels, &mut colors);
-        }
-        assert!(labels.iter().any(|s| s.contains("一部を省略")));
-        let message = labels.iter().find(|s| s.starts_with("原因:")).unwrap();
+        let paint = Paint::from_frame(&frame);
+        assert!(paint.labels.iter().any(|s| s.contains("一部を省略")));
+        let detail = paint
+            .labels
+            .iter()
+            .find(|s| s.starts_with("日本語"))
+            .unwrap();
+        assert_eq!(detail.chars().count(), MAX_MESSAGE_CHARS);
+        let message = paint
+            .labels
+            .iter()
+            .find(|s| s.starts_with("原因:"))
+            .unwrap();
         assert!(message.chars().count() < MAX_MESSAGE_CHARS + 100);
+        assert_eq!(evaluation.outputs[&id].as_ref().unwrap_err(), &raw);
         assert_eq!(raw.chars().count(), 10_000);
+    }
+
+    #[test]
+    fn badge_fixture_small_zoom_and_theme_geometry() {
+        for mode in crate::theme::Mode::ALL {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, mode);
+            for zoom in [0.2, 1., 2.] {
+                let frame = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(900., 700.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let card = Rect::from_min_size(
+                                egui::pos2(100., 100.),
+                                egui::vec2(218., 100.) * zoom,
+                            );
+                            let hit = crate::melt::error_badge(ui.painter(), card, zoom, true, 12);
+                            assert!(hit.bottom() <= card.top() + 0.1);
+                            assert!(hit.right() <= card.right() + 0.1);
+                        });
+                    },
+                );
+                let paint = Paint::from_frame(&frame);
+                assert_eq!(paint.labels.iter().any(|s| s == "×12"), zoom >= 0.62);
+                assert!(
+                    paint
+                        .triangles
+                        .iter()
+                        .any(|(fill, _)| *fill == crate::theme::muted())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn badge_fixture_disabled_and_cancelled_snapshots() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [40., 60.]).unwrap();
+        graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        let mut project = Project::new("badge cancellation fixture", graph);
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        let mut evaluator = Evaluator::default();
+        let mut evaluation = evaluator.evaluate(&project.graph, &|| false);
+        assert!(evaluation.outputs[&id].is_err());
+
+        evaluation.cancelled = true;
+        let report = diagnose(&project.graph, &evaluation);
+        let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
+        assert!(!paint.circles.iter().any(|(fill, r, _)| {
+            *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01
+        }));
+
+        project.graph.node_mut(id).unwrap().off = true;
+        let evaluation = evaluator.evaluate(&project.graph, &|| false);
+        let report = diagnose(&project.graph, &evaluation);
+        let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
+        assert!(failure(&report, id).is_none());
+        assert!(!paint.circles.iter().any(|(fill, r, _)| {
+            *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01
+        }));
     }
 }
