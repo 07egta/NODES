@@ -46,6 +46,9 @@ const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 const BED_GRID_MM: f64 = 10.0;
 const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
 const MIN_EYE_DISTANCE_FRACTION: f64 = 0.05;
+const MIN_CAMERA_SPAN: f64 = 1.0e-7;
+const MAX_CAMERA_SPAN: f64 = 1.0e12;
+const ZERO_EXTENT_FIT_SPAN: f64 = 1.0;
 
 pub struct PreviewItem {
     pub node_id: u64,
@@ -1361,7 +1364,7 @@ impl Viewport {
 
     fn camera(&self, rect: Rect) -> Camera {
         let (right, up, eye) = self.basis();
-        let span = self.span.max(1.0e-7);
+        let span = self.span.max(MIN_CAMERA_SPAN);
         Camera {
             right,
             up,
@@ -1417,7 +1420,7 @@ impl Viewport {
 
     fn zoom_by(&mut self, rect: Rect, factor: f64, anchor: Option<Pos2>) {
         let camera = anchor.map(|p| (self.camera(rect), p));
-        self.span = (self.span / factor).clamp(1.0e-7, 1.0e12);
+        self.span = (self.span / factor).clamp(MIN_CAMERA_SPAN, MAX_CAMERA_SPAN);
         if let Some((before, p)) = camera {
             let after = self.camera(rect);
             let x = f64::from(p.x - before.center.x);
@@ -1475,7 +1478,13 @@ impl Viewport {
             } else {
                 perspective_span
             };
-            self.span = span.clamp(1.0, 1.0e12);
+            // Keep a readable fallback for a lone point or an end-on view,
+            // but let a model with visible extent use the normal zoom range.
+            self.span = if span > 0.0 {
+                span.clamp(MIN_CAMERA_SPAN, MAX_CAMERA_SPAN)
+            } else {
+                ZERO_EXTENT_FIT_SPAN
+            };
         } else {
             self.target = [0.0; 3];
             self.span = 140.0;
@@ -3906,6 +3915,45 @@ mod rendering_tests {
                     "{world:?} projected to {pos:?} outside {rect:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn submillimeter_model_fills_view_on_first_fit_and_fit_button() {
+        for orthographic in [true, false] {
+            let points = vec![[-0.0005, -0.0009, -0.0002], [0.0005, 0.0009, 0.0002]];
+            let mut test = PerspectiveFitTest::new(points);
+            test.view.orthographic = orthographic;
+            test.frame(vec![]);
+
+            let assert_framed = |test: &PerspectiveFitTest| {
+                test.assert_visible();
+                let a = test.view.test_project(test.points[0]).unwrap();
+                let b = test.view.test_project(test.points[1]).unwrap();
+                assert!(
+                    a.distance(b) > 100.0,
+                    "submillimeter geometry remained too small: {a:?}, {b:?}"
+                );
+            };
+            assert_framed(&test);
+
+            let rect = test.view.test_viewport_rect().unwrap();
+            test.view.zoom_by(rect, 0.1, None);
+            test.click("全体");
+            assert_framed(&test);
+        }
+    }
+
+    #[test]
+    fn fitting_a_single_point_retains_a_useful_scale() {
+        let point = [2.0, -3.0, 4.0];
+        for orthographic in [true, false] {
+            let mut test = PerspectiveFitTest::new(vec![point]);
+            test.view.orthographic = orthographic;
+            test.frame(vec![]);
+            test.assert_visible();
+            assert_eq!(test.view.target, point);
+            assert_eq!(test.view.span, ZERO_EXTENT_FIT_SPAN);
         }
     }
 

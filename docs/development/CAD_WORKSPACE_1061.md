@@ -38,3 +38,10 @@ Record the package source SHA (including the CI checkout SHA), executable SHA-25
 | W07 | True zero-node modeling and independent layer/property/command operations after #1062–#1065 integration | Blocked by dependencies |
 
 Hosted headless tests and build artifacts are not physical Windows GUI evidence. Reuse #1174's native CAD acceptance capture for W07 rather than inventing an additional evidence pipeline.
+
+## 2026-12-08 continuation: current main and session state
+
+- Audited original head `dbf3cdfb2268b962fc714274c7b6a03130cc65d3`, current main `29305e2b9b9015ac1143966cab004438eed03623`: 4 ahead / 49 behind before integration. Applied all 12 main app.rs hunks after reconstructing the exact main file from the old base; carried main's entire tree forward, including partial 3DM export notices, picker invalidation and tests. No force push or change to main.
+- Fixed the single rustfmt hunk reported by [Check 47842676294](https://github.com/07egta/NODES/actions/runs/47842676294). All later checks were skipped on that head. Re-run mandatory CI on the new head.
+- Retain each visited workspace's panel choices in memory, including settings-write failures and screenshot/test contexts. Re-selecting the current mode no longer exits focus mode. Actual mode changes still exit temporary focus and cancel a pending canvas wire when entering CAD; committed edits, selection, camera projection, dirty state and Undo/Redo remain shared. Added a session-layout and redo-branch regression; previous pointer tests remain.
+- No local cargo/rustfmt or git network access, no physical Windows desktop. New test not executed locally. #1134, #1169, #1133, #1137, #1016, #1014, #1017, #1021 and #1174 remain open/unmerged when inspected. Do not claim zero-node modeling or close #1050/#1061. Preserve pending independent object, command, layer and GUI changes when integrating.

@@ -456,11 +456,62 @@ mod tests {
         click(&mut app, &mut frame, 450., "3D ビュー");
         assert!(!app.cad_workspace.compact_dock);
         let output = run(&mut app, &mut frame, 450., vec![]);
-        assert!(output.shapes.iter().any(|s| has_text(&s.shape, "CAD ビュー")));
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| has_text(&s.shape, "CAD ビュー"))
+        );
         assert!(app.cad_workspace.quad);
         assert!(!document_changed(&before, &app.project));
         assert_eq!(app.canvas.selected, selected);
         assert!(app.history.can_undo());
+    }
+
+    #[test]
+    fn workspace_round_trip_retains_session_layout_and_redo_branch() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        // Screenshot context deliberately does not read or write user preferences.
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-layout.png")));
+        let original = app.project.clone();
+        app.history.checkpoint(&original);
+        let id = app.project.graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        app.canvas.select_only(id);
+        app.dirty = true;
+        let edited = app.project.clone();
+        app.switch_workspace(WorkspaceMode::Cad);
+        app.show_inspector = false;
+        app.cad_workspace.quad = true;
+        app.viewport.orthographic = false;
+        app.switch_workspace(WorkspaceMode::Nodes);
+        app.show_library = false;
+        app.focus_mode = true;
+        app.switch_workspace(WorkspaceMode::Nodes);
+        assert!(app.focus_mode);
+        app.switch_workspace(WorkspaceMode::Mixed);
+        app.show_inspector = false;
+        app.switch_workspace(WorkspaceMode::Cad);
+        assert!(!app.show_inspector);
+        assert!(app.cad_workspace.quad);
+        assert!(!app.viewport.orthographic);
+        assert!(!app.focus_mode);
+        assert!(app.dirty);
+        assert!(app.canvas.selected.contains(&id));
+        assert!(!document_changed(&edited, &app.project));
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.undo(ctx));
+        assert!(!document_changed(&original, &app.project));
+        assert!(app.history.can_redo());
+        app.switch_workspace(WorkspaceMode::Nodes);
+        assert!(!app.show_library);
+        app.switch_workspace(WorkspaceMode::Mixed);
+        assert!(!app.show_inspector);
+        app.switch_workspace(WorkspaceMode::Cad);
+        assert!(!app.show_inspector);
+        assert!(app.history.can_redo());
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.redo(ctx));
+        assert!(!document_changed(&edited, &app.project));
     }
 
     #[test]
