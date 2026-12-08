@@ -46,8 +46,7 @@ pub(super) fn candidates(graph: &Graph, edge: &Edge) -> Vec<Candidate> {
     else {
         return Vec::new();
     };
-    let Some(source) = wire_output_type(graph, edge.from).filter(|t| *t != DataType::Any)
-    else {
+    let Some(source) = wire_output_type(graph, edge.from).filter(|t| *t != DataType::Any) else {
         return Vec::new();
     };
     let mut result = Vec::new();
@@ -149,8 +148,16 @@ mod tests {
     fn both_input_sockets_are_offered_and_only_the_chosen_edge_is_split() {
         let (mut graph, edge, other, sibling) = fixture();
         let choices = candidates(&graph, &edge);
-        assert!(choices.iter().any(|c| c.kind == NodeKind::Add && c.input == "a"));
-        assert!(choices.iter().any(|c| c.kind == NodeKind::Add && c.input == "b"));
+        assert!(
+            choices
+                .iter()
+                .any(|c| c.kind == NodeKind::Add && c.input == "a")
+        );
+        assert!(
+            choices
+                .iter()
+                .any(|c| c.kind == NodeKind::Add && c.input == "b")
+        );
         assert!(!choices.iter().any(|c| c.kind == NodeKind::CurveReverse));
         let before = graph.clone();
         // Merely viewing candidates is not an edit.
