@@ -51,7 +51,7 @@ pub(crate) fn selected_properties(graph: &Graph, selected: &BTreeSet<NodeId>) ->
             let spec = node.kind.spec().inputs.iter().find(|input| input.key == key)?;
             let default = spec.default?;
             let value = node.params.get(key).copied().unwrap_or(default);
-            Some(format!("{:016x}", value.to_bits()))
+            Some(format!("{value}"))
         });
         result.push((key, value));
     }
