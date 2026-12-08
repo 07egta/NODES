@@ -348,8 +348,10 @@ mod tests {
         graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
         let evaluation = Evaluator::default().evaluate(&graph, &|| false);
         let report = diagnose(&graph, &evaluation);
-        let mut window = crate::diagnostics_ui::DiagnosticsWindow::default();
-        window.open = true;
+        let mut window = crate::diagnostics_ui::DiagnosticsWindow {
+            open: true,
+            ..Default::default()
+        };
         let _ = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, false, 1);
         window.inspect_target = Some(id);
         let current = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, false, 1);
