@@ -2409,8 +2409,7 @@ fn raster_triangle_may_cover_sample(v: [RasterVertex; 3], size: [usize; 2]) -> b
     let y0 = min_y.floor().clamp(0.0, last_y) as usize;
     let y1 = max_y.ceil().clamp(0.0, last_y) as usize;
     (y0..=y1).any(|y| {
-        (x0..=x1)
-            .any(|x| nodes::raster::sample_key(v, x as f32 + 0.5, y as f32 + 0.5).is_some())
+        (x0..=x1).any(|x| nodes::raster::sample_key(v, x as f32 + 0.5, y as f32 + 0.5).is_some())
     })
 }
 
@@ -4445,8 +4444,7 @@ mod lod_tests {
                 for repeat in 0..7 {
                     for lod in [repeat % 2 == 0, repeat % 2 != 0] {
                         let start = Instant::now();
-                        let projection =
-                            viewport.project_with_lod(camera, rect, 1.0, true, 0, lod);
+                        let projection = viewport.project_with_lod(camera, rect, 1.0, true, 0, lod);
                         let seconds = start.elapsed().as_secs_f64();
                         let submitted = projection.raster_nodes.len();
                         let texture_bytes = projection.raster_size.iter().product::<usize>() * 4;
@@ -4638,3 +4636,7 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "viewport/lod_motion_tests.rs"]
+mod lod_motion_tests;
