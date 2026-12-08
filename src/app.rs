@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod capability_catalog_ui;
 mod cold_open;
 
 struct ComputeRequest {
@@ -369,6 +370,7 @@ pub struct NodesApp {
     part_target: Option<u64>,
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
+    capability_catalog: capability_catalog_ui::CapabilityCatalogWindow,
     /// 値を見る window for the selected node.
     values_open: bool,
     /// File import node waiting for the picker.
@@ -545,6 +547,7 @@ impl NodesApp {
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
+            capability_catalog: capability_catalog_ui::CapabilityCatalogWindow::default(),
             values_open: false,
             import_target: None,
             wire_source: None,
@@ -2263,6 +2266,10 @@ impl NodesApp {
                                 self.tutorial.start();
                                 ui.close();
                             }
+                            if ui.button("AI能力カタログ").clicked() {
+                                self.capability_catalog.open = true;
+                                ui.close();
+                            }
                             if ui.button("ノード辞典  F1").clicked() {
                                 self.help_window.open_index();
                                 ui.close();
@@ -3416,6 +3423,7 @@ impl NodesApp {
             && !self.template_open
             && !self.help_open
             && !self.help_window.open
+            && !self.capability_catalog.open
             && !self.shortcuts_open
             && !self.stl_export.is_open()
             && !self.gcode.is_open()
@@ -4488,6 +4496,7 @@ impl eframe::App for NodesApp {
             && !self.command_palette.open
             && !self.template_open
             && !self.help_open
+            && !self.capability_catalog.open
             && !self.gcode.is_open()
             && self.file_picker.is_none()
         {
@@ -4552,6 +4561,7 @@ impl eframe::App for NodesApp {
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
         self.help_dialog(ctx);
+        self.capability_catalog.show(ctx);
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
