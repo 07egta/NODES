@@ -184,7 +184,8 @@ def tree(repo, sha, prefix):
         not prefix.startswith("/") and "\\" not in prefix and ":" not in prefix
         and all(p not in ("", ".", "..") for p in prefix.split("/"))
     ), "invalid tree prefix")
-    data = git(repo, "ls-tree", "-r", "-z", "--full-tree", sha, "--", prefix)
+    audit.require(git(repo, "cat-file", "-t", sha).strip() == b"commit", "expected a commit")
+    data = git(repo, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", sha, "--", prefix)
     result = {}
     for record in data.split(b"\0"):
         if not record:
@@ -239,8 +240,74 @@ def release(args):
     checked, ledgers = audit.checked_in_evidence(root, tracked, audit.lock_inventory(lock))
     inventory = audit.build_inventory(full, lock, checked, ledgers)
     sbom, report = render(full, filtered, inventory, source, args.target)
+    # Exact original bytes accompany the rendered NOTICE; tracked source notes
+    # provide provenance pointers but are not independent upstream verification.
+    evidence = {}
+    for row in report["packages"]:
+        for item in row["checked_in_license_texts"]:
+            if item["status"] != "matches_recorded_text_hash":
+                continue
+            path = item["path"]
+            data = audit.repository_bytes(root, path, tracked)
+            audit.require(hashlib.sha256(data).hexdigest() == item["actual_sha256"],
+                          "notice hash mismatch")
+            evidence[path] = (data, "matches_recorded_text_hash")
+            source_note = str(PurePosixPath(path).parent / "SOURCE.txt")
+            if source_note in tracked:
+                evidence[source_note] = (
+                    audit.repository_bytes(root, source_note, tracked),
+                    "tracked_source_note_not_independently_verified")
+    # These are committed supporting notices, not proof of linked/shipped content.
+    support = (
+        "LICENSE-MIT", "LICENSE-APACHE", "assets/FONT-LICENSE.txt",
+        "docs/THIRD_PARTY_NOTICES.md", "docs/SOLIDCRAFT_CHANGES.md",
+        "docs/development/RHINO9_CODEC_VENDOR.md", "vendor/README.md",
+        "crates/sc-geom/LICENSE-MIT", "crates/sc-geom/LICENSE-APACHE",
+        "crates/sc-kernel/LICENSE-MIT", "crates/sc-kernel/LICENSE-APACHE",
+        "crates/sc-sketch/LICENSE-MIT", "crates/sc-sketch/LICENSE-APACHE",
+        "vendor/matext4cgmath/LICENSE", "vendor/truck-geometry/LICENSE",
+        "vendor/truck-geometry/LICENSE-MONSTERTRUCK", "vendor/truck-meshalgo/LICENSE",
+        "vendor/truck-shapeops/LICENSE", "vendor/truck-stepio/LICENSE",
+        "licenses/crates/cadmpeg-codec-rhino-0.6.12/LICENSE",
+        "licenses/crates/cadmpeg-codec-rhino-0.6.12/SOURCE.txt",
+        "licenses/fonts", "licenses/runtime", "licenses/solidcraft-forms",
+        "licenses/upstream",
+    )
+    raw = git(root, "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree",
+              source, "--", *support)
+    for record in raw.split(b"\0"):
+        if not record:
+            continue
+        header, name = record.split(b"\t", 1)
+        mode, kind, oid = header.decode("ascii").split()
+        path = name.decode("utf-8")
+        audit.require(mode in ("100644", "100755") and kind == "blob"
+                      and SHA.fullmatch(oid) is not None, "non-regular supporting notice")
+        audit.require("\\" not in path and ":" not in path and
+                      all(part not in ("", ".", "..") for part in path.split("/")),
+                      "unsafe supporting notice path")
+        size = int(git(root, "cat-file", "-s", oid).strip())
+        audit.require(size <= audit.MAX_TEXT, "supporting notice too large")
+        data = git(root, "cat-file", "blob", oid)
+        if path in evidence:
+            audit.require(evidence[path][0] == data, "conflicting supporting notice")
+        else:
+            evidence[path] = (data, "tracked_at_source_sha_not_shipment_proof")
+    audit.require(sum(len(data) for data, _ in evidence.values()) <= audit.MAX_INPUT,
+                  "notice bundle too large")
+    report["notice_evidence"] = [
+        {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "status": status}
+        for path, (data, status) in sorted(evidence.items())
+    ]
+    report["missing_support_paths"] = [
+        prefix for prefix in support
+        if not any(p == prefix or p.startswith(prefix + "/") for p in evidence)
+    ]
     text = notice_text(report, lambda path: audit.repository_bytes(root, path, tracked))
+    audit.require(len(text) <= audit.MAX_INPUT, "NOTICE rendering too large")
     args.output.mkdir(parents=True, exist_ok=False)
+    for path, (data, _) in sorted(evidence.items()):
+        audit.atomic_write(args.output / "license-evidence" / path, data)
     audit.atomic_write(args.output / "sbom.cdx.json", audit.serialize(sbom))
     audit.atomic_write(args.output / "license-report.json", audit.serialize(report))
     audit.atomic_write(args.output / "NOTICE.txt", text)
