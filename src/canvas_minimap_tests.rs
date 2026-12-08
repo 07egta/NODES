@@ -86,8 +86,10 @@ fn minimap_large_graph_keeps_both_extremes_and_rejects_empty() {
     let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.));
     let view = map.viewport(canvas, [9e6, 9e6], 1.);
     assert!(!view.intersects(inner));
-    let edge = map.clamp_to_inner(view.center());
-    assert_eq!(edge, inner.min);
+    let (marker, inside) = map.position_marker(view.center());
+    assert!(!inside);
+    assert_eq!(marker, inner.min + egui::vec2(4., 4.));
+    assert_eq!(map.position_marker(inner.center()), (inner.center(), true));
 }
 
 #[test]
@@ -105,7 +107,11 @@ fn minimap_drag_grab_offset_and_edge_clamp() {
     let view = map.viewport(canvas, pan, zoom);
     let origin = view.center() + egui::vec2(3., -2.);
     let offset = map.drag_offset(origin, canvas, pan, zoom);
-    close(map.pan_for(origin, offset, canvas, zoom).into(), pan.into(), 1e-3);
+    close(
+        map.pan_for(origin, offset, canvas, zoom).into(),
+        pan.into(),
+        1e-3,
+    );
     let delta = egui::vec2(10., 5.);
     let expected = Pos2::from(pan) - delta / map.scale * zoom;
     close(
@@ -118,10 +124,7 @@ fn minimap_drag_grab_offset_and_edge_clamp() {
         map.pan_for(outside, offset, canvas, zoom),
         map.pan_for(map.inner.max, offset, canvas, zoom)
     );
-    assert_eq!(
-        map.drag_offset(map.inner.min, canvas, pan, zoom),
-        Vec2::ZERO
-    );
+    assert_eq!(map.drag_offset(map.inner.min, canvas, pan, zoom), Vec2::ZERO);
 }
 
 fn button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -140,7 +143,10 @@ fn minimap_headless_click_drag_release_and_empty_graph() {
     let mut graph = Graph::default();
     for i in 0..10 {
         graph
-            .add(NodeKind::Reroute, [-2_000. + i as f32 * 450., -900. + i as f32 * 200.])
+            .add(
+                NodeKind::Reroute,
+                [-2_000. + i as f32 * 450., -900. + i as f32 * 200.],
+            )
             .unwrap();
     }
     let mut project = Project::new("minimap fixture", graph);
@@ -169,7 +175,11 @@ fn minimap_headless_click_drag_release_and_empty_graph() {
     // Graph extents are [-2000, 2084] x [-900, 926].
     let expected_center = egui::pos2(42., 13.);
     let expected_pan = (rect.size() / 2. - expected_center.to_vec2()).to_pos2();
-    frame(&mut canvas, &mut project, vec![egui::Event::PointerMoved(click)]);
+    frame(
+        &mut canvas,
+        &mut project,
+        vec![egui::Event::PointerMoved(click)],
+    );
     frame(&mut canvas, &mut project, vec![button(click, true)]);
     frame(&mut canvas, &mut project, vec![button(click, false)]);
     close(project.pan.into(), expected_pan, 1e-3);
@@ -177,9 +187,17 @@ fn minimap_headless_click_drag_release_and_empty_graph() {
     let origin = click + egui::vec2(3., 0.);
     let delta = egui::vec2(12., 5.);
     let moved = origin + delta;
-    frame(&mut canvas, &mut project, vec![egui::Event::PointerMoved(origin)]);
+    frame(
+        &mut canvas,
+        &mut project,
+        vec![egui::Event::PointerMoved(origin)],
+    );
     frame(&mut canvas, &mut project, vec![button(origin, true)]);
-    frame(&mut canvas, &mut project, vec![egui::Event::PointerMoved(moved)]);
+    frame(
+        &mut canvas,
+        &mut project,
+        vec![egui::Event::PointerMoved(moved)],
+    );
     close(project.pan.into(), expected_pan - delta / scale, 1e-2);
     let before_release = project.pan;
     frame(
