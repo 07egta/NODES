@@ -114,13 +114,10 @@ fn filtered_offsets_count_matches_and_preserve_original_ids() {
     let mut eval = Evaluation::default();
     let mut selection = Selection::default();
     selection.nodes.extend([1, 3, 6, 9]);
-    eval.outputs
-        .insert(1, Ok(Tree::single(Value::Number(1.0))));
-    eval.outputs
-        .insert(3, Ok(Tree::single(Value::Number(3.0))));
+    eval.outputs.insert(1, Ok(Tree::single(Value::Number(1.0))));
+    eval.outputs.insert(3, Ok(Tree::single(Value::Number(3.0))));
     eval.outputs.insert(6, Err("failed".into()));
-    eval.outputs
-        .insert(9, Ok(Tree::single(Value::Number(9.0))));
+    eval.outputs.insert(9, Ok(Tree::single(Value::Number(9.0))));
     let snapshot = Snapshot::legacy(revision(1), &graph, &eval, selection).unwrap();
     let filter = NodeFilter {
         selected: Some(true),
@@ -400,6 +397,92 @@ fn topology_search_preserves_indices_and_unknown_measurements() {
             )
             .unwrap_err(),
         ReadError::InvalidQuery
+    );
+}
+
+#[test]
+fn vertex_queries_preserve_source_indices_and_exact_positions() {
+    let graph = graph_of_numbers(2);
+    let mut evaluation = Evaluation::default();
+    let mesh = Mesh {
+        vertices: vec![
+            [0.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ],
+        triangles: vec![[0, 1, 2]],
+    };
+    evaluation
+        .outputs
+        .insert(0, Ok(Tree::single(Value::Mesh(Arc::new(mesh)))));
+    let body = nodes::kernel_bridge::box_solid(2.0, 3.0, 4.0, &|| false).unwrap();
+    evaluation
+        .outputs
+        .insert(1, Ok(Tree::single(Value::Brep(Arc::new(body)))));
+    let snapshot =
+        Snapshot::legacy(revision(1), &graph, &evaluation, Selection::default()).unwrap();
+    let reference = ShapeRef {
+        revision: revision(1),
+        address: address(0, 0),
+    };
+    let filter = TopologyFilter {
+        center_bounds: Some([[3.0, 0.0, 0.0], [3.0, 0.0, 0.0]]),
+        ..TopologyFilter::default()
+    };
+    let mut req = request(1);
+    req.limit = 1;
+    req.max_bytes = MIN_PAGE_BYTES;
+    for (offset, index) in [(0, 1), (1, 3)] {
+        req.offset = offset;
+        let result = snapshot
+            .topology_filtered(&req, &reference, TopologyKind::Vertex, &filter, &|| false)
+            .unwrap();
+        assert_eq!(result.items.len(), 1);
+        let row = &result.items[0];
+        assert_eq!(row.index, index);
+        assert_eq!(row.vertices, vec![index]);
+        assert_eq!(row.center.value, Some([3.0, 0.0, 0.0]));
+        assert_eq!(row.center.quality, Quality::Exact);
+        assert_eq!(row.area.quality, Quality::Unknown);
+        assert_eq!(row.length.quality, Quality::Unknown);
+        assert_eq!(result.next_offset, (offset == 0).then_some(1));
+        assert!(serde_json::to_vec(&result).unwrap().len() <= req.max_bytes);
+    }
+    let reference = ShapeRef {
+        revision: revision(1),
+        address: address(1, 0),
+    };
+    let result = snapshot
+        .topology(&request(1), &reference, TopologyKind::Vertex, &|| false)
+        .unwrap();
+    assert_eq!(result.items.len(), 8);
+    for x in [-1.0, 1.0] {
+        for y in [-1.5, 1.5] {
+            for z in [0.0, 4.0] {
+                assert_eq!(
+                    result
+                        .items
+                        .iter()
+                        .filter(|row| row.center.value == Some([x, y, z]))
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+    assert!(
+        result
+            .items
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row.index == i && row.center.quality == Quality::Exact)
+    );
+    assert_eq!(
+        snapshot
+            .topology(&request(2), &reference, TopologyKind::Vertex, &|| false)
+            .unwrap_err(),
+        ReadError::StaleRevision
     );
 }
 

@@ -817,7 +817,8 @@ impl<'a> Snapshot<'a> {
     }
 
     fn has_structural_error(&self) -> bool {
-        self.report.is_some_and(|report| report.graph_error.is_some())
+        self.report
+            .is_some_and(|report| report.graph_error.is_some())
     }
 
     fn has_failed_output(&self, id: NodeId) -> bool {
@@ -1429,6 +1430,7 @@ fn inspect_mesh(value: &Value, mesh: &Mesh, stop: &dyn Fn() -> bool, out: &mut S
 pub enum TopologyKind {
     Face,
     Edge,
+    Vertex,
 }
 
 /// Inclusive bounds on existing topology metadata. Missing measurements or
@@ -1441,7 +1443,7 @@ pub struct TopologyFilter {
     /// Face area (mm2) or edge length (mm).
     pub min_measure: Option<f64>,
     pub max_measure: Option<f64>,
-    /// Inclusive bounds on the reported center, not on the entire face or edge.
+    /// Inclusive bounds on the reported center or vertex position.
     pub center_bounds: Option<[[f64; 3]; 2]>,
 }
 
@@ -1478,6 +1480,7 @@ impl TopologyFilter {
             let measurement = match kind {
                 TopologyKind::Face => &row.area,
                 TopologyKind::Edge => &row.length,
+                TopologyKind::Vertex => return false,
             };
             let Some(value) = measurement.value else {
                 return false;
@@ -1512,6 +1515,12 @@ pub struct TopologyEntry {
 }
 
 impl TopologyEntry {
+    fn vertex(index: usize, source: &'static str, position: [f64; 3]) -> Self {
+        let mut row = Self::new(index, source, std::iter::once(index));
+        row.center = finite_point(position, Quality::Exact, source);
+        row
+    }
+
     fn new(index: usize, source: &'static str, vertices: impl Iterator<Item = usize>) -> Self {
         let mut first = Vec::new();
         let mut count = 0;
@@ -1542,7 +1551,11 @@ fn topology_rows(
     filter: &TopologyFilter,
     rows: impl Iterator<Item = TopologyEntry>,
 ) -> ReadResult<Page<TopologyEntry>> {
-    page(revision, request, rows.filter(|row| filter.matches(kind, row)))
+    page(
+        revision,
+        request,
+        rows.filter(|row| filter.matches(kind, row)),
+    )
 }
 
 fn topology_page(
@@ -1558,6 +1571,17 @@ fn topology_page(
         Value::Mesh(mesh) => {
             crate::mesh_tools::raw_check(mesh, stop).map_err(|_| ReadError::AnalysisFailed)?;
             match kind {
+                TopologyKind::Vertex => topology_rows(
+                    revision,
+                    request,
+                    kind,
+                    filter,
+                    mesh.vertices
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .map(|(i, p)| TopologyEntry::vertex(i, "indexed_mesh_vertex", p)),
+                ),
                 TopologyKind::Face => topology_rows(
                     revision,
                     request,
@@ -1591,6 +1615,18 @@ fn topology_page(
             }
         }
         Value::Solid(solid) => match kind {
+            TopologyKind::Vertex => topology_rows(
+                revision,
+                request,
+                kind,
+                filter,
+                solid
+                    .brep()
+                    .vertices()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| TopologyEntry::vertex(i, "legacy_box_vertex", v.position)),
+            ),
             TopologyKind::Face => topology_rows(
                 revision,
                 request,
@@ -1617,6 +1653,17 @@ fn topology_page(
             ),
         },
         Value::Cage(cage) => match kind {
+            TopologyKind::Vertex => topology_rows(
+                revision,
+                request,
+                kind,
+                filter,
+                cage.vertices()
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(i, p)| TopologyEntry::vertex(i, "control_cage_vertex", p)),
+            ),
             TopologyKind::Face => topology_rows(
                 revision,
                 request,
@@ -1637,6 +1684,26 @@ fn topology_page(
             ),
         },
         Value::Brep(brep) => match kind {
+            TopologyKind::Vertex => {
+                // Native topology, not display tessellation or coordinate welding.
+                let vertices = solidcraft_kernel::guard("AI vertices", || {
+                    solidcraft_kernel::nodes_topology::vertices(
+                        brep.body(),
+                        crate::model::MAX_VERTICES,
+                    )
+                })
+                .map_err(|_| ReadError::AnalysisFailed)?;
+                topology_rows(
+                    revision,
+                    request,
+                    kind,
+                    filter,
+                    vertices
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, p)| TopologyEntry::vertex(i, "kernel_native_vertex", xyz(p))),
+                )
+            }
             TopologyKind::Face => {
                 let faces = solidcraft_kernel::guard("AI faces", || brep.body().faces(0.01))
                     .map_err(|_| ReadError::AnalysisFailed)?;

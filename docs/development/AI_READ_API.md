@@ -38,7 +38,7 @@ security policy, persistent snapshot store, background evaluation, or MCP tool.
 | branches / items | exact branch paths, empty branches, item counts and typed item references |
 | selected_items | explicitly selected items; node selection uses the nodes filter |
 | shape | one addressed item, bounds and lightweight topology counts; opt-in measurements |
-| topology / topology_filtered | paged face/edge indices, bounded incidence or existing geometric samples; optional metadata predicates |
+| topology / topology_filtered | paged face/edge/vertex indices, bounded incidence or existing geometric samples; optional metadata predicates |
 | errors | bounded original evaluation messages and optional legacy root/blocked classification |
 | delta | added, removed and changed node IDs, with separate definition, connection, output, selection and diagnostic flags |
 
@@ -99,7 +99,7 @@ Number/Point has physical length units. Unknown is never a numeric zero.
   The optional centroid requires indexed closed mass properties. A lightweight
   mesh detail does not build the topology checker or copy geometry arrays;
   an explicit detailed measurement may allocate a bounded mesh adapter.
-- Face/edge indices are local to the shape/revision and named source.
+- Face/edge/vertex indices are local to the shape/revision and named source.
   Native B-rep rows use the existing kernel's face/edge sampling at 0.01 mm;
   native indices are not asserted to match GUI pick IDs. Mesh rows use source
   triangle order and the existing sorted edge map; incidence and vertex lists
@@ -107,6 +107,18 @@ Number/Point has physical length units. Unknown is never a numeric zero.
   topology. Native B-rep edge and face APIs may internally build an entire
   tessellation; only compact rows are serialized. Surface and G-code topology
   queries explicitly return UnsupportedTopology.
+- Vertex queries return one exact stored position per source index through the
+  existing mesh, legacy box, cage or native B-rep APIs. Duplicate mesh positions
+  are not welded; native vertices use unique native identity and first-encounter
+  order, not the display tessellation. The native adapter is capped at the model
+  vertex limit and may materialize those vertices internally. It reports failure
+  rather than silently truncating the native topology. Vertex area/length are
+  unknown, so measurement predicates do not match vertex rows. The center
+  predicate tests the actual position.
+- Persistent topology naming (#1052, Draft #1155) is not on main. This module
+  does not invent durable IDs or cast native indices to them. Integration must
+  use the separately reviewed persistent naming API once available, retaining
+  session/revision validation and explicit ambiguity/deletion handling.
 
 Use `topology_filtered` for inclusive index bounds (`min_index`, `max_index`),
 face area or edge length bounds (`min_measure`, `max_measure`) and reported
