@@ -29,3 +29,23 @@
 
 ## 次の検証
 `scripts/audit_redistribution_assets.py` は独立した開発補助として、対象SHAの Git tree と配布候補の実バイトを検査する。CI・コマンド・未確認の詳細はPR本文を参照。配布版の release gate は別担当と合意してから統合する。
+
+## 再現コマンド（Python 3.11+ / Git、追加実行時依存なし）
+
+    git checkout <exact PR head or artifact checkout SHA>
+    git config core.autocrlf false
+    python scripts/audit_redistribution_assets.py --self-test
+    python scripts/audit_redistribution_assets.py --stage-test --output redistribution-evidence.json
+    python scripts/audit_redistribution_assets.py --zip /path/to/NODES-Windows.zip --output package-notice-evidence.json
+
+既存の static packer の synthetic_pe を使う CI は、本物の製品バイナリ・NSIS・Windows GUI を実行しない。Git blob と notice の完全一致、既存 ZIP staging、生成 NSIS inclusion の検証であり、再配布許可を出すCIではない。実 ZIP は MANIFEST.json / BUILD-MANIFEST.json が checkout SHA と一致するものだけ受け付ける。CRLF 差のみは明示し、原文同一バイトと区別する。全 manifest/PE/署名/インストールの検証は #1446 と既存配布検査で行う。
+
+Registryの実グラフ・宣言は既存監査で別途再現する（対象feature/host/targetを記録）:
+
+    cargo tree --locked --target x86_64-pc-windows-msvc --edges normal,build
+    cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > nodes-cargo-metadata.json
+    python scripts/audit_dependencies.py --help
+
+既存 auditor の schema と #1487 の対象グラフ/NOTICE を参照し、build-only, dev, optional, path, registry, native/CRT, embedded fonts を分離する。cargo metadata の全 packages が実際のリンク集合とは限らない。native候補名一覧は調査入口のみ。Windows配布のリリースHOLDを解除するには、実ビルドの compiler/SDK/NSIS version、静的リンク/PE import/動的ロード、実 ZIP/installed payload、素材の権利確認、対象グラフに対する全ライセンス本文と義務を確認する。未確認素材の削除や置換は今回行わない。
+
+生成 JSON は source SHA、Cargo.lock hash、追跡素材の Git blob、出典状態、想定/実パッケージ候補、配布用コピーの対応を記録する。候補探索はパス/拡張子ベースで、生成物や任意の Rust ソースに埋め込まれた素材の完全検出ではない。CI が緑でも release_ready は false のまま。
