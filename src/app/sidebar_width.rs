@@ -218,6 +218,39 @@ mod tests {
     }
 
     #[test]
+    fn resizing_window_does_not_convert_automatic_clamp_into_user_preference() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("library");
+        let state_with_width = |width: f32| egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.)),
+        };
+        ctx.data_mut(|data| data.insert_persisted(id, state_with_width(260.)));
+        let mut widths = SidebarWidths::default();
+        widths.prepare(&ctx, "library", library(1200.));
+        widths.prepare(&ctx, "library", library(1200.));
+        // The frame shrinks first; egui applies the new range during show().
+        widths.prepare(&ctx, "library", library(300.));
+        ctx.data_mut(|data| data.insert_persisted(id, state_with_width(180.)));
+        widths.prepare(&ctx, "library", library(300.));
+        // Growing the window restores the last unconstrained drag width.
+        widths.prepare(&ctx, "library", library(1200.));
+        assert_eq!(
+            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            260.
+        );
+        // An intentional change at full size becomes the new preference.
+        ctx.data_mut(|data| data.insert_persisted(id, state_with_width(275.)));
+        widths.prepare(&ctx, "library", library(1200.));
+        widths.prepare(&ctx, "library", library(300.));
+        ctx.data_mut(|data| data.insert_persisted(id, state_with_width(180.)));
+        widths.prepare(&ctx, "library", library(1200.));
+        assert_eq!(
+            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            275.
+        );
+    }
+
+    #[test]
     fn workspace_right_edge_and_drag_width_survive_compact_collapse() {
         let ctx = egui::Context::default();
         let id = egui::Id::new("workspace");
