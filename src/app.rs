@@ -323,6 +323,8 @@ pub struct NodesApp {
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
     show_inspector: bool,
+    /// Session-only selection for independent CAD objects.
+    cad_object_selection: BTreeSet<nodes::cad_scene::ObjectId>,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
     saved_workspace: (bool, bool, bool),
@@ -2136,7 +2138,7 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project, &mut self.cad_object_selection) {
                                 self.notify(error, true);
                             }
                             ui.separator();
