@@ -10,7 +10,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -63,6 +63,13 @@ impl Settings {
             || settings.materials.len() > 4096
         {
             return Err("Unsupported settings version or limits exceeded.".into());
+        }
+        settings.options.validate()?;
+        if let Some(factors) = settings.default_material {
+            factors.validate()?;
+        }
+        for binding in &settings.materials {
+            binding.factors.validate()?;
         }
         settings.bindings()?;
         Ok(settings)
@@ -174,9 +181,42 @@ fn project_scene(
     Ok(scene)
 }
 
+// A bounded output sink. The encoder's private allocations and the graph
+// evaluator's working set are separate from this explicit payload budget.
+struct PngBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for PngBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other("PNG output exceeds encoded payload limit."));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 fn png_bytes(pixels: &[u8], options: Options) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut bytes)
+    options.validate()?;
+    if pixels.len() != options.width * options.height * 4 {
+        return Err("RGBA buffer size does not match image dimensions.".into());
+    }
+    let limit = pixels.len() + pixels.len() / 16 + 64 * 1024;
+    let mut buffer = PngBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    buffer
+        .bytes
+        .try_reserve_exact(limit)
+        .map_err(|e| e.to_string())?;
+    image::codecs::png::PngEncoder::new(&mut buffer)
         .write_image(
             pixels,
             options.width as u32,
@@ -184,7 +224,7 @@ fn png_bytes(pixels: &[u8], options: Options) -> Result<Vec<u8>, String> {
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|e| e.to_string())?;
-    Ok(bytes)
+    Ok(buffer.bytes)
 }
 
 fn save_png(
@@ -264,6 +304,8 @@ fn run(args: &[OsString]) -> Result<serde_json::Value, String> {
         "samples_per_pixel": settings.options.samples * settings.options.samples,
         "triangles": scene.triangle_count(),
         "rgba_bytes": pixels.len(),
+        "scene_payload_bytes": scene.scene_payload_bytes(),
+        "png_payload_limit_bytes": pixels.len() + pixels.len() / 16 + 64 * 1024,
         "png_bytes": png_size,
         "raw_rgba_fnv1a64": fingerprint(&pixels),
         "render_ms": render_ms,
@@ -324,9 +366,75 @@ mod tests {
         let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             .unwrap()
             .to_rgba8();
+        assert!(png_bytes(&pixels[..4], opt).is_err());
         assert_eq!(decoded.dimensions(), (2, 1));
         assert_eq!(decoded.as_raw(), &pixels);
         assert_eq!(fingerprint(b"hello"), "a430d84680aabd0b");
+    }
+
+    #[test]
+    fn project_box_render_roundtrip_matches_analytic_image() {
+        use nodes::model::Graph;
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-pbr-box-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let project = dir.join("box.morph");
+        let config = dir.join("settings.json");
+        let output = dir.join("box.png");
+        let mut graph = Graph::default();
+        let shape = graph.add(NodeKind::Box, [0.0, 0.0]).unwrap();
+        for key in ["width", "depth", "height"] {
+            graph.node_mut(shape).unwrap().params.insert(key.into(), 2.0);
+        }
+        let result_node = graph.add(NodeKind::Output, [200.0, 0.0]).unwrap();
+        graph.connect(shape, result_node, "geometry").unwrap();
+        graph_api::save(&graph, &project).unwrap();
+        let original = fs::read(&project).unwrap();
+        let mut settings = serde_json::json!({
+            "options": {
+                "width": 4, "height": 4, "samples": 1,
+                "eye": [0, 0, 4], "target": [0, 0, 0], "up": [0, 1, 0],
+                "vertical_span": 4, "light_strength": 0,
+                "environment_strength": 0, "transparent": true,
+                "indirect": false, "reflection": false
+            },
+            "materials": [{"node_id": result_node, "factors": {
+                "emission_color": [1, 0, 0], "emission_strength": 1
+            }}]
+        });
+        fs::write(&config, settings.to_string()).unwrap();
+        let args = [
+            OsString::from("project"),
+            project.clone().into_os_string(),
+            output.clone().into_os_string(),
+            config.clone().into_os_string(),
+        ];
+        let report = run(&args).unwrap();
+        assert_eq!(report["triangles"], 12);
+        assert_eq!(report["gpu_used"], false);
+        let png = fs::read(&output).unwrap();
+        let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(image.dimensions(), (4, 4));
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let inside = (1..=2).contains(&x) && (1..=2).contains(&y);
+            let expected = if inside { [188, 0, 0, 255] } else { [0; 4] };
+            assert_eq!(pixel.0, expected, "pixel ({x}, {y})");
+        }
+        settings["materials"][0]["node_id"] = serde_json::json!(result_node + 100);
+        fs::write(&config, settings.to_string()).unwrap();
+        assert!(run(&args).is_err());
+        assert_eq!(fs::read(&output).unwrap(), png);
+        assert_eq!(fs::read(&project).unwrap(), original);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
