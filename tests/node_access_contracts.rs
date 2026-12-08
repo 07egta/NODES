@@ -221,7 +221,7 @@ fn legacy_item_paths_remain_unchanged_until_matching_is_selected() {
 // Public GH1 component descriptions inform these fixtures; no Rhino runtime
 // oracle is claimed. GH2-specific Weave rules remain a separate contract.
 mod stream_routing_compatibility {
-    use super::{for_input, numbers, A, Evaluator, Graph, NodeId, NodeKind, Tree, Value};
+    use super::{for_input, numbers, A, Evaluator, Graph, NodeId, NodeKind, Tree};
     use nodes::gh_sets::{run_list, run_tree};
     use serde_json::Value as Json;
 
@@ -504,16 +504,11 @@ mod stream_routing_compatibility {
             "{missing_data}"
         );
 
-        let filter_graph = Graph::default();
+        let mut filter_graph = Graph::default();
         let filter_id = filter_graph
-            .clone()
             .add(NodeKind::StreamFilter, [0., 0.])
             .unwrap();
-        let filter_node = {
-            let mut graph = filter_graph;
-            // The node is immutable for direct adapter tests; keep the graph alive.
-            graph.node(filter_id).unwrap().clone()
-        };
+        let filter_node = filter_graph.node(filter_id).unwrap().clone();
         for gate in fixture["stream_filter"]["invalid_gates"]
             .as_array()
             .unwrap()
@@ -527,15 +522,11 @@ mod stream_routing_compatibility {
             assert!(error.contains("設定"), "{error}");
         }
 
-        let stream_gate_graph = Graph::default();
+        let mut stream_gate_graph = Graph::default();
         let stream_gate_id = stream_gate_graph
-            .clone()
             .add(NodeKind::StreamGate, [0., 0.])
             .unwrap();
-        let stream_gate_node = {
-            let mut graph = stream_gate_graph;
-            graph.node(stream_gate_id).unwrap().clone()
-        };
+        let stream_gate_node = stream_gate_graph.node(stream_gate_id).unwrap().clone();
         for index in fixture["stream_gate"]["invalid_indices"]
             .as_array()
             .unwrap()
