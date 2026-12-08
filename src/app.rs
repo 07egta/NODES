@@ -230,31 +230,15 @@ struct PreviewCache {
     items: Arc<Vec<PreviewItem>>,
 }
 
-/// A result may be shown when it belongs to the current revision, or when it is
-/// a newer intermediate snapshot inside the same document. While no result has
-/// been adopted yet, only the snapshot we submitted may pass: that covers the
-/// first `u64::MAX` sentinel without letting a replaced document's result in.
+/// Only the outstanding request for the current graph revision may publish.
+/// An obsolete completion may release its own in-flight slot, but must not
+/// replace the last accepted evaluation or its diagnostics.
 fn adoptable_result(
     current_revision: u64,
-    last_result_revision: u64,
     result_revision: u64,
-    evaluation_present: bool,
     result_was_in_flight: bool,
 ) -> bool {
-    if result_revision > current_revision {
-        return false;
-    }
-    if result_revision == current_revision {
-        return true;
-    }
-    if evaluation_present {
-        result_revision > last_result_revision
-    } else {
-        // The submitted snapshot proves this belongs to the current document,
-        // even when the previous document left a lower result revision behind.
-        result_was_in_flight
-            && (last_result_revision == u64::MAX || result_revision > last_result_revision)
-    }
+    result_was_in_flight && result_revision == current_revision
 }
 
 /// Keeping one snapshot in flight is what lets a drag coalesce into the next
@@ -582,7 +566,7 @@ impl NodesApp {
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         // Edits while an evaluation runs only mark the latest revision pending.
-        // Publishing here would cancel the running snapshot and starve previews.
+        // Publishing here would cancel the running snapshot on every edit.
         // Document replacement clears `in_flight` before calling this, so its
         // first edit still publishes enough to cancel the old document's work.
         if queue_publishes_latest(self.evaluation.is_some(), self.in_flight) {
@@ -601,15 +585,9 @@ impl NodesApp {
                     if result_was_in_flight {
                         self.in_flight = None;
                     }
-                    // Adopt intermediate snapshots monotonically so a drag keeps
-                    // advancing, but never let a slower older result win.
-                    if adoptable_result(
-                        self.revision,
-                        self.result_revision,
-                        result.revision,
-                        self.evaluation.is_some(),
-                        result_was_in_flight,
-                    ) {
+                    // Keep the last accepted preview while edits coalesce, but
+                    // never publish a newly completed obsolete snapshot.
+                    if adoptable_result(self.revision, result.revision, result_was_in_flight) {
                         let primary_busy = ctx.input(|i| {
                             i.pointer.primary_down()
                                 || i.pointer.button_released(egui::PointerButton::Primary)

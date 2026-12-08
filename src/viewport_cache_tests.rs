@@ -118,6 +118,7 @@ impl PreviewTest {
             .unwrap() += 1.;
         self.app.queue_compute();
         // The request has been accepted by a worker, but no result has arrived.
+        self.app.in_flight = Some(self.app.revision);
         self.app.pending_compute = false;
         assert!(self.app.stale());
     }
@@ -127,6 +128,8 @@ impl PreviewTest {
     }
 
     fn complete(&mut self, evaluation: Evaluation) {
+        // The deterministic fixture stands in for submission of this snapshot.
+        self.app.in_flight = Some(self.app.revision);
         self.results
             .send(ComputeResult {
                 revision: self.app.revision,
@@ -387,15 +390,17 @@ fn pending_pick_cannot_select_from_the_adopted_scene_after_undo() {
 }
 
 #[test]
-fn intermediate_result_renders_but_is_not_pickable_until_latest() {
+fn superseded_result_keeps_last_accepted_scene_unpickable_until_latest() {
     let mut test = PreviewTest::new(16);
     test.frame(vec![]);
+    let previous = test.mesh();
+    let serial = test.app.evaluation_serial;
     test.app.queue_compute();
     test.app.in_flight = Some(1);
     test.app.pending_compute = false;
     let intermediate = test.evaluate();
     // A second edit arrives while revision 1 is still running. Its result must
-    // be shown without cancelling the snapshot or exposing stale picking.
+    // not replace the last accepted scene or expose stale picking.
     test.app.queue_compute();
     assert!(test.app.stale());
     test.results
@@ -406,17 +411,19 @@ fn intermediate_result_renders_but_is_not_pickable_until_latest() {
         })
         .unwrap_or_else(|_| panic!("completion mailbox closed"));
     test.app.compute_tick(&test.context);
-    assert_eq!(test.app.result_revision, 1);
+    assert_eq!(test.app.result_revision, 0);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert!(Arc::ptr_eq(&previous, &test.mesh()));
     assert!(test.app.stale(), "revision 2 is still pending");
     assert!(
         test.app.previews().is_some_and(|items| !items.is_empty()),
-        "the adopted intermediate geometry must remain renderable"
+        "the last accepted geometry must remain renderable"
     );
 
     test.app.preview_mode = 2;
     test.app.canvas.selected.clear();
     test.frame(vec![]);
-    assert_eq!(test.app.preview_revision, Some(1));
+    assert_eq!(test.app.preview_revision, Some(0));
     assert!(test.app.viewport.test_cache_state().triangles > 0);
     let point = test.app.viewport.test_pick_point().unwrap();
     for pressed in [true, false] {
@@ -432,7 +439,7 @@ fn intermediate_result_renders_but_is_not_pickable_until_latest() {
     }
     assert!(
         test.app.canvas.selected.is_empty(),
-        "an intermediate preview must not become pickable"
+        "a retained stale preview must not become pickable"
     );
 }
 
