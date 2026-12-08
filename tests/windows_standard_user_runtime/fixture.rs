@@ -97,8 +97,8 @@ fn child() {
         root.join("working").canonicalize().unwrap()
     );
     let profile = root.join("local profile");
-    let settings = profile.join("NODES/settings.txt");
-    let recovery = profile.join("NODES/recovery.morph");
+    let settings = profile.join("NODES").join("settings.txt");
+    let recovery = profile.join("NODES").join("recovery.morph");
 
     if case == "absolute" {
         assert_eq!(ui_polish::settings_path().as_deref(), Some(settings.as_path()));
@@ -167,7 +167,7 @@ fn child() {
         assert!(ui_polish::save_setting_line("theme=dark").is_err());
         assert!(ui_polish::save_favorites(&BTreeSet::new()).is_err());
         assert!(persistence::RecoverySlot::new(&recovery).is_err());
-        assert_eq!(fs::read(&profile).unwrap(), b"not a directory");
+        assert_eq!(fs::read(&profile).unwrap().as_slice(), b"not a directory");
     } else {
         assert!(matches!(
             case.as_str(),
