@@ -48,6 +48,7 @@ pub enum CommandAction {
     ToggleWorkspacePanel,
     ToggleInspector,
     ToggleFocusMode,
+    ResetPanelLayout,
     PresentationMode,
     CycleTheme,
     Diagnostics,
@@ -273,6 +274,13 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "focus 集中 しゅうちゅう 集中モード",
             None,
             CommandAction::ToggleFocusMode,
+        ),
+        command(
+            "view.reset_panel_layout",
+            "配置を初期化",
+            "reset panel layout restore default パネル レイアウト 初期化 はいち",
+            None,
+            CommandAction::ResetPanelLayout,
         ),
         command(
             "view.presentation",
@@ -764,6 +772,8 @@ mod tests {
             ("3dm", "export.3dm"),
             ("診断", "window.diagnostics"),
             ("テーマ", "view.theme"),
+            ("配置を初期化", "view.reset_panel_layout"),
+            ("reset panel layout", "view.reset_panel_layout"),
             ("Grid", "view.canvas_grid"),
         ] {
             let palette = CommandPalette {

@@ -2005,6 +2005,17 @@ impl NodesApp {
         }
     }
 
+    /// Restore only the current workspace's panel choices and remembered geometry.
+    fn reset_panel_layout(&mut self, ctx: &egui::Context) {
+        self.focus_mode = false;
+        (self.show_library, self.show_workspace) = self.workspace_mode.panels();
+        self.show_inspector = self.workspace_mode != WorkspaceMode::Presentation;
+        crate::panel_layout::reset_geometry(ctx);
+        // The ordinary persist_workspace path saves only this mode's visibility.
+        // A palette command runs after the side panels, so request another frame.
+        ctx.request_repaint();
+    }
+
     fn switch_workspace(&mut self, mode: WorkspaceMode) {
         self.focus_mode = false;
         if self.workspace_mode == mode {
@@ -2217,12 +2228,12 @@ impl NodesApp {
                                 self.shelf.clear_usage();
                                 ui.close();
                             }
-                            if ui.button("配置を初期化").clicked() {
-                                self.focus_mode = false;
-                                (self.show_library, self.show_workspace) =
-                                    self.workspace_mode.panels();
-                                self.show_inspector =
-                                    self.workspace_mode != WorkspaceMode::Presentation;
+                            if ui
+                                .button("配置を初期化")
+                                .on_hover_text("パネルの表示・幅・位置だけを標準に戻します")
+                                .clicked()
+                            {
+                                self.reset_panel_layout(ctx);
                                 ui.close();
                             }
                             if ui.button("操作盤").clicked() {
@@ -4059,6 +4070,7 @@ impl NodesApp {
             }
             ToggleInspector => self.show_inspector = !self.show_inspector,
             ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            ResetPanelLayout => self.reset_panel_layout(ctx),
             PresentationMode => self.switch_workspace(WorkspaceMode::Presentation),
             CycleTheme => self.cycle_theme(ctx),
             Diagnostics => self.diagnostics_window.open = true,
@@ -4420,11 +4432,9 @@ impl NodesApp {
             .and_then(|id| self.project.graph.node(id))
             .map(|n| format!("値を見る · {}", n.name))
             .unwrap_or_else(|| "値を見る".into());
-        egui::Window::new("値を見る")
-            .id(egui::Id::new("values_window"))
+        crate::panel_layout::FloatingPanel::Values
+            .window(ctx)
             .open(&mut open)
-            .resizable(true)
-            .default_size([420., 460.])
             .show(ctx, |ui| {
                 ui.label(RichText::new(title).strong());
                 let Some(id) = id else {
@@ -6562,6 +6572,68 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_reset_restores_mode_visibility_without_editing_project_or_preferences() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-layout-reset-unused.png")),
+        );
+        app.file_path = Some(std::env::temp_dir().join("編集中.morph"));
+        app.dirty = true;
+        app.canvas.hide_grid = true;
+        app.preview_mode = 2;
+        app.search = "保持する検索".into();
+        app.values_open = true;
+        app.help_window.open = true;
+        let project = app.project.clone();
+        let path = app.file_path.clone();
+        let theme = app.theme_mode;
+        let scale = app.ui_scale;
+        let selected = app.canvas.selected.clone();
+        let favorites = app.favorites.clone();
+        let revision = app.revision;
+        let undo = app.history.can_undo();
+        let redo = app.history.can_redo();
+
+        for mode in WorkspaceMode::ALL {
+            app.workspace_mode = mode;
+            app.show_library = false;
+            app.show_workspace = false;
+            app.show_inspector = false;
+            app.focus_mode = true;
+            app.execute_command(CommandAction::ResetPanelLayout, &ctx);
+            let (library, workspace) = mode.panels();
+            assert_eq!(app.workspace_mode, mode);
+            assert!(!app.focus_mode);
+            assert_eq!(app.show_library, library);
+            assert_eq!(app.show_workspace, workspace);
+            assert_eq!(app.show_inspector, mode != WorkspaceMode::Presentation);
+            // A small screen may temporarily hide the library, not change its choice.
+            assert_eq!(visible_panels(false, library, workspace, 640.), (false, true));
+            assert_eq!(
+                visible_panels(false, library, workspace, 1600.),
+                (library, workspace)
+            );
+        }
+        assert_eq!(app.project, project);
+        assert_eq!(app.file_path, path);
+        assert!(app.dirty && app.canvas.hide_grid);
+        assert_eq!(app.theme_mode, theme);
+        assert_eq!(app.ui_scale, scale);
+        assert_eq!(app.preview_mode, 2);
+        assert_eq!(app.search, "保持する検索");
+        assert_eq!(app.canvas.selected, selected);
+        assert_eq!(app.favorites, favorites);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.history.can_undo(), undo);
+        assert_eq!(app.history.can_redo(), redo);
+        assert!(app.values_open && app.help_window.open);
+        assert!(!app.diagnostics_window.open && !app.control_panel.open);
+    }
 
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
