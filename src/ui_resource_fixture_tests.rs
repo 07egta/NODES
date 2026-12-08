@@ -25,12 +25,14 @@ fn short_ui_resource_lifetimes_are_bounded() {
                 ..Default::default()
             },
             |ctx| {
-                egui::SidePanel::left("audit-library").show(ctx, |ui| {
-                    ui.label(format!("Library {index}"));
-                });
-                egui::SidePanel::right("audit-properties").show(ctx, |ui| {
-                    ui.label("Properties");
-                });
+                if index % 2 == 0 {
+                    egui::SidePanel::left("audit-library").show(ctx, |ui| {
+                        ui.label(format!("Library {index}"));
+                    });
+                    egui::SidePanel::right("audit-properties").show(ctx, |ui| {
+                        ui.label("Properties");
+                    });
+                }
                 picker.as_mut().unwrap().show(ctx);
             },
         );
