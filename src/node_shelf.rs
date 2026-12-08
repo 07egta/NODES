@@ -1507,7 +1507,9 @@ mod tests {
         );
         assert_eq!(persistence.retry_delay(retry), None);
         assert_eq!(
-            persistence.flush(&newer, &recent, retry, false, |_, _| panic!("already saved")),
+            persistence.flush(&newer, &recent, retry, false, |_, _| panic!(
+                "already saved"
+            )),
             None
         );
     }
