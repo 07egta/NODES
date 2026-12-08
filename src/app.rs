@@ -368,6 +368,7 @@ pub struct NodesApp {
     started: Instant,
     screenshot_requested: bool,
     suppress_history: bool,
+    history_restored_this_frame: bool,
     replaced_document_this_frame: bool,
     /// Cluster definition waiting for a `.morphpart` file name.
     part_target: Option<u64>,
@@ -546,6 +547,7 @@ impl NodesApp {
             started: Instant::now(),
             screenshot_requested: false,
             suppress_history: false,
+            history_restored_this_frame: false,
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
@@ -1792,8 +1794,18 @@ impl NodesApp {
     }
     // An open pointer gesture is not on the history stack until release.
     // Compare against its start, not its most recent intermediate frame.
+    fn start_history_restore(&mut self) {
+        // Reuse #919's restored baseline so a later edit in the same frame
+        // becomes a new history branch instead of being silently suppressed.
+        self.edits = EditTracker::new(&self.project);
+        self.history_restored_this_frame = true;
+        self.suppress_history = true;
+    }
+
     fn pending_history_edit(&self) -> bool {
-        if self.suppress_history {
+        if self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame)
+        {
             return false;
         }
         let before = self
@@ -1824,7 +1836,7 @@ impl NodesApp {
         let name = self.history.undo_name();
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -1843,7 +1855,7 @@ impl NodesApp {
         let name = self.history.redo_name();
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
-            self.suppress_history = true;
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -1889,9 +1901,7 @@ impl NodesApp {
                 &self.edits.previous.graph,
                 &self.project.graph,
             );
-            self.suppress_history = true;
-            self.edits
-                .finish(&self.project, false, true, &mut self.history);
+            self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
             self.canvas.restore_graph(&self.project.graph);
@@ -4586,6 +4596,7 @@ impl eframe::App for NodesApp {
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
+        self.history_restored_this_frame = false;
         self.replaced_document_this_frame = false;
         let mut save_shortcut = None;
         self.edits
@@ -4757,10 +4768,12 @@ impl eframe::App for NodesApp {
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
+        let suppress_checkpoint = self.suppress_history
+            && (!self.history_restored_this_frame || self.replaced_document_this_frame);
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
-            self.suppress_history,
+            suppress_checkpoint,
             &mut self.history,
         );
         self.dirty |= edited;
@@ -5504,6 +5517,36 @@ mod history_navigation_tests {
         assert_eq!(app.project, after);
         assert!(!app.history.can_redo());
         finish_restore(&mut app);
+    }
+
+    #[test]
+    fn same_frame_duplicate_after_restore_creates_a_fresh_branch() {
+        let (ctx, mut app, id) = fixture();
+        let initial = app.project.clone();
+        app.edits.begin(&app.project, false);
+        app.project.graph.node_mut(id).unwrap().position = [80., 90.];
+        app.edits
+            .finish(&app.project, false, false, &mut app.history);
+        app.undo(&ctx);
+        assert_eq!(app.project, initial);
+        assert!(app.history.can_redo());
+
+        let copied = duplicate_selection(
+            &mut app.project.graph,
+            &BTreeSet::from([id]),
+            [30., 0.],
+        )
+        .unwrap();
+        assert_eq!(copied.len(), 1);
+        assert!(app.pending_history_edit());
+        let branch = app.project.clone();
+        app.edits
+            .finish(&app.project, false, false, &mut app.history);
+        assert!(!app.history.can_redo());
+        app.undo(&ctx);
+        assert_eq!(app.project, initial);
+        app.redo(&ctx);
+        assert_eq!(app.project, branch);
     }
 
     #[test]
