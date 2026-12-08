@@ -23,6 +23,9 @@ pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
 
+#[path = "canvas_grid_layout.rs"]
+mod grid_layout;
+
 const EXTRACT_POINT_COORDINATES: &str = "X・Y・Z 座標を取り出す";
 const POINT_COORDINATE_NAMES: [&str; 3] = ["X 座標", "Y 座標", "Z 座標"];
 
