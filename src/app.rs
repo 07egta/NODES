@@ -2266,8 +2266,11 @@ impl NodesApp {
                         ui.separator();
                         ui.horizontal(|ui| {
                             ui.label("作品名");
-                            ui.add(egui::TextEdit::singleline(&mut self.project.name).desired_width(160.0))
-                                .on_hover_text("作品名を編集");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.project.name)
+                                    .desired_width(160.0),
+                            )
+                            .on_hover_text("作品名を編集");
                         });
                         if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
                             self.stl_export.open_dialog();
@@ -2289,63 +2292,130 @@ impl NodesApp {
                     if plan.menus {
                         self.toolbar_secondary_menus(ui, ctx);
                     }
-                    if plan.show(toolbar_layout::Action::Add) && melt::tool_button(
-                        ui, melt::Tool::Plus, "ノード", "ノードを追加  Tab / Ctrl+K",
-                        false, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Add)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Plus,
+                            "ノード",
+                            "ノードを追加  Tab / Ctrl+K",
+                            false,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.open_palette(self.canvas.center_for_add(&self.project), None);
                     }
-                    if plan.show(toolbar_layout::Action::Open) && melt::tool_button(
-                        ui, melt::Tool::Open, "開く", "開く  Ctrl+O", false, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Open)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Open,
+                            "開く",
+                            "開く  Ctrl+O",
+                            false,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.open_dialog(ctx);
                     }
-                    if plan.show(toolbar_layout::Action::Save) && melt::tool_button(
-                        ui, melt::Tool::Save, "保存", "保存  Ctrl+S", false, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Save)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Save,
+                            "保存",
+                            "保存  Ctrl+S",
+                            false,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.save(false);
                     }
-                    if plan.show(toolbar_layout::Action::Export) && melt::tool_button(
-                        ui, melt::Tool::Export, "書き出し",
-                        "形をファイルに書き出す（STL・OBJ・3MF）", false, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Export)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Export,
+                            "書き出し",
+                            "形をファイルに書き出す（STL・OBJ・3MF）",
+                            false,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.stl_export.open_dialog();
                     }
-                    if plan.show(toolbar_layout::Action::Fit) && melt::tool_button(
-                        ui, melt::Tool::Fit, "全体",
-                        "すべてのノードを画面に収める  F", false, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Fit)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Fit,
+                            "全体",
+                            "すべてのノードを画面に収める  F",
+                            false,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.canvas.fit_requested = true;
                         self.fit_preview();
                     }
-                    if plan.show(toolbar_layout::Action::Diagnostics) && melt::tool_button(
-                        ui, melt::Tool::Diag, "診断",
-                        "エラーの原因と、時間のかかったノードを見る",
-                        self.diagnostics_window.open, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Diagnostics)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Diag,
+                            "診断",
+                            "エラーの原因と、時間のかかったノードを見る",
+                            self.diagnostics_window.open,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.diagnostics_window.open = !self.diagnostics_window.open;
                     }
-                    if plan.show(toolbar_layout::Action::Map) && melt::tool_button(
-                        ui, melt::Tool::Map, "地図", "全体の小さな地図を出す・隠す",
-                        !self.canvas.hide_minimap, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Map)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Map,
+                            "地図",
+                            "全体の小さな地図を出す・隠す",
+                            !self.canvas.hide_minimap,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.canvas.hide_minimap = !self.canvas.hide_minimap;
                     }
-                    if plan.show(toolbar_layout::Action::Grid) && melt::tool_button(
-                        ui, melt::Tool::Grid, "格子", "背景の点（格子）を出す・隠す",
-                        !self.canvas.hide_grid, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Grid)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Grid,
+                            "格子",
+                            "背景の点（格子）を出す・隠す",
+                            !self.canvas.hide_grid,
+                            false,
+                        )
+                        .clicked()
+                    {
                         self.canvas.hide_grid = !self.canvas.hide_grid;
-                        let line = if self.canvas.hide_grid { "grid=off" } else { "grid=on" };
+                        let line = if self.canvas.hide_grid {
+                            "grid=off"
+                        } else {
+                            "grid=on"
+                        };
                         if let Err(e) = ui_polish::save_setting_line(line) {
                             self.notify(e, true);
                         }
                     }
-                    if plan.show(toolbar_layout::Action::Workspace) && melt::tool_button(
-                        ui, melt::Tool::Cube, "3D",
-                        "3D プレビューと設定パネルを出す・隠す",
-                        self.show_workspace && !self.focus_mode, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Workspace)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Cube,
+                            "3D",
+                            "3D プレビューと設定パネルを出す・隠す",
+                            self.show_workspace && !self.focus_mode,
+                            false,
+                        )
+                        .clicked()
+                    {
                         if self.focus_mode {
                             self.focus_mode = false;
                             self.show_workspace = true;
@@ -2353,11 +2423,17 @@ impl NodesApp {
                             self.show_workspace = !self.show_workspace;
                         }
                     }
-                    if plan.show(toolbar_layout::Action::Library) && melt::tool_button(
-                        ui, melt::Tool::Library, "ライブラリ",
-                        "ノード一覧（ライブラリ）を出す・隠す",
-                        self.show_library && !self.focus_mode, false,
-                    ).clicked() {
+                    if plan.show(toolbar_layout::Action::Library)
+                        && melt::tool_button(
+                            ui,
+                            melt::Tool::Library,
+                            "ライブラリ",
+                            "ノード一覧（ライブラリ）を出す・隠す",
+                            self.show_library && !self.focus_mode,
+                            false,
+                        )
+                        .clicked()
+                    {
                         if self.focus_mode {
                             self.focus_mode = false;
                             self.show_library = true;
@@ -2378,7 +2454,7 @@ impl NodesApp {
                     }
                     if plan.overflow {
                         ui.menu_button("その他 ▾", |ui| {
-                            ui.set_min_width(190.0);
+                            ui.set_min_width(160.0);
                             if !plan.menus {
                                 ui.label("メニュー");
                                 self.toolbar_secondary_menus(ui, ctx);
