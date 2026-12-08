@@ -858,7 +858,14 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
-            self.external_open_failure = None;
+            if let Some(failure) = self.external_open_failure.take()
+                && self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(message, error, _)| *error && message == failure.summary())
+            {
+                self.toast = None;
+            }
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();

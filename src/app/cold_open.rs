@@ -385,6 +385,19 @@ mod tests {
         let edited = app.project.clone();
         let selected = app.canvas.selected.clone();
         let revision = app.revision;
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.confirm_dialog(ctx),
+            )
+        };
 
         for (filename, bytes) in [
             (
@@ -402,9 +415,28 @@ mod tests {
         ] {
             let path = folder.0.join(filename);
             fs::write(&path, bytes).unwrap();
-            // Exercise the same perform boundary as "保存せず進む", after
-            // the user has confirmed departure from the dirty document.
-            app.perform(PendingAction::Open(path.clone()), &ctx);
+            // Exercise the actual dirty-document confirmation button, not
+            // a substitute project assignment or mocked load result.
+            app.request(PendingAction::Open(path.clone()), &ctx);
+            assert!(app.confirm_action.is_some());
+            let target = frame(&mut app, vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| label(&shape.shape, "保存せず進む"))
+                .expect("the discard confirmation is visible");
+            frame(&mut app, vec![egui::Event::PointerMoved(target)]);
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![egui::Event::PointerButton {
+                        pos: target,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            assert!(app.confirm_action.is_none());
             assert!(app.external_open_failure.is_some());
             assert_eq!(app.project, edited);
             assert_eq!(app.file_path.as_ref(), Some(&current));
@@ -424,6 +456,58 @@ mod tests {
         assert_eq!(app.project.name, "次");
         assert!(!app.dirty);
         assert_eq!(fs::read(current).unwrap(), current_bytes);
+    }
+
+    #[test]
+    fn actual_version_failure_shows_summary_before_technical_details() {
+        let folder = Temp::new();
+        let path = folder.0.join("未来.morph");
+        fs::write(
+            &path,
+            include_bytes!("../../tests/fixtures/project_open_errors/future.morph"),
+        )
+        .unwrap();
+        let failure = load(path).unwrap_err();
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    failure.show(ctx);
+                },
+            )
+        };
+        let find = |output: &egui::FullOutput, text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| label(&shape.shape, text))
+        };
+        let compact = frame(vec![]);
+        assert!(find(&compact, failure.summary()).is_some());
+        assert!(find(&compact, failure.kind.advice()).is_some());
+        assert!(find(&compact, &failure.reason).is_none());
+        let target = find(&compact, "技術詳細を表示").unwrap();
+        frame(vec![egui::Event::PointerMoved(target)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos: target,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let expanded = frame(vec![]);
+        assert!(failure.details_open.get());
+        assert!(find(&expanded, &failure.reason).is_some());
+        assert!(find(&expanded, failure.summary()).is_some());
     }
 
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
