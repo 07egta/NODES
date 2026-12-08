@@ -10,6 +10,8 @@ use crate::robust_geometry::orient2d;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+pub mod inspection;
+
 const MAX_LEVELS: usize = 64;
 const MAX_CELLS: usize = 16_384;
 const MAX_FACES: usize = 20_000;

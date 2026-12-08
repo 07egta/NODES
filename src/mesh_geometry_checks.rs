@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 mod exact;
 mod orthogonal;
 pub use exact::triangle_contact;
-pub use orthogonal::{OrthogonalOp, orthogonal_boolean};
+pub use orthogonal::{OrthogonalOp, inspection, orthogonal_boolean};
 
 type P = [f64; 3];
 const TOL: f64 = 1e-8; // model units (mm in the printing workflow)
