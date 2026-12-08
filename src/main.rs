@@ -17,6 +17,7 @@ mod node_icons_pm;
 mod node_shelf;
 mod port_inspector;
 mod script_ui;
+mod shortcut_help;
 mod sketch_ui;
 mod startup;
 mod stl_export_ui;
