@@ -263,9 +263,7 @@ mod tests {
     fn bilingual_title_and_selected_english_name_fit_narrow_inspector() {
         fn find_text(shape: &egui::Shape, text: &str) -> Option<Rect> {
             match shape {
-                egui::Shape::Text(t) if t.galley.text() == text => {
-                    Some(t.visual_bounding_rect())
-                }
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
                 egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_text(s, text)),
                 _ => None,
             }
