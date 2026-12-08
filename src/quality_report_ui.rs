@@ -1,9 +1,11 @@
 //! Explicit report on the selected immutable evaluation value.
 use eframe::egui;
-use nodes::model::{Tree, Value};
+use nodes::kernel_bridge::BrepValue;
+use nodes::model::{Mesh, Tree, Value};
+use nodes::surface_kernel::{ClosedSolid, SurfaceValue};
 use nodes::quality_report::{self, Report, Settings};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -23,8 +25,38 @@ enum State {
 }
 
 #[derive(Clone)]
+enum Identity {
+    Mesh(Weak<Mesh>),
+    Brep(Weak<BrepValue>),
+    Solid(Weak<ClosedSolid>),
+    Surface(Weak<SurfaceValue>),
+}
+
+impl Identity {
+    fn new(value: &Value) -> Option<Self> {
+        match value {
+            Value::Mesh(v) => Some(Self::Mesh(Arc::downgrade(v))),
+            Value::Brep(v) => Some(Self::Brep(Arc::downgrade(v))),
+            Value::Solid(v) => Some(Self::Solid(Arc::downgrade(v))),
+            Value::Surface(v) => Some(Self::Surface(Arc::downgrade(v))),
+            _ => None,
+        }
+    }
+
+    fn matches(&self, value: Option<&Value>) -> bool {
+        match (self, value) {
+            (Self::Mesh(a), Some(Value::Mesh(b))) => a.ptr_eq(&Arc::downgrade(b)),
+            (Self::Brep(a), Some(Value::Brep(b))) => a.ptr_eq(&Arc::downgrade(b)),
+            (Self::Solid(a), Some(Value::Solid(b))) => a.ptr_eq(&Arc::downgrade(b)),
+            (Self::Surface(a), Some(Value::Surface(b))) => a.ptr_eq(&Arc::downgrade(b)),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Panel {
-    source: Value,
+    source: Identity,
     path: Vec<u32>,
     index: usize,
     stop: Arc<AtomicBool>,
@@ -32,7 +64,10 @@ pub(super) struct Panel {
 }
 
 pub(super) fn supports(v: &Value) -> bool {
-    matches!(v, Value::Mesh(_) | Value::Brep(_) | Value::Solid(_) | Value::Surface(_))
+    matches!(
+        v,
+        Value::Mesh(_) | Value::Brep(_) | Value::Solid(_) | Value::Surface(_)
+    )
 }
 
 pub(super) fn busy() -> bool {
@@ -70,6 +105,7 @@ impl Panel {
         settings: Settings,
         context: &egui::Context,
     ) -> Option<Self> {
+        let identity = Identity::new(value)?;
         RUNNING
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()?;
@@ -89,11 +125,14 @@ impl Panel {
                     worker_stop.load(Ordering::Acquire)
                         || start.elapsed() >= Duration::from_secs(10)
                 };
-                let result = quality_report::inspect(&source, settings, &stop);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    quality_report::inspect(&source, settings, &stop)
+                }));
                 if let Ok(mut slot) = worker_state.lock() {
                     *slot = match result {
-                        Ok(r) => State::Ready(Arc::new(r)),
-                        Err(e) => State::Failed(e),
+                        Ok(Ok(r)) => State::Ready(Arc::new(r)),
+                        Ok(Err(e)) => State::Failed(e),
+                        Err(_) => State::Failed("品質診断で内部エラーが発生しました。".into()),
                     };
                 }
                 ctx.request_repaint();
@@ -104,7 +143,7 @@ impl Panel {
             *slot = State::Failed(e.to_string());
         }
         Some(Self {
-            source: value.clone(),
+            source: identity,
             path: path.to_vec(),
             index,
             stop,
@@ -113,14 +152,11 @@ impl Panel {
     }
 
     pub(super) fn matches_tree(&self, tree: &Tree) -> bool {
-        let v = tree.branches.get(&self.path).and_then(|items| items.get(self.index));
-        match (&self.source, v) {
-            (Value::Mesh(a), Some(Value::Mesh(b))) => Arc::ptr_eq(a, b),
-            (Value::Brep(a), Some(Value::Brep(b))) => Arc::ptr_eq(a, b),
-            (Value::Solid(a), Some(Value::Solid(b))) => Arc::ptr_eq(a, b),
-            (Value::Surface(a), Some(Value::Surface(b))) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
+        let v = tree
+            .branches
+            .get(&self.path)
+            .and_then(|items| items.get(self.index));
+        self.source.matches(v)
     }
 
     pub(super) fn is_at(&self, path: &[u32], index: usize) -> bool {
@@ -161,5 +197,23 @@ impl Panel {
                 ui.label(r.to_text());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_report_cannot_match_replaced_geometry() {
+        let original = Value::Mesh(Arc::new(Mesh::default()));
+        let replaced = Value::Mesh(Arc::new(Mesh::default()));
+        let identity = Identity::new(&original).unwrap();
+        assert!(identity.matches(Some(&original)));
+        assert!(identity.matches(Some(&original.clone())));
+        assert!(!identity.matches(Some(&replaced)));
+        assert!(!identity.matches(None));
+        drop(original);
+        assert!(!identity.matches(Some(&replaced)));
     }
 }

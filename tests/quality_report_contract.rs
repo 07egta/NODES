@@ -7,13 +7,28 @@ use std::sync::Arc;
 fn box_mesh(x: f64, y: f64, z: f64) -> Mesh {
     Mesh {
         vertices: vec![
-            [0., 0., 0.], [x, 0., 0.], [x, y, 0.], [0., y, 0.],
-            [0., 0., z], [x, 0., z], [x, y, z], [0., y, z],
+            [0., 0., 0.],
+            [x, 0., 0.],
+            [x, y, 0.],
+            [0., y, 0.],
+            [0., 0., z],
+            [x, 0., z],
+            [x, y, z],
+            [0., y, z],
         ],
         triangles: vec![
-            [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
-            [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
-            [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
         ],
     }
 }
@@ -118,8 +133,12 @@ fn multiple_shells_do_not_get_physical_weight() {
 fn crossing_is_a_candidate_not_exact() {
     let r = report(Mesh {
         vertices: vec![
-            [0., 0., 0.], [2., 0., 0.], [0., 2., 0.],
-            [0.5, 0.5, -1.], [0.5, 0.5, 1.], [1., 1., 0.],
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [0., 2., 0.],
+            [0.5, 0.5, -1.],
+            [0.5, 0.5, 1.],
+            [1., 1., 0.],
         ],
         triangles: vec![[0, 1, 2], [3, 4, 5]],
     });
@@ -136,7 +155,10 @@ fn cancellation_invalid_settings_and_unsupported() {
     assert!(r.cancelled);
     assert_eq!(finding(&r, Check::MeshValidity).status, Status::Cancelled);
     assert_eq!(finding(&r, Check::Thickness).metrics, Json::Null);
-    let settings = Settings { min_wall_mm: f64::NAN, ..Settings::default() };
+    let settings = Settings {
+        min_wall_mm: f64::NAN,
+        ..Settings::default()
+    };
     assert!(inspect(&v, settings, &|| false).is_err());
     let r = inspect(&Value::Number(3.), Settings::default(), &|| false).unwrap();
     assert_eq!(r.source, Source::Unsupported);
@@ -158,4 +180,113 @@ fn native_brep_is_distinct_from_preview() {
     assert_eq!(finding(&r, Check::Tolerance).status, Status::Unchecked);
     assert_ne!(finding(&r, Check::SelfContact).status, Status::Checked);
     assert!(!r.printability_verified);
+}
+
+#[test]
+fn isolated_low_vertex_cannot_change_print_bed_or_overhang() {
+    let mut mesh = box_mesh(10., 5., 2.);
+    mesh.vertices.push([0., 0., -100.]);
+    let r = report(mesh);
+    assert_eq!(finding(&r, Check::MeshValidity).severity, Severity::Warning);
+    for check in [Check::Dimensions, Check::BedFit, Check::Overhang] {
+        assert_eq!(finding(&r, check).status, Status::Unchecked);
+        assert_eq!(finding(&r, check).metrics, Json::Null);
+    }
+    near(&r, Check::Volume, "estimated_volume_mm3", 100.);
+}
+
+#[test]
+fn cooperative_partial_failure_preserves_completed_checks() {
+    use std::cell::Cell;
+
+    let v = Value::Mesh(Arc::new(box_mesh(10., 5., 2.)));
+    let mut found_partial = false;
+    for limit in 2..=128 {
+        let calls = Cell::new(0);
+        let stop = || {
+            let next = calls.get() + 1;
+            calls.set(next);
+            next >= limit
+        };
+        let r = inspect(&v, Settings::default(), &stop).unwrap();
+        if r.cancelled
+            && finding(&r, Check::MeshValidity).status == Status::Checked
+            && finding(&r, Check::Thickness).status == Status::Cancelled
+        {
+            assert_eq!(r.findings.len(), Check::ALL.len());
+            assert_eq!(finding(&r, Check::Thickness).metrics, Json::Null);
+            assert!(!r.printability_verified);
+            found_partial = true;
+            break;
+        }
+    }
+    assert!(found_partial);
+}
+
+#[test]
+fn console_and_library_report_identical_selected_value() {
+    use nodes::graph_api;
+    use nodes::model::{Graph, NodeKind};
+    use nodes::persistence::{self, Project};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = Temp(std::env::temp_dir().join(format!(
+        "nodes-quality-test-{}-{now}",
+        std::process::id()
+    )));
+    fs::create_dir(&temp.0).unwrap();
+    let project_path = temp.0.join("品質テスト.morph");
+    let settings_path = temp.0.join("settings.json");
+    let settings = Settings {
+        bed_mm: [7., 7., 7.],
+        samples: 12,
+        ..Settings::default()
+    };
+    fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let mut graph = Graph::default();
+    let id = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+    for (key, val) in [("width", 10.), ("depth", 5.), ("height", 2.)] {
+        graph.node_mut(id).unwrap().params.insert(key.into(), val);
+    }
+    persistence::save(&project_path, &Project::new("quality fixture", graph.clone())).unwrap();
+    let evaluated = graph_api::evaluate(&graph, &|| false).unwrap();
+    let tree = evaluated.outputs[&id].as_ref().unwrap();
+    let (path, items) = tree.branches.iter().find(|(_, items)| !items.is_empty()).unwrap();
+    let expected = inspect(&items[0], settings, &|| false).unwrap();
+    let path = serde_json::to_string(path).unwrap();
+    let id = id.to_string();
+    let invoke = |index: &str| {
+        Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
+            .arg("quality")
+            .arg(&project_path)
+            .arg(&id)
+            .arg(&path)
+            .arg(index)
+            .arg(&settings_path)
+            .args(["--timeout-ms", "60000"])
+            .output()
+            .unwrap()
+    };
+    let output = invoke("0");
+    let body: Json = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{body}");
+    assert_eq!(body["result"]["quality"], serde_json::to_value(&expected).unwrap());
+    assert_eq!(body["result"]["text"], expected.to_text());
+    let missing = invoke("999999");
+    assert!(!missing.status.success());
+    let body: Json = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(body["error"]["code"], "missing_value");
 }

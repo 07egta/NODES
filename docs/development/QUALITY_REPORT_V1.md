@@ -34,8 +34,8 @@ unchecked は未判定、failed は検査失敗、cancelled は中断、not_appl
 | 接触 | nonadjacent_contacts。非隣接面の近似。共有頂点面・包含は未検証 |
 | 外向き・体積 | topology_summary、signed_volume。単一閉殻で近似接触未検出・正の積分の場合のみ実体積推定 |
 | 肉厚 | sampled_thickness。有限サンプル |
-| 寸法・造形域 | print_info::size_of/exceeding_axes。現在姿勢、孤立頂点は寸法未判定 |
-| 重量・張り出し | PLA 中実推定、gh_nodes::overhang。+Z、最低 Z 面除外 |
+| 寸法・造形域 | print_info::size_of/exceeding_axes。現在姿勢、孤立頂点は寸法・造形域未判定 |
+| 重量・張り出し | PLA 中実推定、gh_nodes::overhang。+Z、最低 Z 面除外、孤立頂点は張り出し未判定 |
 | Native B-rep | native_is_closed、inspection_topology、portable validate。256 面/2048 辺上限。曲面/trim一致・厳密交差・向きは未判定 |
 | 許容差・単位 | 宣言値と tol ポリシー、mm 規約。残差と外部元単位は未検証 |
 | 色数・総合適合性 | 未判定。材料・色割当・実機・支持・配置等は別途必要 |
@@ -50,3 +50,6 @@ MCP 専用 endpoint、厳密 B-rep 幾何検査、プリンタ実機は未達。
 中断、設定不正、native/preview 区別、JSON 往復の独立 fixture。
 局所 Rust/cargo/rustfmt と Git 直接通信が利用不可。Rust 実行、fmt、Clippy、
 GUI 操作、Windows 実機は確認できるまで未検証とする。
+
+独立 JavaScript オラクルでテストの三角形配列を検証: 正常箱 8 頂点/12 面/18 辺、境界0、体積100 mm³、張り出し0%; 開口の境界3、反転体積−100、薄箱体積500、分離2箱体積16。これは Rust 実行ではない。
+追加 fixture: 孤立頂点の誤判定防止、部分中断での結果保存、CLI 実行の API 結果同値、GUI の古い値識別（Rust 実行未確認）。

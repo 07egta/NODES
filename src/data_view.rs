@@ -360,7 +360,16 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
-    let quality_settings = quality_report_ui::settings(ui, salt);
+    let quality_settings = if tree
+        .branches
+        .values()
+        .flatten()
+        .any(quality_report_ui::supports)
+    {
+        quality_report_ui::settings(ui, salt)
+    } else {
+        nodes::quality_report::Settings::default()
+    };
     let quality_id = ui.make_persistent_id((salt, "quality_inspection"));
     let mut quality = ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(quality_id));
     if let Some(item) = &quality

@@ -317,7 +317,11 @@ impl Report {
 }
 
 /// One evaluated value, not an assembly. No repairs, no geometry mutation.
-pub fn inspect(value: &Value, settings: Settings, stop: &dyn Fn() -> bool) -> Result<Report, String> {
+pub fn inspect(
+    value: &Value,
+    settings: Settings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Report, String> {
     settings.validate()?;
     let (source, mesh) = match value {
         Value::Mesh(m) => (Source::Mesh, Some(m.as_ref())),
@@ -381,9 +385,9 @@ fn inspect_native(b: &BrepValue, r: &mut Report, stop: &dyn Fn() -> bool) {
     let closed = b.native_is_closed();
     r.set(
         Check::NativeClosure,
-        Status::Checked,
-        if closed { Severity::Info } else { Severity::Warning },
-        "キャッシュされたネイティブ閉殻フラグ。幾何学的な閉鎖や向きの証明ではありません。",
+        Status::Unchecked,
+        Severity::Warning,
+        "キャッシュされたネイティブ閉殻フラグ。現在の厳密な閉鎖・向きは未検証です。",
         json!({"cached_native_closed": closed}),
     );
     if b.face_count() > 256 || b.edge_count() > 2048 {
@@ -438,9 +442,17 @@ fn inspect_mesh(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
     let nonempty = !mesh.triangles.is_empty();
     let clean = nonempty && a.degenerate_faces == 0 && a.duplicate_faces == 0;
     let valid = clean && a.non_manifold_edges == 0 && a.non_manifold_vertices == 0;
-    r.checked(
+    let (status, severity) = if !valid {
+        (Status::Defect, Severity::Error)
+    } else if a.isolated_vertices != 0 || a.duplicate_vertices != 0 {
+        (Status::Checked, Severity::Warning)
+    } else {
+        (Status::Checked, Severity::Info)
+    };
+    r.set(
         Check::MeshValidity,
-        valid,
+        status,
+        severity,
         "インデックス・退化・重複面・非多様体の限定監査。幾何妥当性全体は保証しません。",
         json!({
             "vertices": mesh.vertices.len(),
@@ -474,7 +486,16 @@ fn inspect_mesh(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
     if a.isolated_vertices == 0 {
         inspect_dimensions(mesh, r, stop);
     } else {
-        r.unknown(Check::Dimensions, "孤立頂点があるため寸法未判定です。", Json::Null);
+        r.unknown(
+            Check::Dimensions,
+            "孤立頂点があるため寸法未判定です。",
+            Json::Null,
+        );
+        r.unknown(
+            Check::Overhang,
+            "孤立頂点が造形面の最低 Z を変えるため張り出し未判定です。",
+            Json::Null,
+        );
     }
     if !clean || stop() {
         return;
@@ -553,7 +574,7 @@ fn inspect_mesh(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
         );
     }
     if !stop() {
-        inspect_risks(mesh, r, stop);
+        inspect_risks(mesh, r, a.isolated_vertices == 0, stop);
     }
 }
 
@@ -591,7 +612,7 @@ fn inspect_dimensions(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
     );
 }
 
-fn inspect_risks(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
+fn inspect_risks(mesh: &Mesh, r: &mut Report, check_overhang: bool, stop: &dyn Fn() -> bool) {
     match sampled_thickness(mesh, r.settings.samples, stop) {
         Ok((minimum, samples)) if minimum.is_finite() && minimum > 0. => {
             let below = minimum < r.settings.min_wall_mm;
@@ -605,7 +626,7 @@ fn inspect_risks(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
         Ok(_) => r.failed(Check::Thickness, "有効な肉厚を取得できません。".into(), stop),
         Err(reason) => r.failed(Check::Thickness, reason, stop),
     }
-    if stop() {
+    if stop() || !check_overhang {
         return;
     }
     match overhang(mesh, r.settings.overhang_deg, stop) {
