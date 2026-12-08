@@ -7,6 +7,7 @@ use xml::attribute::OwnedAttribute;
 use xml::reader::{EventReader, XmlEvent};
 
 const CORE: &str = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+const TRIANGLE_SETS: &str = "http://schemas.microsoft.com/3dmanufacturing/trianglesets/2021/07";
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const MODEL_REL: &str = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel";
 const MODEL_PATH: &str = "3D/3dmodel.model";
@@ -152,15 +153,22 @@ fn attr<'a>(attrs: &'a [OwnedAttribute], name: &str) -> Option<&'a str> {
 fn required<'a>(attrs: &'a [OwnedAttribute], name: &str) -> Res<&'a str> {
     attr(attrs, name).ok_or_else(|| BAD_XML.into())
 }
+// XSD numeric types collapse XML whitespace. For single tokens, only
+// trimming the edges is needed; interior or non-XML whitespace is not valid.
+fn trim_xml_whitespace(text: &str) -> &str {
+    text.trim_matches([' ', '\t', '\n', '\r'])
+}
 fn number(text: &str) -> Res<f64> {
-    let n = text.parse::<f64>().map_err(|_| BAD_XML)?;
+    let n = trim_xml_whitespace(text)
+        .parse::<f64>()
+        .map_err(|_| BAD_XML)?;
     if !n.is_finite() {
         return Err(BAD_XML.into());
     }
     Ok(n)
 }
 fn id(attrs: &[OwnedAttribute], key: &str) -> Res<u32> {
-    required(attrs, key)?
+    trim_xml_whitespace(required(attrs, key)?)
         .parse::<u32>()
         .map_err(|_| BAD_XML.into())
 }
@@ -314,9 +322,53 @@ fn append_instance(
     Ok(())
 }
 
+// Optional Core triangle sets describe editor selections, not surface
+// geometry. Check the known structure and references without expanding a range
+// or treating an arbitrary namespaced subtree as harmless.
+fn triangle_set_attrs(element: &str, attrs: &[OwnedAttribute], triangle_count: usize) -> Res<()> {
+    let allowed: &[&str] = match element {
+        "trianglesets" => &[],
+        "triangleset" => &["name", "identifier"],
+        "ref" => &["index"],
+        "refrange" => &["startindex", "endindex"],
+        _ => return Err(UNSUPPORTED.into()),
+    };
+    if attrs.len() != allowed.len()
+        || attrs
+            .iter()
+            .any(|a| a.name.namespace.is_some() || !allowed.contains(&a.name.local_name.as_str()))
+    {
+        return Err(UNSUPPORTED.into());
+    }
+    match element {
+        "triangleset" => {
+            if required(attrs, "name")?.trim().is_empty()
+                || required(attrs, "identifier")?.trim().is_empty()
+            {
+                return Err(BAD_XML.into());
+            }
+        }
+        "ref" => {
+            if id(attrs, "index")? as usize >= triangle_count {
+                return Err(BAD_XML.into());
+            }
+        }
+        "refrange" => {
+            let start = id(attrs, "startindex")? as usize;
+            let end = id(attrs, "endindex")? as usize;
+            if start > end || end >= triangle_count {
+                return Err(BAD_XML.into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     xml_guard(bytes)?;
     let mut stack: Vec<String> = Vec::new();
+    let mut triangle_sets_seen = false;
     let mut ids = HashSet::new();
     let mut objects = HashMap::new();
     let mut current: Option<(u32, Mesh)> = None;
@@ -327,6 +379,8 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     let mut mesh_seen = false;
     let mut vertices_seen = false;
     let mut triangles_seen = false;
+    let mut metadata_group_seen = false;
+    let mut metadata_entry_seen = false;
     let mut raw_vertices = 0usize;
     let mut raw_triangles = 0usize;
     for (i, event) in EventReader::new(bytes).into_iter().enumerate() {
@@ -345,9 +399,25 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
             XmlEvent::StartElement {
                 name, attributes, ..
             } => {
-                if name.namespace.as_deref() != Some(CORE)
-                    || stack.len() >= 8
-                    || attributes.len() > 32
+                let namespace = name.namespace.as_deref();
+                if stack.len() >= 8 || attributes.len() > 32 {
+                    return Err(UNSUPPORTED.into());
+                }
+                let parent = stack.last().map(String::as_str).unwrap_or("");
+                if namespace == Some(TRIANGLE_SETS) {
+                    match (parent, name.local_name.as_str()) {
+                        ("mesh", "trianglesets") if triangles_seen && !triangle_sets_seen => {
+                            triangle_sets_seen = true
+                        }
+                        ("trianglesets", "triangleset") | ("triangleset", "ref" | "refrange") => {}
+                        _ => return Err(UNSUPPORTED.into()),
+                    }
+                    let count = current.as_ref().ok_or(BAD_XML)?.1.triangles.len();
+                    triangle_set_attrs(&name.local_name, &attributes, count)?;
+                    stack.push(name.local_name);
+                    continue;
+                }
+                if namespace != Some(CORE)
                     || attributes.iter().any(|a| {
                         a.name.namespace.is_some()
                             && !(a.name.namespace.as_deref()
@@ -357,7 +427,6 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                 {
                     return Err(UNSUPPORTED.into());
                 }
-                let parent = stack.last().map(String::as_str).unwrap_or("");
                 match (parent, name.local_name.as_str()) {
                     ("", "model") => {
                         if !attr(&attributes, "requiredextensions")
@@ -384,15 +453,31 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                             mesh_seen = false;
                             vertices_seen = false;
                             triangles_seen = false;
+                            metadata_group_seen = false;
                         }
                     }
                     ("basematerials", "base") | ("model" | "object", "metadata") => {}
+                    // Optional Core metadata may annotate objects and build items;
+                    // it carries no geometry. Do not skip arbitrary subtrees.
+                    ("object" | "item", "metadatagroup")
+                        if !metadata_group_seen && (parent == "item" || !mesh_seen) =>
+                    {
+                        metadata_group_seen = true;
+                        metadata_entry_seen = false;
+                    }
+                    ("metadatagroup", "metadata") => {
+                        if trim_xml_whitespace(required(&attributes, "name")?).is_empty() {
+                            return Err(BAD_XML.into());
+                        }
+                        metadata_entry_seen = true;
+                    }
                     ("object", "mesh") if !mesh_seen => mesh_seen = true,
                     ("mesh", "vertices") if !vertices_seen && !triangles_seen => {
                         vertices_seen = true
                     }
                     ("mesh", "triangles") if vertices_seen && !triangles_seen => {
-                        triangles_seen = true
+                        triangles_seen = true;
+                        triangle_sets_seen = false;
                     }
                     ("vertices", "vertex") => {
                         raw_vertices += 1;
@@ -427,6 +512,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         mesh.triangles.push(face);
                     }
                     ("build", "item") => {
+                        metadata_group_seen = false;
                         let object = id(&attributes, "objectid")?;
                         let mesh = objects.get(&object).ok_or(BAD_XML)?;
                         append_instance(&mut out, mesh, &attributes, unit, stop)?;
@@ -435,15 +521,17 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                 }
                 stack.push(name.local_name);
             }
-            XmlEvent::EndElement { .. } => {
-                if stack.pop().ok_or(BAD_XML)? == "object" {
+            XmlEvent::EndElement { .. } => match stack.pop().ok_or(BAD_XML)?.as_str() {
+                "object" => {
                     let (id, mesh) = current.take().ok_or(BAD_XML)?;
                     if !mesh_seen || mesh.vertices.is_empty() || mesh.triangles.is_empty() {
                         return Err(BAD_XML.into());
                     }
                     objects.insert(id, mesh);
                 }
-            }
+                "metadatagroup" if !metadata_entry_seen => return Err(BAD_XML.into()),
+                _ => {}
+            },
             XmlEvent::Characters(s) | XmlEvent::Whitespace(s) | XmlEvent::CData(s) => {
                 if !s.trim().is_empty() && stack.last().map(String::as_str) != Some("metadata") {
                     return Err(BAD_XML.into());

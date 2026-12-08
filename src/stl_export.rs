@@ -1175,8 +1175,7 @@ fn write_file(
             Ok(triangles)
         }
         OutputFormat::Ply => {
-            let triangles = ensure_writable(bodies)?;
-            let bytes = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
@@ -1311,25 +1310,15 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
 /// each vertex carries the body's `BODY_PALETTE` colour as `red green blue` (uchar).
 /// Bodies are written one after another; vertices are not merged between bodies.
 pub fn encode_ply(bodies: &[Mesh], color_bodies: bool) -> Result<Vec<u8>, String> {
-    encode_ply_at(bodies, color_bodies, 0)
+    encode_ply_at(bodies, color_bodies, 0).map(|(bytes, _)| bytes)
 }
 
 fn encode_ply_at(
     bodies: &[Mesh],
     color_bodies: bool,
     palette_start: usize,
-) -> Result<Vec<u8>, String> {
-    ensure_writable(bodies)?;
-    let mut vertex_total = 0usize;
-    let mut face_total = 0usize;
-    for body in bodies {
-        vertex_total = vertex_total
-            .checked_add(body.vertices.len())
-            .ok_or("頂点が多すぎます。")?;
-        face_total = face_total
-            .checked_add(body.triangles.len())
-            .ok_or("面が多すぎます。")?;
-    }
+) -> Result<(Vec<u8>, usize), String> {
+    let (vertex_total, face_total) = persistence::indexed_mesh_export_counts(bodies)?;
     if u32::try_from(vertex_total).is_err() || u32::try_from(face_total).is_err() {
         return Err("PLY に書ける頂点・面の数を超えました。".into());
     }
@@ -1370,7 +1359,7 @@ fn encode_ply_at(
         let count = u32::try_from(body.vertices.len()).map_err(|_| "頂点が多すぎます。")?;
         offset = offset.checked_add(count).ok_or("頂点が多すぎます。")?;
     }
-    Ok(out)
+    Ok((out, face_total))
 }
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -1535,6 +1524,9 @@ pub fn slicer_command(exe: &Path, file: &Path) -> Command {
 pub fn launch_slicer(exe: &Path, file: &Path) -> Result<(), String> {
     if !exe.is_file() {
         return Err("スライサーの exe が見つかりません。選び直してください。".into());
+    }
+    if !file.is_file() {
+        return Err("書き出したファイルが見つかりません。もう一度書き出してください。".into());
     }
     slicer_command(exe, file)
         .spawn()

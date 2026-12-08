@@ -44,6 +44,7 @@ pub const KINDS: &[K] = &[
     K::SurfaceNormalCurvature,
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
+    K::SurfaceTranspose,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -206,6 +207,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("axis", "方向 (0:U 1:V)", 0., 0., 1.),
                 n("t", "ノット", 0.5, 0., 1., 0.01)
             ]
+        ),
+        K::SurfaceTranspose => spec!(
+            "曲面 U と V の入れ替え",
+            "NURBSまたは平面の U と V の向きを入れ替えます。新しい曲面の点は元の曲面の(v, u)の点と一致します。回転体は未対応。",
+            "surface transpose swap uv 転置 入れ替え",
+            Surface,
+            [S]
         ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
@@ -497,6 +505,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,
         ),
+        K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
             num(a, 2)?,

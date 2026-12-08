@@ -491,6 +491,39 @@ fn explicit_mesh_output_roundtrips_stl_and_excludes_intermediate_meshes() {
 }
 
 #[test]
+fn stl_suffix_rejects_a_valid_morph_destination_without_replacing_it() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("入力の 作品.MORPH");
+    let wrong = temporary.path("別の 作品.morph");
+    let wrong_new = temporary.path("ここには作らない.OBJ");
+    save_graph(&source, mesh_graph(true));
+    save_graph(&wrong, mesh_graph(false));
+    let original_source = fs::read(&source).unwrap();
+    let original_wrong = fs::read(&wrong).unwrap();
+
+    successful("validate", &[&wrong]);
+    for dest in [&wrong, &wrong_new] {
+        assert_eq!(
+            failed("export-stl", &[&source, dest])["code"],
+            "invalid_destination"
+        );
+    }
+    assert_eq!(fs::read(&wrong).unwrap(), original_wrong);
+    assert!(!wrong_new.exists());
+    successful("validate", &[&wrong]);
+
+    let uppercase = temporary.path("書き出し.STL");
+    let extensionless = temporary.path("拡張子なし");
+    successful("export-stl", &[&source, &uppercase]);
+    successful("export-stl", &[&source, &extensionless]);
+    assert_eq!(
+        fs::read(uppercase).unwrap(),
+        fs::read(extensionless).unwrap()
+    );
+    assert_eq!(fs::read(source).unwrap(), original_source);
+}
+
+#[test]
 fn export_rejects_missing_mixed_and_disabled_outputs_before_writing() {
     let temporary = TemporaryDirectory::new();
     let project = temporary.path("selection.morph");
@@ -764,6 +797,86 @@ fn timeout_never_replaces_outputs_of_evaluating_commands() {
     assert_eq!(response["error"]["code"], "usage");
 }
 
+fn utf16_le_request(document: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(
+        std::str::from_utf8(document)
+            .unwrap()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    bytes
+}
+
+#[test]
+fn bom_build_accepts_utf8_and_never_rewrites_rejected_outputs() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の 設計リクエスト.json");
+    let output = dir.path("出力.morph");
+    let document = include_bytes!("../examples/interop/ai-add.json");
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let built = successful("build", &[&request, &output]);
+    assert!(!built["evaluation"]["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+    let original = fs::read(&output).unwrap();
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("build", &[&request, &output])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    for rejected in [
+        utf16_le_request(document),
+        [prefix.as_slice(), prefix.as_slice(), document.as_slice()].concat(),
+    ] {
+        fs::write(&request, &rejected).unwrap();
+        assert_eq!(
+            failed("build", &[&request, &output])["code"],
+            "invalid_request"
+        );
+        assert_eq!(fs::read(&output).unwrap(), original);
+        assert_eq!(fs::read(&request).unwrap(), rejected);
+    }
+}
+
+#[test]
+fn bom_vector_cpu_accepts_utf8_but_preserves_the_original_size_limit() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の ベクトル入力.json");
+    let cpu = Path::new("cpu");
+    let document = br#"{"lhs":[[1,2,3]],"rhs":[[4,5,6]]}"#;
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let computed = successful("vector-add", &[&request, cpu]);
+    assert_eq!(computed["values"], json!([[5.0, 7.0, 9.0]]));
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    let utf16 = utf16_le_request(document);
+    fs::write(&request, &utf16).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "invalid_request"
+    );
+    assert_eq!(fs::read(&request).unwrap(), utf16);
+}
+
 #[test]
 fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     let dir = TemporaryDirectory::new();
@@ -792,4 +905,33 @@ fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     assert_eq!(empty["requested_mode"], "gpu");
     assert_eq!(empty["backend"], "cpu");
     assert!(empty["adapter"].is_null());
+}
+
+#[test]
+fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_graph() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/normalized-knot-torsion.morph");
+    let before = fs::read(&source).unwrap();
+    let validation = successful("validate", &[&source]);
+    assert_eq!(validation["project"]["node_count"], 42);
+    let error = failed("evaluate", &[&source]);
+    assert_eq!(error["code"], "evaluation_failed");
+    let failures = error["diagnostics"]["root_failures"].as_array().unwrap();
+    let mut actual = failures
+        .iter()
+        .map(|failure| {
+            assert_eq!(failure["node"]["kind"], "curve_torsion");
+            assert!(
+                failure["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("3階までの導関数の連続性を確認できない")
+            );
+            failure["node"]["id"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    // Each neighboring control must remain finite in its own span.
+    assert_eq!(actual, [37, 41]);
+    assert_eq!(fs::read(source).unwrap(), before);
 }

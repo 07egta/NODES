@@ -219,7 +219,9 @@ impl Gram {
         // limit gives the same value there.
         let mut ders = [[0.0f64; 3]; MAX_SPLINE_DEGREE + 1];
         for s in degree..count {
-            let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else { continue };
+            let (Some(&a), Some(&b)) = (knots.get(s), knots.get(s + 1)) else {
+                continue;
+            };
             if !(b > a) {
                 continue;
             }
@@ -228,7 +230,9 @@ impl Gram {
                 let first = s - degree;
                 let mut live = 0usize;
                 for i in first..=s {
-                    let Some(local) = knots.get(i..=i + degree + 1) else { break };
+                    let Some(local) = knots.get(i..=i + degree + 1) else {
+                        break;
+                    };
                     let d = local_basis(local, t, Side::Right, 2);
                     if let Some(slot) = ders.get_mut(live) {
                         for (o, v) in slot.iter_mut().zip(d.iter()) {
@@ -335,9 +339,15 @@ impl<'a, const N: usize> Net<'a, N> {
 
     /// The fairness energy `Pᵀ·G·P` of the net `ctrl` (u fastest) and, in `grad`, `G·P`. One
     /// banded sweep gives both, since `E = Σ Pₚ·(G·P)ₚ`.
+    /// Coordinates are relative to the fixed first control point. Every term differentiates
+    /// in at least one direction, so a common translation cancels exactly in the energy and
+    /// gradient. Forming the differences first avoids cancellation at large world coordinates.
     fn energy_gradient(&self, ctrl: &[[f64; N]], grad: &mut [[f64; N]]) -> f64 {
         let [cu, cv] = self.count();
         let (pu, pv) = (self.degree[0], self.degree[1]);
+        let Some(origin) = ctrl.first() else {
+            return 0.0;
+        };
         let mut energy = 0.0;
         for j in 0..cv {
             for i in 0..cu {
@@ -350,8 +360,8 @@ impl<'a, const N: usize> Net<'a, N> {
                                 continue;
                             }
                             if let Some(p) = ctrl.get(self.index(k, l)) {
-                                for (x, v) in acc.iter_mut().zip(p) {
-                                    *x += a * v;
+                                for ((x, v), o) in acc.iter_mut().zip(p).zip(origin) {
+                                    *x += a * (v - o);
                                 }
                             }
                         }
@@ -359,7 +369,7 @@ impl<'a, const N: usize> Net<'a, N> {
                 }
                 let at = self.index(i, j);
                 if let Some(c) = ctrl.get(at) {
-                    energy += dot(c, &acc);
+                    energy += c.iter().zip(origin).zip(&acc).map(|((v, o), g)| (v - o) * g).sum::<f64>();
                 }
                 if let Some(g) = grad.get_mut(at) {
                     *g = acc;
@@ -383,7 +393,9 @@ impl<'a, const N: usize> Net<'a, N> {
             for &(ru, rv, w) in self.terms {
                 for l in j.saturating_sub(pv)..=(j + pv).min(cv - 1) {
                     for k in i.saturating_sub(pu)..=(i + pu).min(cu - 1) {
-                        let Some(s) = interior.slot.get(self.index(k, l)).copied().flatten() else { continue };
+                        let Some(s) = interior.slot.get(self.index(k, l)).copied().flatten() else {
+                            continue;
+                        };
                         band.add(r, s, w * self.gram[0].at(ru, i, k) * self.gram[1].at(rv, j, l));
                     }
                 }
@@ -519,7 +531,9 @@ impl Interior {
     fn apply<const N: usize>(&self, current: &Grid<[f64; N]>, d: &[[f64; N]], s: f64) -> Grid<[f64; N]> {
         let mut out = current.clone();
         for (slot, &at) in self.points.iter().enumerate() {
-            let (Some(p), Some(v)) = (out.cells_mut().get_mut(at), d.get(slot)) else { continue };
+            let (Some(p), Some(v)) = (out.cells_mut().get_mut(at), d.get(slot)) else {
+                continue;
+            };
             for (x, dx) in p.iter_mut().zip(v) {
                 *x += s * dx;
             }
@@ -530,7 +544,9 @@ impl Interior {
     /// How big the interior is: the farthest interior control point from the first one, in mm.
     /// A fairing step far below this belongs to the rounding of the arithmetic, not the design.
     fn size<const N: usize>(&self, ctrl: &[[f64; N]]) -> f64 {
-        let Some(first) = self.points.first().and_then(|&at| ctrl.get(at)) else { return 0.0 };
+        let Some(first) = self.points.first().and_then(|&at| ctrl.get(at)) else {
+            return 0.0;
+        };
         self.points.iter().fold(0.0f64, |m, &at| ctrl.get(at).map_or(m, |p| m.max(dist(first, p))))
     }
 
@@ -541,7 +557,9 @@ impl Interior {
     fn limit<const N: usize>(&self, input: &[[f64; N]], current: &[[f64; N]], d: &[[f64; N]], tolerance: f64) -> f64 {
         let mut s = 1.0f64;
         for (slot, &at) in self.points.iter().enumerate() {
-            let (Some(dv), Some(cv), Some(iv)) = (d.get(slot), current.get(at), input.get(at)) else { continue };
+            let (Some(dv), Some(cv), Some(iv)) = (d.get(slot), current.get(at), input.get(at)) else {
+                continue;
+            };
             let a = dot(dv, dv);
             if a <= 0.0 {
                 continue;

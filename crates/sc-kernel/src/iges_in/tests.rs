@@ -559,3 +559,67 @@ fn the_global_sections_native_system_becomes_the_originating_system() {
     assert_eq!(imp.system, "SolidCraft");
     assert_eq!(imp.preprocessor, "SolidCraft IGES");
 }
+
+fn bounded_curve_box(start: f64, end: f64, span: f64) -> String {
+    let mut ents = Vec::new();
+    trimmed_box(&mut ents, 0.0);
+    assert_eq!(ents[1].0, 110);
+    // First trim segment runs from (0,0,0) to (0,20,0); its base NURBS line
+    // goes from (0,-20,0) to (0,40,0) with a domain of 3 * span.
+    ents[1] =
+        (126, 0, format!("1,1,0,0,1,0,0.,0.,{:.14e},{:.14e},1.,1.,0.,-20.,0.,0.,40.,0.,{start:.14e},{end:.14e},0.,0.,1.", 3. * span, 3. * span));
+    iges_file(&ents)
+}
+#[test]
+fn type_126_declared_interval_keeps_an_iges_box_closed() {
+    for span in [1.0, 1e-10] {
+        let text = bounded_curve_box(span, 2.0 * span, span);
+        let doc = iges_import(&text).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [body] = doc.bodies.as_slice() else {
+            panic!("expected one box");
+        };
+        assert!(body.closed);
+        assert_eq!(body.file_faces, 6);
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.volume, 6000.0) < 1e-6 && rel(m.area, 2200.0) < 1e-6);
+    }
+}
+
+fn arc_carrier(start: f64, end: f64) -> R<Nurbs> {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let archive = iges_file(&[(126, 2, format!("2,2,1,0,0,0,0.,0.,0.,1.,1.,1.,1.,{w},1.,1.,0.,0.,1.,1.,0.,0.,1.,0.,{start},{end},0.,0.,1."))]);
+    let f = parse(&archive)?;
+    let reader = Tr {
+        f: &f,
+        o: Out { lines: Vec::new() },
+        warnings: Vec::new(),
+        tol: 1e-6,
+        surf_cache: HashMap::new(),
+        curve_work: 0,
+        composites: Vec::new(),
+        snapped: 0.0,
+    };
+    reader.nurbs_curve(1, &Xf::ID)
+}
+
+#[test]
+fn exact_rational_type_126_trim_retains_shape() {
+    let trimmed = arc_carrier(0.25, 0.75).unwrap();
+    assert_eq!(trimmed.range(), (0.25, 0.75));
+    for t in [0.25, 0.37, 0.5, 0.63, 0.75] {
+        let a = (1.0_f64 - t).powi(2);
+        let b = 2.0 * t * (1.0 - t) * std::f64::consts::FRAC_1_SQRT_2;
+        let c = t * t;
+        let expected = [(a + b) / (a + b + c), (b + c) / (a + b + c), 0.0];
+        let p = trimmed.eval(t).unwrap();
+        assert!(norm(sub(p, expected)) < 1e-12, "{p:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn type_126_does_not_guess_out_of_range_or_reversed_limits() {
+    for (start, end) in [(-0.1, 0.5), (0.75, 0.25), (0.1, 1.25), (0.5, 0.5)] {
+        assert!(arc_carrier(start, end).is_err());
+    }
+}

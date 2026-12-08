@@ -68,6 +68,39 @@ fn rational_quarter_circle_has_exact_locus_and_analytic_curvature() {
     close(g.length_table(&|| false).unwrap().total(), PI / 2., 1e-9);
 }
 #[test]
+fn rational_tangent_is_stable_for_a_tiny_translated_span() {
+    let delta = 2.0_f64.powi(-30);
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    for x in [0., 65_536.] {
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                1,
+                vec![[x, 0., 0.], [x + delta, delta, 0.]],
+                vec![1., 0.5],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap(),
+        );
+        near(curve.tangent(0.5).unwrap(), [diagonal, diagonal, 0.], 1e-12);
+        near(
+            curve.reversed().tangent(0.5).unwrap(),
+            [-diagonal, -diagonal, 0.],
+            1e-12,
+        );
+        assert!(curve.tangent(f64::NAN).is_err());
+    }
+}
+
+#[test]
+fn tangent_keeps_the_native_right_side_at_a_trimmed_knot() {
+    let curve =
+        NurbsCurve::polyline(vec![[0., 0., 0.], [1., 0., 0.], [1., 2., 0.]], false).unwrap();
+    let trimmed = CurveGeometry::nurbs(curve).subcurve(0., 0.5).unwrap();
+    assert_eq!(trimmed.tangent(1.).unwrap(), [0., 1., 0.]);
+    assert_eq!(trimmed.reversed().tangent(0.).unwrap(), [0., -1., 0.]);
+}
+
+#[test]
 fn de_boor_knot_insertion_preserves_points_and_derivatives() {
     let g = CurveGeometry::arc([1., 2., 3.], [4., 0., 0.], [0., 4., 0.], 0., PI / 2.).unwrap();
     let old = g.as_nurbs().unwrap();
@@ -353,4 +386,322 @@ fn arc_start_inside_one_turn_is_unchanged() {
         [1. + 4. * 0.75f64.cos(), 2. + 4. * 0.75f64.sin(), 3.],
         1e-15,
     );
+}
+
+/// Regression tests moved from polyline_empty_sibling_graph.rs.
+mod polyline_empty_sibling_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_polyline_keeps_an_empty_branch_without_dropping_its_valid_sibling() {
+        let mut document =
+            persistence::decode_project(include_bytes!("fixtures/polyline-empty-sibling.morph"))
+                .unwrap();
+        let mut evaluator = Evaluator::default();
+        let mut run = |p: &persistence::Project| {
+            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+            evaluator.evaluate(&reopened.graph, &|| false)
+        };
+        let output = run(&document);
+        let tree = output.outputs[&5].as_ref().unwrap();
+        assert_eq!(tree.branches.len(), 2);
+        assert!(tree.branches[&vec![0, 0]].is_empty());
+        let [Value::Curve(curve)] = tree.branches[&vec![1, 0]].as_slice() else {
+            panic!("expected one exact polyline in the valid branch");
+        };
+        assert!(curve.geometry.is_some());
+        assert!(!curve.closed);
+        assert_eq!(curve.points, [[10., 0., 0.], [20., 0., 0.]]);
+
+        document
+            .graph
+            .node_mut(0)
+            .unwrap()
+            .params
+            .insert("count".into(), 1.);
+        let singleton = run(&document);
+        let error = singleton.outputs[&5].as_ref().unwrap_err();
+        assert!(
+            error.contains("枝 {0;0}") && error.contains("曲線には"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn helix_torsion_matches_closed_form_and_planar_curve_has_none() {
+    // r(theta) = (a cos theta, a sin theta, b theta) has torsion b / (a^2 + b^2).
+    let (a, h, turns) = (3., 7., 2.);
+    let g =
+        CurveGeometry::helix([0.; 3], [a, 0., 0.], [0., a, 0.], [0., 0., h], turns, 0.).unwrap();
+    let b = h / (TAU * turns);
+    for t in [0.1, 0.37, 0.9] {
+        close(g.torsion(t).unwrap(), b / (a * a + b * b), 1e-10);
+    }
+    let flat = CurveGeometry::helix([0.; 3], [a, 0., 0.], [0., a, 0.], [0.; 3], turns, 0.).unwrap();
+    close(flat.torsion(0.5).unwrap(), 0., 1e-12);
+}
+
+mod exact_torsion {
+    use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
+
+    #[test]
+    fn torsion_stays_in_the_actual_span_of_a_knot() {
+        let c = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![[0., 1., 0.], [0., 0., 0.], [1., 0., 0.], [1., 0., 1.]],
+                vec![1.; 4],
+                vec![0., 0., 0., 0.5, 1., 1., 1.],
+            )
+            .unwrap(),
+        );
+        eprintln!("torsion at C1 knot: {:?}", c.torsion(0.5));
+        assert!(c.torsion(0.5).is_err());
+        for t in [0.0, 0.499_999, 0.500_001, 1.0] {
+            assert_eq!(c.torsion(t).unwrap(), 0.0);
+        }
+        // The same knot is a valid one-sided endpoint of each trimmed curve.
+        for (from, to) in [(0., 0.5), (0.5, 1.), (0.5, 0.), (1., 0.5)] {
+            let piece = c.subcurve(from, to).unwrap();
+            assert_eq!(piece.torsion(0.).unwrap(), 0.);
+            assert_eq!(piece.torsion(1.).unwrap(), 0.);
+        }
+    }
+
+    #[test]
+    fn inserting_a_knot_does_not_make_a_smooth_spatial_cubic_lose_torsion() {
+        // x=t, y=t², z=t³. (r'×r'')·r'''=12, |r'×r''|²=36t⁴+36t²+4.
+        let control = vec![
+            [0., 0., 0.],
+            [1. / 3., 0., 0.],
+            [2. / 3., 1. / 3., 0.],
+            [1., 1., 1.],
+        ];
+        let n = NurbsCurve::bezier(control).unwrap();
+        let c = CurveGeometry::nurbs(n.insert_knot(0.5).unwrap());
+        let r = c.reversed();
+        for t in [0.0_f64, 0.35, 0.499_999, 0.5, 0.500_001, 1.0] {
+            let want = 12. / (36. * t.powi(4) + 36. * t.powi(2) + 4.);
+            assert!((c.torsion(t).unwrap() - want).abs() < 2e-13);
+            assert!((r.torsion(1. - t).unwrap() - want).abs() < 2e-13);
+        }
+    }
+
+    #[test]
+    fn analytic_helix_torsion_and_straight_line_control() {
+        let c = CurveGeometry::helix([0.; 3], [2., 0., 0.], [0., 2., 0.], [0., 0., 3.], 1., 0.)
+            .unwrap();
+        let b = 3. / std::f64::consts::TAU;
+        let want = b / (4. + b * b);
+        for t in [0., 0.37, 0.5, 1.] {
+            assert!((c.torsion(t).unwrap() - want).abs() < 2e-14);
+        }
+        let line = CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(line.torsion(0.5).is_err());
+    }
+}
+
+#[test]
+fn normalized_torsion_checks_real_knot_even_when_native_round_trip_misses() {
+    let native_knot = 0.21_f64;
+    let t = native_knot / 3.;
+    assert_ne!(3. * t, native_knot);
+    assert_ne!(3. * t.next_up(), native_knot);
+    let curve = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![
+                [0.; 3],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 1.],
+                [4., 3., 4.],
+            ],
+            vec![1.; 5],
+            vec![0., 0., 0., 0., native_knot, 3., 3., 3., 3.],
+        )
+        .unwrap(),
+    );
+    let before = curve.torsion(t - 1e-8).unwrap();
+    let after = curve.torsion(t + 1e-8).unwrap();
+    assert!((before - after).abs() > 1.);
+    assert!(curve.torsion(t.next_up()).unwrap().is_finite());
+    assert!(curve.torsion(t).unwrap_err().contains("3階まで"));
+    let reversed = curve.reversed();
+    let reverse_t = (native_knot - 3.) / -3.;
+    assert!(reversed.torsion(reverse_t).unwrap_err().contains("3階まで"));
+
+    // Inserting a knot into a smooth cubic preserves its analytic jet.
+    let smooth = NurbsCurve::new(
+        3,
+        vec![[0.; 3], [1. / 3., 0., 0.], [2. / 3., 1. / 3., 0.], [1.; 3]],
+        vec![1.; 4],
+        vec![0., 0., 0., 0., 3., 3., 3., 3.],
+    )
+    .unwrap();
+    let reference = CurveGeometry::nurbs(smooth.clone());
+    let refined = CurveGeometry::nurbs(smooth.insert_knot(native_knot).unwrap());
+    assert!((refined.torsion(t).unwrap() - reference.torsion(t).unwrap()).abs() < 1e-9);
+}
+
+#[test]
+fn torsion_refuses_ambiguous_normalized_knots_and_preserves_exact_trim_endpoint() {
+    let k = 0.21_f64;
+    let near = k.next_up();
+    assert_ne!(k, near);
+    let t = (k + 10.) / 20.;
+    assert_eq!(t, (near + 10.) / 20.);
+    let ambiguous = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            3,
+            vec![
+                [0.; 3],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 1.],
+                [4., 3., 4.],
+                [5., 5., 6.],
+            ],
+            vec![1.; 6],
+            vec![-10., -10., -10., -10., k, near, 10., 10., 10., 10.],
+        )
+        .unwrap(),
+    );
+    assert!(
+        ambiguous
+            .torsion(t)
+            .unwrap_err()
+            .contains("一意に定義できません")
+    );
+
+    let base = NurbsCurve::new(
+        3,
+        vec![
+            [0.; 3],
+            [1., 0., 0.],
+            [2., 1., 0.],
+            [3., 1., 1.],
+            [4., 3., 4.],
+        ],
+        vec![1.; 5],
+        vec![0., 0., 0., 0., k, 3., 3., 3., 3.],
+    )
+    .unwrap();
+    let before_knot = CurveGeometry::nurbs_on_interval(base.clone(), [0.15, k]).unwrap();
+    let almost_end = 1.0_f64.next_down();
+    assert_eq!((1. - almost_end) * 0.15 + almost_end * k, k);
+    let inward_before = before_knot.torsion(1.).unwrap();
+    assert_eq!(before_knot.torsion(almost_end).unwrap(), inward_before);
+    let reverse_almost_start = 0.0_f64.next_up();
+    let reversed = before_knot.reversed();
+    assert_eq!(
+        (1. - reverse_almost_start) * k + reverse_almost_start * 0.15,
+        k
+    );
+    assert_eq!(
+        reversed.torsion(reverse_almost_start).unwrap(),
+        reversed.torsion(0.).unwrap()
+    );
+
+    let from_knot = CurveGeometry::nurbs_on_interval(base, [k, 3.]).unwrap();
+    let inward = from_knot.torsion(0.).unwrap();
+    assert!(inward.is_finite());
+    assert!((inward - from_knot.reversed().torsion(1.).unwrap()).abs() < 1e-12);
+}
+
+#[test]
+fn cubic_torsion_preserves_rounded_smooth_insertions_without_hiding_small_breaks() {
+    let controls = vec![[0.; 3], [1. / 3., 0., 0.], [2. / 3., 1. / 3., 0.], [1.; 3]];
+    for (a, b) in [
+        (0., 3.),
+        (-10., 10.),
+        (-16., -9.),
+        (127., 128.),
+        (-0.125, 0.0625),
+        (1e7, 1e7 + 63.),
+    ] {
+        let base = NurbsCurve::new(
+            3,
+            controls.clone(),
+            vec![1.; 4],
+            [a; 4].into_iter().chain([b; 4]).collect(),
+        )
+        .unwrap();
+        for j in 1..256 {
+            let t = f64::from(j) / 257.;
+            let k = (1. - t) * a + t * b;
+            let u = (k - a) / (b - a);
+            let inserted = base.insert_knot(k).unwrap();
+            let curve = CurveGeometry::nurbs(inserted.clone());
+            // x=u, y=u², z=u³. Narrow spans amplify control rounding.
+            let expected = 12. / (36. * u.powi(4) + 36. * u.powi(2) + 4.);
+            for (c, q) in [(curve.clone(), u), (curve.reversed(), (k - b) / (a - b))] {
+                assert!((c.torsion(q).unwrap() - expected).abs() < 1e-11);
+            }
+
+            // A distinct stored net with a small but real break must not be
+            // accepted via the smooth-insertion fallback.
+            if a == 0. {
+                for delta in [-1e-10, 1e-10] {
+                    let mut altered = inserted.control_points();
+                    altered[2][1] += delta;
+                    let broken = CurveGeometry::nurbs(
+                        NurbsCurve::new(3, altered, vec![1.; 5], inserted.knots().to_vec())
+                            .unwrap(),
+                    );
+                    assert!(broken.torsion(u).unwrap_err().contains("3階まで"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cubic_torsion_witness_does_not_invent_curvature_or_speed() {
+    let dir = [1., 3., 7.];
+    let straight =
+        NurbsCurve::bezier((0..=3).map(|i| dir.map(|v| v * f64::from(i))).collect()).unwrap();
+    for j in [15, 103] {
+        let t = f64::from(j) / 257.;
+        assert!(CurveGeometry::nurbs(straight.clone()).torsion(t).is_err());
+        let refined = CurveGeometry::nurbs(straight.insert_knot(t).unwrap());
+        for (c, parameter) in [(refined.clone(), t), (refined.reversed(), 1. - t)] {
+            assert!(c.torsion(parameter).unwrap_err().contains("曲率"));
+        }
+    }
+
+    let stationary = NurbsCurve::bezier(vec![
+        [3., -1., 0.],
+        [-1., 1., 0.],
+        [-1., -1., 0.],
+        [3., 1., 0.],
+    ])
+    .unwrap();
+    assert!(
+        CurveGeometry::nurbs(stationary.insert_knot(0.5).unwrap())
+            .torsion(0.5)
+            .is_err()
+    );
+}
+
+#[test]
+fn cubic_torsion_witness_retains_resolved_small_curvature_in_both_directions() {
+    let delta = 1e-6_f64;
+    let t = 15_f64 / 257.;
+    let curve = NurbsCurve::bezier(vec![
+        [0.; 3],
+        [1. / 3., 0., 0.],
+        [2. / 3., delta / 3., 0.],
+        [1., delta, delta],
+    ])
+    .unwrap();
+    let refined = CurveGeometry::nurbs(curve.insert_knot(t).unwrap());
+    // For C(t)=(t, delta*t^2, delta*t^3), cancel delta^2 in the torsion formula.
+    let expected = 12. / (36. * delta.powi(2) * t.powi(4) + 36. * t.powi(2) + 4.);
+    for (c, parameter) in [(refined.clone(), t), (refined.reversed(), 1. - t)] {
+        assert!((c.torsion(parameter).unwrap() - expected).abs() < 2e-10);
+    }
 }
