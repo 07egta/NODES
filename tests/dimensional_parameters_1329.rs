@@ -79,6 +79,46 @@ fn literal_conversions_and_independent_dimensional_constants() {
 }
 
 #[test]
+fn named_conversion_roundtrips_use_independent_physical_values() {
+    let cases = [
+        (Unit::Cm, Unit::Mm, 2.54, 25.4),
+        (Unit::Inch, Unit::M, 12.0, 0.3048),
+        (Unit::M, Unit::Inch, -0.0254, -1.0),
+        (Unit::Deg, Unit::Rad, 90.0, std::f64::consts::FRAC_PI_2),
+        (Unit::Rad, Unit::Deg, std::f64::consts::PI, 180.0),
+        (Unit::Cm2, Unit::Mm2, 1.0, 100.0),
+        (Unit::Inch2, Unit::Cm2, 1.0, 6.4516),
+        (Unit::Inch3, Unit::Cm3, 1.0, 16.387_064),
+        (Unit::M3, Unit::Mm3, 0.001, 1_000_000.0),
+        (Unit::H, Unit::S, 0.5, 1800.0),
+        (Unit::Ms, Unit::Min, 60_000.0, 1.0),
+        (Unit::G, Unit::Kg, 100.0, 0.1),
+        (Unit::Kilonewton, Unit::Newton, 2.0, 2000.0),
+        (Unit::MPerS, Unit::MmPerS, 1.0, 1000.0),
+        (Unit::MPerS2, Unit::MmPerS2, 9.81, 9810.0),
+    ];
+    for (from, to, value, oracle) in cases {
+        let first = table(vec![literal("q", from, value)])
+            .evaluate(&|| false)
+            .unwrap();
+        let converted = first["q"].in_unit(to).unwrap();
+        close(converted, oracle);
+        let second = table(vec![literal("q", to, converted)])
+            .evaluate(&|| false)
+            .unwrap();
+        close(second["q"].in_unit(from).unwrap(), value);
+    }
+
+    let zero = table(vec![literal("z", Unit::Inch, -0.0)])
+        .evaluate(&|| false)
+        .unwrap();
+    assert_eq!(
+        zero["z"].in_unit(Unit::Mm).unwrap().to_bits(),
+        (-0.0_f64).to_bits()
+    );
+}
+
+#[test]
 fn invalid_calculations_are_not_silently_converted() {
     for (input, target) in [
         ("1mm+1s", Unit::Mm),
@@ -212,6 +252,39 @@ fn bound_parameter_audit_rejects_mismatches_without_editing() {
         .apply_to_graph_checked(&mut graph, &expected, &|| false)
         .unwrap();
     close(graph.node(source).unwrap().params["value"], 50.8);
+}
+
+#[test]
+fn audit_does_not_certify_unknown_or_invalid_source_declarations() {
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
+    let target = graph.add(NodeKind::Add, [120.0, 0.0]).unwrap();
+    graph.connect(source, target, "a").unwrap();
+    let expected = BTreeMap::from([((target, "a".into()), Unit::Mm)]);
+    let mut input = table(vec![literal("length", Unit::Mm, 1.0)]);
+    let report = input.audit_bound_connections(&graph, &expected).unwrap();
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0].status, WireUnitStatus::Unspecified);
+    assert_eq!(report[0].source_unit, None);
+    assert_eq!(report[0].target_unit, Some(Unit::Mm));
+
+    input.bindings.push(Binding {
+        parameter: "missing".into(),
+        node_id: source,
+        node_name: graph.node(source).unwrap().name.clone(),
+        unit: Unit::Mm,
+    });
+    assert!(input.audit_bound_connections(&graph, &expected).is_err());
+    input.bindings[0].parameter = "length".into();
+    input.bindings[0].unit = Unit::S;
+    assert!(input.audit_bound_connections(&graph, &expected).is_err());
+    let before = graph.clone();
+    assert!(
+        input
+            .apply_to_graph_checked(&mut graph, &expected, &|| false)
+            .is_err()
+    );
+    assert_eq!(graph, before);
 }
 
 #[test]

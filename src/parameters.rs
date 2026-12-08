@@ -277,7 +277,7 @@ pub struct WireUnitDiagnostic {
     pub from: NodeId,
     pub to: NodeId,
     pub input: String,
-    pub source_unit: Unit,
+    pub source_unit: Option<Unit>,
     pub target_unit: Option<Unit>,
     pub status: WireUnitStatus,
 }
@@ -623,9 +623,10 @@ impl ParameterTable {
         Ok(result)
     }
 
-    /// Audit direct outgoing wires from explicitly unit-bound Number nodes.
-    /// The expected units are caller-declared, not guessed from names or labels.
-    /// Unknown targets are reported as unspecified, never as verified scalar.
+    /// Audit direct wires from explicitly bound Number nodes or to declared ports.
+    /// Expected units are caller-declared, not guessed from names or labels.
+    /// Unknown endpoints are reported as unspecified, never as verified scalar.
+    /// This audits declarations, not evaluation of formula values.
     pub fn audit_bound_connections(
         &self,
         graph: &Graph,
@@ -633,9 +634,25 @@ impl ParameterTable {
     ) -> Result<Vec<WireUnitDiagnostic>, String> {
         self.check_limits()?;
         graph.validate()?;
+        let mut parameter_units = BTreeMap::new();
+        for parameter in &self.parameters {
+            if !valid_name(&parameter.name)
+                || parameter_units
+                    .insert(parameter.name.as_str(), parameter.unit)
+                    .is_some()
+            {
+                return Err(format!("無効または重複した名前: {}", parameter.name));
+            }
+        }
         let mut sources = BTreeMap::new();
         for binding in &self.bindings {
-            let node = graph.node(binding.node_id).ok_or("接続元が見つかりません。")?;
+            let declared = parameter_units
+                .get(binding.parameter.as_str())
+                .ok_or_else(|| format!("不明なパラメーター: {}", binding.parameter))?;
+            same_dimension(declared.dimension(), binding.unit.dimension())?;
+            let node = graph
+                .node(binding.node_id)
+                .ok_or("接続元が見つかりません。")?;
             if node.kind != NodeKind::Number
                 || node.name != binding.node_name
                 || node.off
@@ -655,7 +672,7 @@ impl ParameterTable {
                 .spec()
                 .inputs
                 .iter()
-                .any(|spec| spec.key == key && spec.kind == DataType::Number)
+                .any(|spec| spec.key == key.as_str() && spec.kind == DataType::Number)
             {
                 return Err(format!("ノード {id} の数値入力 {key} が見つかりません。"));
             }
@@ -663,15 +680,16 @@ impl ParameterTable {
         let mut diagnostics = Vec::new();
         for node in &graph.nodes {
             for (key, from) in &node.inputs {
-                if let Some(&source_unit) = sources.get(from) {
-                    let target_unit = expected.get(&(node.id, key.clone())).copied();
+                let source_unit = sources.get(from).copied();
+                let target_unit = expected.get(&(node.id, key.clone())).copied();
+                if source_unit.is_some() || target_unit.is_some() {
                     diagnostics.push(WireUnitDiagnostic {
                         from: *from,
                         to: node.id,
                         input: key.clone(),
                         source_unit,
                         target_unit,
-                        status: check_wire_units(Some(source_unit), target_unit),
+                        status: check_wire_units(source_unit, target_unit),
                     });
                 }
             }
@@ -692,8 +710,8 @@ impl ParameterTable {
             if cancel() {
                 return Err(CANCELLED.into());
             }
-            if let Some(target) = wire.target_unit {
-                require_exact_unit(wire.source_unit, target)
+            if let (Some(source), Some(target)) = (wire.source_unit, wire.target_unit) {
+                require_exact_unit(source, target)
                     .map_err(|e| format!("{} → {}:{}: {e}", wire.from, wire.to, wire.input))?;
             }
         }

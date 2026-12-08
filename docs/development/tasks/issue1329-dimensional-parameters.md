@@ -24,7 +24,10 @@ s, kg。角度は誤接続検出のため独立次元として扱う。N は kg�
 `check_wire_units` の Unspecified は scalar ではない。
 `connect_numeric_with_units` は両端の明示単位と数値型を確認し、失敗時に
 既存接続を変えない。 `ParameterTable::audit_bound_connections` は
-明示 binding と呼び出し側の入力単位表に対して既存の直接配線を監査する。
+明示 binding または呼び出し側の入力単位表に対して既存の直接配線を
+監査する。参照名が存在しない binding、宣言次元の不一致、古いノード
+参照を拒否する。両端の単位が揃わない場合は Unspecified と報告する。
+監査は宣言を対象とし、式の値の成功までは保証しない。
 `apply_to_graph_checked` は既知の不適合を拒否し、旧単位なし入力は
 継続利用可能。未指定の出力は推測しない。
 
