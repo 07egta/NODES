@@ -5499,9 +5499,12 @@ mod node_selection_tests {
         let first_header = rect.min + egui::vec2(105., 133.);
         let second_header = rect.min + egui::vec2(435., 133.);
         let empty = rect.min + egui::vec2(100., 440.);
+        // A second location avoids exercising the unrelated double-click palette.
+        let other_empty = rect.min + egui::vec2(160., 470.);
         assert!(rect.contains(first_header));
         assert!(rect.contains(second_header));
         assert!(rect.contains(empty));
+        assert!(rect.contains(other_empty));
         assert!(!rect.contains(rect.min + egui::vec2(5000., 5000.)));
 
         for (pos, modifiers, expected) in [
@@ -5517,7 +5520,7 @@ mod node_selection_tests {
                 BTreeSet::from([second]),
             ),
             (empty, egui::Modifiers::SHIFT, BTreeSet::from([second])),
-            (empty, egui::Modifiers::NONE, BTreeSet::new()),
+            (other_empty, egui::Modifiers::NONE, BTreeSet::new()),
         ] {
             run(&mut app, modifiers, vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
