@@ -25,16 +25,32 @@ impl DisplayValue {
 
 /// Selected nodes are looked up through the graph's existing property API;
 /// stale selection IDs cannot impersonate live CAD objects.
-pub(crate) fn selected_properties(graph: &Graph, selected: &BTreeSet<NodeId>) -> Vec<(&'static str, DisplayValue)> {
+pub(crate) fn selected_properties(
+    graph: &Graph,
+    selected: &BTreeSet<NodeId>,
+) -> Vec<(&'static str, DisplayValue)> {
     let nodes: Vec<&Node> = selected.iter().filter_map(|id| graph.node(*id)).collect();
     if nodes.len() < 2 {
         return Vec::new();
     }
     let mut result = vec![
-        ("種類", common(&nodes, |n| Some(n.kind.spec().label.to_owned()))),
+        (
+            "種類",
+            common(&nodes, |n| Some(n.kind.spec().label.to_owned())),
+        ),
         ("表示名", common(&nodes, |n| Some(n.name.clone()))),
-        ("3Dプレビュー", common(&nodes, |n| Some(if n.preview { "表示" } else { "非表示" }.into()))),
-        ("有効状態", common(&nodes, |n| Some(if n.off { "無効" } else { "有効" }.into()))),
+        (
+            "3Dプレビュー",
+            common(&nodes, |n| {
+                Some(if n.preview { "表示" } else { "非表示" }.into())
+            }),
+        ),
+        (
+            "有効状態",
+            common(&nodes, |n| {
+                Some(if n.off { "無効" } else { "有効" }.into())
+            }),
+        ),
     ];
     // Include only declared numeric attributes. A value absent from a declared
     // input uses its declared default; truly absent attributes stay missing.
@@ -78,7 +94,9 @@ pub(crate) fn show(ui: &mut eframe::egui::Ui, graph: &Graph, selected: &BTreeSet
         return;
     }
     ui.collapsing("選択したオブジェクトの共通属性（表示のみ）", |ui| {
-        eframe::egui::Grid::new("cad_multi_properties").striped(true).show(ui, |ui| {
+        eframe::egui::Grid::new("cad_multi_properties")
+            .striped(true)
+            .show(ui, |ui| {
             for (key, state) in rows {
                 ui.label(key);
                 let label = state.label();
