@@ -29,10 +29,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nodes-obj-mtl-sidecar-{}-{id}",
-            std::process::id()
-        ));
+        let name = format!("nodes-obj-mtl-sidecar-{}-{id}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -125,13 +123,10 @@ fn geometry_only_obj_export_does_not_publish_or_overwrite_mtl() {
     assert!(!sidecar.exists());
 
     let text = fs::read_to_string(&output).unwrap();
-    assert!(
-        !text.lines().any(|line| matches!(
-            line.split_whitespace().next(),
-            Some("mtllib" | "usemtl" | "vt" | "vn")
-        )),
-        "geometry-only export must not imply retained attributes"
-    );
+    for line in text.lines() {
+        let keyword = line.split_whitespace().next();
+        assert!(!matches!(keyword, Some("mtllib" | "usemtl" | "vt" | "vn")));
+    }
     assert_triangle(&read(&output));
 
     // A pre-existing user-owned sidecar is not an export target.
