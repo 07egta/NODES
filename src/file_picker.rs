@@ -1055,7 +1055,11 @@ mod directory_listing_tests {
                 assert_eq!(FileTask::dropped_import_kind(&file), Some(kind));
             }
         }
-        for task in [FileTask::ImportMesh, FileTask::ImportStep, FileTask::Import3dmBrep] {
+        for task in [
+            FileTask::ImportMesh,
+            FileTask::ImportStep,
+            FileTask::Import3dmBrep,
+        ] {
             let (entries, _) = read_directory(&directory.0, task).unwrap();
             assert!(entries
                 .iter()
@@ -1077,7 +1081,11 @@ mod directory_listing_tests {
         }
         let file = directory.0.join("対象.stl");
         fs::write(&file, b"sentinel").unwrap();
-        let mut picker = FilePicker::new(FileTask::ImportStep, directory.0.clone(), "対象.stl".into());
+        let mut picker = FilePicker::new(
+            FileTask::ImportStep,
+            directory.0.clone(),
+            "対象.stl".into(),
+        );
         assert!(picker.choose().is_none());
         assert_eq!(fs::read(file).unwrap(), b"sentinel");
     }
@@ -1088,11 +1096,20 @@ mod directory_listing_tests {
         let path = directory.0.join("作品 1.obj");
         fs::write(&path, b"unchanged").unwrap();
         let ctx = egui::Context::default();
-        let mut picker = FilePicker::new(FileTask::ImportMesh, directory.0.clone(), "作品 1.obj".into());
-        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
+        let mut picker = FilePicker::new(
+            FileTask::ImportMesh,
+            directory.0.clone(),
+            "作品 1.obj".into(),
+        );
+        assert!(
+            keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none()
+        );
         assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
         let escape = picker_key_event(egui::Key::Escape, egui::Modifiers::NONE);
-        assert!(matches!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![escape]), Some(PickerEvent::Cancelled)));
+        assert!(matches!(
+            keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![escape]),
+            Some(PickerEvent::Cancelled)
+        ));
         assert_eq!(fs::read(path).unwrap(), b"unchanged");
     }
 
