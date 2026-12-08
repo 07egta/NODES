@@ -333,9 +333,9 @@ mod tests {
     fn explorer_launch_argument_fixtures() {
         // Each element is an OS argument, not a shell-joined or whitespace-split command.
         for path in [
-            r"C:\\Users\\Taro\\Documents\\日本語 作品.morph",
-            r"C:\\Users\\Taro\\Documents\\space in name.MORPH",
-            r"\\\\server\\共有 フォルダー\\作品.morph",
+            r"C:\Users\Taro\Documents\日本語 作品.morph",
+            r"C:\Users\Taro\Documents\space in name.MORPH",
+            r"\\server\共有 フォルダー\作品.morph",
             "存在しない 作品.morph",
         ] {
             let parsed = GuiArgs::parse(&args(&[path])).unwrap();
@@ -343,14 +343,14 @@ mod tests {
         }
         let parsed = GuiArgs::parse(&args(&[
             "--compact-window",
-            r"C:\\作品 フォルダー\\サンプル.morph",
+            r"C:\作品 フォルダー\サンプル.morph",
             "--software-rendering",
         ]))
         .unwrap();
         assert!(parsed.compact && parsed.software);
         assert_eq!(
             parsed.open_file.as_deref(),
-            Some(Path::new(r"C:\\作品 フォルダー\\サンプル.morph"))
+            Some(Path::new(r"C:\作品 フォルダー\サンプル.morph"))
         );
         assert!(GuiArgs::parse(&args(&["first.morph", "second.morph"])).is_err());
         assert!(GuiArgs::parse(&args(&["first.morph", "unsupported.step"])).is_err());
