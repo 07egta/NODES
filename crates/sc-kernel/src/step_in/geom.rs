@@ -107,10 +107,24 @@ pub(super) fn direction(cx: &Ctx, id: u64) -> R<mt::Vector3> {
         return Err(format!("#{id}: expected DIRECTION, found {}", e.name()));
     }
     let c = e.params().get(1).and_then(Param::as_list).ok_or("DIRECTION without ratios")?;
-    let g = |i: usize| -> R<f64> { if i < c.len() { num(c.get(i), "direction") } else { Ok(0.0) } };
-    let v = mt::Vector3::new(g(0)?, g(1)?, g(2)?);
-    let m = v.magnitude();
-    if m > 1e-12 && m.is_finite() { Ok(v / m) } else { Err(format!("#{id}: zero direction")) }
+    if !(2..=3).contains(&c.len()) {
+        return Err(format!("#{id}: direction with {} ratios", c.len()));
+    }
+    let g = |i: usize| -> R<f64> {
+        if i == c.len() {
+            return Ok(0.0);
+        }
+        c.get(i).and_then(Param::as_f64).filter(|x| x.is_finite()).ok_or_else(|| format!("#{id}: non-finite or invalid direction ratio"))
+    };
+    let (x, y, z) = (g(0)?, g(1)?, g(2)?);
+    // DIRECTION stores dimensionless ratios, not coordinates or a length.
+    // Scale the largest ratio to one *before* computing the squared norm.
+    let scale = x.abs().max(y.abs()).max(z.abs());
+    if scale == 0.0 {
+        return Err(format!("#{id}: zero direction"));
+    }
+    let v = mt::Vector3::new(x / scale, y / scale, z / scale);
+    Ok(v / v.magnitude())
 }
 
 /// ISO 10303-42 base_axis for a 3D Cartesian transformation operator.
