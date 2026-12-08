@@ -19,11 +19,7 @@ fn numbers(branches: &[(&[u32], &[f64])]) -> Tree {
 fn select(source: &Tree, paths: Tree) -> Result<Tree, String> {
     let mut graph = Graph::default();
     let id = graph.add(NodeKind::TreeBranch, [0., 0.]).unwrap();
-    run_tree(
-        graph.node(id).unwrap(),
-        &[source.clone(), paths],
-        &|| false,
-    )
+    run_tree(graph.node(id).unwrap(), &[source.clone(), paths], &|| false)
 }
 
 #[test]
@@ -84,9 +80,5 @@ fn repeated_path_cannot_exceed_the_output_item_budget() {
     let too_many = Tree {
         branches: [(vec![5], vec![Value::Number(8.); MAX_ITEMS / 2 + 1])].into(),
     };
-    assert!(
-        select(&too_many, selectors)
-            .unwrap_err()
-            .contains("上限")
-    );
+    assert!(select(&too_many, selectors).unwrap_err().contains("上限"));
 }
