@@ -69,13 +69,20 @@ def fixture(r, path, kind, unit, from_layer):
     layer.Name = LAYER
     layer.Color = (*LAYER_RGB, 255)
     li = model.Layers.Add(layer)
+    if li is None:
+        li = next((entry.Index for entry in model.Layers if entry.Name == LAYER), -1)
     if li < 0:
         raise RuntimeError("cannot add layer")
     mat = r.Material()
     mat.Name = MATERIAL["name"]
     mat.DiffuseColor = (*MAT_RGB, 255)
     mat.Transparency = MATERIAL["transparency"]
+    # The 8.x table API returns an index; tolerate a void-returning binding
+    # only for this new, previously empty material table.
+    before = len(model.Materials)
     mi = model.Materials.Add(mat)
+    if mi is None:
+        mi = 0 if before == 0 and len(model.Materials) == 1 else -1
     if mi < 0:
         raise RuntimeError("cannot add material")
     a = r.ObjectAttributes()
@@ -258,6 +265,9 @@ def main():
                     case["output_sha256"] = sha256(dst)
                     observed = inspect(r, dst)
                     case["fields"] = compare(e, observed)
+                    if "bbox_mm" in observed:
+                        case["max_bbox_error_mm"] = max(abs(a-b) for a, b in
+                            zip(e["bbox_mm"], observed["bbox_mm"]))
                     case["status"] = "preserved" if all_preserved(case["fields"]) else "differences"
                 except Exception as exc:
                     case.update(status="roundtrip_failed", error=str(exc))

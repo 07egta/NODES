@@ -34,8 +34,8 @@ fn run() -> Result<(), String> {
     };
     let (size, summary) = write_scene(output, &meshes, &breps)?;
     eprintln!("bytes={size}, summary={summary:?}");
-    if summary.total_written() != 1 || summary.meshes_skipped != 0 || summary.breps_skipped != 0
-    {
+    let skipped = summary.meshes_skipped + summary.breps_skipped;
+    if summary.total_written() != 1 || skipped != 0 {
         return Err("expected exactly one written object, no skipped geometry".into());
     }
     Ok(())
