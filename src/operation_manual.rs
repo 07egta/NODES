@@ -24,6 +24,7 @@ const SECTIONS: [(Section, &str, &str); 7] = [
     (Section::Limits, "未対応・制限", "limits"),
 ];
 
+#[cfg(test)]
 const MANUAL: &str = include_str!("../docs/OFFLINE_MANUAL_JA.md");
 
 fn content(section: Section) -> &'static str {
