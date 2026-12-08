@@ -1350,6 +1350,15 @@ impl Surface {
     pub fn domain(&self) -> [[f64; 2]; 2] {
         [[0., 1.], [0., 1.]]
     }
+    /// Original parameter intervals in U, V order, independent of the preview.
+    /// Analytic surfaces have a normalized chart; NURBS retain their knot
+    /// intervals even when closed in U. The evaluation chart remains unchanged.
+    pub fn native_domain(&self) -> [[f64; 2]; 2] {
+        match &self.0 {
+            Geometry::Nurbs(n) => n.native_domain(),
+            _ => self.domain(),
+        }
+    }
     fn periodic(&self) -> (bool, bool) {
         match &self.0 {
             Geometry::Frustum { .. } | Geometry::Sphere { .. } => (true, false),
