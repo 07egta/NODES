@@ -419,7 +419,7 @@ fn basic_steps(kind: NodeKind) -> String {
         return "登録上の入力ポートはありません。ノード固有の設定・実行条件は別途確認してください。".into();
     }
     if required.is_empty() {
-        "入力の初期値を確認し、必要に応じて変更・接続します。出力を次のノードにつなぎ、結果を確認してください。".into()
+        "登録された入力の初期値を確認し、必要に応じて変更・接続します。ノード固有の設定が必要な場合もあります。出力の結果を確認してください。".into()
     } else {
         format!(
             "まず「{}」の入力またはノード固有の設定を確認します。出力を接続し、結果を確認してください。既定値なしは動作保証を意味しません。",
@@ -932,6 +932,46 @@ mod tests {
         }
         assert_eq!(guided_example(NodeKind::Cluster), None);
         assert_eq!(guided_example(NodeKind::RemoteReceive), None);
+    }
+
+    #[test]
+    fn render_shows_basic_steps_and_curated_example_without_claiming_success() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800., 1600.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    node_page(ui, NodeKind::Box);
+                });
+            },
+        );
+        let mut strings = Vec::new();
+        fn collect(shape: &egui::Shape, strings: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => strings.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(children) => {
+                    for child in children {
+                        collect(child, strings);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut strings);
+        }
+        assert!(strings.iter().any(|s| s == "基本操作"));
+        assert!(strings.iter().any(|s| s == "既存の作品例"));
+        assert!(strings.iter().any(|s| s.contains("examples/05.morph")));
+        assert!(strings.iter().any(|s| s.contains("登録済みの入出力仕様")));
+        assert!(strings.iter().any(|s| s.contains("実行成功")));
     }
 
     #[test]
