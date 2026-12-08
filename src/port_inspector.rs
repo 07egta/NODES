@@ -688,6 +688,20 @@ impl eframe::App for Inspector {
                                     }
                                 });
                             }
+                            ui.collapsing("出力仕様 / Output metadata", |ui| {
+                                if let Some(node) = self
+                                    .document
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(|doc| doc.project.graph.node(row.endpoint.node))
+                                {
+                                    crate::output_port_metadata::show(
+                                        ui,
+                                        node.kind,
+                                        row.endpoint.port,
+                                    );
+                                }
+                            });
                             let pending = requested == Some(row.endpoint)
                                 || self
                                     .job

@@ -690,7 +690,7 @@ impl eframe::App for Editor {
                         (false, true) => "点（値として固定）",
                         (false, false) => "点",
                     };
-                    (n.id, node_caption(n, kind))
+                    (n.id, n.kind, node_caption(n, kind))
                 })
                 .collect();
             const ADD: &[(&str, &str)] = &[("a", "A"), ("b", "B")];
@@ -723,13 +723,16 @@ impl eframe::App for Editor {
                 let mut first_output = None;
                 let mut first_input = None;
                 ui.heading("点・ベクトルの出力");
-                for (id, title) in sources {
+                for (id, kind, title) in sources {
                     ui.add(egui::Label::new(&title).truncate()).on_hover_text(title);
                     ui.horizontal_wrapped(|ui| {
                         for (port, axis) in AXES {
                             let endpoint = PortRef { node: id, port };
                             let selected = self.pending.as_ref().is_some_and(|(p, _)| *p == endpoint);
                             let output = ui.push_id(("source", id, port), |ui| ui.add(egui::Button::new(format!("#{id} 出力 {axis}")).selected(selected))).inner;
+                            let output = output.on_hover_ui(|ui| {
+                                crate::output_port_metadata::show(ui, kind, port);
+                            });
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
