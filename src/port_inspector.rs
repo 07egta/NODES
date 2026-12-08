@@ -100,6 +100,16 @@ struct Inspector {
     filter_error: Option<&'static str>,
     focus_action: Option<FocusAction>,
 }
+// Look up only the authored declaration at this exact endpoint. No result,
+// wire or evaluation state participates in the tooltip.
+fn output_declaration(document: Option<&PortProject>, endpoint: PortRef) -> Option<String> {
+    let node = document?.project.graph.node(endpoint.node)?;
+    Some(crate::output_port_metadata::tooltip(
+        node.kind,
+        endpoint.port,
+    ))
+}
+
 fn clip(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(100).collect()
 }
@@ -611,7 +621,16 @@ impl eframe::App for Inspector {
                         ui.group(|ui| {
                             ui.label(RichText::new(row.heading()).strong());
                             ui.add(egui::Label::new(&row.title).truncate())
-                                .on_hover_text(&row.title);
+                                .on_hover_ui(|ui| {
+                                    ui.label(&row.title);
+                                    if let Some(text) = output_declaration(
+                                        self.document.as_deref().ok(),
+                                        row.endpoint,
+                                    ) {
+                                        ui.separator();
+                                        ui.label(text);
+                                    }
+                                });
                             if row.total_receivers == 0 {
                                 ui.horizontal(|ui| {
                                     ui.label("配線なし");
@@ -865,6 +884,81 @@ mod inspector_tests {
     };
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn unwired_rows_show_their_exact_bilingual_declarations_without_evaluation() {
+        use nodes::multi_port::{X_PORT, Y_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let dispatch = graph.add(NodeKind::SetDispatch, [100., 0.]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("declarations", graph)).unwrap();
+        let before = doc.encode().unwrap();
+        let (rows, total, wired) = Inspector::collect_rows(Some(&doc), None);
+        assert_eq!((total, wired), (5, 0));
+        for (node, port, label, meaning, kind, unit) in [
+            (
+                point,
+                X_PORT,
+                "X",
+                "X 成分 / X component",
+                "数値 / Number",
+                "mm",
+            ),
+            (
+                point,
+                Y_PORT,
+                "Y",
+                "Y 成分 / Y component",
+                "数値 / Number",
+                "mm",
+            ),
+            (
+                point,
+                Z_PORT,
+                "Z",
+                "Z 成分 / Z component",
+                "数値 / Number",
+                "mm",
+            ),
+            (
+                dispatch,
+                DISPATCH_A_PORT,
+                "A",
+                "真のパターン側 / True-pattern side",
+                "データ / Any",
+                "未記載 / Not specified",
+            ),
+            (
+                dispatch,
+                DISPATCH_B_PORT,
+                "B",
+                "偽のパターン側 / False-pattern side",
+                "データ / Any",
+                "未記載 / Not specified",
+            ),
+        ] {
+            let endpoint = PortRef { node, port };
+            let row = rows.iter().find(|row| row.endpoint == endpoint).unwrap();
+            assert_eq!(row.total_receivers, 0);
+            let text = output_declaration(Some(&doc), row.endpoint).unwrap();
+            assert!(text.starts_with(&format!("出力 / Output: {label}\n")));
+            assert!(text.contains(&format!("意味 / Meaning: {meaning}")));
+            assert!(text.contains(&format!("宣言型 / Declared type: {kind}")));
+            assert!(text.contains(&format!("単位 / Unit: {unit}")));
+            assert!(text.contains("利用条件 / Usage requirements: "));
+        }
+        let unknown = PortRef {
+            node: dispatch,
+            port: Z_PORT,
+        };
+        assert_eq!(
+            output_declaration(Some(&doc), unknown).as_deref(),
+            Some("出力の宣言なし / Output not declared")
+        );
+        assert_eq!(output_declaration(None, unknown), None);
+        assert_eq!(doc.encode().unwrap(), before);
+    }
 
     #[test]
     fn pages_reach_every_receiver_without_editing_the_graph() {
