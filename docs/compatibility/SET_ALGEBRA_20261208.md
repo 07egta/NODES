@@ -58,7 +58,7 @@ These order and equality rules are a deterministic NODES contract, not a claim t
 The independent Rust fixture module covers:
 
 1. Duplicate-heavy numeric inputs and stable result order across all five operations.
-2. Exact numeric equality, signed-zero normalization, and adjacent-float distinction.
+2. Exact scalar and point-coordinate equality, signed-zero normalization, adjacent-float distinction, and no implicit point tolerance.
 3. Mixed Number / Point values to prevent cross-type collisions.
 4. Empty A and B combinations and SubSet direction.
 5. Rejection of NaN / infinity and preservation of the existing output budget.
