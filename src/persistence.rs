@@ -594,6 +594,15 @@ impl RecoverySlot {
     /// Never remove another session's or the old v1 recovery file.
     pub fn clear(self) -> Result<(), String> {
         let fallback = self.path.with_file_name("previous.morph");
+        // A successful manual save proves only that the in-memory document
+        // was saved. It does not prove that on-disk recovery generations still
+        // contain that document or even use a supported codec. Check both
+        // generations before deleting any of their bytes or sidecars.
+        for path in [&self.path, &fallback] {
+            validate_recovery_cleanup(path).map_err(|error| {
+                format!("復旧候補を削除せず保持しました ({}): {error}", path.display())
+            })?;
+        }
         for path in [
             self.path.clone(),
             fallback.clone(),
@@ -612,6 +621,23 @@ impl RecoverySlot {
             let _ = fs::remove_dir(directory);
         }
         Ok(())
+    }
+}
+
+// Never clean up an unreadable, incompatible or incomplete checkpoint as a
+// side effect of saving another document. A sidecar without its payload is
+// also evidence of an interrupted write. No codec fields are interpreted here.
+fn validate_recovery_cleanup(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => load_recovery(path).map(|_| ()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fs::symlink_metadata(recovery_checksum_path(path)) {
+                Ok(_) => Err("復旧データがなく、チェックサムだけが残っています。".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("復旧チェックサムを確認できませんでした: {error}")),
+            }
+        }
+        Err(error) => Err(format!("復旧ファイルを確認できませんでした: {error}")),
     }
 }
 
