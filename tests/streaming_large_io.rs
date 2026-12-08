@@ -5,7 +5,7 @@ use nodes::persistence::streaming::{
 };
 use nodes::persistence::{self, Project};
 use std::cell::Cell;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,9 +51,10 @@ fn budget(chunk: usize) -> IoBudget {
 fn project(nodes: usize) -> Project {
     let mut graph = Graph::default();
     for i in 0..nodes {
-        let source = graph
+        let previous = graph.nodes.last().map(|node| node.id);
+        graph
             .add(
-                if i % 2 == 0 {
+                if i.is_multiple_of(2) {
                     NodeKind::Number
                 } else {
                     NodeKind::Add
@@ -63,10 +64,9 @@ fn project(nodes: usize) -> Project {
             .unwrap();
         let node = graph.nodes.last_mut().unwrap();
         node.name = format!("数値 {i}");
-        if i % 2 == 1 {
-            // The previous Number ID is known from the authored graph.
-            let previous = graph.nodes[i - 1].id;
-            graph.connect(previous, source, "a").unwrap();
+        if !i.is_multiple_of(2) {
+            // The authored fixture is validated by the production save boundary.
+            node.inputs.insert("a".into(), previous.unwrap());
         }
     }
     Project::new("ストリーミング試験", graph)
@@ -360,6 +360,52 @@ fn xyz_bad_lines_invalid_utf8_and_cancel_keep_old_file() {
     assert_eq!(fs::read(&destination).unwrap(), b"old destination");
     streaming::copy_xyz(&source, &destination, budget(50), &never, &quiet).unwrap();
     assert_eq!(fs::read(&destination).unwrap(), fs::read(&source).unwrap());
+}
+
+#[test]
+fn growing_source_is_rejected_before_publication() {
+    let dir = TempDir::new();
+    let stl = dir.file("growing.stl");
+    let xyz = dir.file("growing.xyz");
+    let morph = dir.file("growing.morph");
+    let destination = dir.file("previous");
+    write_stl(&stl, 100);
+    write_xyz(&xyz, 100);
+    persistence::save(&morph, &project(100)).unwrap();
+    fs::write(&destination, b"previous").unwrap();
+    for (path, phase) in [
+        (&stl, Phase::ScanningBinaryStl),
+        (&xyz, Phase::ScanningXyz),
+        (&morph, Phase::ReadingProject),
+    ] {
+        let modified = Cell::new(false);
+        let grow = |p: streaming::Progress| {
+            if p.phase == phase && p.bytes > 0 && !modified.replace(true) {
+                OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .unwrap()
+                    .write_all(b" ")
+                    .unwrap();
+            }
+        };
+        match phase {
+            Phase::ScanningBinaryStl => assert!(
+                streaming::copy_binary_stl(path, &destination, budget(50), &never, &grow)
+                    .is_err()
+            ),
+            Phase::ScanningXyz => assert!(
+                streaming::copy_xyz(path, &destination, budget(50), &never, &grow).is_err()
+            ),
+            Phase::ReadingProject => assert!(
+                streaming::load_project(path, budget(50), &never, &grow).is_err()
+            ),
+            _ => unreachable!(),
+        }
+        assert!(modified.get());
+        assert_eq!(fs::read(&destination).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 4);
+    }
 }
 
 #[test]

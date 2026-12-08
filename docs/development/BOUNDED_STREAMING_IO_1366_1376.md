@@ -43,7 +43,9 @@ A read buffer can be filled before its contents are validated. Staged
 means flush/sync completed, not committed. Cancel callbacks must not panic
 or block. OS reads/writes/flush/fsync and final rename are not interruptible;
 after the commit boundary a successful replacement is not rolled back.
-No physical disk-full or crash/restart test is claimed.
+An injected write failure after 256 KiB checks that staged raw XYZ output
+is discarded and retry succeeds. A growing-file fixture checks rejection
+before publication. No physical disk-full or crash/restart test is claimed.
 
 ## Coordination
 

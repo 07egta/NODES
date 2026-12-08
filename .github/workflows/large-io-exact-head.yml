@@ -67,6 +67,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked --test streaming_large_io -- --nocapture 2>&1 | tee large-io-regression.txt
+          cargo test --locked --lib persistence::streaming::tests::interrupted_xyz_copy_preserves_destination_and_retry -- --nocapture 2>&1 | tee -a large-io-regression.txt
       - name: Release benchmark
         run: |
           set -o pipefail

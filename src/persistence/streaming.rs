@@ -263,6 +263,7 @@ struct ProgressWriter<'a, W> {
     completed: &'a Cell<u64>,
     reported: u64,
     interval: u64,
+    cap: u64,
     cancel: &'a dyn Fn() -> bool,
     progress: &'a dyn Fn(Progress),
 }
@@ -270,6 +271,9 @@ struct ProgressWriter<'a, W> {
 impl<W: Write> Write for ProgressWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         check_cancel(self.cancel)?;
+        if bytes.len() as u64 > self.cap - self.completed.get() {
+            return Err(io::Error::other("設定した作品 I/O 上限を超えています。"));
+        }
         let n = self.inner.write(bytes)?;
         let count = self.completed.get() + n as u64;
         self.completed.set(count);
@@ -310,10 +314,11 @@ pub fn save_project(
                     completed: &completed,
                     reported: 0,
                     interval: budget.chunk_bytes as u64,
+                    cap: budget.project_cap() as u64,
                     cancel,
                     progress,
                 },
-                remaining: budget.project_cap(),
+                remaining: MAX_PROJECT_BYTES,
             };
             serde_json::to_writer_pretty(&mut writer, project).map_err(io::Error::other)?;
             writer.write_all(b"\n")?;
@@ -527,9 +532,9 @@ fn scan_xyz_to(
         {
             points += 1;
             if let Some((min, max)) = &mut bounds {
-                for axis in 0..3 {
-                    min[axis] = min[axis].min(point[axis]);
-                    max[axis] = max[axis].max(point[axis]);
+                for ((low, high), value) in min.iter_mut().zip(max.iter_mut()).zip(point) {
+                    *low = low.min(value);
+                    *high = high.max(value);
                 }
             } else {
                 bounds = Some((point, point));
@@ -586,4 +591,72 @@ pub fn copy_xyz(
     result
         .get()
         .ok_or_else(|| "XYZ の内部結果がありません。".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FailAfter<W> {
+        inner: W,
+        remaining: usize,
+    }
+
+    impl<W: Write> Write for FailAfter<W> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            if self.remaining == 0 {
+                return Err(io::Error::other("injected storage failure"));
+            }
+            let n = self.inner.write(&bytes[..bytes.len().min(self.remaining)])?;
+            self.remaining -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn interrupted_xyz_copy_preserves_destination_and_retry() {
+        let sequence =
+            super::super::TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-stream-copy-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let source = directory.join("source.xyz");
+        let destination = directory.join("destination.xyz");
+        let bytes = b"1 2 3\n".repeat(60_000);
+        fs::write(&source, &bytes).unwrap();
+        fs::write(&destination, b"previous").unwrap();
+        let budget = IoBudget::default();
+        let outcome = atomic_write_after_staging(
+            &destination,
+            |file| {
+                let mut sink = FailAfter {
+                    inner: file,
+                    remaining: 256 * 1024,
+                };
+                scan_xyz_to(&source, budget, &|| false, &|_| {}, &mut sink)?;
+                Ok(())
+            },
+            || panic!("failed staging must never reach the publication callback"),
+        );
+        assert!(outcome.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        assert_eq!(
+            copy_xyz(&source, &destination, budget, &|| false, &|_| {})
+                .unwrap()
+                .points,
+            60_000
+        );
+        assert_eq!(fs::read(&destination).unwrap(), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
