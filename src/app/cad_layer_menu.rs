@@ -4,6 +4,9 @@ use eframe::egui;
 use nodes::cad_scene::{CadLayerStyle, CadLineType};
 use nodes::persistence::Project;
 
+mod object_list;
+pub(super) use object_list::ObjectList;
+
 fn line_type(ui: &mut egui::Ui, value: &mut Option<CadLineType>) {
     let label = |value| match value {
         None => "継承",
@@ -120,7 +123,11 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
     });
 }
 
-pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    objects: &mut ObjectList,
+) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
         ui.label("独立CAD用。ビューポートの描画連携は未実装。");
@@ -156,69 +163,14 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                     }
                 });
         });
-        let ids: Vec<_> = project
-            .cad_scene
-            .objects()
-            .iter()
-            .map(|object| object.id())
-            .collect();
-        ui.menu_button(format!("オブジェクト ({})", ids.len()), |ui| {
-            let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show_rows(ui, height, ids.len(), |ui, range| {
-                    for &id in &ids[range] {
-                        let Some(object) = project.cad_scene.get(id) else {
-                            continue;
-                        };
-                        let mut metadata = object.metadata().clone();
-                        let mut local = object.presentation().clone();
-                        let before = (metadata.clone(), local.clone());
-                        ui.push_id(id.0, |ui| {
-                            ui.menu_button(format!("{}: {}", id.0, metadata.name), |ui| {
-                                ui.label("名前");
-                                ui.text_edit_singleline(&mut metadata.name);
-                                egui::ComboBox::from_id_salt("object_layer")
-                                    .selected_text(&metadata.layer)
-                                    .show_ui(ui, |ui| {
-                                        let height = ui.spacing().interact_size.y;
-                                        egui::ScrollArea::vertical()
-                                            .max_height(280.0)
-                                            .show_rows(ui, height, paths.len(), |ui, range| {
-                                                for path in &paths[range] {
-                                                    ui.selectable_value(
-                                                        &mut metadata.layer,
-                                                        path.clone(),
-                                                        path,
-                                                    );
-                                                }
-                                            });
-                                    });
-                                let _ = flags(ui, &mut local.visible, &mut local.locked);
-                                ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
-                                rgba(ui, &mut metadata.color);
-                                line_type(ui, &mut local.line_type);
-                                attributes(ui, &mut metadata.attributes);
-                                if let Some(effective) =
-                                    project.cad_scene.cad_effective_presentation(id)
-                                {
-                                    ui.label(format!(
-                                        "実効: {} / {}",
-                                        if effective.visible { "表示" } else { "非表示" },
-                                        if effective.locked { "ロック" } else { "解除" }
-                                    ));
-                                }
-                            });
-                        });
-                        if before != (metadata.clone(), local.clone())
-                            && let Err(message) =
-                                project.cad_set_object_properties(id, metadata, local)
-                        {
-                            error = Some(message);
-                        }
-                    }
-                });
-        });
+        ui.menu_button(
+            format!("オブジェクト ({})", project.cad_scene.objects().len()),
+            |ui| {
+                if let Some(message) = object_list::show(ui, project, &paths, objects) {
+                    error = Some(message);
+                }
+            },
+        );
     });
     error
 }

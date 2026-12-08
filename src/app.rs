@@ -289,6 +289,7 @@ fn stale_state(
 
 pub struct NodesApp {
     project: Project,
+    cad_object_list: cad_layer_menu::ObjectList,
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
@@ -481,6 +482,7 @@ impl NodesApp {
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
+            cad_object_list: cad_layer_menu::ObjectList::default(),
             history: History::default(),
             canvas,
             viewport: Viewport::default(),
@@ -858,6 +860,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.project = project;
+            self.cad_object_list = Default::default();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2136,7 +2139,9 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) =
+                                cad_layer_menu::show(ui, &mut self.project, &mut self.cad_object_list)
+                            {
                                 self.notify(error, true);
                             }
                             ui.separator();
@@ -4297,6 +4302,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.project = recovery;
+                    self.cad_object_list = Default::default();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
