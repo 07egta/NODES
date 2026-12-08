@@ -9,6 +9,7 @@ use crate::{
     gcode_ui::GcodeDialog,
     help::HelpWindow,
     melt, node_icons,
+    node_search_view,
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
@@ -3796,16 +3797,40 @@ impl NodesApp {
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
                 ui.set_width(width);
-                let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
-                    .hint_text(if wire_type.is_some() {
-                        "円 / twist / 点を並べたい"
-                    } else {
-                        "箱 / move / 操作: > 保存"
-                    })
-                    .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
-                if first { r.request_focus(); self.palette_focus = false; }
-                if r.changed() { self.palette_cursor = 0; }
+                let mut query_changed = false;
+                let r = ui
+                    .horizontal(|ui| {
+                        let response = ui.add(
+                            egui::TextEdit::singleline(&mut self.palette_query)
+                                .hint_text(if wire_type.is_some() {
+                                    "円 / twist / 点を並べたい"
+                                } else {
+                                    "箱 / move / 操作: > 保存"
+                                })
+                                .desired_width((width - 85.).max(80.)),
+                        );
+                        if !composing
+                            && node_search_view::clear_button(
+                                ui,
+                                &mut self.palette_query,
+                                &mut self.palette_cursor,
+                            )
+                        {
+                            query_changed = true;
+                            self.palette_focus = true;
+                        }
+                        response
+                    })
+                    .inner;
+                if first {
+                    r.request_focus();
+                    self.palette_focus = false;
+                }
+                query_changed |= r.changed();
+                if query_changed {
+                    self.palette_cursor = 0;
+                }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
                 }
@@ -3813,21 +3838,21 @@ impl NodesApp {
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
                 {
                     let last = commands.len().saturating_sub(1);
-                    if down && !r.changed() {
+                    if down && !query_changed {
                         self.palette_cursor = (self.palette_cursor + 1).min(last);
                     }
-                    if up && !r.changed() {
+                    if up && !query_changed {
                         self.palette_cursor = self.palette_cursor.saturating_sub(1);
                     }
                     self.palette_cursor = self.palette_cursor.min(last);
-                    if enter && !r.changed() {
+                    if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
                     ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
                     egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                         for (index, item) in commands.iter().enumerate() {
                             let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || r.changed()) {
+                            if index == self.palette_cursor && (first || up || down || query_changed) {
                                 response.scroll_to_me(None);
                             }
                             if response.clicked() {
@@ -3845,13 +3870,14 @@ impl NodesApp {
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !r.changed() { self.palette_cursor = (self.palette_cursor + 1).min(last); }
-                if up && !r.changed() { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
+                if down && !query_changed { self.palette_cursor = (self.palette_cursor + 1).min(last); }
+                if up && !query_changed { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
                 self.palette_cursor = self.palette_cursor.min(last);
-                if enter && !r.changed() { add = matches.get(self.palette_cursor).copied(); }
-                ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
+                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
+                let state = node_search_view::view(false, matches.len());
+                node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
-                egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                node_search_view::results_scroll(ui, max_height, |ui| {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
@@ -3872,12 +3898,8 @@ impl NodesApp {
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || r.changed()) { response.scroll_to_me(None); }
+                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
                         if response.clicked() { add = Some(*kind); }
-                    }
-                    if matches.is_empty() {
-                        ui.label(if wire_type.is_some() { "接続できる候補がありません。検索語を変えるか Esc で中止してください。" }
-                            else { "見つかりません。例: 円を作る、面を作る、花瓶を作る" });
                     }
                 });
             });
