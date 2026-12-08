@@ -25,10 +25,18 @@ fn xyz_fixture() -> (PortSession, [PortRef; 3], [NodeId; 2]) {
     let a = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     let b = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     for (axis, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
-        graph.node_mut(point).unwrap().params.insert(axis.into(), value);
+        graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert(axis.into(), value);
     }
     for node in [a, b] {
-        graph.node_mut(node).unwrap().params.insert("b".into(), 100.);
+        graph
+            .node_mut(node)
+            .unwrap()
+            .params
+            .insert("b".into(), 100.);
     }
     let ports = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: point, port });
     let mut doc = PortProject::from_legacy(Project::new("XYZ", graph)).unwrap();
@@ -227,11 +235,7 @@ fn evaluation_error_rolls_back_other_valid_wires() {
     let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
     let add = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     let divide = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
-    graph
-        .node_mut(point)
-        .unwrap()
-        .params
-        .insert("z".into(), 0.);
+    graph.node_mut(point).unwrap().params.insert("z".into(), 0.);
     graph
         .node_mut(divide)
         .unwrap()
@@ -248,7 +252,10 @@ fn evaluation_error_rolls_back_other_valid_wires() {
     let doc = PortProject::from_legacy(Project::new("divide", graph)).unwrap();
     let before = doc.encode().unwrap();
     let session = PortSession::open_tagged(&before).unwrap();
-    let edits = [edit(add, "a", None, Some(x)), edit(divide, "b", None, Some(z))];
+    let edits = [
+        edit(add, "a", None, Some(x)),
+        edit(divide, "b", None, Some(z)),
+    ];
     let error = session
         .prepare_wire_batch(&session.lease(), &edits, &|| false)
         .err()
@@ -305,8 +312,10 @@ fn dispatch_a_b_and_xyz_same_numeric_port_ids_are_not_interchangeable() {
     };
     assert_eq!(a.port, x.port);
     let mut doc = PortProject::from_legacy(Project::new("Dispatch", graph)).unwrap();
-    doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
-    doc.connect(PortRef::primary(pattern), dispatch, "pattern").unwrap();
+    doc.connect(PortRef::primary(list), dispatch, "list")
+        .unwrap();
+    doc.connect(PortRef::primary(pattern), dispatch, "pattern")
+        .unwrap();
     let before = doc.encode().unwrap();
     let mut session = PortSession::open_tagged(&before).unwrap();
     let edits = [
