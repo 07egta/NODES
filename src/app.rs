@@ -34,6 +34,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+#[path = "statusbar_metrics.rs"]
+mod statusbar_metrics;
 
 struct ComputeRequest {
     revision: u64,
@@ -311,6 +313,8 @@ pub struct NodesApp {
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    /// Cached once per completed graph edit; status painting must never scan every node.
+    status_edges: usize,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -429,6 +433,7 @@ impl NodesApp {
             }
         }
         let project = opened.unwrap_or_else(|| templates::create(0));
+        let status_edges = statusbar_metrics::count_connections(&project.graph);
         let mut canvas = GraphCanvas::default();
         canvas.fit_requested = file_path.is_none() || screenshot.is_some();
         if let Some(n) = project
@@ -497,6 +502,7 @@ impl NodesApp {
             file_picker: None,
             after_save: None,
             dirty: false,
+            status_edges,
             search: String::new(),
             palette_query: String::new(),
             palette_ime: false,
@@ -856,6 +862,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2643,6 +2650,18 @@ impl NodesApp {
         self.partial_3dm_notice_open = open && !self.partial_3dm_notices.is_empty();
     }
     fn statusbar(&mut self, ctx: &egui::Context) {
+        let metrics = statusbar_metrics::StatusMetrics {
+            selected: self.canvas.selected.len(),
+            nodes: self.project.graph.nodes.len(),
+            connections: self.status_edges,
+            evaluation: statusbar_metrics::evaluation_status(
+                self.worker_failed,
+                self.stale(),
+                self.evaluation.is_some(),
+            ),
+            dirty: self.dirty,
+            has_path: self.file_path.is_some(),
+        };
         egui::TopBottomPanel::bottom("status")
             .exact_height(30.)
             .frame(
@@ -2653,16 +2672,16 @@ impl NodesApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if self.worker_failed {
-                        ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
+                        ui.colored_label(theme::error(), metrics.evaluation_label());
                     } else if self.stale() {
                         ui.spinner();
-                        ui.label(theme::small("計算中…"))
+                        ui.label(theme::small(metrics.evaluation_label()))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
                     } else if let Some(e) = &self.evaluation {
                         let errors = e.outputs.values().filter(|r| r.is_err()).count();
                         if errors == 0 {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
-                            ui.label(theme::small("更新済み"));
+                            ui.label(theme::small(metrics.evaluation_label()));
                         } else {
                             ui.label(
                                 RichText::new(format!("!  {} 個の入力を確認", errors))
@@ -2686,6 +2705,8 @@ impl NodesApp {
                         } else {
                             ui.label(theme::small(format!("{:.1} ms", e.elapsed_ms)));
                         }
+                    } else {
+                        ui.label(theme::small(metrics.evaluation_label()));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
@@ -2712,10 +2733,11 @@ impl NodesApp {
                             ui.label(theme::small("オフライン"));
                             ui.separator();
                         }
-                        ui.label(theme::small(format!(
-                            "{} ノード",
-                            self.project.graph.nodes.len()
-                        )));
+                        ui.label(theme::small(metrics.save_label()))
+                            .on_hover_text("保存状態は手動保存を基準に表示します");
+                        ui.separator();
+                        ui.label(theme::small(metrics.counts_label()))
+                            .on_hover_text("選択中 / 全ノード / 接続数");
                         if self.focus_mode && ui.small_button("集中モードを終了").clicked()
                         {
                             self.focus_mode = false;
@@ -4655,6 +4677,9 @@ impl eframe::App for NodesApp {
             &mut self.history,
         );
         self.dirty |= edited;
+        if edited && self.edits.previous.graph != self.project.graph {
+            self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
+        }
         if recalculate {
             self.queue_compute();
         }
