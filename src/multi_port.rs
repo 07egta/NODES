@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 mod legacy_copy;
+pub mod preview;
 pub mod session;
 
 pub type PortId = u32;
