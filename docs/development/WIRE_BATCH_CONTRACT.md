@@ -14,7 +14,9 @@ authority. A staged candidate is never itself permission to edit or export.
   range), numeric PortId, and explicit nullable expected/next fields; reuse
   #1131/#1231's DTOs and schemas instead of introducing another format.
 - `stage_wire_batch` checks 1–128 distinct target sockets against one pre-image.
-  Duplicate targets, unknown input/output, mismatch, incompatible types,
+  The original graph must pass the existing safe validation even if the
+  requested edit could repair a defect. Duplicate targets, unknown input/output,
+  mismatch, incompatible types,
   cycles, unsaveable projects and existing untrusted policy failures reject the
   whole request. Replacements retain original positions, removals retain
   relative survivor order and additions append in request order. The final
@@ -86,8 +88,9 @@ two edits/one undo, exact serialized bytes, no-op/redo, invalid second edit,
 cycle reversal, logical competing previews, stale/foreign/ABA/reopen, cancellation
 and evaluation errors. The Dispatch fixture uses existing baked Number trees to
 exercise sparse branches; selected-document authority may forbid baked projects.
-Competing previews model serialized commits; they are not an OS-thread race or
-actual MCP/CLI test.
+Competing previews model serialized commits; a separate two-thread sender
+fixture submits against one lease to a serialized in-process owner. Neither
+fixture proves actual MCP/CLI or GUI IPC transport concurrency.
 
 Run `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`,
 strict Clippy and `cargo test --test wire_batch_contract` plus the existing

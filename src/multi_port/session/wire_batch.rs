@@ -94,6 +94,14 @@ pub fn stage_wire_batch(
         return Err("invalid wire batch size".into());
     }
 
+    // A public PortProject can be modified by its owner outside PortSession.
+    // Reject an invalid pre-image, even if an edit could conceal the defect.
+    let valid = project.validate_safe(&[]);
+    if stop() {
+        return Err("wire batch cancelled".into());
+    }
+    valid?;
+
     let mut targets = BTreeSet::new();
     let mut removed = Vec::new();
     let mut candidate = project.clone();
