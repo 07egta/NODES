@@ -56,30 +56,29 @@ mod tests {
     #[test]
     fn tab_and_shift_tab_follow_egui_focus_without_modifying_keys() {
         let ctx = egui::Context::default();
-        let run = |events: Vec<egui::Event>, focus_second: bool| {
-            let mut states = [false; 2];
-            let out = ctx.run(
+        let mut first_id = None;
+        let mut second_id = None;
+        let run = |events: Vec<egui::Event>,
+                   first_id: &mut Option<egui::Id>,
+                   second_id: &mut Option<egui::Id>| {
+            ctx.run(
                 egui::RawInput {
                     events,
                     ..Default::default()
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let first = ui.button("first");
-                        let second = ui.button("second");
-                        if focus_second {
-                            second.request_focus();
-                        }
-                        states = [first.has_focus(), second.has_focus()];
+                        *first_id = Some(ui.button("first").id);
+                        *second_id = Some(ui.button("second").id);
                     });
                     paint(ctx, Color32::WHITE);
                 },
-            );
-            (states, out)
+            )
         };
-        let _ = run(vec![], true);
-        let (states, _) = run(vec![], false);
-        assert_eq!(states, [false, true]);
+        let _ = run(vec![], &mut first_id, &mut second_id);
+        ctx.memory_mut(|m| m.request_focus(second_id.unwrap()));
+        let _ = run(vec![], &mut first_id, &mut second_id);
+        assert_eq!(ctx.memory(|m| m.focused()), second_id);
         let shift_tab = egui::Event::Key {
             key: egui::Key::Tab,
             physical_key: None,
@@ -87,9 +86,19 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::SHIFT,
         };
-        let _ = run(vec![shift_tab], false);
-        let (states, _) = run(vec![], false);
-        assert_eq!(states, [true, false]);
+        let _ = run(vec![shift_tab], &mut first_id, &mut second_id);
+        let _ = run(vec![], &mut first_id, &mut second_id);
+        assert_eq!(ctx.memory(|m| m.focused()), first_id);
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = run(vec![tab], &mut first_id, &mut second_id);
+        let _ = run(vec![], &mut first_id, &mut second_id);
+        assert_eq!(ctx.memory(|m| m.focused()), second_id);
     }
 
     #[test]
@@ -100,7 +109,6 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 disabled_id = Some(ui.add_enabled(false, egui::Button::new("disabled")).id);
             });
-            paint(ctx, Color32::WHITE);
         });
         let id = disabled_id.unwrap();
         ctx.memory_mut(|m| m.request_focus(id));
@@ -109,10 +117,48 @@ mod tests {
                 ui.add_enabled(false, egui::Button::new("disabled"));
             });
             assert!(focused_control(ctx).is_none());
+            paint(ctx, Color32::WHITE);
         });
         assert!(!out.shapes.iter().any(|x| {
             matches!(&x.shape, egui::Shape::Rect(rect) if rect.stroke.width == 2.0 && rect.stroke.color == Color32::WHITE)
         }));
+    }
+
+    #[test]
+    fn modal_hides_background_focus_and_close_restores_visible_control() {
+        let ctx = egui::Context::default();
+        let mut main_id = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                main_id = Some(ui.button("main").id);
+            });
+        });
+        let id = main_id.unwrap();
+        ctx.memory_mut(|m| m.request_focus(id));
+        // A modal layer must take precedence over a stale background focus ID.
+        // The function only draws the currently eligible response, never
+        // restores focus or bypasses the dialog's own focus policy.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.button("main");
+            });
+            egui::Modal::new(egui::Id::new("focus-test-modal")).show(ctx, |ui| {
+                ui.button("modal");
+            });
+            assert!(focused_control(ctx).is_none());
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.button("main");
+            });
+        });
+        ctx.memory_mut(|m| m.request_focus(id));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.button("main");
+            });
+            assert_eq!(focused_control(ctx).map(|(r, _)| r.id), Some(id));
+        });
     }
 
     #[test]
