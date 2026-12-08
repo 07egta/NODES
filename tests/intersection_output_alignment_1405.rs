@@ -3,7 +3,9 @@
 use nodes::gh_params_mesh;
 use nodes::kernel_bridge as kb;
 use nodes::model::{Graph, Mesh, NodeId, NodeKind as K, Value};
-use nodes::multi_port::{PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT};
+use nodes::multi_port::{
+    PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT,
+};
 use nodes::nurbs_nodes;
 use nodes::persistence::Project;
 use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
@@ -140,6 +142,14 @@ fn curve_brep_ports_keep_existing_xyz_alignment_after_reopen_and_reverse() {
     set_point(&mut doc.project.graph, b, [-2., 0.25, 0.75]);
     let reverse = evaluator.evaluate(&doc, &ports, &|| false).unwrap();
     assert_port_row(&reverse, hit, sinks, &[forward[1], forward[0]]);
+
+    // Move the line outside the box; do not retain stale intersections.
+    set_point(&mut doc.project.graph, a, [2., 3., 0.75]);
+    set_point(&mut doc.project.graph, b, [-2., 3., 0.75]);
+    let miss = evaluator.evaluate(&doc, &ports, &|| false).unwrap();
+    for port in ports.into_iter().chain(sinks.map(PortRef::primary)) {
+        assert_eq!(miss.outputs[&port].as_ref().unwrap().item_count(), 0);
+    }
 }
 
 fn sheet(plane: &Plane, u: [f64; 2], v: [f64; 2]) -> Value {
@@ -265,8 +275,15 @@ fn mesh_ray_order_is_independent_of_face_order_and_direction_magnitude() {
         )
         .unwrap();
         assert!(miss.is_empty());
-        let args = [&mesh, &Value::Point([0.; 3]), &Value::Point([0.; 3])];
-        assert!(gh_params_mesh::run_item(K::MeshRayHits, &args, &|| false).is_err());
-        assert!(gh_params_mesh::run_item(K::MeshRayHits, &args, &|| true).is_err());
+        let origin = Value::Point([0.; 3]);
+        let zero = Value::Point([0.; 3]);
+        let up = Value::Point([0., 0., 1.]);
+        assert!(
+            gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin, &zero], &|| false)
+                .is_err()
+        );
+        assert!(
+            gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin, &up], &|| true).is_err()
+        );
     }
 }
