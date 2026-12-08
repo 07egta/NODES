@@ -129,10 +129,9 @@ mod tests {
 
     #[test]
     fn screen_size_fixtures() {
-        let cases: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/fixtures/sidebar_screen_sizes.json"
-        ))
-        .expect("fixture JSON");
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/sidebar_screen_sizes.json"))
+                .expect("fixture JSON");
         for case in cases.as_array().expect("fixture array") {
             let width = case["screen_px"].as_f64().unwrap() as f32
                 / case["pixels_per_point"].as_f64().unwrap() as f32;
@@ -195,13 +194,11 @@ mod tests {
                             ui.label("sidebar fixture");
                         });
                     egui::CentralPanel::default().show(ctx, |_ui| {});
-                    got = egui::containers::panel::PanelState::load(
-                        ctx,
-                        egui::Id::new(&panel_id),
-                    )
-                    .unwrap()
-                    .size()
-                    .x;
+                    got =
+                        egui::containers::panel::PanelState::load(ctx, egui::Id::new(&panel_id))
+                            .unwrap()
+                            .size()
+                            .x;
                 },
             );
             assert!(
