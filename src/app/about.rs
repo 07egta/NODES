@@ -98,8 +98,10 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
                     ui.separator();
                     ui.strong("利用できる主な操作");
                     ui.label("ノードの追加・接続、数値編集、3Dプレビュー、作品の保存（.morph）。");
-                    ui.label("ファイル → 書き出し（STL・OBJ・3MF）。3MFは試験的な対応です。");
-                    ui.label("精密曲線・NURBS曲面の作成と評価は一部対応です。すべての形状やGrasshopperとの完全互換を示すものではありません。");
+                    ui.label("ファイル → 書き出し（STL・OBJ・3MF）");
+                    ui.label("3MFは試験的な対応です。");
+                    ui.label("精密曲線・NURBS曲面の作成と評価は一部対応です。");
+                    ui.label("全形状・全CAD形式・Grasshopper完全互換を保証しません。");
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("作品例を開く").clicked() {
                             action = Some(Action::Examples);
@@ -222,6 +224,10 @@ mod tests {
                 "MIT ライセンス",
                 "Apache-2.0 ライセンス",
                 "利用できる主な操作",
+                "ファイル → 書き出し（STL・OBJ・3MF）",
+                "3MFは試験的な対応です。",
+                "精密曲線・NURBS曲面の作成と評価は一部対応です。",
+                "全形状・全CAD形式・Grasshopper完全互換を保証しません。",
                 "作品例を開く",
                 "ノード辞典",
                 "はじめての使い方",
@@ -229,8 +235,57 @@ mod tests {
             ] {
                 assert!(text_pos(&output, label).is_some(), "missing label: {label}");
             }
-            let absent = if commit.is_some() { UNKNOWN_COMMIT } else { SHA };
+            let absent = if commit.is_some() {
+                UNKNOWN_COMMIT
+            } else {
+                SHA
+            };
             assert!(text_pos(&output, absent).is_none());
+        }
+    }
+
+    fn opened_urls(output: &FullOutput) -> Vec<&str> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::OpenUrl(url) => Some(url.url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn about_official_links_open_only_on_explicit_click() {
+        for (label, expected) in [
+            (REPOSITORY, REPOSITORY),
+            ("MIT ライセンス", MIT_LICENSE),
+            ("Apache-2.0 ライセンス", APACHE_LICENSE),
+        ] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            let mut open = true;
+            let info = fixture_info(Some(SHA));
+            let initial = ready(&ctx, &mut open, &info);
+            assert!(opened_urls(&initial).is_empty());
+            let pos = text_pos(&initial, label).expect("painted official link");
+            let hover = frame(&ctx, &mut open, &info, vec![Event::PointerMoved(pos)]);
+            assert!(opened_urls(&hover.0).is_empty());
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let down = frame(&ctx, &mut open, &info, vec![click(true)]);
+            assert!(opened_urls(&down.0).is_empty());
+            let up = frame(&ctx, &mut open, &info, vec![click(false)]);
+            assert_eq!(opened_urls(&up.0), vec![expected]);
+            assert!(open);
+            assert_eq!(up.1, None);
+            let idle = frame(&ctx, &mut open, &info, vec![]);
+            assert!(opened_urls(&idle.0).is_empty());
         }
     }
 
@@ -255,14 +310,10 @@ mod tests {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            assert_eq!(
-                frame(&ctx, &mut open, &info, vec![click(true)]).1,
-                None
-            );
-            assert_eq!(
-                frame(&ctx, &mut open, &info, vec![click(false)]).1,
-                expected
-            );
+            let down = frame(&ctx, &mut open, &info, vec![click(true)]);
+            assert_eq!(down.1, None);
+            let up = frame(&ctx, &mut open, &info, vec![click(false)]);
+            assert_eq!(up.1, expected);
             assert!(!open);
             assert_eq!(frame(&ctx, &mut open, &info, vec![]).1, None);
         }
