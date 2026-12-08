@@ -134,9 +134,18 @@ mod tests {
             .evaluation_label(),
             "計算停止 · 保存して再起動してください"
         );
-        assert_eq!(evaluation_status(false, true, true), EvaluationStatus::Running);
-        assert_eq!(evaluation_status(true, true, true), EvaluationStatus::Stopped);
-        assert_eq!(evaluation_status(false, false, false), EvaluationStatus::Waiting);
+        assert_eq!(
+            evaluation_status(false, true, true),
+            EvaluationStatus::Running
+        );
+        assert_eq!(
+            evaluation_status(true, true, true),
+            EvaluationStatus::Stopped
+        );
+        assert_eq!(
+            evaluation_status(false, false, false),
+            EvaluationStatus::Waiting
+        );
     }
 
     #[test]
