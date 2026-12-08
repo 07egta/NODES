@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod about;
 mod cold_open;
 
 struct ComputeRequest {
@@ -369,6 +370,7 @@ pub struct NodesApp {
     part_target: Option<u64>,
     /// Offline node dictionary (F1 / ?).
     help_window: HelpWindow,
+    about_open: bool,
     /// 値を見る window for the selected node.
     values_open: bool,
     /// File import node waiting for the picker.
@@ -545,6 +547,7 @@ impl NodesApp {
             replaced_document_this_frame: false,
             part_target: None,
             help_window: HelpWindow::default(),
+            about_open: false,
             values_open: false,
             import_target: None,
             wire_source: None,
@@ -2273,6 +2276,11 @@ impl NodesApp {
                             }
                             if ui.button("ショートカット一覧").clicked() {
                                 self.shortcuts_open = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("NODES について").clicked() {
+                                self.about_open = true;
                                 ui.close();
                             }
                         });
@@ -4551,6 +4559,12 @@ impl eframe::App for NodesApp {
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
+        match about::show(ctx, &mut self.about_open) {
+            Some(about::Action::Examples) => self.template_open = true,
+            Some(about::Action::Dictionary) => self.help_window.open_index(),
+            Some(about::Action::GettingStarted) => self.help_open = true,
+            None => {}
+        }
         self.help_dialog(ctx);
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
