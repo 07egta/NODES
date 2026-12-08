@@ -1,0 +1,38 @@
+name: GHX metadata contract
+
+on:
+  pull_request:
+    paths:
+      - 'tests/ghx_metadata_contract.rs'
+      - 'tests/fixtures/ghx-metadata-contract/**'
+      - 'scripts/verify_ghx_metadata_contract.py'
+      - 'docs/development/GHX_METADATA_CONTRACT.md'
+      - '.github/workflows/ghx-metadata-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact audited SHA
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "GHX_METADATA_HEAD=$(git rev-parse HEAD)"
+      - name: Independent GHX XML oracle
+        run: python3 scripts/verify_ghx_metadata_contract.py
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: GHX metadata integration tests
+        run: cargo test --locked --test ghx_metadata_contract
