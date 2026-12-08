@@ -165,7 +165,7 @@ fn hyperbolic_functions_are_nonperiodic_with_expected_symmetry_and_extrema() {
     }
     assert!(eval(NodeKind::Tanh, -4.0).unwrap() > -1.0);
     assert!(eval(NodeKind::Tanh, 4.0).unwrap() < 1.0);
-    assert!(eval(NodeKind::Tanh, 711.0).unwrap() == 1.0);
+    close(eval(NodeKind::Tanh, 711.0).unwrap(), 1.0, 0.0);
 
     // sinh/cosh remain finite near the binary64 overflow boundary; the
     // scalar output contract rejects overflow rather than emitting infinity.
