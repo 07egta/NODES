@@ -5,7 +5,7 @@ use crate::data_tree::{validate_path, validate_topology};
 use crate::kernel_bridge::{self as kb, BrepValue, R, Stop, kernel, stopped};
 use crate::model::{DataType, MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
 use crate::multi_port::OutputPort;
-use solidcraft_geom::brep::Curve;
+use solidcraft_geom::brep::{Curve, Shell, snapshot::ShellId};
 use solidcraft_kernel::{self as sk, nodes_topology as topo};
 use std::sync::Arc;
 
@@ -47,7 +47,12 @@ impl Lane {
         if self.weight > MAX_TOTAL_WEIGHT / 2 || self.tree.branches.len() >= MAX_ITEMS {
             return Err("B-rep 分解の枝数または容量が上限を超えました。".into());
         }
-        if self.tree.branches.insert(path.to_vec(), Vec::new()).is_some() {
+        if self
+            .tree
+            .branches
+            .insert(path.to_vec(), Vec::new())
+            .is_some()
+        {
             return Err("B-rep 分解の出力パスが重複しています。".into());
         }
         Ok(())
@@ -116,9 +121,7 @@ fn edge_geometry(curve: &Curve) -> R<CurveGeometry> {
             points.clone(),
             false,
         )?)),
-        Curve::Spline { knots, points } => {
-            spline(knots, points.clone(), vec![1.; points.len()])
-        }
+        Curve::Spline { knots, points } => spline(knots, points.clone(), vec![1.; points.len()]),
         Curve::RationalSpline { knots, homogeneous } => {
             let mut points = Vec::with_capacity(homogeneous.len());
             let mut weights = Vec::with_capacity(homogeneous.len());
@@ -137,6 +140,21 @@ fn edge_geometry(curve: &Curve) -> R<CurveGeometry> {
     }
 }
 
+// Consume each native edge and vertex once per shell, not once per face use.
+// Equal coordinates and self-loop edges are not reasons to collapse topology.
+fn append_shell(shell: &Shell, path: &[u32], lanes: &mut [Lane; 3], stop: Stop) -> R<()> {
+    for edge in &shell.edges {
+        stopped(stop)?;
+        let curve = kb::curve_value(edge_geometry(&edge.curve)?, stop)?;
+        lanes[1].push(path, Value::Curve(Arc::new(curve)))?;
+    }
+    for &vertex in &shell.vertices {
+        stopped(stop)?;
+        lanes[2].push(path, Value::Point(vertex))?;
+    }
+    Ok(())
+}
+
 fn deconstruct(body: &BrepValue, path: &[u32], lanes: &mut [Lane; 3], stop: Stop) -> R<()> {
     stopped(stop)?;
     if body.body().is_mesh() {
@@ -144,9 +162,7 @@ fn deconstruct(body: &BrepValue, path: &[u32], lanes: &mut [Lane; 3], stop: Stop
     }
     let native = body.body();
     let face_count = body.face_count();
-    if face_count > MAX_FACES
-        || body.edge_count() > MAX_ITEMS
-        || native.vertex_count() > MAX_ITEMS
+    if face_count > MAX_FACES || body.edge_count() > MAX_ITEMS || native.vertex_count() > MAX_ITEMS
     {
         return Err("B-rep 分解の位相数が上限を超えました。".into());
     }
@@ -154,30 +170,32 @@ fn deconstruct(body: &BrepValue, path: &[u32], lanes: &mut [Lane; 3], stop: Stop
     // The snapshot contains the producer's exact curve data and original
     // topology indices; it has no display mesh. Its IDs are shell-local.
     let snapshot = kernel("B-rep 分解", stop, || native.topology_snapshot())?;
-    let portable = snapshot.to_portable();
-    let faces: usize = portable.shells.iter().map(|s| s.faces.len()).sum();
-    let edges: usize = portable.shells.iter().map(|s| s.edges.len()).sum();
-    let vertices: usize = portable.shells.iter().map(|s| s.vertices.len()).sum();
+    // Borrow validated shell records; do not clone all exact curve/surface arrays.
+    let mut shells = Vec::with_capacity(snapshot.shell_count());
+    for index in 0..snapshot.shell_count() {
+        stopped(stop)?;
+        let shell = snapshot
+            .shell(ShellId::new(index as u32))
+            .ok_or("B-rep 分解のシェル番号が無効です。")?;
+        shells.push(shell.data());
+    }
+    let faces: usize = shells.iter().map(|s| s.faces.len()).sum();
+    let edges: usize = shells.iter().map(|s| s.edges.len()).sum();
+    let vertices: usize = shells.iter().map(|s| s.vertices.len()).sum();
     if faces != face_count || edges != body.edge_count() || vertices != native.vertex_count() {
         return Err("B-rep 分解の位相番号が一致しません。".into());
     }
 
     // Preflight the exact curve conversion before making face previews. Use
     // native snapshot ordering, not a coordinate sort or coordinate welding.
-    for shell in &portable.shells {
-        for edge in &shell.edges {
-            stopped(stop)?;
-            let curve = kb::curve_value(edge_geometry(&edge.curve)?, stop)?;
-            lanes[1].push(path, Value::Curve(Arc::new(curve)))?;
-        }
-        for &vertex in &shell.vertices {
-            stopped(stop)?;
-            lanes[2].push(path, Value::Point(vertex))?;
-        }
+    for shell in shells {
+        append_shell(shell, path, lanes, stop)?;
     }
     for index in 0..face_count {
         stopped(stop)?;
-        let face = kernel("B-rep 面の抽出", stop, || topo::copy_face(native, index))?;
+        let face = kernel("B-rep 面の抽出", stop, || {
+            topo::copy_face(native, index)
+        })?;
         let value = kb::brep(face, stop)?;
         if value.body().is_mesh() || value.face_count() != 1 {
             return Err("B-rep 面の精密な抽出に失敗しました。".into());
@@ -220,9 +238,8 @@ pub fn solve(input: &Tree, stop: Stop) -> R<Vec<(OutputPort, Tree)>> {
                                 hi[axis] = hi[axis].max(v.position[axis]);
                             }
                         }
-                        let body = kernel("B-rep 箱", stop, || {
-                            sk::box_solid(kb::v3(lo), kb::v3(hi))
-                        })?;
+                        let body =
+                            kernel("B-rep 箱", stop, || sk::box_solid(kb::v3(lo), kb::v3(hi)))?;
                         deconstruct(&kb::brep(body, stop)?, &child, &mut lanes, stop)?;
                     }
                     _ => return Err("B-rep を接続してください。".into()),
@@ -239,4 +256,111 @@ pub fn solve(input: &Tree, stop: Stop) -> R<Vec<(OutputPort, Tree)>> {
             Ok((port, lane.tree))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_geom::brep::{
+        Brep, Edge, EdgeUse, Face, Frame, Surface, VERSION, snapshot::BrepSnapshot,
+    };
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn structurally_valid_degenerate_edges_keep_distinct_topology() {
+        // A synthetic structural fixture, not a geometrically valid solid.
+        // Two vertex IDs occupy the same point; a closed circle uses one ID.
+        let p = [1., 0., 0.];
+        let constant = Curve::Spline {
+            knots: vec![0., 0., 1., 1.],
+            points: vec![p, p],
+        };
+        let portable = Brep {
+            version: VERSION,
+            shells: vec![Shell {
+                vertices: vec![p, p],
+                edges: vec![
+                    Edge {
+                        vertices: [0, 1],
+                        curve: constant.clone(),
+                    },
+                    Edge {
+                        vertices: [1, 0],
+                        curve: constant,
+                    },
+                    Edge {
+                        vertices: [0, 0],
+                        curve: Curve::CircleArc {
+                            frame: Frame {
+                                origin: [0.; 3],
+                                x_axis: [1., 0., 0.],
+                                y_axis: [0., 1., 0.],
+                            },
+                            radius: 1.,
+                            angle: [0., TAU],
+                        },
+                    },
+                ],
+                faces: vec![Face {
+                    loops: vec![
+                        vec![
+                            EdgeUse {
+                                edge: 0,
+                                forward: true,
+                            },
+                            EdgeUse {
+                                edge: 1,
+                                forward: true,
+                            },
+                        ],
+                        vec![EdgeUse {
+                            edge: 2,
+                            forward: true,
+                        }],
+                    ],
+                    surface: Surface::Plane {
+                        origin: [0.; 3],
+                        u_axis: [1., 0., 0.],
+                        v_axis: [0., 1., 0.],
+                    },
+                    forward: true,
+                }],
+            }],
+        };
+        let snapshot = BrepSnapshot::new(portable.clone()).unwrap();
+        let shell = snapshot.shell(ShellId::new(0)).unwrap();
+        let mut lanes = [Lane::default(), Lane::default(), Lane::default()];
+        let path = [0, 0];
+        for lane in &mut lanes {
+            lane.branch(&path).unwrap();
+        }
+        append_shell(shell.data(), &path, &mut lanes, &|| false).unwrap();
+        assert_eq!(
+            lanes[2].tree.branches[&path.to_vec()],
+            vec![Value::Point(p), Value::Point(p)]
+        );
+        let edges = &lanes[1].tree.branches[&path.to_vec()];
+        assert_eq!(edges.len(), 3);
+        for (index, value) in edges.iter().enumerate() {
+            let Value::Curve(curve) = value else {
+                panic!("expected exact curve");
+            };
+            let geometry = curve.geometry.as_ref().unwrap();
+            assert_eq!(geometry.point(0.).unwrap(), p);
+            assert_eq!(geometry.point(1.).unwrap(), p);
+            let midpoint = geometry.point(0.5).unwrap();
+            if index < 2 {
+                assert_eq!(midpoint, p);
+            } else {
+                assert!((midpoint[0] + 1.).abs() < 1e-12);
+                assert!(midpoint[1].abs() < 1e-12);
+            }
+        }
+
+        // A collapsed line is rejected by the existing snapshot validation;
+        // the node must not silently heal or weld it.
+        let mut invalid = portable;
+        invalid.shells[0].edges[0].curve = Curve::Line { start: p, end: p };
+        assert!(BrepSnapshot::new(invalid).is_err());
+    }
 }
