@@ -2557,9 +2557,12 @@ impl NodesApp {
                                 self.diagnostics_window.open = !self.diagnostics_window.open;
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Map)
-                                && ui.checkbox(&mut self.canvas.hide_minimap, "ミニマップを隠す").changed() {
-                                ui.close();
+                            if !plan.show(toolbar_layout::Action::Map) {
+                                let mut show_map = !self.canvas.hide_minimap;
+                                if ui.checkbox(&mut show_map, "ミニマップを表示").changed() {
+                                    self.canvas.hide_minimap = !show_map;
+                                    ui.close();
+                                }
                             }
                             if !plan.show(toolbar_layout::Action::Grid) {
                                 let old = self.canvas.hide_grid;
