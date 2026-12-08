@@ -1387,6 +1387,7 @@ mod selected_export_target_fixtures {
     fn explicit_selected_mode_excludes_unselected_outputs() {
         let mut ui = StlExportUi::new();
         ui.load_settings_from(None);
+        ui.options.place_on_bed = false;
         ui.open_selected_dialog();
         assert!(ui.is_open());
         assert_eq!(ui.mode, SourceMode::Selected);
@@ -1403,6 +1404,7 @@ mod selected_export_target_fixtures {
     fn empty_selection_cannot_fall_back_to_all_outputs() {
         let mut ui = StlExportUi::new();
         ui.load_settings_from(None);
+        ui.options.place_on_bed = false;
         ui.open_selected_dialog();
         let empty = sources(vec![], Err("書き出すノードを選んでください。".into()));
         assert!(ui.prepared(&empty).is_err());
@@ -1417,6 +1419,7 @@ mod selected_export_target_fixtures {
         src.output = Ok(vec![mesh(100.)]);
         let mut ui = StlExportUi::new();
         ui.load_settings_from(None);
+        ui.options.place_on_bed = false;
         ui.open_selected_dialog();
         assert_eq!(ui.prepared(&src).unwrap().0[0].vertices[0][0], 5.);
         ui.mode = SourceMode::Output;
@@ -1427,6 +1430,7 @@ mod selected_export_target_fixtures {
     fn changed_selection_invalidates_pending_picker() {
         let mut ui = StlExportUi::new();
         ui.load_settings_from(None);
+        ui.options.place_on_bed = false;
         ui.open_selected_dialog();
         let src = sources(vec![1], Ok(vec![mesh(1.)]));
         assert!(ui.pick_request(&src).is_some());
