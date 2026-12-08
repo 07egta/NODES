@@ -36,7 +36,13 @@ fn transpose_reports_native_intervals_and_exact_rational_locus() {
         .unwrap(),
     );
     let out = transpose_surface(&surface, &|| false).unwrap();
-    assert_eq!(out.u, SurfaceInterval { start: -3., end: 5. });
+    assert_eq!(
+        out.u,
+        SurfaceInterval {
+            start: -3.,
+            end: 5.
+        }
+    );
     assert_eq!(out.v, SurfaceInterval { start: 2., end: 8. });
     for u in [0., 0.25, 0.75, 1.] {
         for v in [0., 0.125, 0.5, 1.] {
