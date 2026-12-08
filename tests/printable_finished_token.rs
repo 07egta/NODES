@@ -24,7 +24,7 @@ fn stock_project_exports_closed_desk_token_that_reimports_with_exact_dimensions(
     let project_bytes = include_bytes!("../examples/printable/desk-token-24x18x6.morph");
     let project = persistence::decode_project(project_bytes).unwrap();
     assert_eq!(project.graph.nodes.len(), 2);
-    assert_eq!(project.graph.node(0).unwrap().kind.to_string(), "box");
+    assert_eq!(project.graph.node(0).unwrap().kind, nodes::model::NodeKind::Box);
     let temp = Scratch::new();
     let input = temp.0.join("desk-token.morph");
     let output = temp.0.join("desk-token.stl");
