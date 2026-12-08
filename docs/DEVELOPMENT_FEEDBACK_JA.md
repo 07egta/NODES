@@ -1243,3 +1243,8 @@
 - [#1288](https://github.com/07egta/NODES/pull/1288) に、停止点とその直前・直後を区別する接線判定や、同一曲線の継ぎ目で丸めだけが作る隙間を除く候補を追加した。継ぎ目を実際にずらした場合や、端のパラメータが異なる場合は隙間を残す。整形の指摘を反映して[再検証中](https://github.com/07egta/NODES/actions/runs/48163099725)。ドラフトのまま。
 - [#1905](https://github.com/07egta/NODES/pull/1905) は累積積の追加単体テストが合格。黄金比の回帰テストは入力ノードの範囲制限で止まったため、入力を小さな整数に分けて合成する保存作品へ差し替えた。旧2版で8入力すべてを保存・再読込でき、目的の値が届くことを確認。[修正版CI](https://github.com/07egta/NODES/actions/runs/48162767742) は実行中で、自動マージ停止は維持。
 - [#619](https://github.com/07egta/NODES/pull/619) と [#515](https://github.com/07egta/NODES/pull/515) の両OSの全対象テストが合格。どちらもWindowsの配布ビルド実行中で、まだmainには未統合。
+
+### 2026-12-09 06:22（日本時間）
+
+- [#619](https://github.com/07egta/NODES/pull/619) を署名済み [main `f57f983`](https://github.com/07egta/NODES/commit/f57f983aaaa313d7993197d5fd9e6092d5ab4c47) に統合。メッシュから離れた点でも近い辺の取り違えを防ぐ。[統合前の厳密な候補CI](https://github.com/07egta/NODES/actions/runs/48151005972) は Linux 2,224 件・Windows 2,220 件が合格、失敗はともに 0 件。候補と統合コミットのファイル構成は同一で、Windows ZIP の再読込・展開後 CLI の起動も確認済み。[統合後の main CI](https://github.com/07egta/NODES/actions/runs/48163803563) は実行中。
+- IGES の [#515](https://github.com/07egta/NODES/pull/515) は旧 main で Linux・Windows の全対象テストに合格。新 main と組み合わせた候補は再検証する。旧候補の結果だけでマージしない。
