@@ -2,6 +2,18 @@
 use super::{GRID, GraphCanvas, Project, node_size};
 
 impl GraphCanvas {
+    pub(crate) fn can_grid_arrange_selection(&self, project: &Project) -> bool {
+        self.selected.len() >= 2
+            && project
+                .graph
+                .nodes
+                .iter()
+                .filter(|node| self.selected.contains(&node.id))
+                .take(2)
+                .count()
+                == 2
+    }
+
     /// Arrange live selected cards in a near-square, row-major grid.
     /// The complete layout fits the persisted origin range before any edit.
     pub(crate) fn grid_arrange_selected(&self, project: &mut Project) {
@@ -205,11 +217,55 @@ mod tests {
     }
 
     #[test]
+    fn grid_keeps_fixed_values_annotations_and_existing_history() {
+        use nodes::{
+            annotations::{GROUP_COLORS, Group, Note},
+            model::{Tree, Value},
+            persistence::History,
+        };
+
+        let (canvas, mut project, ids) = mixed_selection();
+        let fixed = ids[2];
+        project.graph.node_mut(fixed).unwrap().off = false;
+        project
+            .graph
+            .bake_node(fixed, &Tree::single(Value::Number(42.)))
+            .unwrap();
+        project.graph.groups.push(Group {
+            name: "group".into(),
+            color: GROUP_COLORS[0],
+            nodes: ids.to_vec(),
+        });
+        project.graph.notes.push(Note {
+            text: "note".into(),
+            position: [77., 33.],
+        });
+
+        let before = project.clone();
+        let mut history = History::default();
+        history.checkpoint(&before);
+        canvas.grid_arrange_selected(&mut project);
+        assert_only_positions_changed(
+            &before.graph,
+            &project,
+            ids,
+            [[0., 24.], [264., 24.], [0., 192.]],
+        );
+        let after = project.clone();
+        assert!(history.undo(&mut project));
+        assert_eq!(project, before);
+        assert!(history.redo(&mut project));
+        assert_eq!(project, after);
+    }
+
+    #[test]
     fn grid_ignores_stale_ids_and_requires_two_live_cards() {
         let (mut canvas, mut project, ids) = mixed_selection();
         let original = project.graph.clone();
+        assert!(canvas.can_grid_arrange_selection(&project));
         for selection in [vec![], vec![NodeId::MAX], vec![ids[0], NodeId::MAX]] {
             canvas.selected = selection.into_iter().collect();
+            assert!(!canvas.can_grid_arrange_selection(&project));
             canvas.grid_arrange_selected(&mut project);
             assert_eq!(project.graph, original);
         }

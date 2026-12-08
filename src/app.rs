@@ -3562,7 +3562,7 @@ impl NodesApp {
                                 }
                                 if ui
                                     .add_enabled(
-                                        n >= 2,
+                                        self.canvas.can_grid_arrange_selection(&self.project),
                                         egui::Button::new("選択：格子状に配置"),
                                     )
                                     .clicked()

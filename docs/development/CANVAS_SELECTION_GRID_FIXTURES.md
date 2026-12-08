@@ -7,7 +7,7 @@ Base main: `29305e2b9b9015ac1143966cab004438eed03623`.
 - The existing **整列ほか** menu gains **選択：格子状に配置**. This is an explicit layout operation, not the drag-time snap control. It rearranges only live selected cards using their visible sizes, in canvas world coordinates. The number of columns is ceil(sqrt(N)); each cell is at least the maximum selected card size plus one 24-unit grid interval, rounded up to a grid multiple. The anchor is the selected minimum X/Y rounded down and, if necessary, shifted as a whole to stay within the saved node-origin limit.
 - Sort by Y, then X, then node ID; selection insertion order and graph storage order do not decide ties. Repeating the operation is idempotent for valid ordinary card sizes. Non-selected nodes, wires, parameters, IDs, group membership, notes, zoom and pan are not edited. This is not obstacle avoidance against unselected nodes.
 - PR #891 already owns the improvements to alignment/distribution math and drag-time snap bounds; #1132 owns snap control changes; #1154 owns selected topology layout/guides. Do not duplicate or overwrite them. This PR adds ordinary-coordinate fixtures for the six existing alignment operations and both distribution axes, plus a distinct explicit grid command.
-- Main has no position-lock state on Node, Group or GraphCanvas. Off disables evaluation and baked fixes the evaluated value, not the card's location. The fixture preserves the off flag and the full graph except selected positions. Genuine position-lock exclusion is **unsupported/unverified**, not a passing test; adding a lock feature would require separately coordinated UI/model policy. Do not equate unselected nodes or value fixing with position locks.
+- Main has no position-lock state on Node, Group or GraphCanvas. Off disables evaluation and baked fixes the evaluated value, not the card's location. The fixtures preserve the off flag, fixed value payload and saved inputs, group membership, notes, and the full graph except selected positions. A fixed-value card may move without unfixing its value. Genuine position-lock exclusion is **unsupported/unverified**, not a passing test; adding a lock feature would require separately coordinated UI/model policy. Do not equate unselected nodes or value fixing with position locks.
 
 ## Exact expected coordinates
 
@@ -25,7 +25,7 @@ The initial selection is Add A=(12,24), Reroute B=(299,195), Add C=(657,482). Ad
 | Vertical gap 153 | (12,24) | (299,303) | (657,482) |
 | Grid | (0,24) | (264,24) | (0,192) |
 
-All expected coordinates above are independent arithmetic oracles, not captured product output. Tests call the existing production layout APIs and the new command. Zoom factors 0.25/1/2, stable ties, negative anchor, stale selections, positive origin limit, and grid idempotence are covered. Test execution is required to establish actual results.
+All expected coordinates above are independent arithmetic oracles, not captured product output. Tests call the existing production layout APIs and the new command. Zoom factors 0.25/1/2, stable ties, negative anchor, stale selections, positive origin limit, grid idempotence, menu availability for live selections, fixed values, annotations and existing History undo/redo are covered. Test execution is required to establish actual results.
 
 ## Reproduction
 
