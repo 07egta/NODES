@@ -36,22 +36,24 @@ fn transpose_reports_native_intervals_and_exact_rational_locus() {
         .unwrap(),
     );
     let out = transpose_surface(&surface, &|| false).unwrap();
-    assert_eq!(
-        out.u,
-        SurfaceInterval {
-            start: -3.,
-            end: 5.
-        }
-    );
+    assert_eq!(out.u, SurfaceInterval { start: -3., end: 5. });
     assert_eq!(out.v, SurfaceInterval { start: 2., end: 8. });
     for u in [0., 0.25, 0.75, 1.] {
         for v in [0., 0.125, 0.5, 1.] {
             let sample = out.surface.evaluate(u, v).unwrap();
+            let original = surface.evaluate(v, u).unwrap();
             let denom = 1. + 2. * v;
             xyz(sample.point, [6. * v / denom, 5. * u, 1.]);
             xyz(sample.du, [0., 5., 0.]);
             xyz(sample.dv, [6. / (denom * denom), 0., 0.]);
+            xyz(sample.point, original.point);
+            xyz(sample.du, original.dv);
+            xyz(sample.dv, original.du);
             xyz(out.surface.normal(u, v).unwrap(), [0., 0., -1.]);
+            xyz(
+                out.surface.normal(u, v).unwrap(),
+                surface.normal(v, u).unwrap().map(|x| -x),
+            );
         }
     }
     let twice = transpose_surface(&out.surface, &|| false).unwrap();
@@ -99,6 +101,10 @@ fn guide_controls_boolean_and_does_not_move_surface() {
         [4., 2.5, 3.],
     );
     xyz(changed.surface.normal(0.5, 0.5).unwrap(), [0., 0., -1.]);
+    xyz(
+        changed.surface.normal(0.5, 0.5).unwrap(),
+        opposite.normal(0.5, 0.5).unwrap(),
+    );
     let idempotent = flip_surface(&changed.surface, Some(&opposite), &|| false).unwrap();
     assert!(!idempotent.flipped);
     assert_eq!(idempotent.surface, changed.surface);
@@ -117,6 +123,15 @@ fn flipped_saddle_preserves_gaussian_and_reverses_signed_mean() {
             let d = 1. + x * x + y * y;
             let h = -x * y / d.powf(1.5);
             let k = -1. / (d * d);
+            let original = surface.evaluate(x, y).unwrap();
+            let transposed = flipped.surface.evaluate(y, x).unwrap();
+            xyz(transposed.point, original.point);
+            xyz(transposed.du, original.dv);
+            xyz(transposed.dv, original.du);
+            xyz(
+                flipped.surface.normal(y, x).unwrap(),
+                surface.normal(x, y).unwrap().map(|component| -component),
+            );
             let a = surface.curvature(x, y, &|| false).unwrap();
             let b = flipped.surface.curvature(y, x, &|| false).unwrap();
             near(a.gaussian, k);
