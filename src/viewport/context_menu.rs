@@ -43,7 +43,7 @@ fn show_with(
     mut inspect: impl FnMut(ViewportContextAction, &egui::Response),
 ) -> Option<ViewportContextAction> {
     ui.label(format!("表示形状の生成元ノード #{id}"));
-    ui.small("このメニューはノード由来のプレビュー用です。");
+    ui.label(egui::RichText::new("このメニューはノード由来のプレビュー用です。").small());
     ui.separator();
     for action in ViewportContextAction::ALL {
         let response = ui.button(action.label());
@@ -77,6 +77,8 @@ mod tests {
             let mut buttons = BTreeMap::new();
             let mut received = None;
             let mut frame = |events: Vec<egui::Event>| {
+                let mut rects = BTreeMap::new();
+                let mut action = None;
                 let _ = ctx.run(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -88,18 +90,23 @@ mod tests {
                     },
                     |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
-                            received = show_with(ui, 47, |action, response| {
-                                buttons.insert(action.label(), response.rect.center());
+                            action = show_with(ui, 47, |choice, response| {
+                                rects.insert(choice.label(), response.rect.center());
                             });
                         });
                     },
                 );
+                (rects, action)
             };
-            frame(vec![]);
+            let (rects, initial) = frame(vec![]);
+            buttons.extend(rects);
+            assert_eq!(initial, None);
             let pos = buttons[expected.label()];
-            frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
-            assert_eq!(received, None, "press must not execute {expected:?}");
-            frame(vec![pointer(pos, false)]);
+            let (_, pressed) =
+                frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
+            assert_eq!(pressed, None, "press must not execute {expected:?}");
+            let (_, released) = frame(vec![pointer(pos, false)]);
+            received = released;
             assert_eq!(received, Some(expected));
         }
     }
