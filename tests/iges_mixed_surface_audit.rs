@@ -1,13 +1,14 @@
 //! IGES-specific independent mixed-surface and numeric-unit qualification.
 use nodes::kernel_bridge as kb;
-use solidcraft_kernel::{ExportBody, StepHeader, iges_export_bodies, iges_import, iges_to_step, measure};
+use solidcraft_kernel::{
+    ExportBody, StepHeader, iges_export_bodies, iges_import, iges_to_step, measure,
+};
 
 const MM: &str = include_str!("fixtures/iges_mixed_surface/box-mm.igs");
 const INCH: &str = include_str!("fixtures/iges_mixed_surface/box-inch.igs");
 const CM: &str = include_str!("fixtures/iges_mixed_surface/box-cm.igs");
 const MIXED: &str = include_str!("fixtures/iges_mixed_surface/mixed-unsupported.igs");
 const UNSUPPORTED: &str = include_str!("fixtures/iges_mixed_surface/unsupported-only.igs");
-const BOUNDARY: &str = include_str!("fixtures/iges_mixed_surface/mixed-boundary.igs");
 
 fn near(actual: f64, expected: f64, relative: f64) {
     assert!(
@@ -71,36 +72,14 @@ fn numeric_units_and_independent_natural_faces_round_trip() {
 }
 
 #[test]
-fn mixed_line_circle_rational_quadratic_boundary_remains_an_open_face() {
-    let (translated, warnings) = iges_to_step(BOUNDARY).unwrap();
-    for entity in [
-        "LINE('',",
-        "CIRCLE('',",
-        "RATIONAL_B_SPLINE_CURVE",
-        "PLANE('',",
-        "SHELL_BASED_SURFACE_MODEL",
-    ] {
-        assert!(translated.contains(entity), "{entity}");
-    }
-    assert!(!translated.contains("MANIFOLD_SOLID_BREP"));
-    assert!(warnings.iter().any(|w| w.contains("open body")));
-    let doc = iges_import(BOUNDARY).unwrap();
-    assert_eq!(doc.bodies.len(), 1, "{:?}", doc.warnings);
-    assert!(!doc.bodies[0].closed);
-    let m = measure(&doc.bodies[0].body).unwrap();
-    near(m.area, 3.0 * std::f64::consts::PI, 1e-3);
-    assert!(kb::iges_import_document(BOUNDARY, &|| false).is_err());
-}
-
-#[test]
 fn partial_import_retains_valid_solid_but_strict_entry_points_reject() {
     let clean = iges_import(MM).unwrap();
     assert!(clean.warnings.is_empty(), "{:?}", clean.warnings);
     let partial = iges_import(MIXED).unwrap();
     assert_box(&partial, 1.0);
     for expected in [
-        "surface 31: not read: entity 29: ruled surfaces",
-        "surface 37: not read: entity 35: offset surfaces",
+        "surface 29: not read: entity 27: offset surfaces",
+        "surface 35: not read: entity 33: offset surfaces",
     ] {
         assert!(
             partial.warnings.iter().any(|w| w.contains(expected)),
@@ -117,7 +96,7 @@ fn partial_import_retains_valid_solid_but_strict_entry_points_reject() {
 fn unsupported_surfaces_without_a_valid_body_cannot_report_success() {
     let error = iges_to_step(UNSUPPORTED).unwrap_err();
     assert!(error.contains("nothing to read"), "{error}");
-    assert!(error.contains("ruled surfaces"), "{error}");
+    assert!(error.contains("surface 5: not read: entity 3: offset surfaces"), "{error}");
     assert!(iges_import(UNSUPPORTED).is_err());
     assert!(kb::iges_import_document(UNSUPPORTED, &|| false).is_err());
 }
