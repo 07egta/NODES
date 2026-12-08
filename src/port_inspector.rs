@@ -344,7 +344,10 @@ impl Inspector {
         let (rows, total, wired) = Self::collect_rows(Some(doc.as_ref()), requested);
         let visible: std::collections::BTreeSet<_> = rows.iter().map(|r| r.endpoint).collect();
         self.published.retain(|id, _| visible.contains(id));
-        if self.detail_endpoint.is_some_and(|id| !visible.contains(&id)) {
+        if self
+            .detail_endpoint
+            .is_some_and(|id| !visible.contains(&id))
+        {
             self.detail_endpoint = None;
         }
         self.trace = self.trace.take().filter(|trace| {
@@ -1909,7 +1912,10 @@ mod inspector_tests {
                 detail.branches[0],
                 (String::from("{2;3}"), vec![String::from(expected[0])])
             );
-            assert_eq!(detail.branches[1], (String::from("{5}"), Vec::<String>::new()));
+            assert_eq!(
+                detail.branches[1],
+                (String::from("{5}"), Vec::<String>::new())
+            );
             assert_eq!(
                 detail.branches[2],
                 (String::from("{9}"), vec![String::from(expected[1])])
@@ -1941,9 +1947,20 @@ mod inspector_tests {
         let values = &detail.branches[0].1;
         assert_eq!(detail_range(values.len(), 199), 9950..10_000);
         assert_eq!(values[9999], "9999");
-        assert_eq!(detail.branches[1], (String::from("{9}"), Vec::<String>::new()));
-        assert!(summarize_port(Some(&tree), None, &mut remaining).detail.is_some());
-        assert!(summarize_port(Some(&tree), None, &mut remaining).detail.is_some());
+        assert_eq!(
+            detail.branches[1],
+            (String::from("{9}"), Vec::<String>::new())
+        );
+        assert!(
+            summarize_port(Some(&tree), None, &mut remaining)
+                .detail
+                .is_some()
+        );
+        assert!(
+            summarize_port(Some(&tree), None, &mut remaining)
+                .detail
+                .is_some()
+        );
         let omitted = summarize_port(Some(&tree), None, &mut remaining);
         assert!(omitted.detail.is_none());
         assert_eq!(omitted.headline, first.headline);
@@ -2015,7 +2032,12 @@ mod inspector_tests {
         let _ = ctx.run(render(), |ctx| view.show_detail(ctx));
         let frame = ctx.run(render(), |ctx| view.show_detail(ctx));
         let heading = format!("出力 Z [3] · #{node}");
-        assert!(frame.shapes.iter().any(|s| find(&s.shape, &heading).is_some()));
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, &heading).is_some())
+        );
         assert!(
             frame
                 .shapes
