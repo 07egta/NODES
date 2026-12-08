@@ -161,7 +161,9 @@ fn tagged_copy_disconnect_delete_and_history_are_atomic_for_100_cycles() {
 #[test]
 fn failed_tagged_paste_preserves_redo_and_lease() {
     let mut target = fixture();
-    target.project.graph.next_id = NodeId::MAX;
+    // The two existing secondary ports need two transient adapter IDs.
+    // Three fresh authored nodes must still fail before publication.
+    target.project.graph.next_id = NodeId::MAX - 2;
     let initial = target.encode().unwrap();
     let mut session = PortSession::open_tagged(&initial).unwrap();
     let z = PortRef {
