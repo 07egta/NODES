@@ -91,13 +91,24 @@ fn order_buttons(ui: &mut egui::Ui, index: usize, len: usize) -> Option<bool> {
     result
 }
 
+// A submenu with editable controls must stay open on inside clicks, unlike a
+// command-only submenu. Selection and reorder close it explicitly.
+fn editor_menu(ui: &mut egui::Ui, title: &str, content: impl FnOnce(&mut egui::Ui)) {
+    let _ = egui::containers::menu::SubMenuButton::new(title)
+        .config(
+            egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, content);
+}
+
 /// Open from the empty-canvas context menu. The list is independent of the
 /// viewport, and includes covered/offscreen annotations. Apply reorder only
 /// after finishing the iteration, then close the popup before reusing indices.
 pub(super) fn show(ui: &mut egui::Ui, graph: &mut Graph) -> Option<Action> {
     let mut action = None;
     if !graph.groups.is_empty() {
-        ui.menu_button("グループ一覧・編集", |ui| {
+        editor_menu(ui, "グループ一覧・編集", |ui| {
             ui.set_min_width(260.);
             ui.label("前面から順に表示（ノードより背面）");
             let len = graph.groups.len();
@@ -124,7 +135,9 @@ pub(super) fn show(ui: &mut egui::Ui, graph: &mut Graph) -> Option<Action> {
                                         let label = egui::RichText::new(label).color(
                                             egui::Color32::from_rgb(color[0], color[1], color[2]),
                                         );
-                                        if ui.selectable_label(group.color == color, label).clicked()
+                                        if ui
+                                            .selectable_label(group.color == color, label)
+                                            .clicked()
                                         {
                                             group.color = color;
                                         }
@@ -142,7 +155,7 @@ pub(super) fn show(ui: &mut egui::Ui, graph: &mut Graph) -> Option<Action> {
         });
     }
     if !graph.notes.is_empty() {
-        ui.menu_button("メモ一覧・編集", |ui| {
+        editor_menu(ui, "メモ一覧・編集", |ui| {
             ui.set_min_width(260.);
             ui.label("前面から順に表示（メモ同士）");
             let len = graph.notes.len();
@@ -181,7 +194,7 @@ pub(super) fn show(ui: &mut egui::Ui, graph: &mut Graph) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::canvas::{GraphCanvas, group_rect};
+    use crate::canvas::{GraphCanvas, group_rect, to_screen};
     use nodes::{model::NodeKind, persistence::Project};
 
     #[test]
@@ -215,15 +228,31 @@ mod tests {
         let original_groups = graph.groups.clone();
         let original_notes = graph.notes.clone();
         let mut selected = BTreeSet::from([c]);
-        assert!(!Action::GroupOrder { index: 0, front: true }.apply(&mut graph, &mut selected));
+        let front = Action::GroupOrder {
+            index: 0,
+            front: true,
+        };
+        assert!(!front.apply(&mut graph, &mut selected));
         assert_eq!(
             graph.groups,
-            vec![original_groups[1].clone(), original_groups[2].clone(), original_groups[0].clone()]
+            vec![
+                original_groups[1].clone(),
+                original_groups[2].clone(),
+                original_groups[0].clone(),
+            ]
         );
-        assert!(Action::NoteOrder { index: 1, front: false }.apply(&mut graph, &mut selected));
+        let back = Action::NoteOrder {
+            index: 1,
+            front: false,
+        };
+        assert!(back.apply(&mut graph, &mut selected));
         assert_eq!(
             graph.notes,
-            vec![original_notes[1].clone(), original_notes[0].clone(), original_notes[2].clone()]
+            vec![
+                original_notes[1].clone(),
+                original_notes[0].clone(),
+                original_notes[2].clone(),
+            ]
         );
         assert!(!Action::SelectGroup(2).apply(&mut graph, &mut selected));
         assert_eq!(selected, BTreeSet::from([a, b]));
@@ -302,8 +331,11 @@ mod tests {
             let mut project = Project::new("overlap fixture", graph);
             project.pan = [0., 0.];
             project.zoom = zoom;
-            Action::GroupOrder { index: 0, front: true }
-                .apply(&mut project.graph, &mut canvas.selected);
+            Action::GroupOrder {
+                index: 0,
+                front: true,
+            }
+            .apply(&mut project.graph, &mut canvas.selected);
             frame(&ctx, &mut canvas, &mut project, vec![]);
             frame(&ctx, &mut canvas, &mut project, vec![]);
             let rect = canvas.last_rect.unwrap();
@@ -334,5 +366,64 @@ mod tests {
             }
             assert_eq!(project.graph.node(c).unwrap().position, [340., 260.]);
         }
+    }
+
+    #[test]
+    fn reordered_overlapping_notes_edit_the_front_note_only() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        annotations::add_note(&mut graph, "target", [120., 100.]).unwrap();
+        annotations::add_note(&mut graph, "cover", [120., 100.]).unwrap();
+        let mut project = Project::new("note overlap fixture", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let front = Action::NoteOrder {
+            index: 0,
+            front: true,
+        };
+        assert!(front.apply(&mut project.graph, &mut canvas.selected));
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        let pos = to_screen(
+            [120., 100.],
+            canvas.last_rect.unwrap(),
+            project.pan,
+            project.zoom,
+        ) + egui::vec2(42., 19.);
+        frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        }
+        frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert_eq!(canvas.editing_note, Some(1));
+        assert!(ctx.wants_keyboard_input());
+        frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            vec![egui::Event::Text(" added ".into())],
+        );
+        assert_eq!(project.graph.notes[0].text, "cover");
+        assert!(project.graph.notes[1].text.contains(" added "));
+        assert_eq!(project.graph.notes[0].position, [120., 100.]);
+        assert_eq!(project.graph.notes[1].position, [120., 100.]);
     }
 }
