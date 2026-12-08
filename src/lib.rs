@@ -91,4 +91,6 @@ pub mod surface_curvature;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
+pub mod pcb_enclosure;
+pub mod robot_clearance;
 pub mod xpbd;
