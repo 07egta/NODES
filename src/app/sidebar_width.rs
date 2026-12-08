@@ -84,7 +84,8 @@ impl SidebarWidths {
             // Only accept widths recorded during an unconstrained previous
             // frame. If a resize happened while screen width was restricted,
             // preserve the last known user preference.
-            if *was_visible && let Some(old) = *previous_bounds
+            if *was_visible
+                && let Some(old) = *previous_bounds
                 && observed.is_finite()
                 && old.max >= old.min
                 && old.max > old.min
