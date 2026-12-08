@@ -2,15 +2,18 @@
 //! Synthetic tests exercise the validator, not the NODES accessibility provider.
 
 use serde::Deserialize;
-use std::{env, fs, path::Path};
+use std::{collections::HashSet, env, fs::File, io::Read, path::Path};
 
 const STAGES: [&str; 5] = ["add", "wire", "value", "error", "save"];
+const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Element {
     parent: Option<usize>,
     process_id: u32,
+    runtime_id: String,
+    automation_id: String,
     control_type: String,
     name: String,
     help_text: String,
@@ -46,6 +49,7 @@ struct Snapshot {
     process_id: u32,
     process_start_utc: String,
     captured_utc: String,
+    focused_runtime_id: String,
     truncated: bool,
     nodes: Vec<Element>,
 }
@@ -105,7 +109,12 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
             && root.name.contains("NODES"),
         "missing NODES window root",
     )?;
+    let mut runtime_ids = HashSet::new();
     for (index, node) in snapshot.nodes.iter().enumerate() {
+        require(
+            !node.runtime_id.is_empty() && runtime_ids.insert(node.runtime_id.as_str()),
+            "empty or duplicate UIA runtime identity",
+        )?;
         require(
             node.process_id == snapshot.process_id,
             "foreign-process element",
@@ -120,7 +129,9 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
             "missing control role",
         )?;
         require(
-            node.name.len() <= 16_384
+            node.runtime_id.len() <= 16_384
+                && node.automation_id.len() <= 16_384
+                && node.name.len() <= 16_384
                 && node.help_text.len() <= 16_384
                 && node.value.as_ref().is_none_or(|value| value.len() <= 16_384),
             "oversized text",
@@ -129,6 +140,10 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
     let mut focused = snapshot.nodes.iter().filter(|node| node.has_keyboard_focus);
     let focus = focused.next().ok_or("no focused element")?;
     require(focused.next().is_none(), "multiple focused elements")?;
+    require(
+        focus.runtime_id == snapshot.focused_runtime_id,
+        "tree focus differs from native focused element",
+    )?;
     require(
         focus.parent.is_some()
             && focus.visible()
@@ -152,12 +167,19 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
             focus.name.contains("入力")
                 && focus.name.contains("形状")
                 && focus.contains("接続済み")
-                && named("出力")
+                && (focus.contains("Mesh") || focus.contains("メッシュ"))
+                && snapshot.nodes[1..].iter().any(|node| {
+                    node.visible() && node.name.contains("箱") && node.name.contains("出力")
+                })
                 && named("移動"),
-            "named input, connected state or source/output context missing",
+            "named input, mesh type, connected state or source/output context missing",
         ),
         "value" => require(
             (focus.name.contains('X') || focus.name.contains('x'))
+                && matches!(
+                    focus.control_type.as_str(),
+                    "ControlType.Edit" | "ControlType.Slider" | "ControlType.Spinner"
+                )
                 && focus
                     .value
                     .as_deref()
@@ -179,13 +201,15 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
     }
 }
 
-fn verify_run(snapshots: &[Snapshot], expected_sha: &str) -> Result<(), String> {
+fn verify_run(snapshots: &[Snapshot], expected_sha: &str, expected_exe: &str) -> Result<(), String> {
     require(hex(expected_sha, 40), "invalid expected SHA")?;
+    require(hex(expected_exe, 64), "invalid expected executable hash")?;
     require(snapshots.len() == STAGES.len(), "missing stages")?;
     let first = &snapshots[0];
     for (index, (snapshot, stage)) in snapshots.iter().zip(STAGES).enumerate() {
         verify_snapshot(snapshot, stage).map_err(|error| format!("{stage}: {error}"))?;
         require(snapshot.source_sha == expected_sha, "wrong source SHA")?;
+        require(snapshot.exe_sha256 == expected_exe, "wrong executable hash")?;
         require(
             snapshot.exe_sha256 == first.exe_sha256
                 && snapshot.process_id == first.process_id
@@ -207,15 +231,16 @@ fn fixture() -> Vec<Snapshot> {
         .iter()
         .enumerate()
         .map(|(i, stage)| {
-            let element = |name: &str, role: &str, value: Option<&str>, focused: bool| {
+            let element = |id: &str, name: &str, role: &str, value: Option<&str>, focused: bool| {
                 serde_json::json!({
                     "parent": 0, "process_id": 4242, "control_type": role,
+                    "runtime_id": id, "automation_id": "",
                     "name": name, "help_text": "", "value": value,
                     "is_enabled": true, "is_offscreen": false,
                     "is_keyboard_focusable": focused, "has_keyboard_focus": focused
                 })
             };
-            let mut root = element("NODES", "ControlType.Window", None, false);
+            let mut root = element("0", "NODES", "ControlType.Window", None, false);
             root["parent"] = serde_json::Value::Null;
             let (name, role, value) = match *stage {
                 "add" => ("箱", "ControlType.Button", None),
@@ -229,11 +254,11 @@ fn fixture() -> Vec<Snapshot> {
                 "schema": 1, "stage": stage, "source_sha": sha, "exe_sha256": hash,
                 "process_id": 4242, "process_start_utc": "2026-12-08T08:00:00.0000000Z",
                 "captured_utc": format!("2026-12-08T08:01:0{i}.0000000Z"),
-                "truncated": false,
+                "truncated": false, "focused_runtime_id": "1",
                 "nodes": [
-                    root, element(name, role, value, true),
-                    element("箱の出力", "ControlType.Button", None, false),
-                    element("移動", "ControlType.Button", None, false)
+                    root, element("1", name, role, value, true),
+                    element("2", "箱の出力", "ControlType.Button", None, false),
+                    element("3", "移動", "ControlType.Button", None, false)
                 ]
             }))
             .unwrap()
@@ -244,11 +269,11 @@ fn fixture() -> Vec<Snapshot> {
 #[test]
 fn accepts_complete_synthetic_run_and_rejects_missing_or_reordered_stage() {
     let mut snapshots = fixture();
-    assert!(verify_run(&snapshots, &"a".repeat(40)).is_ok());
+    assert!(verify_run(&snapshots, &"a".repeat(40), &"b".repeat(64)).is_ok());
     snapshots.swap(0, 1);
-    assert!(verify_run(&snapshots, &"a".repeat(40)).is_err());
+    assert!(verify_run(&snapshots, &"a".repeat(40), &"b".repeat(64)).is_err());
     snapshots.pop();
-    assert!(verify_run(&snapshots, &"a".repeat(40)).is_err());
+    assert!(verify_run(&snapshots, &"a".repeat(40), &"b".repeat(64)).is_err());
 }
 
 #[test]
@@ -271,7 +296,7 @@ fn rejects_root_only_truncated_or_foreign_tree() {
 #[test]
 fn rejects_inaccessible_or_ambiguous_focus() {
     let base = fixture();
-    for case in 0..6 {
+    for case in 0..8 {
         let mut snapshot = base[0].clone();
         match case {
             0 => snapshot.nodes[1].has_keyboard_focus = false,
@@ -280,6 +305,8 @@ fn rejects_inaccessible_or_ambiguous_focus() {
             3 => snapshot.nodes[1].is_enabled = false,
             4 => snapshot.nodes[1].control_type = "ControlType.Text".into(),
             5 => snapshot.nodes[1].is_keyboard_focusable = false,
+            6 => snapshot.focused_runtime_id = "2".into(),
+            7 => snapshot.nodes[2].runtime_id = "1".into(),
             _ => unreachable!(),
         }
         assert!(verify_snapshot(&snapshot, "add").is_err(), "case {case}");
@@ -289,7 +316,9 @@ fn rejects_inaccessible_or_ambiguous_focus() {
 #[test]
 fn rejects_wrong_connection_value_error_and_save_controls() {
     let mut snapshots = fixture();
-    snapshots[1].nodes[1].name = "移動、形状の入力、未接続".into();
+    snapshots[1].nodes[1].name = "移動、形状の入力、Mesh、未接続".into();
+    assert!(verify_snapshot(&snapshots[1], "wire").is_err());
+    snapshots[1].nodes[1].name = "移動、形状の入力、接続済み".into();
     assert!(verify_snapshot(&snapshots[1], "wire").is_err());
     snapshots[2].nodes[1].value = Some("200".into());
     assert!(verify_snapshot(&snapshots[2], "value").is_err());
@@ -302,7 +331,8 @@ fn rejects_wrong_connection_value_error_and_save_controls() {
 #[test]
 fn rejects_stale_mixed_or_unidentified_evidence() {
     let base = fixture();
-    assert!(verify_run(&base, &"c".repeat(40)).is_err());
+    assert!(verify_run(&base, &"c".repeat(40), &"b".repeat(64)).is_err());
+    assert!(verify_run(&base, &"a".repeat(40), &"c".repeat(64)).is_err());
     for case in 0..4 {
         let mut snapshots = base.clone();
         match case {
@@ -312,7 +342,7 @@ fn rejects_stale_mixed_or_unidentified_evidence() {
             3 => snapshots[2].source_sha = "c".repeat(40),
             _ => unreachable!(),
         }
-        assert!(verify_run(&snapshots, &"a".repeat(40)).is_err());
+        assert!(verify_run(&snapshots, &"a".repeat(40), &"b".repeat(64)).is_err());
     }
 }
 
@@ -321,14 +351,20 @@ fn rejects_stale_mixed_or_unidentified_evidence() {
 fn verify_interactive_windows_evidence() {
     let directory = env::var_os("NODES_UIA_EVIDENCE").expect("set NODES_UIA_EVIDENCE");
     let expected_sha = env::var("NODES_UIA_SOURCE_SHA").expect("set NODES_UIA_SOURCE_SHA");
+    let expected_exe = env::var("NODES_UIA_EXE_SHA256").expect("set NODES_UIA_EXE_SHA256");
     let snapshots: Vec<Snapshot> = STAGES
         .iter()
         .map(|stage| {
             let path = Path::new(&directory).join(format!("{stage}.json"));
-            let bytes = fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
-            assert!(bytes.len() <= 64 * 1024 * 1024, "{path:?}: oversized");
+            let mut bytes = Vec::new();
+            File::open(&path)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"))
+                .take(MAX_EVIDENCE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            assert!(bytes.len() as u64 <= MAX_EVIDENCE_BYTES, "{path:?}: oversized");
             serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{path:?}: {error}"))
         })
         .collect();
-    verify_run(&snapshots, &expected_sha).expect("UIA acceptance evidence failed");
+    verify_run(&snapshots, &expected_sha, &expected_exe).expect("UIA acceptance evidence failed");
 }

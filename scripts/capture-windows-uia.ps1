@@ -45,6 +45,12 @@ $startUtc = $process.StartTime.ToUniversalTime().ToString('o')
 $capturedUtc = [DateTime]::UtcNow.ToString('o')
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
 if ($null -eq $root) { throw 'No UIA root for the selected window.' }
+$focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $focused -or $focused.Current.ProcessId -ne $ProcessId) {
+    throw 'Focus is outside the selected NODES process.'
+}
+$focusId = $focused.GetRuntimeId() -join ','
+if (-not $focusId) { throw 'Focused element has no runtime identity.' }
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $queue = [System.Collections.Generic.Queue[object]]::new()
 $rows = [System.Collections.Generic.List[object]]::new()
@@ -59,6 +65,7 @@ while ($queue.Count -gt 0) {
         throw 'UIA crossed the selected process boundary; capture aborted.'
     }
 
+    if ($current.IsPassword) { throw 'Password field found; use a disposable project.' }
     $value = $null
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
@@ -70,6 +77,8 @@ while ($queue.Count -gt 0) {
     $rows.Add([pscustomobject]@{
         parent = $entry.parent
         process_id = $current.ProcessId
+        runtime_id = Limit-Text ($element.GetRuntimeId() -join ',')
+        automation_id = Limit-Text $current.AutomationId
         control_type = [string]$current.ControlType.ProgrammaticName
         name = Limit-Text $current.Name
         help_text = Limit-Text $current.HelpText
@@ -90,6 +99,11 @@ while ($queue.Count -gt 0) {
         $child = $walker.GetNextSibling($child)
     }
 }
+# A moving focus cannot produce a consistent snapshot.
+$focusedAfter = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $focusedAfter -or $focusedAfter.Current.ProcessId -ne $ProcessId -or ($focusedAfter.GetRuntimeId() -join ',') -cne $focusId) {
+    throw 'Keyboard focus changed during capture.'
+}
 # Reject a PID that vanished/restarted during traversal.
 $process.Refresh()
 if ($process.HasExited -or $process.StartTime.ToUniversalTime().ToString('o') -cne $startUtc) {
@@ -103,6 +117,7 @@ $report = [pscustomobject]@{
     process_id = $ProcessId
     process_start_utc = $startUtc
     captured_utc = $capturedUtc
+    focused_runtime_id = $focusId
     truncated = $truncated
     nodes = $rows.ToArray()
 }
