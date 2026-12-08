@@ -149,6 +149,17 @@ fn any_perpendicular(z: mt::Vector3) -> mt::Vector3 {
     x / x.magnitude()
 }
 
+/// ISO 10303-42 first_proj_axis for an omitted placement reference.
+fn default_placement_x(z: mt::Vector3) -> mt::Vector3 {
+    // Only an exact ±X axis defaults to world +Y; otherwise project world +X.
+    let reference = if z.y == 0.0 && z.z == 0.0 { mt::Vector3::unit_y() } else { mt::Vector3::unit_x() };
+    // The cross products avoid cancellation close to ±X. A scaled norm
+    // (hypot) avoids squaring very small, but nonzero, transverse components.
+    let n = z.cross(reference);
+    let norm = n.x.hypot(n.y).hypot(n.z);
+    mt::Vector3::new(n.x / norm, n.y / norm, n.z / norm).cross(z)
+}
+
 /// AXIS2_PLACEMENT_3D (or 2D, as a frame in the XY plane).
 pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
     let e = entity(cx, id)?;
@@ -171,7 +182,7 @@ pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
             let x = r - z * r.dot(z);
             if x.magnitude() > 1e-9 { x / x.magnitude() } else { any_perpendicular(z) }
         }
-        None => any_perpendicular(z),
+        None => default_placement_x(z),
     };
     Ok(Frame { o, x, y: z.cross(x), z })
 }
