@@ -34,6 +34,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod readonly_project;
+#[cfg(test)]
+mod readonly_project_tests;
 
 struct ComputeRequest {
     revision: u64,
@@ -307,6 +310,8 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    /// Protect the opened source until a different destination is saved or opened.
+    source_read_only: bool,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -492,6 +497,7 @@ impl NodesApp {
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
+            source_read_only: file_path.as_deref().is_some_and(readonly_project::protected),
             file_path,
             external_open_failure,
             file_picker: None,
@@ -785,12 +791,23 @@ impl NodesApp {
         }
     }
     fn save(&mut self, save_as: bool) -> bool {
-        if save_as || self.file_path.is_none() {
+        // Recheck on a save request: permissions/sharing may have changed
+        // since opening. Keep protection sticky until a different file is used.
+        if !self.source_read_only
+            && self.file_path.as_deref().is_some_and(readonly_project::protected)
+        {
+            self.source_read_only = true;
+        }
+        if save_as || self.source_read_only || self.file_path.is_none() {
+            let suffix = if self.source_read_only { "-copy" } else { "" };
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
                 self.start_directory(),
-                format!("{}.morph", safe_name(&self.project.name)),
+                format!("{}{suffix}.morph", safe_name(&self.project.name)),
             ));
+            if self.source_read_only && !save_as {
+                self.notify("元作品は読み取り専用です。別の名前で保存してください。", true);
+            }
             return false;
         }
         let Some(path) = self.file_path.clone() else {
@@ -799,9 +816,22 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
+        let is_source = self
+            .file_path
+            .as_deref()
+            .is_some_and(|source| readonly_project::same_source(source, &path));
+        let protected = readonly_project::protected(&path);
+        if is_source && protected {
+            self.source_read_only = true;
+        }
+        if protected || (is_source && self.source_read_only) {
+            self.notify("保存先は読み取り専用か使用中です。別の名前で保存してください。", true);
+            return false;
+        }
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
                 self.file_path = Some(path);
+                self.source_read_only = false;
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -862,6 +892,7 @@ impl NodesApp {
             self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
+            self.source_read_only = path.as_deref().is_some_and(readonly_project::protected);
             self.file_path = path;
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
@@ -2652,6 +2683,11 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.source_read_only {
+                        ui.label(theme::small("元作品：読み取り専用"))
+                            .on_hover_text("元作品は上書きしません。編集内容は別名で保存できます。");
+                        ui.separator();
+                    }
                     if self.worker_failed {
                         ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
                     } else if self.stale() {
@@ -4357,6 +4393,7 @@ impl NodesApp {
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
                     self.file_path = None;
+                    self.source_read_only = false;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();
