@@ -15,6 +15,7 @@ mod melt;
 mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
+mod operation_manual;
 mod port_inspector;
 mod script_ui;
 mod sketch_ui;
