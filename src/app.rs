@@ -5198,10 +5198,21 @@ mod import_path_ui_tests {
             answer
         };
         let _ = frame(vec![], &mut picker);
+        let _ = frame(vec![], &mut picker);
+        let _ = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut picker,
+        );
         let result = frame(
             vec![egui::Event::Key {
                 key: egui::Key::Escape,
-                physical_key: None,
+                physical_key: Some(egui::Key::Escape),
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
