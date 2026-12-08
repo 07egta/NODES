@@ -65,7 +65,10 @@ return nonzero and create no success receipt; use the blocked command to
 record why. A restart requires the new PID, same package hash and new process
 creation timestamp. Run verify after collection. It checks receipt structure,
 sequence, screenshot hash and PNG header/dimensions, and lists missing
-before/after pairs and blocked operations. Exit 0 means recorded files passed
+before/after pairs and blocked operations. Appending rechecks existing receipts
+and rejects a missing before phase or an already corrupted run; this hashes
+prior screenshots outside the actual GUI operation, so do not include it in
+product timings. Exit 0 means recorded files passed
 these structural checks only; it **does not** mean all stages ran, nor that
 the image depicts the claimed operation. The journal is not signed or
 tamper-proof (a party can edit both receipt and image); trailing removal is

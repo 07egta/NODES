@@ -144,7 +144,9 @@ def capture_windows(pid, exe):
         fn.restype, fn.argtypes = result, args
         return fn
 
-    dpi = bind(u, "SetProcessDpiAwarenessContext", w.BOOL, ctypes.c_void_p)
+    # Thread-local DPI context also works if the process manifest set its DPI mode.
+    # This CLI exits after one capture; no GUI application's context is modified.
+    dpi = bind(u, "SetThreadDpiAwarenessContext", ctypes.c_void_p, ctypes.c_void_p)
     require(dpi(ctypes.c_void_p(-4)), "per-monitor DPI awareness unavailable")
     foreground = bind(u, "GetForegroundWindow", w.HWND)
     owner = bind(u, "GetWindowThreadProcessId", w.DWORD, w.HWND, ctypes.POINTER(w.DWORD))
@@ -244,7 +246,13 @@ def record(root, s, stage, phase, action, detail, png=None, capture=None):
     require((phase == "blocked" and png is None and capture is None)
             or (phase != "blocked" and png is not None and capture is not None),
             "blocked records must not contain screenshots; before/after require one")
-    seq = len(directories(root)) + 1
+    # Refuse to append to an already corrupted/interrupted run, and never
+    # leave a newly written after receipt without its earlier before receipt.
+    previous = verify(root)
+    require(phase != "after" or "before" not in
+            previous["missing_capture_phases"].get(stage, []),
+            "after requires an earlier before receipt")
+    seq = previous["receipts"] + 1
     require(seq <= MAX_RECEIPTS, "receipt limit reached")
     folder = root / f"{seq:04d}"
     folder.mkdir()  # No overwrite or concurrent writer.
@@ -302,7 +310,7 @@ def verify(root):
         require({p.name for p in folder.iterdir()} == expected_files, "unexpected receipt files")
     missing = {stage: sorted({"before", "after"} - phases)
                for stage, phases in seen.items() if phases != {"before", "after"}}
-    return {"source_sha": s["source_sha"], "receipts": len(receipts),
+    return {"source_sha": s["source_sha"], "host": s["host"], "receipts": len(receipts),
             "missing_capture_phases": missing, "blocked": blocked,
             "integrity": "checked", "acceptance": "not_evaluated"}
 
@@ -363,9 +371,36 @@ class CaptureTests(unittest.TestCase):
             verify(self.root)
 
     def test_after_without_before(self):
+        with self.assertRaises(ValueError):
+            self.shot("after")
+        self.assertFalse((self.root / "0001").exists())
+        self.shot()
         self.shot("after")
+        self.assertNotIn("startup", verify(self.root)["missing_capture_phases"])
+
+    def test_verify_rejects_reordered_receipt(self):
+        self.shot()
+        self.shot("after")
+        a, b = self.root / "0001", self.root / "0002"
+        temporary = self.root / "swap"
+        a.rename(temporary)
+        b.rename(a)
+        temporary.rename(b)
         with self.assertRaises(ValueError):
             verify(self.root)
+
+    def test_append_to_corrupt_run_rejected(self):
+        self.shot()
+        (self.root / "0001/screen.png").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            record(self.root, self.s, "box_create", "blocked", "box", "not available")
+        self.assertFalse((self.root / "0002").exists())
+
+    def test_append_to_interrupted_run_rejected(self):
+        (self.root / "0001").mkdir()
+        with self.assertRaises(ValueError):
+            self.shot()
+        self.assertFalse((self.root / "0002").exists())
 
     def test_incomplete_receipt(self):
         (self.root / "0001").mkdir()
@@ -438,6 +473,7 @@ def main():
         print(f"Switch to NODES PID {a.pid} within {a.delay} seconds.", flush=True)
         time.sleep(a.delay)
         png, meta = capture_windows(a.pid, a.exe)
+        require(sha256(a.exe) == s["exe_sha256"], "executable changed during capture")
         record(a.root, s, a.stage, a.phase, a.action, a.detail, png, meta)
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
