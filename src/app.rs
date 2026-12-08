@@ -4452,7 +4452,9 @@ impl eframe::App for NodesApp {
             && self.recovery.is_empty()
             && self.file_picker.is_none()
             && self.external_open_failure.is_none()
-            && self.layers.show(ctx, &self.project.graph, &mut self.canvas.selected)
+            && self
+                .layers
+                .show(ctx, &self.project.graph, &mut self.canvas.selected)
         {
             // Layer-only changes must not commit a cage drag or invalidate evaluation.
             self.cage_edit = Default::default();
