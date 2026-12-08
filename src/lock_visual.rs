@@ -157,9 +157,10 @@ mod tests {
                 });
                 output.shapes.len()
             };
-            let unfixed = paint_for(a);
-            let fixed = paint_for(b);
-            assert!(fixed > unfixed, "no visible lock indicator for {mode:?}");
+            assert!(
+                paint_for(b) > paint_for(a),
+                "no visible lock indicator for {mode:?}"
+            );
             assert!(!graph.node(a).unwrap().baked.is_some());
             assert!(graph.node(b).unwrap().baked.is_some());
         }
