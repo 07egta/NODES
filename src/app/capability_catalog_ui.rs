@@ -135,8 +135,11 @@ impl CapabilityCatalogWindow {
         ui.label("掲載は許可リストの情報です。追加・評価の成功を保証しません。");
         ui.label("既定値なしは必須入力の断定ではありません。");
         if ui
-            .text_edit_singleline(&mut self.query)
-            .on_hover_text("ノード名・ID・分類・説明で検索")
+            .add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("検索: ノード名・ID・分類・説明")
+                    .char_limit(160),
+            )
             .changed()
         {
             self.page = 0;
@@ -305,18 +308,29 @@ mod tests {
     fn operation_display_fixture_matches_cli_help() {
         let cli = include_str!("../bin/nodes-cli.rs");
         for tab in [Tab::Read, Tab::Edit, Tab::Export] {
-            let texts = rendered(|ui| show_operations(ui, tab));
+            let mut window = CapabilityCatalogWindow {
+                tab,
+                ..Default::default()
+            };
+            let texts = rendered(|ui| window.contents(ui));
+            assert!(texts.iter().any(|text| text == SCOPE));
+            assert!(window.catalog.is_none());
             for (_, usage, description) in OPERATIONS.iter().filter(|row| row.0 == tab) {
                 let signature = format!("nodes-cli {usage}");
-                assert!(cli.lines().any(|line| line.trim() == signature));
+                assert!(cli.lines().any(|line| line.trim() == signature.as_str()));
                 assert!(texts.contains(&signature));
-                assert!(texts.iter().any(|text| text == description));
+                assert!(texts.iter().any(|text| text.as_str() == *description));
             }
             for (_, usage, _) in OPERATIONS.iter().filter(|row| row.0 != tab) {
                 assert!(!texts.contains(&format!("nodes-cli {usage}")));
             }
             if tab == Tab::Export {
-                assert!(!texts.iter().any(|text| text.contains("nodes-cli export-step")));
+                let commands: Vec<_> = texts
+                    .iter()
+                    .filter(|text| text.starts_with("nodes-cli "))
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(commands, ["nodes-cli export-stl PROJECT.morph OUTPUT.stl"]);
             }
         }
     }
@@ -354,7 +368,12 @@ mod tests {
     fn node_display_uses_real_catalog_and_search() {
         let catalog = graph_api::catalog();
         assert_eq!(catalog.api_version, graph_api::API_VERSION);
-        assert!(catalog.nodes.iter().all(|node| graph_api::permitted(node.kind)));
+        assert!(
+            catalog
+                .nodes
+                .iter()
+                .all(|node| graph_api::permitted(node.kind))
+        );
         let node = catalog
             .nodes
             .iter()
@@ -381,8 +400,8 @@ mod tests {
         window.query = "no-such-node-123456".to_owned();
         window.page = usize::MAX;
         let texts = rendered(|ui| window.contents(ui));
-        assert!(texts.contains(&SCOPE.to_owned()));
-        assert!(texts.contains(&"一致するノードがありません。".to_owned()));
+        assert!(texts.iter().any(|text| text == SCOPE));
+        assert!(texts.iter().any(|text| text == "一致するノードがありません。"));
         assert_eq!(window.page, 0);
         assert!(window.catalog.is_some());
     }
