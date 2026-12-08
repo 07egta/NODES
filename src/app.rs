@@ -4509,9 +4509,13 @@ impl eframe::App for NodesApp {
         );
         if library {
             self.library(ctx);
+        } else {
+            self.sidebar_widths.hidden("library");
         }
         if workspace {
             self.right_panel(ctx);
+        } else {
+            self.sidebar_widths.hidden("workspace");
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
