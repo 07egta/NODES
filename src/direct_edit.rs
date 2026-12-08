@@ -12,6 +12,12 @@ use solidcraft_kernel as sk;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod verified_handles;
+pub use verified_handles::{
+    PointDragPreview, PointDragRequest, ProfileExtrusionPreview, prepare_point_drag,
+    prepare_profile_extrusion,
+};
+
 type P3 = [f64; 3];
 
 /// Supplied by the document owner. A new document must have a distinct session,
@@ -728,9 +734,7 @@ pub fn resolve_parameter_binding(
             .filter(|&&id| id == source)
             .count();
         if consumers != 1 {
-            return Err(
-                "上流数値は複数の入力で共有されています。個別に編集してください。".into(),
-            );
+            return Err("上流数値は複数の入力で共有されています。個別に編集してください。".into());
         }
         let contract = graph
             .number_control_spec(source)
