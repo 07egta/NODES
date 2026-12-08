@@ -214,12 +214,7 @@ mod tests {
         (canvas, p, [a, b, c, locked, other])
     }
 
-    fn assert_positions(
-        p: &Project,
-        before: &Project,
-        ids: [NodeId; 5],
-        expected: [[f32; 2]; 3],
-    ) {
+    fn assert_positions(p: &Project, before: &Project, ids: [NodeId; 5], expected: [[f32; 2]; 3]) {
         let mut oracle = before.clone();
         for (id, position) in ids.into_iter().zip(expected) {
             oracle.graph.node_mut(id).unwrap().position = position;
@@ -327,8 +322,68 @@ mod tests {
         assert!(canvas.layout_locked.is_empty());
         canvas.set_layout_locked(&p, true);
         assert_eq!(canvas.layout_locked.len(), 2);
+        for command in [
+            LayoutCommand::Align { axis: 0, edge: 1 },
+            LayoutCommand::Distribute { axis: 1 },
+            LayoutCommand::Grid,
+        ] {
+            canvas.run_selection_layout(&mut p, command);
+            assert_eq!(p, before);
+        }
         canvas.restore_graph(&p.graph);
         assert!(canvas.layout_locked.is_empty());
         assert!(!canvas.selected.contains(&NodeId::MAX));
+    }
+
+    #[test]
+    fn grid_uses_existing_history_and_is_independent_of_drag_snap() {
+        let (mut canvas, mut p, ids) = fixture();
+        let before = p.clone();
+        let mut history = nodes::persistence::History::default();
+        history.checkpoint(&p);
+        canvas.snap = true;
+        canvas.run_selection_layout(&mut p, LayoutCommand::Grid);
+        let expected = [[0., 24.], [264., 24.], [0., 192.]];
+        assert_positions(&p, &before, ids, expected);
+        let after = p.clone();
+
+        assert!(history.undo(&mut p));
+        canvas.restore_graph(&p.graph);
+        assert_eq!(p, before);
+        assert!(canvas.layout_locked.is_empty());
+        assert!(canvas.snap);
+
+        assert!(history.redo(&mut p));
+        canvas.restore_graph(&p.graph);
+        assert_eq!(p, after);
+        assert!(canvas.layout_locked.is_empty());
+        assert!(canvas.snap);
+    }
+
+    #[test]
+    fn five_card_grid_fills_three_columns_then_second_row() {
+        let mut graph = Graph::default();
+        let ids = [
+            graph.add(NodeKind::Reroute, [-13., -13.]).unwrap(),
+            graph.add(NodeKind::Number, [-13., -13.]).unwrap(),
+            graph.add(NodeKind::Add, [11., -13.]).unwrap(),
+            graph.add(NodeKind::Reroute, [55., 5.]).unwrap(),
+            graph.add(NodeKind::Number, [8., 80.]).unwrap(),
+        ];
+        let mut p = Project::new("five card grid", graph);
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend(ids);
+        canvas.run_selection_layout(&mut p, LayoutCommand::Grid);
+        let expected = [
+            [-24., -24.],
+            [240., -24.],
+            [504., -24.],
+            [-24., 144.],
+            [240., 144.],
+        ];
+        for (id, expected) in ids.into_iter().zip(expected) {
+            assert_eq!(p.graph.node(id).unwrap().position, expected);
+        }
+        assert!(p.graph.validate().is_ok());
     }
 }
