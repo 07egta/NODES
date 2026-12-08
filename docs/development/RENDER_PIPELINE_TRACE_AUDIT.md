@@ -1,127 +1,132 @@
-# Windows Glow pipeline creation audit (2026-12-08)
-
-## Scope and static findings
+# Windows Glow pipeline creation audit — paired capture evidence
 
 Pinned start main: `b6e148016e1a7a6c5827b76f21647addb8bc2685`.
-No rendering, shader, GPU initialization, dependency, graph or persistence change.
-The repository's code-search endpoint returned no matches even for known compute
-symbols, so this is a targeted source-path audit, not a proof about every file
-or driver.
+**Draft only, no production optimization or performance claim.**
+
+## Source audit
 
 | Path | Finding |
 | --- | --- |
-| [startup.rs:166-194](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/startup.rs#L166-L194) | Native renderer is Glow. |
-| [Cargo.lock](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/Cargo.lock) | eframe/egui_glow 0.33.3, glow 0.16.0; wgpu 27.0.1 for separate compute. |
-| [egui_glow Painter](https://github.com/emilk/egui/blob/0.33.3/crates/egui_glow/src/painter.rs#L141-L255), [GL helpers](https://github.com/emilk/egui/blob/0.33.3/crates/egui_glow/src/misc_util.rs) | Constructor compiles vertex and fragment shaders and links one GL program; the program is a stored field, used by subsequent paint calls. |
-| [eframe Glow integration](https://github.com/emilk/egui/blob/0.33.3/crates/eframe/src/native/glow_integration.rs#L69-L70) | One Painter shared across viewports; paint calls reuse it. |
-| [viewport.rs:923-949](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L923-L949), [1298-1307](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L1298-L1307) | CPU projection cache miss rebuilds projected shapes/software depth image; an existing egui TextureHandle is updated, not replaced by a new shader. |
-| [viewport.rs:1749-1795](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L1749-L1795) | Mode and generation are projection cache inputs; depth raster is CPU. Alternating modes can miss the single projected cache without changing GL programs. |
-| [compute_wgpu.rs:31-67](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/compute_wgpu.rs#L31-L67) | One compute pipeline per successful session; intentional retirement on failed operation is not a rendering cache miss. |
+| [startup.rs:166-194](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/startup.rs#L166-L194) | Native renderer is Glow/OpenGL. |
+| [Cargo.lock](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/Cargo.lock) | eframe and egui_glow 0.33.3, glow 0.16.0; wgpu 27.0.1 for compute. |
+| [egui_glow Painter](https://github.com/emilk/egui/blob/0.33.3/crates/egui_glow/src/painter.rs#L141-L255), [GL helpers](https://github.com/emilk/egui/blob/0.33.3/crates/egui_glow/src/misc_util.rs) | Constructor compiles vertex and fragment shaders and links one program; subsequent paints use the stored program. |
+| [eframe Glow integration](https://github.com/emilk/egui/blob/0.33.3/crates/eframe/src/native/glow_integration.rs#L69-L70) | One Painter shared by viewports. |
+| [viewport.rs:923-949](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L923-L949), [1298-1307](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L1298-L1307) | CPU projection cache miss rebuilds shapes/depth image; existing egui TextureHandle is updated. |
+| [viewport.rs:1749-1795](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/viewport.rs#L1749-L1795) | Mode and scene generation participate in the projection cache key. Alternating modes can miss the single CPU projected cache without replacing GL programs. |
+| [compute_wgpu.rs:31-67](https://github.com/07egta/NODES/blob/b6e148016e1a7a6c5827b76f21647addb8bc2685/src/compute_wgpu.rs#L31-L67) | One compute pipeline per successful GPU session; intentional retirement after error is outside the render-cache scope. |
 
-Source-derived expectation for one successful Painter initialization: 2
-shader creations/compilations and 1 program creation/link, followed by zero
-such calls from the same Painter during ordinary painting. Not an observed
-trace, not a count for the entire process or the graphics driver. No evidence
-of repeated identical production render-pipeline creation on this path, so
-adding another cache would be speculative. In particular, do not change GPU
-initialization, retire semantics or shader quality to make a counter smaller.
+Source-derived expectation for one successful Painter initialization: two
+shader creations/compilations and one program creation/link, then zero from
+ordinary paints of that same Painter. This is not a trace, a whole-process
+count or driver-internal compilation evidence. GitHub code search returned
+no hits even for known compute symbols; this targeted audit is not exhaustive.
+No demonstrated redundant render pipeline was found, so adding a second
+cache would be speculative. No shader, initialization, renderer, CPU raster,
+graph or dependency changes are made.
 
-Coordination: #1195 and #1522 own separate GL instancing/resident experiments;
-#1531 owns the occlusion lab; #885 owns wgpu compute reuse; #1196, #866, #1198,
-#1090 own CPU preview work; #1672 owns read-only diagnostics. Checked their
-actual changed-file lists. #1205/#983/#982/#1533 own broader benchmark gates.
-No dependency on unmerged work. None of those paths are changed here.
+## Coordination
 
-## Collect paired Windows captures
+At the final pre-submission search, #1792 had already opened on the same
+main. It owns GL call parsing and per-frame receipts. Reuse its exact receipt
+schema at [d1173be94fd519f62b42ce1ce46c4cc159a0fdd1](https://github.com/07egta/NODES/blob/d1173be94fd519f62b42ce1ce46c4cc159a0fdd1/scripts/audit_gl_pipeline_reuse.py).
+The earlier parser draft in this branch is superseded: the final diff reads
+JSON receipts rather than implementing a second GL parser. This independent
+main-based complement requires #1792 (or its exact script in a separate
+checkout) for capturing GL evidence. It adds separate untraced PresentMon
+comparison, matched conditions and exact-head fixture CI. Neither PR is
+authorized to merge.
 
-This developer-only Python standard-library tool is a small external capture
-adapter, not product runtime code. A Rust implementation would require another
-executable/build to read two text formats; no product Python or GPU dependency
-is added. External tracing tools are not vendored or required by NODES.
+Actual changed paths reviewed: #1195/#1522 (GL instancing/resident labs),
+#1531 (occlusion lab), #885 (compute reuse), #1196/#866/#1198/#1090 (CPU
+preview), #1672 (diagnostics), #1205/#983/#982/#1533 (general performance).
+None of their files is changed. Do not duplicate their optimizations.
 
-1. Build the pinned baseline and candidate separately with `cargo build --release --locked --bin nodes`
-   (verify binary name in Cargo.toml), record exact Git SHA and exe path.
-   Use the same Windows version, actual GPU adapter, driver, resolution/DPI,
-   power mode, project, CPU-only compute policy (avoid wgpu GL compute in this
-   trace), one window and same display settings. Record VSync and capture tool
-   versions. If the renderer is software, label it software.
-2. For each scenario (steady, alternating wireframe/solid, repeated edit of
-   the same geometry parameter), use an identical recorded input sequence and
-   cadence. Warm up first; collect at least 100 presents, preferably several
-   paired trials in alternating order. Ensure no idle pause, resize, renderer
-   restart, other window, context recreation or project change except the
-   defined edits. Record any deviations. The present interval includes input
-   cadence, idle/event-driven behavior, vsync and CPU scheduling; it does not
-   isolate GPU execution or edit-to-visible latency.
-3. For API counts, launch the process from the beginning under
-   [apitrace](https://github.com/apitrace/apitrace/blob/master/docs/USAGE.markdown):
-   `apitrace trace --api gl path-to-nodes.exe`, then export the complete plain
-   trace with `apitrace dump application.trace > trace.txt` (cmd.exe or UTF-8
-   output, no ANSI colors or thread-ID decoration). Inspect that the trace
-   contains numbered glCreateShader/glLinkProgram and WGL SwapBuffers lines,
-   one swap target, and no capture loss. Select the number of warmup swaps.
-   The analyzer counts calls, not successful objects or internal driver
-   compilation; it cannot prove shader source equality or distinguish GL
-   contexts that happen to share a swap target. Inspect unexpected calls and
-   their shader source/context before proposing a cache.
-4. For timing, run the same sequence in a **separate, untraced** launch. Use
-   [PresentMon console](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
-   with `--process_name <actual-exe-basename> --v1_metrics --output_file present.csv`.
-   Begin capture before launch and stop after the measured sequence. Keep
-   exactly the intended process/swapchain. If PresentMon cannot observe this
-   GL presentation path, record unavailable rather than substituting UI
-   callback duration. MsBetweenPresents is present-to-present CPU interval,
-   not GPU render duration or displayed frame latency.
-5. For each pair, supply two JSON manifests (paths relative to each manifest):
+## Windows measurement protocol
+
+The comparator is a developer-only Python standard-library tool, not a NODES
+runtime dependency. No external tool is vendored. Python avoids a separate
+product executable/build for reading the two capture formats.
+
+1. Build baseline and candidate separately using
+   `cargo build --release --locked --bin NODES`. Record Git SHA and executable.
+   Same Windows version, actual adapter and driver, project hash, window
+   resolution/DPI, power and VSync settings, CPU-only compute policy (exclude
+   wgpu compute GL calls), and single window. Label software adapters as such.
+2. Repeat each scenario (steady, alternating wireframe/solid, repeated
+   parameter/geometry edits) with the same recorded input sequence and cadence.
+   Warm up first; select 100–10000 complete presents and run several paired
+   trials in alternating order. No idle pauses, resize or renderer restart.
+3. Collect GL counts using [apitrace](https://github.com/apitrace/apitrace/blob/master/docs/USAGE.markdown)
+   and the existing #1792 script. Inspect full unfiltered plain trace, confirm
+   startup and one WGL context/window and select start/end swaps. Generate
+   **untimed** JSON receipt for each build:
+   
+   ```text
+   python scripts/audit_gl_pipeline_reuse.py nodes.txt --start-swap START_CALL --end-swap END_CALL --sha FULL_BUILD_SHA --scenario mode-switch > gl.json
+   ```
+   
+   Use the #1792 script in its checkout if not on main. Do not pass
+   `--frame-ms`; tracing perturbs timings. The comparator validates receipt
+   frame counts, SHA, scenario, ordering, per-frame totals and rejects context
+   creation in the measured window; it cannot independently authenticate the
+   declared SHA, warmup count, context identity or shader source equality.
+   Inspect original trace before proposing an optimization.
+4. Collect timing in a **separate, untraced** run with the same operation
+   sequence. Use [PresentMon console](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
+   with `--process_name NODES.exe --v1_metrics --output_file present.csv`.
+   Begin capture before launch; keep intended single process/swapchain.
+   Use UTF-8 files; if PresentMon cannot observe GL presentation, record
+   unavailable. MsBetweenPresents measures the CPU present-to-present
+   interval, including event cadence, idle time, VSync and scheduling, not
+   GPU render time or edit-to-visible latency. Do not substitute UI timings.
+5. Create manifests for each pair with paths relative to each manifest
+   (replace placeholders with observed values):
    
    ```json
    {
      "sha": "b6e148016e1a7a6c5827b76f21647addb8bc2685",
      "scenario": "mode-switch",
-     "adapter": "replace with observed adapter",
-     "driver": "replace with driver and OS version",
-     "resolution": "replace with window size and DPI",
-     "settings": "replace with project hash, VSync, power and compute policy",
-     "capture_protocol": "replace with tool versions and recorded input cadence",
+     "adapter": "actual adapter",
+     "driver": "driver and OS version",
+     "resolution": "window size and DPI",
+     "settings": "project hash, VSync, power and compute policy",
+     "application": "NODES.exe",
+     "capture_protocol": "tool versions and recorded input cadence",
      "frames": 100,
      "trace_warmup": 30,
      "present_warmup": 30,
-     "trace": "trace.txt",
+     "gl_receipt": "gl.json",
      "present_csv": "present.csv"
    }
    ```
    
    `python scripts/compare_render_pipeline_traces.py before.json after.json`
-   emits per-API startup/warm counts, p50/p95 (nearest rank)/maximum CPU
-   present intervals, samples above 60/30 Hz frame budgets and signed deltas.
-   Warmup and measurement windows must match between builds; select the
-   matching phase in each separate capture. Reject missing startup evidence,
-   insufficient samples, mismatched metadata, nonpositive/nonfinite timing
-   and mixed targets. Compare all paired trials; do not report the fastest
-   trial alone. Use untraced screenshots and geometry/picking checks for
-   quality equivalence if a later production patch is warranted.
+   outputs warm GL counts and signed deltas, median/p95 (nearest rank)/max
+   CPU present intervals and counts above 60/30 Hz budgets. Warmup policy
+   and sample counts must match. Incomplete, nonfinite, mixed-target and
+   mismatched captures fail rather than being treated as zero. Compare all
+   trials, not just the fastest. Do not upload raw captures of private projects.
 
-## Evidence, limitations and next action
+## Verification and limitations
 
-| Metric | Baseline | Candidate |
+| Measurement | Baseline | Candidate |
 | --- | --- | --- |
-| Warm GL creation/link calls | Not captured | Not captured |
-| p50/p95/max present interval | Not captured | Not captured |
+| Native warm GL call counts | Not captured | Not captured |
+| Native p50/p95/max present interval | Not captured | Not captured |
 | Intel Arc Windows hardware | Not run | Not run |
 | Product rendering changes | None | None |
 
-Local synthetic analyzer fixtures: 6 passed, including an injected additional
-warm link (1 versus 0), warmup/end boundaries, p95/threshold math, missing
-startup/short trace, mixed targets, invalid/nonfinite intervals and mismatched
-capture conditions. These numbers test the analyzer only and are not NODES
-performance. Local native Rust/Windows/GPU execution and direct Git clone
-are unavailable. The dedicated CI tests the same analyzer fixtures, not a real
-GPU. Check workflow and exact-head fixture workflow results are recorded in
-the Draft PR when available.
+Local synthetic tests: 6 passed (SHA/scenario/total/order corruption, context
+recreation, traced-timing rejection, percentile and budget math, missing or
+mixed PresentMon rows, paired comparison). Injected link call 1 vs 0 and
+p95 10 vs 10 ms validate arithmetic only, not NODES performance. Local
+Rust/Windows/GPU execution and git clone are unavailable. Dedicated Windows
+and Linux CI verifies exact PR head and runs synthetic tests, not native
+graphics. Record current CI state in PR.
 
-Next: perform an A/A stock capture first to validate the tool and the expected
-steady count on real Intel Arc hardware; then identify a demonstrably redundant
-GL creation call before touching a cache. If warm counts are zero, investigate
-CPU projection/raster/texture upload separately using the existing stock CPU
-preview benchmarks, coordinating with the existing PRs instead of duplicating
-their implementations.
+Next: an A/A stock capture on Intel Arc to validate the measurement path.
+Only optimize an existing resource owner if redundant creation of the same
+configuration is actually observed. If warm counts are zero, investigate
+CPU projection/raster/texture transfer separately with existing CPU preview
+benchmarks and their owning PRs. Preserve screenshot/picking parity in any
+future production patch.
