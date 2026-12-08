@@ -99,10 +99,8 @@ fn large_source_is_borrowed_and_summary_allocation_is_constant() {
     });
     let mut tree = Tree::default();
     tree.branches.insert(vec![2], vec![]);
-    tree.branches.insert(
-        vec![7, 3],
-        vec![Value::Mesh(Arc::clone(&mesh)); 250_000],
-    );
+    tree.branches
+        .insert(vec![7, 3], vec![Value::Mesh(Arc::clone(&mesh)); 250_000]);
     tree.branches.insert(vec![100], vec![Value::Number(4.)]);
     let refs = Arc::strong_count(&mesh);
     let (summary, bytes) = measure(|| inspection::Summary::from_tree(black_box(&tree)));
@@ -112,16 +110,25 @@ fn large_source_is_borrowed_and_summary_allocation_is_constant() {
     assert_eq!(summary.items, 250_001);
     assert_eq!(summary.counts, [1, 0, 0, 250_000, 0, 0, 0, 0, 0]);
     assert_eq!(Arc::strong_count(&mesh), refs);
-    assert_eq!(std::mem::size_of_val(&summary), 12 * std::mem::size_of::<usize>());
+    assert_eq!(
+        std::mem::size_of_val(&summary),
+        12 * std::mem::size_of::<usize>()
+    );
     let (text, text_bytes) = measure(|| summary.kind_text());
     assert!(text.contains("250000"));
-    assert!(text_bytes <= 4096, "summary text allocated {text_bytes} bytes");
+    assert!(
+        text_bytes <= 4096,
+        "summary text allocated {text_bytes} bytes"
+    );
 
     let deep = vec![u32::MAX; 100_000];
     let (preview, path_bytes) = measure(|| inspection::path_preview(&deep));
     assert!(preview.ends_with("(100000 段)"));
     assert!(preview.len() < 128);
-    assert!(path_bytes <= 1024, "path preview allocated {path_bytes} bytes");
+    assert!(
+        path_bytes <= 1024,
+        "path preview allocated {path_bytes} bytes"
+    );
     eprintln!(
         "items={} aggregate_allocated_bytes={bytes} text_allocated_bytes={text_bytes} path_allocated_bytes={path_bytes}",
         summary.items
