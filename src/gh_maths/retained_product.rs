@@ -172,8 +172,7 @@ impl Exact {
         if offset == 0 {
             low
         } else {
-            (low >> offset)
-                | (self.limbs.get(i + 1).copied().unwrap_or(0) << (64 - offset))
+            (low >> offset) | (self.limbs.get(i + 1).copied().unwrap_or(0) << (64 - offset))
         }
     }
 
@@ -335,6 +334,9 @@ mod tests {
         let result = prefixes(&below_cross, &|| false).unwrap();
         assert_eq!(result[5].to_bits(), MIN_NORMAL - 1);
         assert_eq!(result[6].to_bits(), MIN_NORMAL - 1);
-        assert_eq!(prefixes(&[t, edge], &|| false).unwrap()[1].to_bits(), MIN_NORMAL);
+        assert_eq!(
+            prefixes(&[t, edge], &|| false).unwrap()[1].to_bits(),
+            MIN_NORMAL
+        );
     }
 }
