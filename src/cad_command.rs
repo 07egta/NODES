@@ -140,6 +140,16 @@ impl CommandKind {
         matches.into_iter().map(|(_, kind)| kind).collect()
     }
 
+    /// Stable named-text keys in the same order as the typed v1 arguments.
+    /// These identifiers are independent of translated prompt labels.
+    pub fn option_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Line => &["start", "end"],
+            Self::Box => &["origin", "width", "depth", "height"],
+            Self::MoveBrep => &["source", "delta"],
+        }
+    }
+
     pub fn steps(self) -> &'static [Step] {
         const fn step(label: &'static str, arg_type: ArgType) -> Step {
             Step { label, arg_type }
@@ -351,6 +361,29 @@ impl CommandRunner {
         Ok(())
     }
 
+    /// Start and submit a full invocation atomically with respect to session
+    /// state. Never cancel a pre-existing active command on a failed start.
+    pub fn start_with_args(
+        &mut self,
+        kind: CommandKind,
+        args: &[Arg],
+        graph: &Graph,
+        revision: u64,
+        at: [f32; 2],
+    ) -> Result<(), String> {
+        if args.len() != kind.steps().len() {
+            return Err("コマンドの引数数が一致しません。".into());
+        }
+        self.start(kind, graph, revision, at)?;
+        for &arg in args {
+            if let Err(error) = self.submit(arg) {
+                self.cancel();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub fn repeat(&mut self, graph: &Graph, revision: u64, at: [f32; 2]) -> Result<(), String> {
         let kind = self.last.ok_or("確定したコマンドがありません。")?;
         self.start(kind, graph, revision, at)
@@ -511,6 +544,51 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    /// Explicit named text grammar: exact command; key=value; key=value.
+    /// All keys are required exactly once; order is arbitrary. Numeric units
+    /// are converted to v1 millimetres. No command or geometry is executed.
+    pub fn from_named_text(text: &str) -> Result<Self, String> {
+        if text.len() > 1024 {
+            return Err("コマンド入力が長すぎます。".into());
+        }
+        let mut fields = text.trim().split(';');
+        let name = fields.next().unwrap_or_default();
+        let kind = CommandKind::from_name(name).ok_or("未知のコマンドです。")?;
+        let keys = kind.option_keys();
+        let mut args = vec![None; keys.len()];
+        for field in fields {
+            let (key, value) = field
+                .split_once('=')
+                .ok_or("key=value を指定してください。")?;
+            let index = keys
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(key.trim()))
+                .ok_or("未知のオプションです。")?;
+            if args[index].is_some() {
+                return Err("オプションが重複しています。".into());
+            }
+            let arg = match kind.steps()[index].arg_type {
+                ArgType::BrepNode => Arg::BrepNode(
+                    value
+                        .trim()
+                        .parse::<NodeId>()
+                        .map_err(|_| "形状参照 ID が無効です。")?,
+                ),
+                other => Arg::parse_numeric(other, value)?,
+            };
+            args[index] = Some(arg);
+        }
+        let args = args
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or("必須オプションが不足しています。")?;
+        Ok(Self {
+            version: 1,
+            command: kind.id().into(),
+            args,
+        })
+    }
+
     pub fn prepare(
         &self,
         graph: &Graph,
@@ -528,10 +606,7 @@ impl Invocation {
         // Headless clients must never execute scripts or external imports.
         crate::graph_api::validate_safe_with_cancel(graph, stop)?;
         let mut runner = CommandRunner::default();
-        runner.start(kind, graph, revision, at)?;
-        for &arg in &self.args {
-            runner.submit(arg)?;
-        }
+        runner.start_with_args(kind, &self.args, graph, revision, at)?;
         let evaluation = if kind == CommandKind::MoveBrep {
             Some(crate::graph_api::evaluate(graph, stop)?)
         } else {

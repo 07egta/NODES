@@ -172,6 +172,109 @@ fn aliases_and_headless_cancel_are_fail_closed() {
 }
 
 #[test]
+fn named_options_are_order_independent_and_reject_invalid_requests_atomically() {
+    let graph = Graph::default();
+    for kind in CommandKind::ALL {
+        assert_eq!(kind.option_keys().len(), kind.steps().len());
+        for (i, key) in kind.option_keys().iter().enumerate() {
+            assert!(!kind.option_keys()[..i].contains(key));
+        }
+    }
+    let invocation = Invocation::from_named_text(
+        "直方体; height=3cm; WIDTH=1cm; origin=0, 0, 0; depth=20mm",
+    )
+    .unwrap();
+    assert_eq!(invocation.command, "cad.box");
+    assert_eq!(
+        invocation.args,
+        vec![
+            Arg::Point([0.; 3]),
+            Arg::Length(10.),
+            Arg::Length(20.),
+            Arg::Length(30.),
+        ]
+    );
+    for invalid in [
+        "Lin; start=0,0,0; end=1,0,0",
+        "Line; start=0,0,0",
+        "Line; start=0,0,0; START=1,0,0; end=2,0,0",
+        "Line; start=0,0,0; target=1,0,0",
+        "Line; start=0,0,0; end=NaN,0,0",
+        "Line; start=0,0,0; end=1,0,0;",
+        "Move; source=-1; delta=1,0,0",
+        "Move; source=18446744073709551616; delta=1,0,0",
+    ] {
+        assert!(Invocation::from_named_text(invalid).is_err(), "{invalid}");
+    }
+    assert!(Invocation::from_named_text(&"x".repeat(1025)).is_err());
+    let mut runner = CommandRunner::default();
+    let bad = Invocation::from_named_text("Line; start=0,0,0; end=0,0,0").unwrap();
+    assert!(
+        runner
+            .start_with_args(CommandKind::Line, &bad.args, &graph, 1, [0.; 2])
+            .is_err()
+    );
+    assert!(runner.kind().is_none());
+    assert!(runner.history().is_empty());
+    runner
+        .start(CommandKind::Line, &graph, 1, [0.; 2])
+        .unwrap();
+    runner.submit(Arg::Point([0.; 3])).unwrap();
+    assert!(
+        runner
+            .start_with_args(CommandKind::Box, &invocation.args, &graph, 1, [0.; 2])
+            .is_err()
+    );
+    assert_eq!(runner.kind(), Some(CommandKind::Line));
+    assert_eq!(runner.args(), &[Arg::Point([0.; 3])]);
+}
+
+#[test]
+fn named_text_cli_and_json_preview_match_and_invalid_apply_preserves_destination() {
+    let fixture = Fixture::new();
+    let input = fixture.0.join("source.morph");
+    let json = fixture.0.join("request.json");
+    let text = fixture.0.join("request.cadcmd");
+    let output = fixture.0.join("result.morph");
+    persistence::save(&input, &Project::new("named", Graph::default())).unwrap();
+    let original = std::fs::read(&input).unwrap();
+    let request = "ちょくせん; end=1cm,0,0; start=0,0,0";
+    let invocation = Invocation::from_named_text(request).unwrap();
+    std::fs::write(&text, request).unwrap();
+    std::fs::write(&json, serde_json::to_vec(&invocation).unwrap()).unwrap();
+    let preview = |request: &std::path::Path| {
+        let run = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
+            .arg("cad-preview")
+            .arg(&input)
+            .arg(request)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+        serde_json::from_slice::<serde_json::Value>(&run.stdout).unwrap()
+    };
+    assert_eq!(preview(&json)["result"], preview(&text)["result"]);
+    let apply = || {
+        Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
+            .arg("cad-apply")
+            .arg(&input)
+            .arg(&text)
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    assert!(apply().status.success());
+    let saved = std::fs::read(&output).unwrap();
+    std::fs::write(&text, "Line; start=0,0,0; end=0,0,0").unwrap();
+    assert!(!apply().status.success());
+    assert_eq!(std::fs::read(&output).unwrap(), saved);
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+}
+
+#[test]
 fn exact_box_and_move_match_across_hosts() {
     let fixture = Fixture::new();
     let source_path = fixture.0.join("source.morph");
