@@ -183,9 +183,7 @@ impl<'a> Index<'a> {
             },
             Key::Shape(k) => {
                 let candidates = self.shapes.entry(k).or_default();
-                if let Some(i) =
-                    find_candidate(candidates, value, &mut self.compare_left, stop)?
-                {
+                if let Some(i) = find_candidate(candidates, value, &mut self.compare_left, stop)? {
                     let previous = candidates[i].1;
                     if replace {
                         candidates[i] = (value, position);
@@ -388,14 +386,16 @@ mod tests {
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(run(K::CreateSet, &nums(&[invalid]), &[], 10, &|| false).is_err());
         }
-        assert!(run(
-            K::CreateSet,
-            &[Value::Point([0., f64::NAN, 0.])],
-            &[],
-            10,
-            &|| false
-        )
-        .is_err());
+        assert!(
+            run(
+                K::CreateSet,
+                &[Value::Point([0., f64::NAN, 0.])],
+                &[],
+                10,
+                &|| false
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -417,11 +417,11 @@ mod tests {
         let d = Value::Curve(Arc::new(curve.clone()));
         let e = Value::Curve(Arc::new(curve));
         let all = [a.clone(), b.clone(), c.clone(), d.clone(), e.clone()];
-        assert_eq!(op(K::CreateSet, &all, &[]), vec![a.clone(), c.clone(), d.clone()]);
         assert_eq!(
-            op(K::SetIntersection, &all, &[b.clone(), e]),
-            vec![a, d]
+            op(K::CreateSet, &all, &[]),
+            vec![a.clone(), c.clone(), d.clone()]
         );
+        assert_eq!(op(K::SetIntersection, &all, &[b.clone(), e]), vec![a, d]);
         assert_eq!(
             member_indices(&all, &[b, c], 10, &|| false).unwrap(),
             nums(&[0., 1., 2.])
@@ -468,7 +468,9 @@ mod tests {
 
     fn million_inputs() -> (Vec<Value>, Vec<Value>) {
         let a = (0..1_000_000).map(|i| Value::Number(i as f64)).collect();
-        let b = (500_000..1_500_000).map(|i| Value::Number(i as f64)).collect();
+        let b = (500_000..1_500_000)
+            .map(|i| Value::Number(i as f64))
+            .collect();
         (a, b)
     }
 
@@ -476,13 +478,19 @@ mod tests {
         let elapsed = start.elapsed();
         assert_eq!(result.len(), 1_500_000);
         assert!(
-            result.iter().enumerate().all(|(i, v)| *v == Value::Number(i as f64)),
+            result
+                .iter()
+                .enumerate()
+                .all(|(i, v)| *v == Value::Number(i as f64)),
             "union result must be exactly the ascending first occurrence sequence"
         );
         eprintln!("{label}: {elapsed:?}, {} outputs", result.len());
         #[cfg(target_os = "linux")]
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            for line in status.lines().filter(|s| s.starts_with("VmHWM:") || s.starts_with("VmRSS:")) {
+            for line in status
+                .lines()
+                .filter(|s| s.starts_with("VmHWM:") || s.starts_with("VmRSS:"))
+            {
                 eprintln!("{line}");
             }
         }
@@ -532,3 +540,8 @@ mod tests {
         eprintln!("million reverse queries: {elapsed:?}");
     }
 }
+
+
+#[cfg(test)]
+#[path = "set_ops_compat_tests.rs"]
+mod compat_tests;
