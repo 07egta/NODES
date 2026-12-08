@@ -269,10 +269,15 @@ impl PortPreview {
             .collect()
     }
 
-    pub fn select(&mut self, token: &PickToken, selected: bool) -> Result<(), String> {
+    fn check_pick(&self, token: &PickToken) -> Result<(), String> {
         if !Arc::ptr_eq(&self.frame, &token.frame) || self.display(token.endpoint).is_none() {
             return Err("stale or invisible preview pick".into());
         }
+        Ok(())
+    }
+
+    pub fn select(&mut self, token: &PickToken, selected: bool) -> Result<(), String> {
+        self.check_pick(token)?;
         if selected {
             self.selected.insert(token.endpoint);
         } else {
@@ -283,13 +288,11 @@ impl PortPreview {
 
     /// Hold the last visible geometry for display, not for model evaluation.
     /// It cannot silently become an export or Bake target.
-    pub fn pin(&mut self, endpoint: PortRef) -> Result<(), String> {
-        self.check(endpoint)?;
+    pub fn pin(&mut self, token: &PickToken) -> Result<(), String> {
+        self.check_pick(token)?;
+        let endpoint = token.endpoint;
         if self.pins.contains_key(&endpoint) {
             return Ok(());
-        }
-        if self.display(endpoint).is_none() {
-            return Err("no visible geometry to pin".into());
         }
         let tree = self.live.get(&endpoint).ok_or("missing live result")?;
         let weight = self.pins.values().fold(tree.weight(), |sum, value| {
@@ -330,10 +333,12 @@ impl PortPreview {
     /// neighboring item or the node's primary output.
     pub fn bake_target(
         &self,
-        endpoint: PortRef,
+        token: &PickToken,
         path: &[u32],
         index: usize,
     ) -> Result<BakeTarget<'_>, String> {
+        self.check_pick(token)?;
+        let endpoint = token.endpoint;
         let value = self
             .live_target(endpoint)?
             .branches

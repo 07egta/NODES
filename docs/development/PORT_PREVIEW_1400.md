@@ -2,7 +2,7 @@
 
 Base main: `29305e2b9b9015ac1143966cab004438eed03623`. This is an integration prerequisite, **not a completed normal-CAD UI**. The tagged PortSession and PortEvaluator already exist on main; the normal canvas and viewport still use NodeId, not PortRef. Do not pack a PortRef into a NodeId or select a port by output/wire index.
 
-- PortRef is the presentation, selection and target key. Explicit demand includes unconnected outputs. Only a matching request and existing session lease can publish. Renderer owner tokens are frame-bound; stale picks fail.
+- PortRef is the presentation, selection and target key. Explicit demand includes unconnected outputs. Only a matching request and existing session lease can publish. Renderer owner tokens are frame-bound; stale picks, delayed pin and Bake actions fail even after the same endpoint has been selected in a newer frame.
 - Node preview and enabled flags are parent gates. Per-port hide overrides; RGBA is metadata supplied to a future renderer. The compatibility Dispatch Result is not a third output; suppress it for unbaked Dispatch, allow it only for legacy baked Dispatch (whose named outputs are unavailable).
 - Pin retains an immutable geometry snapshot under the existing total weight limit. Pin is display-only, never a substitute for a live Bake/export. Wire edit/undo/redo invalidates the live frame but keeps session presentation choices; reopen revokes all tokens, styles and pins. No persistence schema change.
 - Geometry is distinguished by runtime Value; numbers/G-code are not geometry. A mixed tree may be shown with the renderer ignoring nongeometry. Explicit Bake slot rejects nongeometry and missing indices; export refuses mixed trees. Equal geometry at intentionally different endpoints is not deduplicated; only the known Dispatch alias is suppressed.
@@ -11,6 +11,6 @@ Base main: `29305e2b9b9015ac1143966cab004438eed03623`. This is an integration pr
 
 ## Verification
 
-Run `cargo test --locked --test port_preview_1400` and the existing Check workflow (Linux fmt/check/Clippy/all targets; Windows all targets). The test uses the existing tagged evaluator with asymmetric sparse mesh branches; the synthetic publish fixtures separately exercise late/cancelled results, mixed data and pin replacement. No GH1/GH2 parity, physical GPU, Windows interaction, persistent CAD or STL file roundtrip claim. No Rust toolchain or direct git clone in the authoring environment.
+Run `cargo test --locked --test port_preview_1400` and the existing Check workflow (Linux fmt/check/Clippy/all targets; Windows all targets). The five tests use the existing tagged evaluator with asymmetric sparse mesh branches; the synthetic publish fixtures separately exercise late/cancelled results, mixed data and pin replacement. No GH1/GH2 parity, physical GPU, Windows interaction, persistent CAD or STL file roundtrip claim. No Rust toolchain or direct git clone in the authoring environment.
 
 Audited related PRs: #1134 independent CAD scene, #1319 Bake metadata fixture, #1216 deletion/preview cleanup, #1117 port graph, #1130 evaluator, #1115 canvas, #1118 persistence, #1119 outputs. Only shared file edit is one module declaration in multi_port.rs; reconcile it with #1117. Do not close #1400 or merge until normal GUI and owner API integration are verified.

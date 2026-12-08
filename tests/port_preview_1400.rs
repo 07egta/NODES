@@ -1,5 +1,5 @@
 use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
-use nodes::multi_port::preview::{PortPreview, PortStyle};
+use nodes::multi_port::preview::{PickToken, PortPreview, PortStyle};
 use nodes::multi_port::session::PortSession;
 use nodes::multi_port::{
     DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT,
@@ -76,14 +76,18 @@ fn evaluate(view: &mut PortPreview, ports: &[PortRef]) {
     view.publish(ticket, result).unwrap();
 }
 
-fn select(view: &mut PortPreview, endpoint: PortRef) {
-    let token = view
-        .rows()
+fn pick(view: &PortPreview, endpoint: PortRef) -> PickToken {
+    view.rows()
         .into_iter()
         .find(|row| row.token.endpoint() == endpoint)
         .unwrap()
-        .token;
+        .token
+}
+
+fn select(view: &mut PortPreview, endpoint: PortRef) -> PickToken {
+    let token = pick(view, endpoint);
     view.select(&token, true).unwrap();
+    token
 }
 
 fn first_x(value: &Value) -> f64 {
@@ -114,16 +118,16 @@ fn dispatch_ports_are_independent_even_when_one_has_no_wire() {
         },
     )
     .unwrap();
-    select(&mut view, b);
-    let target = view.bake_target(b, &[2, 3], 0).unwrap();
+    let selected = select(&mut view, b);
+    let target = view.bake_target(&selected, &[2, 3], 0).unwrap();
     assert_eq!(target.endpoint, b);
     assert_eq!(target.path, vec![2, 3]);
     assert_eq!(target.index, 0);
     assert_eq!(target.color, Some(color));
     assert_eq!(first_x(target.value), 80.);
-    assert!(view.bake_target(a, &[2, 3], 0).is_err());
-    assert!(view.bake_target(x, &[0], 0).is_err());
-    assert!(view.bake_target(b, &[2, 3], 1).is_err());
+    assert!(view.bake_target(&pick(&view, a), &[2, 3], 0).is_err());
+    assert!(!view.rows().iter().any(|r| r.token.endpoint() == x));
+    assert!(view.bake_target(&selected, &[2, 3], 1).is_err());
     let (meshes, skipped) = nodes::stl_export::gather_meshes(&view.export_trees().unwrap()).unwrap();
     assert_eq!(skipped, 0);
     assert_eq!(meshes.len(), 1);
@@ -165,7 +169,7 @@ fn pinned_output_is_display_only_and_reopen_revokes_every_token() {
     let (mut view, a, b, _, _) = fixture();
     evaluate(&mut view, &[a, b]);
     let old = view.rows()[1].token.clone();
-    view.pin(b).unwrap();
+    view.pin(&old).unwrap();
     let request = view.begin(&[a, b]).unwrap();
     let mut result = PortEvaluation::default();
     result.outputs.insert(a, Ok(Tree::single(mesh(20.))));
@@ -175,13 +179,16 @@ fn pinned_output_is_display_only_and_reopen_revokes_every_token() {
     assert_eq!(first_x(&rows[1].tree.branches[&vec![2, 3]][0]), 80.);
     assert!(rows[1].pinned);
     assert!(view.select(&old, true).is_err());
-    select(&mut view, b);
-    assert!(view.bake_target(b, &[2, 3], 0).is_err());
+    let pinned = select(&mut view, b);
+    assert!(view.bake_target(&pinned, &[2, 3], 0).is_err());
     assert!(view.export_trees().is_err());
     view.unpin(b).unwrap();
-    select(&mut view, b);
+    let current = select(&mut view, b);
+    assert!(view.bake_target(&old, &[0], 0).is_err());
+    assert!(view.bake_target(&pinned, &[0], 0).is_err());
+    assert!(view.pin(&old).is_err());
     assert_eq!(
-        first_x(view.bake_target(b, &[0], 0).unwrap().value),
+        first_x(view.bake_target(&current, &[0], 0).unwrap().value),
         90.
     );
     let token = view.rows()[1].token.clone();
@@ -208,10 +215,10 @@ fn stale_cancelled_and_mixed_outputs_never_fall_back_to_primary() {
     );
     view.publish(current, mixed).unwrap();
     assert_eq!(view.rows().len(), 1);
-    select(&mut view, b);
-    assert!(view.bake_target(b, &[7], 1).is_err());
+    let selected = select(&mut view, b);
+    assert!(view.bake_target(&selected, &[7], 1).is_err());
     assert!(view.export_trees().is_err());
-    assert!(view.bake_target(b, &[7], 0).is_ok());
+    assert!(view.bake_target(&selected, &[7], 0).is_ok());
     let request = view.begin(&[b]).unwrap();
     assert!(
         view.publish(
@@ -224,4 +231,28 @@ fn stale_cancelled_and_mixed_outputs_never_fall_back_to_primary() {
         .is_err()
     );
     assert!(view.rows().is_empty());
+}
+
+#[test]
+fn parent_visibility_is_a_gate_and_noop_wire_keeps_the_current_frame() {
+    let (mut view, a, b, _, sink) = fixture();
+    evaluate(&mut view, &[a, b]);
+    let selected = select(&mut view, a);
+    assert!(!view.replace_wire(Some(a), Some(a), sink, "value").unwrap());
+    assert!(view.bake_target(&selected, &[2, 3], 0).is_ok());
+    let mut hidden = PortProject::decode(view.session().encoded()).unwrap();
+    hidden.project.graph.node_mut(a.node).unwrap().preview = false;
+    view.reopen(&hidden.encode().unwrap()).unwrap();
+    view.set_style(
+        a,
+        PortStyle {
+            visible: Some(true),
+            color: Some([1, 2, 3, 255]),
+        },
+    )
+    .unwrap();
+    evaluate(&mut view, &[a, b]);
+    assert!(view.rows().is_empty());
+    assert!(view.select(&selected, true).is_err());
+    assert!(view.export_trees().is_err());
 }
