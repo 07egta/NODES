@@ -444,8 +444,8 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
     if nurbs.degree() > 2 {
         return Err("Extremes: 3次以上の曲線は未対応です。".into());
     }
-    // Split at every distinct internal knot so no stationary point at a knot
-    // is missed. All candidates are represented in normalized [0,1].
+    // Split at internal knots in the oriented normalized parameter interval.
+    // Zero-length spans are discarded; endpoint knots are already in cuts.
     let domain = g.domain();
     let span = domain[1] - domain[0];
     if !span.is_finite() || span == 0. {
