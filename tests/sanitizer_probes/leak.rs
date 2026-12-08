@@ -3,6 +3,7 @@
 #[inline(never)]
 fn intentionally_leak() {
     let allocation = Box::new([0x5a_u8; 64 * 1024]);
+    std::hint::black_box(allocation.as_ptr());
     std::mem::forget(allocation);
 }
 
