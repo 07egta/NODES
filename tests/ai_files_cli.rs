@@ -99,6 +99,18 @@ fn create_load_copy_and_confirmed_overwrite() {
     let replaced = ws.ok(&["save", "作品.morph", "copy.morph"], Some("copy.morph"));
     assert_eq!(replaced["replaced"], true);
     assert_eq!(fs::read(ws.path("copy.morph")).unwrap(), original);
+
+    ws.put(
+        "set.json",
+        r#"{"api_version":1,"edits":[{"op":"set","node":"0","input":"value","value":7}]}"#,
+    );
+    ws.ok(
+        &["apply", "copy.morph", "set.json", "copy.morph"],
+        Some("copy.morph"),
+    );
+    let changed = nodes::persistence::load(&ws.path("copy.morph")).unwrap();
+    assert_eq!(changed.graph.nodes[0].params["value"], 7.0);
+    assert_eq!(fs::read(ws.path("作品.morph")).unwrap(), original);
 }
 
 #[test]
@@ -127,13 +139,24 @@ fn mesh_import_is_source_independent_and_export_matches_triangle() {
     assert!(points.contains(&[0.0, 0.0, 0.0]));
     assert!(points.contains(&[2.0, 0.0, 0.0]));
     assert!(points.contains(&[0.0, 3.0, 0.0]));
-    ws.ok(&["export", "mesh.morph", "triangle.3mf"], None);
-    let bytes = fs::read(ws.path("triangle.3mf")).unwrap();
-    let mesh = nodes::import::parse_3mf(&bytes, &|| false).unwrap();
-    assert_eq!(mesh.triangles.len(), 1);
+    // 3MF requires a closed positive-volume mesh; reject this open triangle.
+    ws.reject(&["export", "mesh.morph", "open.3mf"], None, "codec_failed");
+    assert!(!ws.path("open.3mf").exists());
     ws.ok(&["export", "mesh.morph", "triangle.obj"], None);
     ws.ok(&["import", "triangle.stl", "from-stl.morph"], None);
-    ws.ok(&["import", "triangle.3mf", "from-3mf.morph"], None);
+
+    // Outward winding, analytic volume 1/6, four vertices and four faces.
+    ws.put(
+        "tetra.obj",
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n",
+    );
+    ws.ok(&["import", "tetra.obj", "tetra.morph"], None);
+    ws.ok(&["export", "tetra.morph", "tetra.3mf"], None);
+    let bytes = fs::read(ws.path("tetra.3mf")).unwrap();
+    let mesh = nodes::import::parse_3mf(&bytes, &|| false).unwrap();
+    assert_eq!(mesh.triangles.len(), 4);
+    assert_eq!(mesh.vertices.len(), 4);
+    ws.ok(&["import", "tetra.3mf", "from-3mf.morph"], None);
 }
 
 #[test]

@@ -45,7 +45,10 @@ fn name_ok(name: &str) -> bool {
         || name.ends_with(['.', ' '])
         || name
             .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+            .any(|c| {
+                c.is_control()
+                    || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+            })
     {
         return false;
     }
@@ -64,10 +67,12 @@ fn name_ok(name: &str) -> bool {
     if let Some(suffix) = stem
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
+        && matches!(
+            suffix,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
     {
-        if matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³") {
-            return false;
-        }
+        return false;
     }
     true
 }
@@ -250,12 +255,15 @@ impl Stage {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
             builder.mode(0o700);
-        }
+            builder
+        };
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         for _ in 0..32 {
             let sequence = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let directory = workspace
@@ -301,6 +309,9 @@ fn extension(name: &str) -> String {
 }
 
 fn require_extension(name: &str, expected: &str) -> Result<()> {
+    if !name_ok(name) {
+        return Err(invalid_path("Use one portable filename inside the workspace."));
+    }
     if extension(name) != expected {
         return Err(problem("unsupported_format", format!("Expected .{expected}.")));
     }
@@ -327,22 +338,24 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
     persistence::save(path, project).map_err(codec_error)?;
     let reloaded = persistence::load(path).map_err(codec_error)?;
     graph_api::validate_safe(&reloaded.graph).map_err(codec_error)?;
-    if reloaded != *project
-        || !persistence::same_parameter_bits(&reloaded.graph, &project.graph)
-    {
+    if reloaded != *project || !persistence::same_parameter_bits(&reloaded.graph, &project.graph) {
         return Err(problem("round_trip_failed", "Staged project failed native round-trip."));
     }
     Ok(())
 }
 
+fn project_target(workspace: &Workspace, name: &str) -> Result<Destination> {
+    require_extension(name, "morph")?;
+    workspace.destination(name)
+}
+
 fn save_project(
     workspace: &Workspace,
     destination: &str,
+    target: &Destination,
     project: &Project,
     details: Json,
 ) -> Result<Json> {
-    require_extension(destination, "morph")?;
-    let target = workspace.destination(destination)?;
     let stage = Stage::new(workspace, destination)?;
     write_project(&stage.file, project)?;
     let bytes = stage.size()?;
@@ -511,15 +524,15 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
     Ok(json!({
         "representation": if format == "stl" { "mesh_f32" } else { "mesh" },
         "vertices": vertices,
-        "triangles": triangles
+        "triangles": triangles,
+        "experimental_3mf": format == "3mf"
     }))
 }
 
-fn export(
-    workspace: &Workspace,
-    source: &str,
-    destination: &str,
-) -> Result<Json> {
+fn export(workspace: &Workspace, source: &str, destination: &str) -> Result<Json> {
+    if !name_ok(destination) {
+        return Err(invalid_path("Use one portable filename inside the workspace."));
+    }
     let format = extension(destination);
     if !matches!(format.as_str(), "stl" | "obj" | "3mf" | "step" | "stp" | "iges" | "igs") {
         return Err(problem("unsupported_format", "Unsupported CAD export extension."));
@@ -565,15 +578,30 @@ pub(super) fn run(arguments: &[OsString]) -> Result<Json> {
             }))
         }
         ["create", edits, destination] => {
+            let target = project_target(&workspace, destination)?;
             let project = graph_api::build(&request(&workspace, edits)?).map_err(codec_error)?;
             checked_evaluate(&project, Some(EVALUATION_TIMEOUT))?;
-            save_project(&workspace, destination, &project, json!({"operation": "create"}))
+            save_project(
+                &workspace,
+                destination,
+                &target,
+                &project,
+                json!({"operation": "create"}),
+            )
         }
         ["save", source, destination] => {
+            let target = project_target(&workspace, destination)?;
             let project = load(&workspace, source)?;
-            save_project(&workspace, destination, &project, json!({"operation": "save_copy"}))
+            save_project(
+                &workspace,
+                destination,
+                &target,
+                &project,
+                json!({"operation": "save_copy"}),
+            )
         }
         ["apply", source, edits, destination] => {
+            let target = project_target(&workspace, destination)?;
             let mut project = load(&workspace, source)?;
             let aliases = graph_api::apply(&mut project.graph, &request(&workspace, edits)?)
                 .map_err(codec_error)?;
@@ -581,14 +609,15 @@ pub(super) fn run(arguments: &[OsString]) -> Result<Json> {
             save_project(
                 &workspace,
                 destination,
+                &target,
                 &project,
                 json!({"operation": "apply", "node_ids": aliases}),
             )
         }
         ["import", source, destination] => {
-            require_extension(destination, "morph")?;
+            let target = project_target(&workspace, destination)?;
             let (project, details) = import_project(&workspace, source)?;
-            save_project(&workspace, destination, &project, details)
+            save_project(&workspace, destination, &target, &project, details)
         }
         ["export", source, destination] => export(&workspace, source, destination),
         _ => Err(problem("usage", "Use nodes-cli files load|create|save|apply|import|export.")),
@@ -597,7 +626,85 @@ pub(super) fn run(arguments: &[OsString]) -> Result<Json> {
 
 #[cfg(test)]
 mod tests {
-    use super::name_ok;
+    use super::{Destination, STAGE_SEQUENCE, Stage, Workspace, name_ok};
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestRoot(PathBuf);
+
+    impl TestRoot {
+        fn new() -> Self {
+            let time = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "nodes-files-unit-{}-{time}-{sequence}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(fs::canonicalize(path).unwrap())
+        }
+
+        fn workspace(&self, overwrite: Option<&str>) -> Workspace {
+            Workspace {
+                root: self.0.clone(),
+                overwrite: overwrite.map(OsString::from),
+            }
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn staged(root: &TestRoot, grant: Option<&str>) -> (Workspace, Destination, Stage) {
+        let workspace = root.workspace(grant);
+        let destination = workspace.destination("target.morph").unwrap();
+        let stage = Stage::new(&workspace, "target.morph").unwrap();
+        fs::write(&stage.file, b"new content").unwrap();
+        (workspace, destination, stage)
+    }
+
+    #[test]
+    fn no_clobber_when_destination_appears_after_preflight() {
+        let root = TestRoot::new();
+        let (workspace, destination, stage) = staged(&root, None);
+        fs::write(&destination.path, b"concurrent creation").unwrap();
+        let error = destination.publish(&workspace, &stage).unwrap_err();
+        assert_eq!(error.code, "destination_changed");
+        assert_eq!(fs::read(&destination.path).unwrap(), b"concurrent creation");
+    }
+
+    #[test]
+    fn confirmed_replacement_rejects_changed_previous_bytes() {
+        let root = TestRoot::new();
+        let path = root.0.join("target.morph");
+        fs::write(&path, b"old").unwrap();
+        let (workspace, destination, stage) = staged(&root, Some("target.morph"));
+        fs::write(&path, b"newer user data").unwrap();
+        let error = destination.publish(&workspace, &stage).unwrap_err();
+        assert_eq!(error.code, "destination_changed");
+        assert_eq!(fs::read(&path).unwrap(), b"newer user data");
+    }
+
+    #[test]
+    fn failed_publish_keeps_previous_file_without_unlinking() {
+        let root = TestRoot::new();
+        let path = root.0.join("target.morph");
+        fs::write(&path, b"old").unwrap();
+        let (workspace, destination, stage) = staged(&root, Some("target.morph"));
+        fs::remove_file(&stage.file).unwrap();
+        let error = destination.publish(&workspace, &stage).unwrap_err();
+        assert_eq!(error.code, "file_io");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+    }
 
     #[test]
     fn flat_portable_names() {
