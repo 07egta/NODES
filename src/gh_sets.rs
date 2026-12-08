@@ -657,7 +657,15 @@ pub fn run_list(
             if first.is_empty() {
                 return Ok(Vec::new());
             }
-            let mut out: Vec<Value> = first.iter().take(target).cloned().collect();
+            let mut out: Vec<Value> = if longest && target > first.len() {
+                // The padded result is already bounded. Allocate its final storage
+                // before copying the prefix; do not grow a short temporary vector.
+                let mut padded = Vec::with_capacity(target);
+                padded.extend_from_slice(first);
+                padded
+            } else {
+                first.iter().take(target).cloned().collect()
+            };
             if let Some(last) = first.last() {
                 while out.len() < target {
                     out.push(last.clone());
