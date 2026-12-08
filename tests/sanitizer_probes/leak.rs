@@ -2,9 +2,18 @@
 // never as part of the NODES application or the normal Cargo test targets.
 #[inline(never)]
 fn intentionally_leak() {
-    let allocation = Box::new([0x5a_u8; 64 * 1024]);
-    std::hint::black_box(allocation.as_ptr());
-    std::mem::forget(allocation);
+    let layout = std::alloc::Layout::from_size_align(64 * 1024, 8)
+        .expect("valid leak fixture layout");
+    let allocation = unsafe { std::alloc::alloc(layout) };
+    if allocation.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+
+    // The volatile write makes the allocation observable; it is deliberately
+    // not deallocated and the pointer is discarded when this frame returns.
+    unsafe {
+        std::ptr::write_volatile(allocation, 0x5a);
+    }
 }
 
 fn main() {
