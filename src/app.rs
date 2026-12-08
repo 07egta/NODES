@@ -2579,10 +2579,11 @@ impl NodesApp {
                                         .frame(false),
                                 )
                                 .on_hover_text(format!(
-                                    "{}\n{}\n{}",
+                                    "{}\n{}\n{}\n{}",
                                     spec.label,
                                     spec.description,
-                                    ui_polish::signature(kind)
+                                    ui_polish::signature(kind),
+                                    node_shelf::palette_metadata::category_hint(kind)
                                 ))
                                 .clicked()
                             {
