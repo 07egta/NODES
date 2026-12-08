@@ -99,3 +99,186 @@ fn same_destination(source: &Path, destination: &Path) -> bool {
             .zip(canonical_parent(destination))
             .is_some_and(|(a, b)| a == b)
 }
+
+#[cfg(test)]
+mod manual_backup_tests {
+    use super::*;
+    use eframe::egui;
+    use nodes::model::{Graph, NodeKind};
+    use nodes::persistence::{self, Project};
+    use std::fs;
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "nodes-manual-backup-{label}-{}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn manual_backup_keeps_source_history_dirty_and_recovery() {
+        let root = Scratch::new("state");
+        let source = root.0.join("作品.morph");
+        let original = Project::new("保存済み", Graph::default());
+        persistence::save(&source, &original).unwrap();
+        let original_bytes = fs::read(&source).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(root.0.join("unused.png")));
+        app.history.checkpoint(&original);
+        app.project.name = "未保存の編集".into();
+        app.project.graph.add(NodeKind::Number, [20., 30.]).unwrap();
+        app.dirty = true;
+        let snapshot = app.project.clone();
+        let expected = persistence::encode_normal_copy(&snapshot).unwrap();
+        let recovery = persistence::RecoverySlot::new(&root.0.join("recovery.morph")).unwrap();
+        recovery.save(&original).unwrap();
+        let recovery_path = recovery.path().to_path_buf();
+        let recovery_bytes = fs::read(&recovery_path).unwrap();
+        app.recovery_slot = Some(recovery);
+        let last_autosave = app.last_autosave;
+        let folder = root.0.join("控え");
+        fs::create_dir(&folder).unwrap();
+        let backup = folder.join("編集時点.morph");
+
+        assert!(app.manual_backup_to(&backup));
+        assert_eq!(fs::read(&backup).unwrap(), expected);
+        assert_eq!(persistence::load(&backup).unwrap(), snapshot);
+        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| !*error));
+
+        assert!(!app.manual_backup_to(&backup));
+        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+        assert!(!app.manual_backup_to(&source));
+        assert!(!app.manual_backup_to(&recovery_path));
+        assert!(!app.manual_backup_to(&folder.join("missing").join("copy.morph")));
+        assert_eq!(fs::read(&backup).unwrap(), expected);
+        assert_eq!(fs::read(&source).unwrap(), original_bytes);
+        assert_eq!(fs::read(&recovery_path).unwrap(), recovery_bytes);
+        assert_eq!(app.recovery_slot.as_ref().unwrap().path(), recovery_path);
+        assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+        assert_eq!(app.project, snapshot);
+        assert!(app.dirty);
+        assert!(app.history.can_undo());
+        assert_eq!(app.last_autosave, last_autosave);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(!root.0.join(".nodes-backups").exists());
+    }
+
+    #[test]
+    fn manual_backup_untitled_and_invalid_project() {
+        let root = Scratch::new("untitled");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+        app.dirty = true;
+        let snapshot = app.project.clone();
+        let backup = root.0.join("控え.morph");
+        assert!(app.manual_backup_to(&backup));
+        assert_eq!(persistence::load(&backup).unwrap(), snapshot);
+        assert!(app.file_path.is_none());
+        assert!(app.dirty);
+
+        app.project.schema_version = u32::MAX;
+        let invalid = app.project.clone();
+        let rejected = root.0.join("invalid.morph");
+        assert!(!app.manual_backup_to(&rejected));
+        assert_eq!(app.project, invalid);
+        assert!(app.file_path.is_none());
+        assert!(app.dirty);
+        assert!(!rejected.exists());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn manual_backup_cannot_recreate_missing_source_via_parent_alias() {
+        let root = Scratch::new("source-alias");
+        let source = root.0.join("source.morph");
+        persistence::save(&source, &Project::new("元", Graph::default())).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(root.0.join("unused.png")));
+        fs::remove_file(&source).unwrap();
+        let folder = root.0.join("sub");
+        fs::create_dir(&folder).unwrap();
+        assert!(!app.manual_backup_to(&folder.join("..").join("source.morph")));
+        #[cfg(windows)]
+        assert!(!app.manual_backup_to(&root.0.join("SOURCE.MORPH")));
+        assert!(!source.exists());
+        assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+    }
+
+    #[test]
+    fn manual_backup_picker_is_discarded_when_document_is_replaced() {
+        let root = Scratch::new("replace");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ManualBackup,
+            root.0.clone(),
+            "copy.morph".into(),
+        ));
+        app.replaced_document_this_frame = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.file_dialog(ctx));
+        assert!(app.file_picker.is_none());
+        assert!(app.file_path.is_none());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn manual_backup_picker_escape_does_not_publish_or_change_state() {
+        let root = Scratch::new("cancel");
+        let source = root.0.join("source.morph");
+        persistence::save(&source, &Project::new("元", Graph::default())).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(root.0.join("unused.png")));
+        app.dirty = true;
+        app.project.name = "未保存".into();
+        let snapshot = app.project.clone();
+        app.open_manual_backup_dialog();
+        assert!(app.file_picker.as_ref().is_some_and(|p| p.task == FileTask::ManualBackup));
+        for events in [
+            vec![],
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.file_dialog(ctx),
+            );
+        }
+        assert!(app.file_picker.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.project, snapshot);
+        assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+}

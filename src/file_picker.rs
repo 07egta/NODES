@@ -928,6 +928,29 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn manual_backup_picker_never_offers_overwrite() {
+        let directory = temp_directory("manual-backup");
+        let original = directory.0.join("作品.morph");
+        fs::write(&original, b"original").unwrap();
+        let mut picker = FilePicker::new(
+            FileTask::ManualBackup,
+            directory.0.clone(),
+            "作品.morph".into(),
+        );
+        assert!(picker.choose().is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(picker.error.as_ref().unwrap().contains("新しい名前"));
+        assert_eq!(fs::read(original).unwrap(), b"original");
+
+        picker.filename = "控え".into();
+        assert!(matches!(
+            picker.choose(),
+            Some(PickerEvent::Chosen(path)) if path == directory.0.join("控え.morph")
+        ));
+        assert!(!directory.0.join("控え.morph").exists());
+    }
+
+    #[test]
     fn pasted_quote_unwrapping_requires_one_absolute_path() {
         let path = std::env::temp_dir().join("保存 data").join("shape.morph");
         let path = path.to_str().unwrap();

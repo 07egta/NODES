@@ -157,3 +157,40 @@ fn publish_bytes(
         "保存用の一時ファイル名を確保できませんでした",
     )))
 }
+
+#[cfg(test)]
+mod manual_backup_publication_tests {
+    use super::*;
+    use nodes::model::Graph;
+    use nodes::persistence::{self, Project};
+
+    #[test]
+    fn manual_backup_publish_race_preserves_competing_file_and_cleans_stage() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "nodes-manual-backup-race-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(root);
+        let target = root.0.join("race.morph");
+        let bytes = persistence::encode_normal_copy(&Project::new("編集", Graph::default())).unwrap();
+        let result = publish_bytes(&bytes, &target, |staged| {
+            assert_eq!(fs::read(staged).unwrap(), bytes);
+            fs::write(&target, b"competing file").unwrap();
+            Ok(())
+        });
+        assert!(matches!(result, Err(CopyError::Existing)));
+        assert_eq!(fs::read(&target).unwrap(), b"competing file");
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+}
