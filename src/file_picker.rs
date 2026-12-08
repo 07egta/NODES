@@ -45,6 +45,20 @@ impl FileTask {
         }
     }
 
+    /// Geometry output only; project/part persistence keeps its existing policy.
+    fn is_geometry_export(self) -> bool {
+        matches!(
+            self,
+            Self::ExportStl
+                | Self::ExportObj
+                | Self::ExportPly
+                | Self::ExportGcode
+                | Self::ExportThreeMf
+                | Self::ExportStep
+                | Self::Export3dm
+        )
+    }
+
     /// Tasks that pick an existing file (the others name a file to write).
     fn picks_existing(self) -> bool {
         matches!(
@@ -259,10 +273,12 @@ impl FilePicker {
 
                 if let Some(path) = self.overwrite.clone() {
                     ui.label("同じ名前のファイルがすでにあります。");
-                    ui.add(
-                        egui::Label::new(RichText::new(display_filename(&path)).strong())
-                            .truncate(),
-                    )
+                    let destination = if self.task.is_geometry_export() {
+                        path.to_string_lossy().into_owned()
+                    } else {
+                        display_filename(&path)
+                    };
+                    ui.add(egui::Label::new(RichText::new(destination).strong()).truncate())
                     .on_hover_text(path.to_string_lossy());
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
@@ -280,7 +296,7 @@ impl FilePicker {
                                 )
                                 .clicked()
                             {
-                                event = Some(PickerEvent::Chosen(path));
+                                event = self.confirm_overwrite(path);
                             }
                         });
                     });
@@ -436,7 +452,15 @@ impl FilePicker {
                     if ui.button("キャンセル").clicked() {
                         event = Some(PickerEvent::Cancelled);
                     }
-                    ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
+                    if self.task.is_geometry_export() {
+                        ui.label(
+                            RichText::new(format!("拡張子なし → .{}", self.task.extension()))
+                                .small()
+                                .weak(),
+                        );
+                    } else {
+                        ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(
@@ -588,6 +612,9 @@ impl FilePicker {
             self.navigate(path);
             return None;
         }
+        if self.task.is_geometry_export() {
+            return self.choose_export(path);
+        }
         let extension = self.task.extension();
         if !self.task.accepts(&path) {
             if path.extension().is_some() {
@@ -636,6 +663,154 @@ impl FilePicker {
                 None
             }
         }
+    }
+
+    /// Resolve the actual export filename before asking for overwrite permission.
+    fn choose_export(&mut self, mut path: PathBuf) -> Option<PickerEvent> {
+        self.error = None;
+        self.overwrite = None;
+        let raw = path.to_string_lossy();
+        if matches!(raw.rsplit(['/', '\\']).next(), Some("" | "." | ".."))
+            || !path.file_name().is_some_and(valid_export_basename)
+        {
+            self.error = Some(
+                "書き出しファイル名が無効です。予約名、禁止文字、末尾の空白・ピリオドを確認してください。"
+                    .into(),
+            );
+            return None;
+        }
+        if !self.task.accepts(&path) {
+            if path.extension().is_some() {
+                self.error = Some(format!(
+                    "対応する拡張子は {} です。ファイル名を確認してください。",
+                    self.task.filter_hint()
+                ));
+                return None;
+            }
+            path.set_extension(self.task.extension());
+        }
+        match export_target_exists(&path) {
+            Ok(true) => {
+                self.overwrite = Some(path);
+                None
+            }
+            Ok(false) => Some(PickerEvent::Chosen(path)),
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
+    }
+
+    fn confirm_overwrite(&mut self, path: PathBuf) -> Option<PickerEvent> {
+        if !self.task.is_geometry_export() {
+            return Some(PickerEvent::Chosen(path));
+        }
+        // Recheck the exact path after the user confirms. The picker never
+        // creates or truncates a file, and cannot lock the later codec write.
+        self.overwrite = None;
+        match export_target_exists(&path) {
+            Ok(true) => Some(PickerEvent::Chosen(path)),
+            Ok(false) => {
+                self.error = Some(
+                    "確認中に既存ファイルがなくなりました。書き出し先をもう一度確認してください。"
+                        .into(),
+                );
+                self.focus_filename = true;
+                None
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.focus_filename = true;
+                None
+            }
+        }
+    }
+}
+
+/// Keep geometry export names portable to Windows, even when using Linux.
+/// Do not rewrite the selected filename or the parent directory.
+fn valid_export_basename(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    if name.trim().is_empty()
+        || name.ends_with([' ', '.'])
+        || name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
+        return false;
+    }
+    // Windows device names are reserved even when followed by an extension.
+    let device = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    !matches!(
+        device.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    )
+        && !device
+            .strip_prefix("COM")
+            .or_else(|| device.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+}
+
+fn export_access_error(path: &Path, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        format!(
+            "書き出し先へのアクセスが拒否されました: {}: {error}",
+            path.display()
+        )
+    } else {
+        format!(
+            "書き出し先を確認できませんでした: {}: {error}",
+            path.display()
+        )
+    }
+}
+
+/// A read-only inspection of the destination (opening an existing regular file
+/// for write access does not truncate it). Missing targets are not created.
+fn export_target_exists(path: &Path) -> Result<bool, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "書き出し先のフォルダーを指定してください。".to_string())?;
+    match fs::metadata(parent) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err("書き出し先のフォルダーを選び直してください。".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err("書き出し先のフォルダーが見つかりません。".into());
+        }
+        Err(error) => return Err(export_access_error(parent, &error)),
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => Err(
+            "書き出し先は通常のファイルではありません。別のファイル名を指定してください。"
+                .into(),
+        ),
+        Ok(metadata) if metadata.permissions().readonly() => {
+            Err("書き出し先のファイルは読み取り専用です。別の名前を指定してください。".into())
+        }
+        Ok(_) => {
+            // No create, truncate, or modification of the file. This catches
+            // many permission/share denials; the writer owns final I/O errors.
+            drop(
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .map_err(|error| export_access_error(path, &error))?,
+            );
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(export_access_error(path, &error)),
     }
 }
 
@@ -1037,6 +1212,163 @@ mod directory_listing_tests {
         assert_eq!(FileTask::Export3dm.filter_hint(), ".3dm");
         let default_name = format!("模型.{}", FileTask::Export3dm.extension());
         assert!(default_name.ends_with(".3dm"));
+    }
+
+    #[test]
+    fn geometry_export_picker_uses_exact_format_and_keeps_japanese_names() {
+        let directory = temp_directory("export-formats");
+        for (task, ext) in [
+            (FileTask::ExportStl, "stl"),
+            (FileTask::ExportObj, "obj"),
+            (FileTask::ExportPly, "ply"),
+            (FileTask::ExportGcode, "gcode"),
+            (FileTask::ExportThreeMf, "3mf"),
+            (FileTask::ExportStep, "step"),
+            (FileTask::Export3dm, "3dm"),
+        ] {
+            let mut picker = FilePicker::new(task, directory.0.clone(), "作品 01".into());
+            assert!(matches!(
+                picker.choose(),
+                Some(PickerEvent::Chosen(path)) if path == directory.0.join(format!("作品 01.{ext}"))
+            ));
+            let upper = format!("作品 01.{}", ext.to_ascii_uppercase());
+            picker.filename = upper.clone();
+            assert!(matches!(
+                picker.choose(),
+                Some(PickerEvent::Chosen(path)) if path == directory.0.join(upper)
+            ));
+            picker.filename = "作品.txt".into();
+            assert!(picker.choose().is_none());
+            assert!(picker.error.as_deref().unwrap().contains("対応する拡張子"));
+            assert!(picker.overwrite.is_none());
+        }
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn geometry_export_picker_rejects_invalid_windows_names_without_writing() {
+        let directory = temp_directory("export-invalid-name");
+        for name in [
+            "CON",
+            "aux.stl",
+            "COM¹.stl",
+            "LPT9.stl",
+            "NUL.stl",
+            "shape?.stl",
+            "shape*.stl",
+            "shape\".stl",
+            "shape.",
+            "shape.stl ",
+            "missing/",
+            "missing/.",
+            "bad\0name",
+            " ",
+        ] {
+            let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), name.into());
+            assert!(picker.choose().is_none(), "{name:?}");
+            assert!(picker.error.is_some(), "{name:?}");
+            assert!(picker.overwrite.is_none(), "{name:?}");
+        }
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn geometry_export_picker_rechecks_overwrite_and_never_writes() {
+        let directory = temp_directory("export-overwrite-recheck");
+        let target = directory.0.join("作品.stl");
+        fs::write(&target, b"original").unwrap();
+        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "作品".into());
+        assert!(picker.choose().is_none());
+        assert_eq!(picker.overwrite.as_ref(), Some(&target));
+        assert!(matches!(
+            picker.confirm_overwrite(target.clone()),
+            Some(PickerEvent::Chosen(path)) if path == target
+        ));
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+
+        // Another process removes the destination during confirmation.
+        assert!(picker.choose().is_none());
+        fs::remove_file(&target).unwrap();
+        assert!(picker.confirm_overwrite(target.clone()).is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(!target.exists());
+
+        fs::write(&target, b"original").unwrap();
+        assert!(picker.choose().is_none());
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert!(picker.confirm_overwrite(target.clone()).is_none());
+        assert!(picker.error.as_deref().unwrap().contains("通常のファイル"));
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn geometry_export_picker_reports_readonly_and_access_denied() {
+        let directory = temp_directory("export-denied");
+        let target = directory.0.join("locked.obj");
+        fs::write(&target, b"original").unwrap();
+        let mut picker =
+            FilePicker::new(FileTask::ExportObj, directory.0.clone(), "locked.obj".into());
+        assert!(picker.choose().is_none());
+
+        let permissions = fs::metadata(&target).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&target, readonly).unwrap();
+        assert!(picker.confirm_overwrite(target.clone()).is_none());
+        assert!(picker.error.as_deref().unwrap().contains("読み取り専用"));
+        assert!(picker.choose().is_none());
+        assert!(picker.overwrite.is_none());
+        fs::set_permissions(&target, permissions).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+
+        picker.filename = "missing/model.obj".into();
+        assert!(picker.choose().is_none());
+        assert!(picker.error.as_deref().unwrap().contains("フォルダー"));
+        // Portable deterministic coverage of the OS error mapping. Actual ACL
+        // behavior depends on the platform and process privileges.
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(export_access_error(&target, &denied).contains("アクセスが拒否"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn geometry_export_picker_never_approves_symbolic_link_destinations() {
+        let directory = temp_directory("export-symlink");
+        let original = directory.0.join("original.obj");
+        let link = directory.0.join("link.obj");
+        fs::write(&original, b"original").unwrap();
+        std::os::unix::fs::symlink(&original, &link).unwrap();
+        let mut picker = FilePicker::new(FileTask::ExportObj, directory.0.clone(), "link.obj".into());
+        assert!(picker.choose().is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(picker.error.as_deref().unwrap().contains("通常のファイル"));
+        assert_eq!(fs::read(original).unwrap(), b"original");
+        assert!(fs::symlink_metadata(link).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn geometry_export_picker_escape_cancels_pending_overwrite() {
+        let directory = temp_directory("export-cancel");
+        let target = directory.0.join("作品.3mf");
+        fs::write(&target, b"original").unwrap();
+        let mut picker =
+            FilePicker::new(FileTask::ExportThreeMf, directory.0.clone(), "作品".into());
+        assert!(picker.choose().is_none());
+        let ctx = egui::Context::default();
+        assert!(
+            keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none()
+        );
+        assert!(matches!(
+            keyboard_picker_frame(
+                &ctx,
+                &mut picker,
+                egui::Modifiers::NONE,
+                vec![picker_key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+            ),
+            Some(PickerEvent::Cancelled)
+        ));
+        assert_eq!(fs::read(target).unwrap(), b"original");
     }
 
     #[test]
