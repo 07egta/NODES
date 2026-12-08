@@ -108,7 +108,29 @@ mod tests {
         assert_eq!(query, "");
         assert_eq!(cursor, 0);
         assert!(!clear_query(&mut query, &mut cursor));
-        assert_eq!(kinds, before.as_slice());
+        assert_eq!(kinds.as_slice(), before.as_slice());
+    }
+
+    #[test]
+    fn real_ranked_results_drive_display_fixture_without_reranking() {
+        let catalog = NodeKind::library();
+        let recent = crate::ui_polish::Recent::default();
+        let many = crate::ui_polish::rank(&catalog, "", &recent, None);
+        assert!(many.len() > VISIBLE_ROWS);
+        assert_eq!(
+            view(false, many.len()),
+            SearchView::Results { count: many.len() }
+        );
+        let empty = crate::ui_polish::rank(
+            &catalog,
+            "zzzxxyy_unmatched_987654321",
+            &recent,
+            None,
+        );
+        assert!(empty.is_empty());
+        assert_eq!(view(false, empty.len()), SearchView::Empty);
+        let after_clear = crate::ui_polish::rank(&catalog, "", &recent, None);
+        assert_eq!(many, after_clear);
     }
 
     #[test]
