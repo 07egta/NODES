@@ -660,7 +660,9 @@ pub fn run_item(
                 return Err("メッシュを接続してください。".into());
             };
             let levels = num(a, 1)?.round() as usize;
-            as_mesh(subdivide(m, levels, cancel)?, cancel)
+            let mesh = subdivide(m, levels, cancel)?;
+            validate_mesh(&mesh, cancel)?;
+            Ok(vec![Value::Mesh(mesh)])
         }
         WeldMesh => {
             let Value::Mesh(m) = shape(a)? else {
@@ -1204,14 +1206,17 @@ fn offset_closed(
 // ------------------------------------------------------------------ mesh helpers
 
 /// Midpoint subdivision: each triangle becomes four, sharing edge midpoints.
-fn subdivide(m: &Mesh, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+fn subdivide(m: &Arc<Mesh>, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
     if levels > 3 {
         return Err("細分化は 3 段階までです。".into());
     }
-    let mut current = m.clone();
+    // The incoming Value already owns an immutable mesh. Borrow it for the first
+    // step and own only the newly generated meshes for subsequent steps.
+    let mut current = None;
     for _ in 0..levels {
         cancelled(cancel)?;
-        let mut edges: Vec<(u32, u32)> = current
+        let source = current.as_ref().unwrap_or(m.as_ref());
+        let mut edges: Vec<(u32, u32)> = source
             .triangles
             .iter()
             .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
@@ -1219,20 +1224,21 @@ fn subdivide(m: &Mesh, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh,
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        checked_size(
-            current.vertices.len().saturating_add(edges.len()),
-            current.triangles.len().saturating_mul(4),
-        )?;
-        current = subdivide_once(&current, cancel)?;
+        let vertex_count = source.vertices.len().saturating_add(edges.len());
+        checked_size(vertex_count, source.triangles.len().saturating_mul(4))?;
+        // The edge list was only needed for admission and exact capacity.
+        drop(edges);
+        current = Some(subdivide_once(source, vertex_count, cancel)?);
     }
-    Ok(current)
+    Ok(current.map_or_else(|| Arc::clone(m), Arc::new))
 }
 
-fn subdivide_once(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+fn subdivide_once(m: &Mesh, vertex_count: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
     let mut out = Mesh {
-        vertices: m.vertices.clone(),
+        vertices: Vec::with_capacity(vertex_count),
         triangles: Vec::with_capacity(m.triangles.len().saturating_mul(4)),
     };
+    out.vertices.extend_from_slice(&m.vertices);
     let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();
     for (k, t) in m.triangles.iter().enumerate() {
         if k % 512 == 0 {
