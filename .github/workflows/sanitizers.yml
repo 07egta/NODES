@@ -49,8 +49,8 @@ jobs:
         sanitizer: [address, leak, thread]
     env:
       TARGET: x86_64-unknown-linux-gnu
-      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }}
-      RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }}
+      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }} -Clink-arg=-pthread
+      RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }} -Clink-arg=-pthread
       CC: clang
       CXX: clang++
       CFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g
