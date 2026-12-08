@@ -604,12 +604,23 @@ fn closest_segment(p: P, a: P, b: P) -> P {
         add(a, mul(d, (dot(sub(p, a), d) / dd).clamp(0., 1.)))
     }
 }
+/// Preserve the original point-only API and its closest-candidate selection.
 pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, String> {
+    closest_point_face(m, p, stop).map(|(_, point, _)| point)
+}
+
+// Retain the winning face and distance without changing candidate generation,
+// traversal order, strict distance comparison, or mesh validation.
+fn closest_point_face(
+    m: &Mesh,
+    p: P,
+    stop: &dyn Fn() -> bool,
+) -> Result<(f64, P, usize), String> {
     validate_mesh(m, stop)?;
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<(f64, P)>;
+    let mut best = None::<(f64, P, usize)>;
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = t.map(|v| m.vertices[v as usize]);
@@ -621,8 +632,8 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
         let mut consider = |x: P| {
             let d = sub(p, x);
             let d = dot(d, d);
-            if best.is_none_or(|(s, _)| d < s) {
-                best = Some((d, x));
+            if best.is_none_or(|(s, _, _)| d < s) {
+                best = Some((d, x, i));
             }
         };
         if inside {
@@ -633,8 +644,53 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| "面がありません。".into())
+    best.ok_or_else(|| "面がありません。".into())
+}
+
+/// Correlated, node-local results for Mesh Closest Point.
+/// The parameter is a NODES triangle reference, not a native GH Mesh Parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshClosestOutputs {
+    pub point: [f64; 3],
+    /// Zero-based index into the original mesh's triangles.
+    pub face_index: usize,
+    /// Barycentric weights in the selected triangle's stored vertex order.
+    pub barycentric: [f64; 3],
+    /// Unsigned Euclidean distance in model coordinate units (NODES extension).
+    pub distance: f64,
+}
+
+/// Evaluate the same inputs as the legacy MeshClosest node once.
+/// All fields refer to the same winning face; invalid input yields no result.
+/// Exactly equal computed distances retain the first candidate in mesh order.
+pub fn mesh_closest_outputs(
+    args: &[&Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestOutputs, String> {
+    let m = mesh_arg(args)?;
+    let Some(Value::Point(p)) = args.get(1) else {
+        return Err("点を接続してください。".into());
+    };
+    let (distance_squared, point, face_index) = closest_point_face(m, *p, stop)?;
+    let [a, b, c] = m.triangles[face_index].map(|v| m.vertices[v as usize]);
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(point, a);
+    let n = cross(ab, ac);
+    let nn = dot(n, n);
+    let w1 = dot(cross(ap, ac), n) / nn;
+    let w2 = dot(cross(ab, ap), n) / nn;
+    let barycentric = [1. - w1 - w2, w1, w2];
+    let distance = distance_squared.sqrt();
+    if !distance.is_finite() || barycentric.iter().any(|w| !w.is_finite()) {
+        return Err("最近接点の面パラメータを計算できません。".into());
+    }
+    Ok(MeshClosestOutputs {
+        point,
+        face_index,
+        barycentric,
+        distance,
+    })
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
