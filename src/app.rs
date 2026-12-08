@@ -6262,14 +6262,38 @@ pub(crate) fn parameter_track<'a>(
 pub(crate) fn parameter_drag_value<'a>(
     value: &'a mut f64,
     spec: &InputSpec,
-) -> egui::DragValue<'a> {
-    egui::DragValue::from_get_set(parameter_binding(value, *spec))
-        .speed(spec.step)
-        .range(spec.min..=spec.max)
-        .clamp_existing_to_range(false)
-        .max_decimals_opt(spec.integer.then_some(0))
-        .custom_formatter(|number, _| number.to_string())
-        .custom_parser(parse_parameter_number)
+) -> impl egui::Widget + 'a {
+    let spec = *spec;
+    move |ui: &mut egui::Ui| {
+        let before = *value;
+        let mut response = ui.add(
+            egui::DragValue::from_get_set(parameter_binding(value, spec))
+                .speed(spec.step)
+                .range(spec.min..=spec.max)
+                .clamp_existing_to_range(false)
+                .max_decimals_opt(spec.integer.then_some(0))
+                .custom_formatter(|number, _| number.to_string())
+                .custom_parser(move |text| {
+                    // egui also parses untouched text on focus loss. Do not
+                    // clamp a loaded out-of-range value just by inspecting it.
+                    if text == before.to_string() {
+                        None
+                    } else {
+                        parse_parameter_number(text)
+                    }
+                })
+                // Keep the draft (including incomplete signs/exponents) in
+                // egui until Enter or focus loss. Escape discards the draft.
+                .update_while_editing(false),
+        );
+        // egui 0.33.3 also reports TextEdit keystrokes as changed. Expose
+        // committed value changes only, including a change of zero's sign.
+        response.flags.set(
+            egui::response::Flags::CHANGED,
+            value.to_bits() != before.to_bits(),
+        );
+        response
+    }
 }
 
 /// Keep the text field bound directly to the parameter. Slider's built-in value
