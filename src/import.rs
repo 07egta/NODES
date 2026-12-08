@@ -9,7 +9,9 @@
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
 mod rhino;
+mod rhino_brep;
 pub use rhino::parse_3dm;
+pub use rhino_brep::{BrepScene, parse_3dm_brep_scene, parse_3dm_breps, read_brep_file};
 
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
@@ -32,6 +34,18 @@ const CHECK_INTERVAL: usize = 4_096;
 const MAX_OBJ_PREDICATES: usize = 64_000_000;
 const BAD_FACET: &str = "STL の面ごとの頂点が3個ではありません。";
 const TOO_MANY_BYTES: &str = "ファイルが大きすぎます（上限 64 MiB）。";
+
+/// Why a bounded file read stopped before a parser saw the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileReadError {
+    Metadata,
+    NotFile,
+    TooLarge,
+    Open,
+    OpenedMetadata,
+    Read,
+    Cancelled,
+}
 
 const NO_FILE: &str =
     "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
@@ -78,43 +92,8 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     }
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
-    cancelled(cancel)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
-        "ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
-    })?;
-    if !meta.is_file() {
-        return Err("フォルダーではなくファイルを選んでください。".into());
-    }
-    if meta.len() > MAX_IMPORT_BYTES {
-        return Err(TOO_MANY_BYTES.into());
-    }
-    let file = File::open(path).map_err(|_| "ファイルを開けませんでした。".to_string())?;
-    // Check the opened handle too; a path can change after the first metadata lookup.
-    let opened = file
-        .metadata()
-        .map_err(|_| "ファイルの情報を読み込めませんでした。".to_string())?;
-    if !opened.is_file() {
-        return Err("フォルダーではなくファイルを選んでください。".into());
-    }
-    if opened.len() > MAX_IMPORT_BYTES {
-        return Err(TOO_MANY_BYTES.into());
-    }
-    // Read in chunks so a slow or huge file can be cancelled while it is being read.
-    let mut bytes = Vec::new();
-    let mut reader = file.take(MAX_IMPORT_BYTES + 1);
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        cancelled(cancel)?;
-        let count = match reader.read(&mut chunk) {
-            Ok(count) => count,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("ファイルを読み込めませんでした。".to_string()),
-        };
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    }
+    let bytes = read_bounded_file(Path::new(path), cancel)
+        .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
     match format {
@@ -122,6 +101,75 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         Format::Obj => parse_obj(&bytes, cancel),
         Format::ThreeMf => parse_3mf(&bytes, cancel),
         Format::Rhino3dm => parse_3dm(&bytes, cancel),
+    }
+}
+
+/// Reads a whole import file in cancellable chunks, checking the path and then the opened
+/// handle against [`MAX_IMPORT_BYTES`]. `take(MAX_IMPORT_BYTES + 1)` lets an oversized file
+/// fail the size check instead of growing the buffer without bound.
+fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, FileReadError> {
+    if cancel() {
+        return Err(FileReadError::Cancelled);
+    }
+    let meta = std::fs::metadata(path).map_err(|_| FileReadError::Metadata)?;
+    if !meta.is_file() {
+        return Err(FileReadError::NotFile);
+    }
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    let file = File::open(path).map_err(|_| FileReadError::Open)?;
+    // Check the opened handle too; a path can change after the first metadata lookup.
+    let opened = file.metadata().map_err(|_| FileReadError::OpenedMetadata)?;
+    if !opened.is_file() {
+        return Err(FileReadError::NotFile);
+    }
+    if opened.len() > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    read_bounded_bytes(file, cancel)
+}
+
+/// The chunked read itself, separated so a test can observe how much was consumed before a
+/// cancellation. Cancellation is checked before every chunk, not only once parsing starts.
+fn read_bounded_bytes(
+    reader: impl Read,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, FileReadError> {
+    let mut bytes = Vec::new();
+    let mut reader = reader.take(MAX_IMPORT_BYTES + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if cancel() {
+            return Err(FileReadError::Cancelled);
+        }
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(FileReadError::Read),
+        };
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+fn file_read_message(error: FileReadError, noun: &str) -> String {
+    match error {
+        FileReadError::Metadata => {
+            format!("{noun}を開けませんでした。移動・削除されていないか確認してください。")
+        }
+        FileReadError::NotFile => "フォルダーではなくファイルを選んでください。".into(),
+        FileReadError::TooLarge => TOO_MANY_BYTES.into(),
+        FileReadError::Open => format!("{noun}を開けませんでした。"),
+        FileReadError::OpenedMetadata => format!("{noun}の情報を読み込めませんでした。"),
+        FileReadError::Read => format!("{noun}を読み込めませんでした。"),
+        FileReadError::Cancelled => "計算を停止しました。".into(),
     }
 }
 
@@ -311,7 +359,11 @@ fn parse_obj_with_budget(
             line_no,
             cancel,
         };
-        match statement.next_word()? {
+        // Older Wavefront files used fo; the reference reader treats it the same as f.
+        let command = statement
+            .next_word()?
+            .map(|word| if word == "fo" { "f" } else { word });
+        match command {
             Some("v") => {
                 if raw.len() >= MAX_VERTICES {
                     return Err(TOO_MANY_VERTICES.into());
@@ -605,6 +657,53 @@ mod security_tests {
             TOO_MANY_BYTES
         );
         assert!(check_import_size(MAX_IMPORT_BYTES as usize).is_ok());
+    }
+
+    struct CountingReader {
+        remaining: usize,
+        reads: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            if self.remaining == 0 {
+                return Ok(0);
+            }
+            let count = buffer.len().min(self.remaining);
+            buffer[..count].fill(0);
+            self.remaining -= count;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn bounded_read_stops_between_chunks_when_cancelled() {
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let reader = CountingReader {
+            remaining: 8 * 64 * 1024,
+            reads: std::rc::Rc::clone(&reads),
+        };
+        let calls = std::cell::Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        assert_eq!(
+            read_bounded_bytes(reader, &stop).unwrap_err(),
+            FileReadError::Cancelled
+        );
+        assert_eq!(reads.get(), 1, "only the first chunk was read");
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn bounded_read_rejects_more_than_the_import_cap() {
+        let oversized = std::io::repeat(0).take(MAX_IMPORT_BYTES + 1);
+        assert_eq!(
+            read_bounded_bytes(oversized, &|| false).unwrap_err(),
+            FileReadError::TooLarge
+        );
     }
 
     #[test]
