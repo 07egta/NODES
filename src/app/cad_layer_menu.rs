@@ -3,6 +3,30 @@
 use eframe::egui;
 use nodes::cad_scene::{CadLayerStyle, CadLineType};
 use nodes::persistence::Project;
+use std::collections::BTreeSet;
+
+/// Build a display-only preorder from the scene's canonical slash paths.
+/// Missing parents supplied by the existing API are kept as normal rows.
+fn layer_rows(paths: &BTreeSet<String>, collapsed: &BTreeSet<String>) -> Vec<(String, usize, bool)> {
+    let mut rows = Vec::new();
+    for path in paths {
+        let mut parts = path.split('/');
+        let depth = path.matches('/').count();
+        let mut parent = parts.next().unwrap_or("").to_owned();
+        let mut hidden = false;
+        for part in parts {
+            if collapsed.contains(&parent) { hidden = true; break; }
+            parent.push('/');
+            parent.push_str(part);
+        }
+        if !hidden {
+            let prefix = format!("{path}/");
+            rows.push((path.clone(), depth, paths.range(prefix.clone()..).next().is_some_and(|p| p.starts_with(&prefix))));
+        }
+    }
+    rows
+}
+
 
 fn line_type(ui: &mut egui::Ui, value: &mut Option<CadLineType>) {
     let label = |value| match value {
@@ -54,6 +78,7 @@ fn edit_layer(
     let mut style = local.clone().unwrap_or_default();
     let original = style.clone();
     let effective = project.cad_scene.cad_effective_layer_style(path);
+    ui.label(format!("個別: {} / {}", if style.visible { "表示" } else { "非表示" }, if style.locked { "ロック" } else { "解除" }));
     let responses = flags(ui, &mut style.visible, &mut style.locked);
     ui.label(format!(
         "実効: {} / {}",
@@ -139,22 +164,51 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
             }
         }
         ui.data_mut(|data| data.insert_temp(id, draft));
-        let paths: Vec<_> = project.cad_scene.cad_layer_paths().into_iter().collect();
+        let layer_paths = project.cad_scene.cad_layer_paths();
+        let paths: Vec<_> = layer_paths.iter().cloned().collect();
         ui.menu_button(format!("レイヤー ({})", paths.len()), |ui| {
+            let state_id = ui.make_persistent_id("cad_layer_collapsed");
+            let mut collapsed = ui.data_mut(|data| data.get_temp::<BTreeSet<String>>(state_id).unwrap_or_default());
+            collapsed.retain(|path| layer_paths.contains(path));
+            let rows = layer_rows(&layer_paths, &collapsed);
             let height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .max_height(360.0)
-                .show_rows(ui, height, paths.len(), |ui, range| {
-                    for path in &paths[range] {
+                .show_rows(ui, height, rows.len(), |ui, range| {
+                    for (path, depth, has_children) in &rows[range] {
                         ui.push_id(path, |ui| {
-                            ui.menu_button(path, |ui| {
-                                if let Err(message) = edit_layer(ui, project, path) {
-                                    error = Some(message);
+                            let effective = project.cad_scene.cad_effective_layer_style(path);
+                            let local = project.cad_scene.cad_layer_style(path);
+                            ui.horizontal(|ui| {
+                                ui.add_space(*depth as f32 * 12.0);
+                                if *has_children {
+                                    let folded = collapsed.contains(path);
+                                    if ui.small_button(if folded { "▶" } else { "▼" })
+                                        .on_hover_text(if folded { "子レイヤーを展開" } else { "子レイヤーを折りたたむ" })
+                                        .clicked()
+                                    {
+                                        if folded { collapsed.remove(path); } else { collapsed.insert(path.clone()); }
+                                    }
+                                } else {
+                                    ui.add_space(24.0);
+                                }
+                                ui.menu_button(path.rsplit('/').next().unwrap_or(path), |ui| {
+                                    if let Err(message) = edit_layer(ui, project, path) {
+                                        error = Some(message);
+                                    }
+                                });
+                                ui.label(if effective.visible { "◉" } else { "◯" })
+                                    .on_hover_text(if effective.visible { "実効: 表示" } else { "実効: 非表示（親の設定を含む）" });
+                                ui.label(if effective.locked { "🔒" } else { "🔓" })
+                                    .on_hover_text(if effective.locked { "実効: ロック（親の設定を含む）" } else { "実効: 解除" });
+                                if local.is_none() {
+                                    ui.label("継承").on_hover_text("明示的な設定のない階層");
                                 }
                             });
                         });
                     }
                 });
+            ui.data_mut(|data| data.insert_temp(state_id, collapsed));
         });
         let ids: Vec<_> = project
             .cad_scene
