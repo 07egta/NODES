@@ -112,14 +112,20 @@ fn panel_editor_impl(
         })
     };
     let cancel_key = !composing && shortcut(egui::Key::Escape, egui::Modifiers::NONE);
-    let apply_key =
-        focused && !composing && shortcut(egui::Key::Enter, egui::Modifiers::COMMAND);
+    let apply_key = focused && !composing && shortcut(egui::Key::Enter, egui::Modifiers::COMMAND);
     if composing || apply_key {
         // Return used to confirm an IME candidate is not a panel newline or
         // Apply. Keep the native IME events themselves intact.
         ui.input_mut(|i| {
             i.events.retain(|e| {
-                !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })
+                !matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        ..
+                    }
+                )
             });
         });
     }
@@ -146,10 +152,10 @@ fn panel_editor_impl(
     let mut reset = false;
     for event in &events {
         match event {
-            egui::Event::Ime(egui::ImeEvent::Preedit(_)) if response.has_focus() => {
-                if draft.preedit_base.is_none() {
-                    draft.preedit_base = Some(before_edit.clone());
-                }
+            egui::Event::Ime(egui::ImeEvent::Preedit(_))
+                if response.has_focus() && draft.preedit_base.is_none() =>
+            {
+                draft.preedit_base = Some(before_edit.clone());
             }
             egui::Event::Ime(egui::ImeEvent::Commit(text)) if response.has_focus() => {
                 if text.is_empty() || text == "\n" || text == "\r" {
@@ -164,7 +170,7 @@ fn panel_editor_impl(
             _ => {}
         }
     }
-    if response.lost_focus() || !ui.input(|i| i.focused) {
+    if !response.has_focus() || !ui.input(|i| i.focused) {
         reset |= draft.restore_preedit();
     }
 
@@ -326,6 +332,9 @@ mod tests {
         f.click(1);
         assert_eq!(f.saved(), expected);
         assert!(!f.draft().changed());
+        let json = serde_json::to_string(&f.graph).unwrap();
+        let loaded: Graph = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.node(f.id).unwrap().script, expected);
     }
 
     #[test]
@@ -369,6 +378,22 @@ mod tests {
         assert_eq!(f.saved(), "keep");
         f.click(2);
         assert_eq!(f.draft().text, "keep");
+    }
+
+    #[test]
+    fn empty_and_exact_byte_limit_are_valid_applied_values() {
+        let mut f = Fixture::new("original");
+        f.focus();
+        f.frame(vec![key(Key::A, ctrl()), key(Key::Backspace, Modifiers::NONE)]);
+        f.click(1);
+        assert_eq!(f.saved(), "");
+
+        f.focus();
+        let boundary = "界".repeat(MAX_TEXT_BYTES / 3) + &"x".repeat(MAX_TEXT_BYTES % 3);
+        f.frame(vec![Event::Paste(boundary.clone())]);
+        assert!(f.draft().valid());
+        f.click(1);
+        assert_eq!(f.saved(), boundary);
     }
 
     #[test]
