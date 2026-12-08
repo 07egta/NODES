@@ -30,6 +30,7 @@ const MAX_COPIES: usize = 1_024;
 const ITEM_KINDS: &[K] = &[
     K::PointBarycentric,
     K::PointToPolar,
+    K::PointToCylindrical,
     K::BoxArray,
     K::CameraObscura,
     K::CurveTangentAtLength,
@@ -114,8 +115,16 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PointToPolar => node_spec!(
             "点を極座標へ変換",
             "数値",
-            "原点を中心に、点の方位角 [0, 2π)・仰角・原点からの距離（ラジアン）をこの順に返します。方位角は X 軸から反時計回り。",
+            "世界座標の原点を基準に、方位角 [0, 2π)・仰角 [-π/2, π/2]（いずれもラジアン）・原点からの距離（点と同じ長さ単位）をこの順に返します。方位角は +X 軸から +Y 方向へ反時計回りです。原点では両角を 0、Z 軸上では方位角を 0 とします。",
             "to polar point spherical coordinates 球面座標 方位角 仰角",
+            D::Number,
+            [g("point", "点", D::Point)]
+        ),
+        K::PointToCylindrical => node_spec!(
+            "点を円筒座標へ変換",
+            "数値",
+            "世界座標の原点を基準に、方位角 [0, 2π)（ラジアン）・XY 平面上の半径・Z 座標をこの順に返します。方位角は +X 軸から +Y 方向へ反時計回りです。Z 軸上では方位角を 0 とします。",
+            "point to cylindrical coordinates azimuth radius height 円筒座標 変換",
             D::Number,
             [g("point", "点", D::Point)]
         ),
@@ -441,6 +450,16 @@ fn pt(a: &[&Value], index: usize) -> Result<[f64; 3], String> {
     }
 }
 
+/// Counter-clockwise azimuth from +X, canonicalized to [0, TAU).
+/// The azimuth is undefined on the Z axis, so choose zero there.
+fn canonical_azimuth(x: f64, y: f64) -> f64 {
+    if x == 0. && y == 0. {
+        return 0.;
+    }
+    let angle = y.atan2(x).rem_euclid(TAU);
+    if angle >= TAU { 0. } else { angle }
+}
+
 fn curve_arg<'a>(a: &[&'a Value], index: usize) -> Result<&'a Arc<Curve>, String> {
     match a.get(index).copied() {
         Some(Value::Curve(c)) => Ok(c),
@@ -648,18 +667,24 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let p = pt(a, 0)?;
             let horizontal = p[0].hypot(p[1]);
             let radius = horizontal.hypot(p[2]);
-            let azimuth = if horizontal == 0. {
-                0.
-            } else {
-                let angle = p[1].atan2(p[0]).rem_euclid(TAU);
-                if angle >= TAU { 0. } else { angle }
-            };
+            let azimuth = canonical_azimuth(p[0], p[1]);
             let elevation = if radius == 0. {
                 0.
             } else {
                 p[2].atan2(horizontal)
             };
             Ok([azimuth, elevation, radius].map(Value::Number).to_vec())
+        }
+        K::PointToCylindrical => {
+            let p = pt(a, 0)?;
+            let radius = p[0].hypot(p[1]);
+            Ok([
+                canonical_azimuth(p[0], p[1]),
+                radius,
+                p[2],
+            ]
+            .map(Value::Number)
+            .to_vec())
         }
         K::BoxArray => box_array(a, stop),
         K::CameraObscura => camera_obscura(a, stop),
@@ -1356,6 +1381,26 @@ mod tests {
         values.iter().map(|v| v.number().unwrap()).collect()
     }
 
+    fn gaps_item(kind: K, args: &[Value]) -> Result<Vec<Value>, String> {
+        let refs: Vec<&Value> = args.iter().collect();
+        crate::gh_gaps::run_item(kind, &refs, &|| false)
+    }
+
+    fn point_from(values: &[Value]) -> [f64; 3] {
+        match values {
+            [Value::Point(point)] => *point,
+            other => panic!("expected one point, got {other:?}"),
+        }
+    }
+
+    fn assert_point_close(values: &[Value], expected: [f64; 3], tolerance: f64) {
+        let actual = point_from(values);
+        for (got, want) in actual.into_iter().zip(expected) {
+            let allowed = tolerance * want.abs().max(1.);
+            assert!((got - want).abs() <= allowed, "{got} != {want} (tol {allowed})");
+        }
+    }
+
     fn poly(points: &[[f64; 3]], closed: bool) -> Value {
         Value::Curve(Arc::new(Curve {
             points: points.to_vec(),
@@ -1402,6 +1447,130 @@ mod tests {
         let back = list(K::PointsToNumbers, &[points, vec![Value::Number(321.)]]).unwrap();
         assert_eq!(nums(&back), vec![1., 0., 2.]);
         assert!(list(K::PointsToNumbers, &[vec![], vec![Value::Number(112.)]]).is_err());
+    }
+
+    #[test]
+    fn point_xyz_and_legacy_deconstruct_axis_match_cartesian_contract() {
+        use crate::engine::Evaluator;
+        use crate::model::Graph;
+
+        let mut graph = Graph::default();
+        let point = graph.add(K::Point, [0., 0.]).unwrap();
+        {
+            let params = &mut graph.node_mut(point).unwrap().params;
+            params.insert("x".into(), 12.5);
+            params.insert("y".into(), -2.25);
+            params.insert("z".into(), 3.75);
+        }
+
+        let mut components = Vec::new();
+        for axis in 0..3 {
+            let component = graph.add(K::PointComponent, [200. * (axis as f64 + 1.), 0.]).unwrap();
+            graph
+                .node_mut(component)
+                .unwrap()
+                .params
+                .insert("axis".into(), axis as f64);
+            graph.connect(point, component, "point").unwrap();
+            components.push(component);
+        }
+
+        graph.validate().unwrap();
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(
+            evaluation.outputs[&point].as_ref().unwrap().branches[&vec![0]],
+            vec![Value::Point([12.5, -2.25, 3.75])]
+        );
+        for (component, expected) in components.into_iter().zip([12.5, -2.25, 3.75]) {
+            assert_eq!(
+                evaluation.outputs[&component].as_ref().unwrap().branches[&vec![0]],
+                vec![Value::Number(expected)]
+            );
+        }
+    }
+
+    #[test]
+    fn point_coordinate_conversions_cover_singularities_and_round_trip() {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
+        let quadrant = (4.0_f64 / 3.0).atan();
+        let root_50 = 50.0_f64.sqrt();
+        let cases = [
+            ([0., 0., 0.], [0., 0., 0.], [0., 0., 0.]),
+            ([2., 0., 0.], [0., 0., 2.], [0., 2., 0.]),
+            ([0., 2., 0.], [FRAC_PI_2, 0., 2.], [FRAC_PI_2, 2., 0.]),
+            ([-2., 0., 0.], [PI, 0., 2.], [PI, 2., 0.]),
+            ([0., -2., 0.], [3. * FRAC_PI_2, 0., 2.], [3. * FRAC_PI_2, 2., 0.]),
+            ([0., 0., 2.], [0., FRAC_PI_2, 2.], [0., 0., 2.]),
+            ([0., 0., -2.], [0., -FRAC_PI_2, 2.], [0., 0., -2.]),
+            ([3., 4., 5.], [quadrant, FRAC_PI_2 / 2., root_50], [quadrant, 5., 5.]),
+            ([-3., -4., 5.], [TAU - quadrant, FRAC_PI_2 / 2., root_50], [TAU - quadrant, 5., 5.]),
+        ];
+
+        assert_eq!(
+            serde_json::to_string(&K::PointToCylindrical).unwrap(),
+            "\"point_to_cylindrical\""
+        );
+
+        for (point, expected_spherical, expected_cylindrical) in cases {
+            let spherical = nums(&item(K::PointToPolar, &[Value::Point(point)]).unwrap());
+            let cylindrical = nums(&item(K::PointToCylindrical, &[Value::Point(point)]).unwrap());
+
+            for (got, want) in spherical.into_iter().zip(expected_spherical) {
+                assert!((got - want).abs() <= 1e-12 * want.abs().max(1.), "{got} != {want}");
+            }
+            for (got, want) in cylindrical.iter().copied().zip(expected_cylindrical) {
+                assert!((got - want).abs() <= 1e-12 * want.abs().max(1.), "{got} != {want}");
+            }
+            assert!((0. ..TAU).contains(&cylindrical[0]));
+
+            // Existing constructors default to degrees on the audited main SHA.
+            // Convert the radian decomposition explicitly rather than changing saved inputs.
+            let spherical_back = gaps_item(
+                K::PointPolar,
+                &[
+                    Value::Number(spherical[0].to_degrees()),
+                    Value::Number(spherical[1].to_degrees()),
+                    Value::Number(spherical[2]),
+                ],
+            )
+            .unwrap();
+            assert_point_close(&spherical_back, point, 1e-10);
+
+            let cylindrical_back = gaps_item(
+                K::PointCylindrical,
+                &[
+                    Value::Number(cylindrical[0].to_degrees()),
+                    Value::Number(cylindrical[1]),
+                    Value::Number(cylindrical[2]),
+                ],
+            )
+            .unwrap();
+            assert_point_close(&cylindrical_back, point, 1e-10);
+        }
+
+        let near_wrap = nums(
+            &item(K::PointToCylindrical, &[Value::Point([1., -1e-12, 0.])]).unwrap(),
+        );
+        assert!(near_wrap[0] < TAU && near_wrap[0] > TAU - 1e-10);
+
+        let constructed_spherical = gaps_item(
+            K::PointPolar,
+            &[Value::Number(45.), Value::Number(30.), Value::Number(10.)],
+        )
+        .unwrap();
+        let expected_xy = 5. * 1.5_f64.sqrt();
+        assert_point_close(&constructed_spherical, [expected_xy, expected_xy, 5.], 1e-12);
+
+        let constructed_cylindrical = gaps_item(
+            K::PointCylindrical,
+            &[Value::Number(90.), Value::Number(3.), Value::Number(-5.)],
+        )
+        .unwrap();
+        assert_point_close(&constructed_cylindrical, [0., 3., -5.], 1e-12);
+
+        assert!(item(K::PointToPolar, &[Value::Point([f64::NAN, 0., 0.])]).is_err());
+        assert!(item(K::PointToCylindrical, &[Value::Point([1e10, 0., 0.])]).is_err());
     }
 
     #[test]

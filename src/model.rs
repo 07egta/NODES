@@ -1036,6 +1036,8 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // World-origin cylindrical coordinate decomposition, appended.
+    PointToCylindrical,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1894,7 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::PointToCylindrical,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
