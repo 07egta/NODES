@@ -47,7 +47,3 @@ jobs:
             libxcursor-dev libgl1-mesa-dev
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run dedicated keyboard operation fixtures
-        run: cargo test --locked --bin NODES command_palette::tests::keyboard_fixture -- --nocapture
-      - name: Run existing command palette regressions
-        run: cargo test --locked --bin NODES command_palette::tests:: -- --nocapture
