@@ -518,3 +518,180 @@ fn inspector_number_row_keeps_its_own_range_when_consumers_conflict() {
     assert!(super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input).is_none());
     assert_eq!(type_value(Editor::Inspector, input, 1.0, "102.7"), 102.7);
 }
+
+fn select_draft(
+    context: &egui::Context,
+    editor: Editor,
+    spec: &InputSpec,
+    value: &mut f64,
+) {
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    frame(
+        context,
+        editor,
+        spec,
+        value,
+        vec![
+            key(egui::Key::A, true, select_all),
+            key(egui::Key::A, false, select_all),
+        ],
+    );
+}
+
+fn type_draft(
+    context: &egui::Context,
+    editor: Editor,
+    spec: &InputSpec,
+    value: &mut f64,
+    text: &str,
+) {
+    let before = value.to_bits();
+    for character in text.chars() {
+        let response = frame(
+            context,
+            editor,
+            spec,
+            value,
+            vec![egui::Event::Text(character.to_string())],
+        );
+        assert_eq!(value.to_bits(), before, "{editor:?}: {text}");
+        assert!(!response.changed(), "draft reported a committed edit");
+    }
+    let response = frame(context, editor, spec, value, vec![]);
+    assert_eq!(value.to_bits(), before);
+    assert!(!response.changed());
+}
+
+#[test]
+fn direct_entry_defers_each_keystroke_until_enter() {
+    let spec = &NodeKind::Number.spec().inputs[0];
+    for editor in [Editor::Inspector, Editor::CanvasNumber] {
+        for (text, expected) in [
+            ("-1.25e-2", -0.0125_f64),
+            ("+2.5E+1", 25.0),
+            (".125", 0.125),
+            ("-0", -0.0),
+            ("１ｅ−３", 0.001),
+            ("－１２．５", -12.5),
+            ("＋１．２５", 1.25),
+            ("（２＋３）×４", 20.0),
+            ("sqrt(81)", 9.0),
+        ] {
+            let context = egui::Context::default();
+            let mut value = 7.0;
+            focus(&context, editor, spec, &mut value);
+            select_draft(&context, editor, spec, &mut value);
+            type_draft(&context, editor, spec, &mut value, text);
+            confirm(&context, editor, spec, &mut value);
+            assert_eq!(value.to_bits(), expected.to_bits(), "{editor:?}: {text}");
+            assert!(!frame(&context, editor, spec, &mut value, vec![]).changed());
+        }
+    }
+}
+
+#[test]
+fn invalid_final_draft_keeps_the_last_committed_value() {
+    let spec = &NodeKind::Number.spec().inputs[0];
+    for editor in [Editor::Inspector, Editor::CanvasNumber] {
+        for text in ["12あ", "1e-", "-", ".", "1,25", "1e999", "2/0", "NaN"] {
+            let context = egui::Context::default();
+            let mut value = 7.0;
+            focus(&context, editor, spec, &mut value);
+            select_draft(&context, editor, spec, &mut value);
+            type_draft(&context, editor, spec, &mut value, text);
+            confirm(&context, editor, spec, &mut value);
+            assert_eq!(value, 7.0, "{editor:?}: {text}");
+        }
+    }
+}
+
+fn leave_numeric_field(
+    context: &egui::Context,
+    editor: Editor,
+    spec: &InputSpec,
+    value: &mut f64,
+) {
+    let outside = egui::pos2(700.0, 500.0);
+    for pressed in [true, false] {
+        frame(
+            context,
+            editor,
+            spec,
+            value,
+            vec![
+                egui::Event::PointerMoved(outside),
+                track_press(outside, pressed),
+            ],
+        );
+    }
+    frame(context, editor, spec, value, vec![]);
+    assert!(!context.wants_keyboard_input());
+}
+
+#[test]
+fn direct_entry_focus_loss_commits_valid_text_but_not_invalid_text() {
+    let spec = &NodeKind::Number.spec().inputs[0];
+    for editor in [Editor::Inspector, Editor::CanvasNumber] {
+        for (text, expected) in [("２×３", 6.0), ("12あ", 7.0)] {
+            let context = egui::Context::default();
+            let mut value = 7.0;
+            focus(&context, editor, spec, &mut value);
+            select_draft(&context, editor, spec, &mut value);
+            type_draft(&context, editor, spec, &mut value, text);
+            leave_numeric_field(&context, editor, spec, &mut value);
+            assert_eq!(value, expected, "{editor:?}: {text}");
+        }
+    }
+}
+
+#[test]
+fn escape_discards_pending_text_and_next_edit_can_commit() {
+    let spec = &NodeKind::Number.spec().inputs[0];
+    for editor in [Editor::Inspector, Editor::CanvasNumber] {
+        let context = egui::Context::default();
+        let mut value = 7.0;
+        focus(&context, editor, spec, &mut value);
+        select_draft(&context, editor, spec, &mut value);
+        type_draft(&context, editor, spec, &mut value, "12.5");
+        for pressed in [true, false] {
+            frame(
+                &context,
+                editor,
+                spec,
+                &mut value,
+                vec![key(egui::Key::Escape, pressed, egui::Modifiers::NONE)],
+            );
+        }
+        frame(&context, editor, spec, &mut value, vec![]);
+        assert!(!context.wants_keyboard_input());
+        assert_eq!(value, 7.0);
+        focus(&context, editor, spec, &mut value);
+        select_draft(&context, editor, spec, &mut value);
+        type_draft(&context, editor, spec, &mut value, "2.5");
+        confirm(&context, editor, spec, &mut value);
+        assert_eq!(value, 2.5);
+    }
+}
+
+#[test]
+fn untouched_loaded_out_of_range_value_is_not_clamped_on_focus_loss() {
+    let spec = &NodeKind::Sphere.spec().inputs[0];
+    for editor in [Editor::Inspector, Editor::CanvasNumber] {
+        for enter in [false, true] {
+            let context = egui::Context::default();
+            let original = 1500.123_456_789_f64;
+            let mut value = original;
+            focus(&context, editor, spec, &mut value);
+            if enter {
+                confirm(&context, editor, spec, &mut value);
+            } else {
+                leave_numeric_field(&context, editor, spec, &mut value);
+            }
+            assert_eq!(value.to_bits(), original.to_bits(), "{editor:?}");
+        }
+    }
+}
