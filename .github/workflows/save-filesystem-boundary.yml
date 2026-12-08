@@ -52,9 +52,7 @@ jobs:
           $inventory = cargo test --locked --bin NODES save_filesystem_boundary_tests:: -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $inventory | Write-Output
-          $count = @($inventory | Where-Object { $_ -match 'save_filesystem_boundary_tests::.*: test
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
- }).Count
+          $count = @($inventory | Where-Object { $_ -like '*save_filesystem_boundary_tests::*: test' }).Count
           if ($count -ne 4) { throw "Expected 4 filesystem fixtures, found $count" }
           cargo test --locked --bin NODES save_filesystem_boundary_tests:: -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
