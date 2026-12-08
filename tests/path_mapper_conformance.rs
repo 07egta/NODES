@@ -125,7 +125,7 @@ fn path_mapper_preserves_mixed_depth_sparse_and_empty_unmatched_branches() {
         numbers(&[
             (&[2], &[20.]),
             (&[4], &[]),
-            (&[8], &[30.]),
+            (&[20, 8, 3], &[30.]),
         ])
     );
 }

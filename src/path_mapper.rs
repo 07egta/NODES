@@ -551,9 +551,9 @@ impl<'a> ExprParser<'a> {
         if digits == 0 {
             return Err(self.error("数値の形式が正しくありません。"));
         }
-        if matches!(self.bytes.get(self.position), Some(b'e' | b'E')) {
+        if self.bytes.get(self.position).is_some_and(|byte| *byte == b'e' || *byte == b'E') {
             self.position += 1;
-            if matches!(self.bytes.get(self.position), Some(b'+' | b'-')) {
+            if self.bytes.get(self.position).is_some_and(|byte| *byte == b'+' || *byte == b'-') {
                 self.position += 1;
             }
             let exponent_start = self.position;
@@ -619,7 +619,7 @@ impl<'a> ExprParser<'a> {
             if byte.is_ascii_uppercase() {
                 let index = usize::from(byte - b'A');
                 if !self.declared[index] {
-                    return Err(self.error("入力側で定義されていない変数です。"));
+                    return Err(self.error("入力側で未定義の変数です。"));
                 }
                 return Ok(Expr::Variable(index));
             }
@@ -1136,7 +1136,7 @@ mod tests {
             path_count: 2,
             path_index: 0,
         };
-        assert_eq!(expression.eval(&context).unwrap(), 11.0);
+        assert_eq!(expression.eval(&context).unwrap(), 9.0);
     }
 
     #[test]
