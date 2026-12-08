@@ -339,6 +339,15 @@ mod tests {
         let face = sk::nodes_topology::copy_face(&body, 0).unwrap();
         let open = face.topology_snapshot().unwrap();
         assert_eq!(counts(&solve_snapshot(&open, &|| false).unwrap()), [4, 0, 0]);
+
+        let value = Value::Brep(Arc::new(kb::BrepValue::new(body, &|| false).unwrap()));
+        let result = solve(&Tree::single(value), &|| false).unwrap();
+        assert_eq!(result[0].1.item_count(), 0);
+        assert_eq!(result[1].1.item_count(), 12);
+        assert_eq!(result[2].1.item_count(), 0);
+        for value in &result[1].1.branches[&vec![0, 0]] {
+            assert!(curve(value).length_value(&|| false).unwrap() > 0.);
+        }
     }
 
     #[test]
