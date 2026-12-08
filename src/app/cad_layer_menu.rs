@@ -167,8 +167,8 @@ fn object_name_editor(
             } else if confirm {
                 if draft == committed {
                     editing = false;
-                } else if let Some(object) = project.cad_scene.get(id) {
-                    let mut metadata = object.metadata().clone();
+                } else {
+                    let mut metadata = project.cad_scene.get(id)?.metadata().clone();
                     metadata.name = draft.clone();
                     match project.cad_set_metadata(id, metadata) {
                         Ok(()) => editing = false,
