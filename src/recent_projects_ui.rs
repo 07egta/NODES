@@ -165,7 +165,7 @@ mod tests {
         let encoded = serde_json::to_string(&vec![long.clone(), "C:/missing.morph".into()])
             .unwrap();
         let parsed = parse(&encoded);
-        assert_eq!(parsed[0].to_string_lossy(), long);
+        assert_eq!(parsed[0].to_string_lossy().as_ref(), long);
         assert_eq!(parsed.len(), 2);
         assert!(!Path::new("C:/missing.morph").is_file());
         assert!(parse("invalid JSON").is_empty());
