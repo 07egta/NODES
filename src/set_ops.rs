@@ -541,7 +541,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 #[path = "set_ops_compat_tests.rs"]
 mod compat_tests;
