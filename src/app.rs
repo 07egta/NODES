@@ -2460,28 +2460,40 @@ impl NodesApp {
                                 self.toolbar_secondary_menus(ui, ctx);
                                 ui.separator();
                             }
-                            if !plan.show(toolbar_layout::Action::Add) && ui.button("＋ ノードを追加  Tab / Ctrl+K").clicked() {
+                            if !plan.show(toolbar_layout::Action::Add)
+                                && ui.button("＋ ノードを追加  Tab / Ctrl+K").clicked()
+                            {
                                 self.open_palette(self.canvas.center_for_add(&self.project), None);
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Open) && ui.button("開く  Ctrl+O").clicked() {
+                            if !plan.show(toolbar_layout::Action::Open)
+                                && ui.button("開く  Ctrl+O").clicked()
+                            {
                                 self.open_dialog(ctx);
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Save) && ui.button("保存  Ctrl+S").clicked() {
+                            if !plan.show(toolbar_layout::Action::Save)
+                                && ui.button("保存  Ctrl+S").clicked()
+                            {
                                 self.save(false);
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Export) && ui.button("書き出し（STL・OBJ・3MF）").clicked() {
+                            if !plan.show(toolbar_layout::Action::Export)
+                                && ui.button("書き出し（STL・OBJ・3MF）").clicked()
+                            {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Fit) && ui.button("全体表示  F").clicked() {
+                            if !plan.show(toolbar_layout::Action::Fit)
+                                && ui.button("全体表示  F").clicked()
+                            {
                                 self.canvas.fit_requested = true;
                                 self.fit_preview();
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Diagnostics) && ui.button("診断と処理時間").clicked() {
+                            if !plan.show(toolbar_layout::Action::Diagnostics)
+                                && ui.button("診断と処理時間").clicked()
+                            {
                                 self.diagnostics_window.open = !self.diagnostics_window.open;
                                 ui.close();
                             }
@@ -2496,19 +2508,37 @@ impl NodesApp {
                                 let old = self.canvas.hide_grid;
                                 ui.checkbox(&mut self.canvas.hide_grid, "格子を隠す");
                                 if old != self.canvas.hide_grid {
-                                    let line = if self.canvas.hide_grid { "grid=off" } else { "grid=on" };
-                                    if let Err(e) = ui_polish::save_setting_line(line) { self.notify(e, true); }
+                                    let line = if self.canvas.hide_grid {
+                                        "grid=off"
+                                    } else {
+                                        "grid=on"
+                                    };
+                                    if let Err(e) = ui_polish::save_setting_line(line) {
+                                        self.notify(e, true);
+                                    }
                                     ui.close();
                                 }
                             }
-                            if !plan.show(toolbar_layout::Action::Workspace) && ui.button("3D プレビューを切り替え").clicked() {
-                                if self.focus_mode { self.focus_mode = false; self.show_workspace = true; }
-                                else { self.show_workspace = !self.show_workspace; }
+                            if !plan.show(toolbar_layout::Action::Workspace)
+                                && ui.button("3D プレビューを切り替え").clicked()
+                            {
+                                if self.focus_mode {
+                                    self.focus_mode = false;
+                                    self.show_workspace = true;
+                                } else {
+                                    self.show_workspace = !self.show_workspace;
+                                }
                                 ui.close();
                             }
-                            if !plan.show(toolbar_layout::Action::Library) && ui.button("ライブラリを切り替え").clicked() {
-                                if self.focus_mode { self.focus_mode = false; self.show_library = true; }
-                                else { self.show_library = !self.show_library; }
+                            if !plan.show(toolbar_layout::Action::Library)
+                                && ui.button("ライブラリを切り替え").clicked()
+                            {
+                                if self.focus_mode {
+                                    self.focus_mode = false;
+                                    self.show_library = true;
+                                } else {
+                                    self.show_library = !self.show_library;
+                                }
                                 ui.close();
                             }
                         });
