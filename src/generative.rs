@@ -4,7 +4,7 @@ mod panels;
 
 use crate::engine::{cancelled, cross, dot, finite_point, length, map_shape, num, shape, sub};
 use crate::model::*;
-use crate::robust_geometry::{incircle2d, orient2d};
+use crate::robust_geometry::{incircle2d, orient2d, orient3d};
 use std::cmp::Ordering;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
@@ -104,8 +104,8 @@ static VORONOI2D: NodeSpec = NodeSpec {
 static CONVEXHULL2D: NodeSpec = NodeSpec {
     label: "凸包 2D",
     category: "曲線",
-    description: "XY 投影の点群を包む最小の凸多角形を作ります。非共線の 3 点以上が必要です。",
-    keywords: "convex hull envelope 凸包 外周",
+    description: "同一平面上の点群から最小の凸多角形を作ります。平面を自動判定し、元の 3D 座標を保持します。非共面または全共線の入力は拒否します。",
+    keywords: "convex hull planar arbitrary plane projection envelope 凸包 外周",
     inputs: &[POINTS],
     output: DataType::Curve,
 };
@@ -963,40 +963,116 @@ fn orientation(a: P2, b: P2, c: P2) -> Result<Ordering, String> {
 }
 
 fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
-    // Signed zero represents the same geometric coordinate. Canonicalize
-    // before total_cmp so all equal X coordinates share one Y ordering.
-    let mut p: Vec<P2> = input
-        .iter()
-        .map(|p| [p[0], p[1]].map(|x| if x == 0. { 0. } else { x }))
-        .collect();
-    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    p.dedup();
-    if p.len() < 3 {
+    // Canonicalize signed zero before sorting and exact duplicate removal.
+    let mut points = Vec::with_capacity(input.len());
+    for (k, &point) in input.iter().enumerate() {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        if !point.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err("凸包の入力点に非有限値があります。".into());
+        }
+        points.push(point.map(|coordinate| {
+            if coordinate == 0. {
+                0.
+            } else {
+                coordinate
+            }
+        }));
+    }
+    points.sort_by(|a, b| {
+        a[0].total_cmp(&b[0])
+            .then(a[1].total_cmp(&b[1]))
+            .then(a[2].total_cmp(&b[2]))
+    });
+    points.dedup();
+    if points.len() < 3 {
         return Err("凸包には異なる 3 点以上が必要です。".into());
     }
-    let mut lo: Vec<P2> = Vec::new();
-    let mut hi: Vec<P2> = Vec::new();
-    for (k, &q) in p.iter().enumerate() {
+
+    // Find a non-collinear triple and a cyclic coordinate projection with a
+    // nonzero projected area. Such a projection is one-to-one on that plane.
+    // The cyclic axis pairs preserve a right-handed orientation convention.
+    let project = |point: [f64; 3], axes: (usize, usize)| {
+        [point[axes.0], point[axes.1]]
+    };
+    let a = points[0];
+    let b = points[1];
+    let mut plane = None;
+    'find_plane: for &candidate in points.iter().skip(2) {
+        for axes in [(0, 1), (1, 2), (2, 0)] {
+            if orientation(project(a, axes), project(b, axes), project(candidate, axes))?
+                != Ordering::Equal
+            {
+                plane = Some((axes, candidate));
+                break 'find_plane;
+            }
+        }
+    }
+    let Some((axes, plane_point)) = plane else {
+        return Err("点が同一直線上にあります。".into());
+    };
+
+    // A 2D hull is defined only for a coplanar point set. Use the existing
+    // exact predicate on represented binary64 coordinates; do not silently
+    // flatten non-planar input or modify the shared predicate implementation.
+    for (k, &point) in points.iter().enumerate() {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        let side = orient3d(a, b, plane_point, point)
+            .map(|result| result.sign)
+            .ok_or_else(|| "凸包の平面判定に有限な座標が必要です。".to_string())?;
+        if side != Ordering::Equal {
+            return Err("二次元凸包には同一平面上の点が必要です。".into());
+        }
+    }
+
+    // Keep the original 3D vertices. Since the selected projection is
+    // non-degenerate on the validated plane, distinct points remain distinct.
+    let mut projected: Vec<(P2, [f64; 3])> = points
+        .into_iter()
+        .map(|point| (project(point, axes), point))
+        .collect();
+    projected.sort_by(|a, b| {
+        a.0[0]
+            .total_cmp(&b.0[0])
+            .then(a.0[1].total_cmp(&b.0[1]))
+    });
+
+    // Andrew's monotone chain with certified orientation signs. Collinear
+    // points on an edge are removed; shallow genuine corners are retained.
+    let mut lo: Vec<usize> = Vec::new();
+    let mut hi: Vec<usize> = Vec::new();
+    for k in 0..projected.len() {
         if k % 128 == 0 {
             cancelled(cancel)?;
         }
         while lo.len() >= 2
-            && orientation(lo[lo.len() - 2], lo[lo.len() - 1], q)? != Ordering::Greater
+            && orientation(
+                projected[lo[lo.len() - 2]].0,
+                projected[lo[lo.len() - 1]].0,
+                projected[k].0,
+            )? != Ordering::Greater
         {
             lo.pop();
         }
-        lo.push(q);
+        lo.push(k);
     }
-    for (k, &q) in p.iter().rev().enumerate() {
-        if k % 128 == 0 {
+    for (step, k) in (0..projected.len()).rev().enumerate() {
+        if step % 128 == 0 {
             cancelled(cancel)?;
         }
         while hi.len() >= 2
-            && orientation(hi[hi.len() - 2], hi[hi.len() - 1], q)? != Ordering::Greater
+            && orientation(
+                projected[hi[hi.len() - 2]].0,
+                projected[hi[hi.len() - 1]].0,
+                projected[k].0,
+            )? != Ordering::Greater
         {
             hi.pop();
         }
-        hi.push(q);
+        hi.push(k);
     }
     lo.pop();
     hi.pop();
@@ -1004,10 +1080,8 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     if lo.len() < 3 {
         return Err("点が同一直線上にあります。".into());
     }
-    Ok(vec![curve(
-        lo.into_iter().map(|p| [p[0], p[1], 0.]).collect(),
-        true,
-    )?])
+    let vertices = lo.into_iter().map(|index| projected[index].1).collect();
+    Ok(vec![curve(vertices, true)?])
 }
 
 fn life_step(cells: &[bool], nx: usize, ny: usize) -> Vec<bool> {
@@ -1451,12 +1525,223 @@ mod tests {
         }
     }
 
+    fn hull_project(point: [f64; 3], axes: (usize, usize)) -> P2 {
+        [point[axes.0], point[axes.1]]
+    }
+
+    fn assert_hull_contract(input: &[[f64; 3]], axes: (usize, usize), value: &Value) {
+        let result = c(value);
+        let ring = &result.points;
+        assert!(result.closed);
+        assert!(ring.len() >= 3);
+        assert_ne!(ring.first(), ring.last());
+        assert!(ring.iter().all(|vertex| input.contains(vertex)));
+
+        let first = hull_project(ring[0], axes);
+        for &vertex in &ring[1..] {
+            let projected = hull_project(vertex, axes);
+            assert!(
+                first[0] < projected[0]
+                    || (first[0] == projected[0] && first[1] <= projected[1])
+            );
+        }
+
+        for index in 0..ring.len() {
+            let a = hull_project(ring[index], axes);
+            let b = hull_project(ring[(index + 1) % ring.len()], axes);
+            let next = hull_project(ring[(index + 2) % ring.len()], axes);
+            assert_eq!(orientation(a, b, next).unwrap(), Ordering::Greater);
+            for &point in input {
+                assert_ne!(
+                    orientation(a, b, hull_project(point, axes)).unwrap(),
+                    Ordering::Less
+                );
+            }
+        }
+    }
+
+    // Independent O(n*h) gift-wrapping oracle using i128 integer determinants.
+    // It intentionally does not call the production monotone-chain predicate.
+    fn gift_wrap_oracle(points: &[[i64; 2]]) -> Vec<[i64; 2]> {
+        let mut points = points.to_vec();
+        points.sort_unstable();
+        points.dedup();
+        if points.len() < 3 {
+            return points;
+        }
+
+        let start = 0;
+        let mut current = start;
+        let mut hull = Vec::new();
+        loop {
+            hull.push(points[current]);
+            let mut next = (0..points.len())
+                .find(|&index| index != current)
+                .expect("at least two distinct points");
+            for candidate in 0..points.len() {
+                if candidate == current || candidate == next {
+                    continue;
+                }
+                let dx = points[next][0] as i128 - points[current][0] as i128;
+                let dy = points[next][1] as i128 - points[current][1] as i128;
+                let cx = points[candidate][0] as i128 - points[current][0] as i128;
+                let cy = points[candidate][1] as i128 - points[current][1] as i128;
+                let turn = dx * cy - dy * cx;
+                let distance = |index: usize| {
+                    let x = points[index][0] as i128 - points[current][0] as i128;
+                    let y = points[index][1] as i128 - points[current][1] as i128;
+                    x * x + y * y
+                };
+                if turn < 0 || (turn == 0 && distance(candidate) > distance(next)) {
+                    next = candidate;
+                }
+            }
+            current = next;
+            if current == start {
+                break;
+            }
+            assert!(hull.len() <= points.len(), "gift-wrapping oracle did not close");
+        }
+        hull
+    }
+
+    #[test]
+    fn hull_handles_concavity_duplicates_and_edge_collinearity() {
+        let points = [
+            [0., 0., 0.],
+            [4., 0., 0.],
+            [4., 4., 0.],
+            [0., 4., 0.],
+            [2., 1., 0.],
+            [2., 2., 0.],
+            [2., 0., 0.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(
+            c(&values[0]).points,
+            vec![[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]]
+        );
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_preserves_vertices_on_a_tilted_plane() {
+        let points = [
+            [0., 0., 0.],
+            [4., 0., -4.],
+            [4., 4., -8.],
+            [0., 4., -4.],
+            [2., 2., -4.],
+            [1., 0., -1.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(
+            c(&values[0]).points,
+            vec![
+                [0., 0., 0.],
+                [4., 0., -4.],
+                [4., 4., -8.],
+                [0., 4., -4.]
+            ]
+        );
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_selects_vertical_and_cyclic_coordinate_projections() {
+        let vertical = [
+            [7., 0., 0.],
+            [7., 4., 0.],
+            [7., 4., 4.],
+            [7., 0., 4.],
+            [7., 2., 2.],
+        ];
+        let vertical_values = hull(&vertical, &|| false).unwrap();
+        assert_hull_contract(&vertical, (1, 2), &vertical_values[0]);
+
+        let constant_y = [
+            [0., 7., 0.],
+            [4., 7., 0.],
+            [4., 7., 4.],
+            [0., 7., 4.],
+            [2., 7., 2.],
+        ];
+        let cyclic_values = hull(&constant_y, &|| false).unwrap();
+        assert_hull_contract(&constant_y, (2, 0), &cyclic_values[0]);
+    }
+
+    #[test]
+    fn hull_rejects_non_coplanar_and_non_finite_inputs() {
+        assert!(hull(
+            &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            &|| false
+        )
+        .is_err());
+        assert!(hull(
+            &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [f64::NAN, 0., 0.]],
+            &|| false
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn hull_handles_opposite_extreme_finite_coordinates() {
+        let m = f64::MAX;
+        let points = [
+            [-m, -m, 0.],
+            [m, -m, 0.],
+            [m, m, 0.],
+            [-m, m, 0.],
+            [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(c(&values[0]).points.len(), 4);
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_matches_independent_gift_wrapping_oracle() {
+        let mut seed = 0x5eed_2d2d_u64;
+        let mut checked = 0;
+        for _ in 0..96 {
+            let mut fixture = Vec::with_capacity(32);
+            for _ in 0..32 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let x = ((seed >> 32) % 81) as i64 - 40;
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let y = ((seed >> 32) % 81) as i64 - 40;
+                fixture.push([x, y]);
+            }
+            let expected = gift_wrap_oracle(&fixture);
+            if expected.len() < 3 {
+                continue;
+            }
+            let input = fixture
+                .iter()
+                .map(|point| [point[0] as f64, point[1] as f64, 0.])
+                .collect::<Vec<_>>();
+            let values = hull(&input, &|| false).unwrap();
+            let actual = c(&values[0])
+                .points
+                .iter()
+                .map(|point| [point[0] as i64, point[1] as i64])
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+            assert_hull_contract(&input, (0, 1), &values[0]);
+            checked += 1;
+        }
+        assert!(checked >= 64, "too few non-degenerate oracle fixtures: {checked}");
+    }
+
     #[test]
     fn hull_signed_zero_does_not_change_geometric_order() {
         let p = [[-0., 1., 0.], [0., 0., 0.], [1., 0., 0.], [1., 1., 0.]];
         let values = hull(&p, &|| false).unwrap();
         assert_eq!(c(&values[0]).points.len(), 4);
         assert_eq!(area_xy(&values[0]), 1.);
+        assert_hull_contract(&p, (0, 1), &values[0]);
     }
 
     #[test]
