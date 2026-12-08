@@ -942,16 +942,21 @@ mod tests {
         assert_eq!(palette.cursor, 0);
     }
 
-
     #[test]
     fn keyboard_fixture_wrapping_and_stale_cursor() {
         let items = commands(&sample_context());
         let mut palette = CommandPalette::default();
         palette.request_open();
         palette.cursor = items.len() + 5;
-        assert_eq!(palette.handle_key(PaletteKey::Down, &items), PaletteOutcome::Moved);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Down, &items),
+            PaletteOutcome::Moved
+        );
         assert_eq!(palette.cursor, 6);
-        assert_eq!(palette.handle_key(PaletteKey::Up, &items), PaletteOutcome::Moved);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Up, &items),
+            PaletteOutcome::Moved
+        );
         assert_eq!(palette.cursor, 5);
         palette.cursor = usize::MAX;
         assert_eq!(
@@ -959,7 +964,10 @@ mod tests {
             PaletteOutcome::Execute(CommandAction::Tutorial)
         );
         assert!(!palette.open);
-        assert_eq!(palette.handle_key(PaletteKey::Down, &items), PaletteOutcome::None);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Down, &items),
+            PaletteOutcome::None
+        );
     }
 
     #[test]
@@ -969,15 +977,30 @@ mod tests {
         palette.query = "unmatched-query".into();
         let empty = palette.results(&sample_context());
         assert!(empty.is_empty());
-        assert_eq!(palette.handle_key(PaletteKey::Down, &empty), PaletteOutcome::Moved);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Down, &empty),
+            PaletteOutcome::Moved
+        );
         assert_eq!(palette.cursor, 0);
-        assert_eq!(palette.handle_key(PaletteKey::Enter, &empty), PaletteOutcome::None);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Enter, &empty),
+            PaletteOutcome::None
+        );
         assert!(palette.open);
         let disabled = commands(&AppCommandContext::default());
-        palette.cursor = disabled.iter().position(|item| item.id == "edit.undo").unwrap();
-        assert_eq!(palette.handle_key(PaletteKey::Enter, &disabled), PaletteOutcome::None);
+        palette.cursor = disabled
+            .iter()
+            .position(|item| item.id == "edit.undo")
+            .unwrap();
+        assert_eq!(
+            palette.handle_key(PaletteKey::Enter, &disabled),
+            PaletteOutcome::None
+        );
         assert!(palette.open);
-        assert_eq!(palette.handle_key(PaletteKey::Escape, &disabled), PaletteOutcome::Closed);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Escape, &disabled),
+            PaletteOutcome::Closed
+        );
         palette.request_open();
         assert!(palette.open);
         assert_eq!(palette.cursor, 0);
@@ -991,13 +1014,21 @@ mod tests {
         palette.request_open();
         let items = commands(&sample_context());
         palette.ime_composing = true;
-        for key in [PaletteKey::Up, PaletteKey::Down, PaletteKey::Enter, PaletteKey::Escape] {
+        for key in [
+            PaletteKey::Up,
+            PaletteKey::Down,
+            PaletteKey::Enter,
+            PaletteKey::Escape,
+        ] {
             assert_eq!(palette.handle_key(key, &items), PaletteOutcome::None);
             assert_eq!(palette.cursor, 0);
             assert!(palette.open);
         }
         palette.ime_composing = false;
-        assert_eq!(palette.handle_key(PaletteKey::Escape, &items), PaletteOutcome::Closed);
+        assert_eq!(
+            palette.handle_key(PaletteKey::Escape, &items),
+            PaletteOutcome::Closed
+        );
     }
 
     #[test]
@@ -1015,7 +1046,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..2 {
-            ctx.run(input(vec![]), |ctx| {
+            let _ = ctx.run(input(vec![]), |ctx| {
                 assert!(palette.show(ctx, &context).is_none());
             });
         }
@@ -1026,7 +1057,7 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        ctx.run(input(vec![escape]), |ctx| {
+        let _ = ctx.run(input(vec![escape]), |ctx| {
             assert!(palette.show(ctx, &context).is_none());
         });
         assert!(!palette.open);
