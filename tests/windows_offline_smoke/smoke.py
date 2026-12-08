@@ -264,6 +264,30 @@ class Firewall:
         self.receipt["firewall_cleanup"] = True
 
 
+def runtime_observations(package):
+    # Presence alone is not proof of loader resolution, version compatibility or a clean OS.
+    import winreg
+    names = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "ucrtbase.dll")
+    system32 = Path(os.environ["SystemRoot"]) / "System32"
+    result = {"system32": {n: (system32 / n).is_file() for n in names},
+              "app_directory": {n: (package / n).is_file() for n in names}}
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            result["vc_redist_x64"] = {}
+            for name in ("Installed", "Version"):
+                try:
+                    result["vc_redist_x64"][name] = winreg.QueryValueEx(key, name)[0]
+                except FileNotFoundError:
+                    result["vc_redist_x64"][name] = None
+    except FileNotFoundError:
+        result["vc_redist_x64"] = None
+    except OSError as exc:
+        result["vc_redist_registry_error"] = str(exc)
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("archive", "package", "output"):
@@ -285,6 +309,7 @@ def main():
     try:
         r["identity"] = identity(archive, package, a.sha256, a.source)
         r["windows_version"] = str(sys.getwindowsversion())
+        r["runtime_observations"] = runtime_observations(package)
         if a.mode == "firewall":
             fw = Firewall(package, r)
             fw.install()

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import smoke
@@ -70,6 +71,40 @@ class Tests(unittest.TestCase):
                 (pkg / smoke.EXES[0]).write_bytes(b"x"*records[smoke.EXES[0]]["bytes"])
                 with self.assertRaisesRegex(RuntimeError, "exe hash"):
                     smoke.identity(archive, pkg, h, "a"*40)
+
+    def test_gui_requires_frame_and_records_fallback(self):
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                receipt = {}
+                runner = smoke.Smoke(root, root, receipt)
+
+                def fake_run(label, args, env, timeout):
+                    Path(args[2]).write_text(
+                        "app-created\n" + ("frame-rendered\n" if fallback and label == "gui-software" else ""),
+                        encoding="utf-8")
+                    return b""
+
+                with patch.object(smoke, "isolated", return_value={}), patch.object(runner, "run", side_effect=fake_run):
+                    if fallback:
+                        runner.gui()
+                        self.assertEqual(receipt["gui_attempts"]["software"], "passed")
+                        self.assertNotEqual(receipt["gui_attempts"]["preferred"], "passed")
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "neither GUI"):
+                            runner.gui()
+                        self.assertEqual(set(receipt["gui_attempts"]), {"preferred", "software"})
+
+    def test_guest_gate_requires_no_interfaces_and_routes(self):
+        for state in ({"connected": [], "default_routes": []},
+                      {"connected": [{"InterfaceIndex": 4}], "default_routes": []},
+                      {"connected": [], "default_routes": [{"DestinationPrefix": "::/0"}]}):
+            with self.subTest(state=state), patch.object(smoke, "ps", return_value=json.dumps(state)):
+                if state["connected"] or state["default_routes"]:
+                    with self.assertRaisesRegex(RuntimeError, "guest not disconnected"):
+                        smoke.disconnected()
+                else:
+                    self.assertEqual(smoke.disconnected(), state)
 
     def test_request(self):
         edits = smoke.request()["edits"]

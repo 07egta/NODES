@@ -63,7 +63,9 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $package
           "OFFLINE_ARCHIVE=$archive" >> $env:GITHUB_ENV
           "OFFLINE_PACKAGE=$package" >> $env:GITHUB_ENV
-          "OFFLINE_HASH=$((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_ENV
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+          "OFFLINE_HASH=$hash" >> $env:GITHUB_ENV
       - name: Real GUI probe and graph roundtrip with scoped outbound deny
         shell: pwsh
         run: |
@@ -76,4 +78,14 @@ jobs:
           name: windows-offline-smoke-${{ env.TEST_SHA }}
           path: ${{ runner.temp }}/nodes-offline-evidence
           if-no-files-found: warn
+          retention-days: 14
+      - name: Upload exact tested candidate for disconnected VM reproduction
+        if: ${{ always() && env.OFFLINE_ARCHIVE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-offline-candidate-${{ env.TEST_SHA }}
+          path: |
+            ${{ env.OFFLINE_ARCHIVE }}
+            ${{ env.OFFLINE_ARCHIVE }}.sha256
+          if-no-files-found: error
           retention-days: 14

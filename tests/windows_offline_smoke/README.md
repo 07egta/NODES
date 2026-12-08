@@ -26,7 +26,8 @@ Windows 配布物を確認できなかった。別 SHA の成功を本 SHA の�
 
 専用 CI は PR の head SHA を明示 checkout し、既存の static CRT ヘルパーで
 新しい ZIP を作り、展開した二つの exe を検査する。ビルド/checkout はオンライン。
-Python はテストハーネスの依存であって製品依存ではない。
+Python はテストハーネスの依存であって製品依存ではない。CI は実際に検査した
+inner ZIP と SHA256 テキストを別 artifact として保存し、同じバイト列の VM 試験を可能にする。
 
 実行前に新規の exe 固有 Windows Firewall outbound block rule を作成し、
 ActiveStore の三 profile と rule/application filter を確認する。同様に curl.exe
@@ -89,6 +90,8 @@ python -B .\smoke.py --mode vm --archive $zip --sha256 $expected --source $sourc
   SHA と原本の不変を検査する。GUI 操作や性能を代替する試験ではない。
 - receipt.json の mode、source、archive/EXE hash、コマンド exit/timeout、
   profile、network before/after、各 GUI/CLI 判定、エラーを確認。
+  runtime_observations は System32/アプリフォルダの代表 DLL の存在と VC++ x64
+  登録状態を記録する。存在だけでロード成功・互換性・クリーン OS を判定しない。
   `clean_os_verified` と `interactive_gui_verified` は常に false（別途実機証拠必要）。
   stdout/stderr と startup log は出力ディレクトリに保存。未成功/遮断未確認は
   exit 1 とする。実機情報や作品を共有する前に確認すること。
