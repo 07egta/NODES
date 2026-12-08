@@ -174,8 +174,8 @@ pub fn flatten(tree: &Tree) -> Result<Tree, String> {
 /// Owned Flatten fast path for callers able to relinquish their input tree.
 /// Retains the same {0} topology, sorted branch/item order and preflight
 /// errors as the borrowed API. It moves Value handles rather than cloning them
-/// and reuses the largest existing branch allocation when it can hold the
-/// combined output. The borrowed flatten() remains unchanged for callers
+/// and reuses the exact existing branch buffer for single-branch trees.
+/// Multi-branch trees use a single preallocated destination buffer. The borrowed flatten() remains unchanged for callers
 /// that must keep their input.
 pub fn flatten_owned(tree: Tree) -> Result<Tree, String> {
     let weight = validated_weight(&tree)?;
