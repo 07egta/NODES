@@ -907,8 +907,8 @@ impl Pattern {
         let mut out = String::from(
             "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
         );
-        out.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n7\n");
-        for (layer, color) in [
+        out.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n5\n1\n330\n0\n100\nAcDbSymbolTable\n70\n7\n");
+        for (i, (layer, color)) in [
             ("0", 7),
             ("CUT", 7),
             ("MOUNTAIN", 1),
@@ -916,10 +916,14 @@ impl Pattern {
             ("FLAT", 8),
             ("TAB_FOLD", 3),
             ("LABEL", 7),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let handle = i + 2;
             let _ = writeln!(
                 out,
-                "0\nLAYER\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n{layer}\n70\n0\n62\n{color}\n6\nCONTINUOUS"
+                "0\nLAYER\n5\n{handle:X}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n{layer}\n70\n0\n62\n{color}\n6\nCONTINUOUS"
             );
         }
         out.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");

@@ -192,7 +192,10 @@ pub(crate) fn panel_layout(
             faces.push(ids);
         }
     }
-    Ok((crate::paper_patterns::PanelMesh { vertices, faces }, panels))
+    Ok((
+        crate::paper_patterns::PanelMesh { vertices, faces },
+        panels,
+    ))
 }
 
 #[cfg(test)]

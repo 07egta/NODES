@@ -345,7 +345,10 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
                 "svg" => assert!(attrs["width"].ends_with("mm") && attrs["height"].ends_with("mm")),
                 "line" => {
                     let num = |key| attrs[key].parse::<f64>().unwrap();
-                    lines.push([Vec2::new(num("x1"), -num("y1")), Vec2::new(num("x2"), -num("y2"))]);
+                    lines.push([
+                        Vec2::new(num("x1"), -num("y1")),
+                        Vec2::new(num("x2"), -num("y2")),
+                    ]);
                 }
                 "text" => text_count += 1,
                 _ => {}
