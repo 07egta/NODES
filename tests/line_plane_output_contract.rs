@@ -1,5 +1,8 @@
 //! Hand-derived PLX expectations; no Rhino runtime capture is claimed.
-use nodes::curve_nodes::{self, line_plane_event::*};
+use nodes::curve_nodes::{
+    self,
+    line_plane_event::{LinePlaneEvent, curve_line_plane_outputs, intersect_line_plane},
+};
 use nodes::model::{Curve, NodeKind, Value};
 
 const O: [f64; 3] = [0.; 3];
@@ -31,8 +34,8 @@ fn perpendicular_exterior_endpoint_and_reversed_parameters() {
         assert_eq!(e.point, [3., -7., 0.]);
         assert_eq!(e.uv, [3., -7., 0.]);
         close(e.t, t);
-        for i in 0..3 {
-            close(a[i] + e.t * (b[i] - a[i]), e.point[i]);
+        for ((start, end), point) in a.into_iter().zip(b).zip(e.point) {
+            close(start + e.t * (end - start), point);
         }
     }
 }
@@ -57,6 +60,25 @@ fn translated_tilted_and_rolled_plane_coordinates() {
     assert_eq!(rolled.point, e.point);
     assert_eq!(rolled.t, e.t);
     assert_eq!(rolled.uv, [-4., -3., 0.]);
+
+    // Non-axis-aligned 3-4-5 frame, with independently constructed endpoints.
+    let oblique = intersect_line_plane(
+        [12., 24.75, 26.],
+        [16., 21.75, 26.],
+        origin,
+        [0.6, 0.8, 0.],
+        z,
+        TOL,
+    )
+    .unwrap()
+    .unwrap();
+    close(oblique.t, 0.25);
+    for (actual, expected) in oblique.point.into_iter().zip([13., 24., 26.]) {
+        close(actual, expected);
+    }
+    for (actual, expected) in oblique.uv.into_iter().zip([5., -4., 0.]) {
+        close(actual, expected);
+    }
 }
 
 #[test]
@@ -90,7 +112,8 @@ fn real_curve_adapter_separates_values_without_changing_legacy_node() {
     let Value::Curve(curve) = &line[0] else {
         panic!("expected CurveLine output");
     };
-    let values = curve_line_plane_outputs(curve, O, X, Y, TOL)
+    let plane_origin = [1., 2., 0.];
+    let values = curve_line_plane_outputs(curve, plane_origin, Y, [-1., 0., 0.], TOL)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -98,10 +121,10 @@ fn real_curve_adapter_separates_values_without_changing_legacy_node() {
         [
             Value::Point([3., -7., 0.]),
             Value::Number(-2.),
-            Value::Point([3., -7., 0.]),
+            Value::Point([-9., -2., 0.]),
         ]
     );
-    let origin = Value::Point(O);
+    let origin = Value::Point(plane_origin);
     let normal = Value::Point([0., 0., 1.]);
     let tol = Value::Number(TOL);
     // Keep the persisted finite-segment node unchanged for existing projects.
