@@ -2,9 +2,9 @@
 //!
 //! The Rhino codec decodes trim curves and exact surface carriers. This reader accepts only a
 //! single-shell body whose faces are planes and whose edges lie on straight lines; the exact
-//! topology is handed to the kernel's planar body builder. Curved or NURBS bodies, several
-//! shells and bodies made only of meshes are refused with Japanese messages. A curved body is
-//! never replaced by its display mesh.
+//! topology goes to the kernel's planar body builder. Provably planar degree-1 NURBS carriers
+//! are read as planes. Curved bodies, unsupported surface carriers, several shells and mesh-only
+//! files are refused with Japanese messages; the reader never substitutes a display mesh.
 
 use super::rhino::{decode_3dm_archive, reject_blocks};
 use super::{FileReadError, check_import_size, file_read_message, read_bounded_file};
@@ -76,7 +76,7 @@ pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<B
 
     if scene.breps.is_empty() {
         let mut error =
-            "3DM に読み込める平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルは未対応です。"
+            "3DM に読み込める平面 B-rep がありません。曲面や曲線で囲まれた面、複数シェルは未対応です。"
                 .to_string();
         if !scene.warnings.is_empty() {
             error.push(' ');

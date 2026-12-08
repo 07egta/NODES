@@ -118,11 +118,13 @@ pub struct BrepValue {
     preview: Arc<Mesh>,
     closed: bool,
     native_closed: bool,
+    recovered_boolean_preview: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
         self.native_closed == other.native_closed
+            && self.recovered_boolean_preview == other.recovered_boolean_preview
             && self.closed == other.closed
             && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
@@ -157,6 +159,7 @@ impl BrepValue {
             preview,
             closed,
             native_closed,
+            recovered_boolean_preview: false,
         })
     }
     pub fn body(&self) -> &Body {
@@ -674,7 +677,7 @@ fn to2(plane: &Plane, p: P3) -> Vec2 {
 }
 
 /// Sketch segments of pieces on a plane, each starting exactly where the one before it ends.
-fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
+pub fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
     let mut raw: Vec<(Vec<Vec2>, Vec<f64>)> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let pts = piece.points();
@@ -1262,6 +1265,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                     faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop)?;
                 result.preview = Arc::new(preview);
                 result.closed = true;
+                result.recovered_boolean_preview = true;
             }
             require_closed_preview(what, &result, stop)?;
             Ok(result)
@@ -1624,6 +1628,45 @@ fn point_segment_distance(p: P3, a: P3, b: P3) -> f64 {
     dist(p, add(a, scale(ab, t)))
 }
 
+/// Error-free TwoSum: the residual must be zero before reusing a preview.
+/// Rounded coordinates could otherwise collapse an edge even with the same indices.
+fn exact_preview_coordinate(value: f64, offset: f64) -> Option<f64> {
+    let sum = value + offset;
+    let part = sum - value;
+    let residual = (value - (sum - part)) + (offset - part);
+    (sum.is_finite() && sum.abs() <= limits::MAX_COORDINATE && residual == 0.).then_some(sum)
+}
+
+fn move_recovered_preview(preview: &Mesh, d: P3, stop: Stop) -> R<Option<Mesh>> {
+    stopped(stop)?;
+    let mut vertices = Vec::with_capacity(preview.vertices.len());
+    for (i, &[x, y, z]) in preview.vertices.iter().enumerate() {
+        if i % 1024 == 0 {
+            stopped(stop)?;
+        }
+        let (Some(x), Some(y), Some(z)) = (
+            exact_preview_coordinate(x, d[0]),
+            exact_preview_coordinate(y, d[1]),
+            exact_preview_coordinate(z, d[2]),
+        ) else {
+            return Ok(None);
+        };
+        vertices.push([x, y, z]);
+    }
+    let moved = Mesh {
+        vertices,
+        triangles: preview.triangles.clone(),
+    };
+    if !is_watertight(&moved) {
+        return Ok(None);
+    }
+    let volume = crate::mesh_fabrication::signed_volume(&moved, stop);
+    stopped(stop)?;
+    Ok(volume
+        .is_ok_and(|value| value.is_finite() && value > 0.)
+        .then_some(moved))
+}
+
 /// Move a body.
 pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     if !finite(d) {
@@ -1632,7 +1675,37 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     let body = kernel("移動", stop, || {
         sk::transform(b.body(), v3(d), Vec3::ZERO, Vec3::Z, 0.)
     })?;
-    brep(body, stop)
+    let mut moved = brep(body, stop)?;
+    // Prefer the fresh native tessellation. If it has gaps, reuse only a
+    // previously checked Boolean fallback, under exact rigid translation.
+    // The new native body, its topology, and its analytic data stay intact.
+    if b.recovered_boolean_preview
+        && b.is_closed()
+        && b.native_is_closed()
+        && moved.native_is_closed()
+        && !moved.is_closed()
+        && let Some(preview) = move_recovered_preview(b.preview(), d, stop)?
+    {
+        moved.preview = Arc::new(preview);
+        moved.closed = true;
+        moved.recovered_boolean_preview = true;
+    }
+    Ok(moved)
+}
+
+#[cfg(test)]
+mod recovered_boolean_motion_tests {
+    use super::*;
+
+    #[test]
+    fn recentering_is_exact_but_a_rounded_move_is_refused() {
+        let x = 65_536.;
+        assert_eq!(exact_preview_coordinate(x + 0.25, -x), Some(0.25));
+        assert_eq!(exact_preview_coordinate(x - 0.25, -x), Some(-0.25));
+        assert_eq!(exact_preview_coordinate(0.25, x), Some(x + 0.25));
+        assert_eq!(exact_preview_coordinate(2_f64.powi(-40), x), None);
+        assert_eq!(exact_preview_coordinate(x, f64::INFINITY), None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
