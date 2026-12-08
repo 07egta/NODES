@@ -160,6 +160,59 @@ mod tests {
     }
 
     #[test]
+    fn actual_egui_sidepanel_tracks_resizing_and_dpi_logical_widths() {
+        let ctx = egui::Context::default();
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sidebar_screen_sizes.json"
+        ))
+        .expect("fixture JSON");
+        for (index, case) in cases.as_array().unwrap().iter().enumerate() {
+            let physical_width = case["screen_px"].as_f64().unwrap() as f32;
+            let ppp = case["pixels_per_point"].as_f64().unwrap() as f32;
+            let logical_width = physical_width / ppp;
+            let bounds = if case["panel"] == "library" {
+                library(logical_width)
+            } else {
+                workspace(logical_width)
+            };
+            let panel_id = format!("fixture-panel-{index}");
+            let mut got = 0.0;
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(logical_width, 480.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left(egui::Id::new(&panel_id))
+                        .default_width(bounds.initial)
+                        .width_range(bounds.range())
+                        .resizable(true)
+                        .show(ctx, |ui| {
+                            // Do not change the expected width through child content.
+                            ui.label("sidebar fixture");
+                        });
+                    egui::CentralPanel::default().show(ctx, |_ui| {});
+                    got = egui::containers::panel::PanelState::load(
+                        ctx,
+                        egui::Id::new(&panel_id),
+                    )
+                    .unwrap()
+                    .size()
+                    .x;
+                },
+            );
+            assert!(
+                got >= bounds.min - 1.0 && got <= bounds.max + 1.0,
+                "case {} actual={got} limits={bounds:?}",
+                case["id"]
+            );
+        }
+    }
+
+    #[test]
     fn hide_show_restores_native_panel_state_without_resizing_other_panels() {
         let ctx = egui::Context::default();
         let id = egui::Id::new("library");
