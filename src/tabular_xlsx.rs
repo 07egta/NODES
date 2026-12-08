@@ -65,6 +65,7 @@ fn parse_xml(bytes: &[u8]) -> Res<Element> {
                 };
                 for attr in attributes {
                     let key = match attr.name.namespace.as_deref() {
+                        None if attr.name.local_name == "rel_id" => return Err(BAD.into()),
                         None => attr.name.local_name,
                         Some(REL) if attr.name.local_name == "id" => "rel_id".into(),
                         Some(_) => continue,
@@ -130,6 +131,17 @@ fn target_path(target: &str) -> Res<String> {
     Ok(format!("xl/{path}"))
 }
 
+// OOXML's special escaped UTF-16 spelling needs a separate text codec.
+fn checked_xstring(s: &str) -> Res<()> {
+    if s.as_bytes().windows(7).any(|w| {
+        w[0] == b'_' && w[1] == b'x' && w[6] == b'_'
+            && w[2..6].iter().all(u8::is_ascii_hexdigit)
+    }) {
+        return Err("XLSX の特殊文字エスケープは未対応です。".into());
+    }
+    Ok(())
+}
+
 fn string_text(element: &Element) -> Res<String> {
     let mut value = String::new();
     for child in &element.children {
@@ -145,6 +157,7 @@ fn string_text(element: &Element) -> Res<String> {
             return Err(LIMIT.into());
         }
     }
+    checked_xstring(&value)?;
     Ok(value)
 }
 
@@ -162,6 +175,9 @@ fn scalar(cell: &Element, shared: &[String], payload: &mut usize) -> Res<Option<
         .child("v")
         .filter(|e| e.is("v", SS))
         .map(|v| v.text.as_str());
+    if cell.child("f").is_some() && kind == "n" && value == Some("") {
+        return Ok(None);
+    }
     match (kind, value) {
         ("inlineStr", _) => {
             let inline = cell.child("is").filter(|e| e.is("is", SS)).ok_or(BAD)?;
@@ -176,6 +192,9 @@ fn scalar(cell: &Element, shared: &[String], payload: &mut usize) -> Res<Option<
             Ok(Some(Cell::Text(s.clone())))
         }
         ("n" | "str" | "e", Some(v)) => {
+            if kind == "str" {
+                checked_xstring(v)?;
+            }
             reserve_payload(payload, v.len())?;
             let cell = match kind {
                 "n" => Cell::Number(v.into()),
@@ -346,6 +365,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Res<Workbook> {
         }
         let root = part(bytes, target, &mut remaining)?;
         let name = sheet.attr("name")?;
+        checked_xstring(name)?;
         reserve_payload(&mut payload, name.len())?;
         result.push(Sheet {
             name: name.into(),
@@ -361,6 +381,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Res<Workbook> {
 }
 
 fn escape(s: &str) -> Res<String> {
+    checked_xstring(s)?;
     let mut out = String::new();
     for ch in s.chars() {
         match ch {
@@ -404,6 +425,7 @@ pub(crate) fn encode(book: &Workbook) -> Res<Vec<u8>> {
     for (index, sheet) in book.sheets.iter().enumerate() {
         let id = index + 1;
         if sheet.name.encode_utf16().count() > 31
+            || sheet.name.chars().any(char::is_control)
             || sheet.name.contains(['[', ']', ':', '*', '?', '/', '\\'])
             || sheet.name.starts_with('\'')
             || sheet.name.ends_with('\'')
