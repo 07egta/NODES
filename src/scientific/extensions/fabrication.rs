@@ -21,7 +21,7 @@ pub(super) fn spec(kind:K)->Option<&'static NodeSpec>{
              n("depth","ほぞ深さ",1.,0.01,1e6,0.1),n("clearance","片側クリアランス",0.1,0.,1e6,0.01)]
         ),
         K::ScientificCirclePacking=>ext_spec!(
-            "折線境界・円パッキング", "点", "閉じたXY折線の内部に等半径の円の中心を決定的な六角格子で配置。円の隙間と境界距離を検証。2秒の協調的時間上限。最密保証なし。",
+            "折線境界・円パッキング", "点", "閉じたXY折線の内部に等半径の円の中心を決定的な六角・正方格子候補から配置。円の隙間と境界距離を検証。2秒の協調的時間上限。最密保証なし。",
             "circle packing polygon hex nonoverlap 円 パッキング", Point,
             [g("boundary","閉じたXY折線",DataType::Curve),n("radius","円の半径",1.,0.001,1e6,0.1),
              n("gap","円間の隙間",0.,0.,1e6,0.1),i("count","最大円数",128.,1.,512.)]
@@ -205,35 +205,158 @@ fn packing_impl(boundary:&Value,r:f64,gap:f64,limit:usize,stop:&dyn Fn()->bool)-
     if !crate::gh_curve_surface::run_item(K::CurveSelfIntersection,&[boundary,&tol],stop)?.is_empty(){
         return Err("自己交差する境界は使えません。".into());
     }
-    let minx=pts.iter().map(|p|p[0]).fold(f64::INFINITY,f64::min);
-    let maxx=pts.iter().map(|p|p[0]).fold(f64::NEG_INFINITY,f64::max);
-    let miny=pts.iter().map(|p|p[1]).fold(f64::INFINITY,f64::min);
-    let maxy=pts.iter().map(|p|p[1]).fold(f64::NEG_INFINITY,f64::max);
-    let separation=finite(2.*r+gap)?;
-    let dx=separation*(1.+1e-12);
-    let dy=dx*3_f64.sqrt()/2.;
-    let x0=minx+r;
-    let y0=miny+r;
-    if x0>maxx-r || y0>maxy-r{return Ok(Vec::new());}
-    let nx=finite(((maxx-r-x0)/dx).floor()+1.)?;
-    let ny=finite(((maxy-r-y0)/dy).floor()+1.)?;
-    if nx*ny>8192. {return Err("円候補数が上限を超えました。半径を大きくしてください。".into());}
-    let mut centers:Vec<[f64;3]>=Vec::new();
-    for row in 0..ny as usize{
-        for col in 0..nx as usize{
-            cancelled(stop)?;
-            let p=[x0+dx*(col as f64+0.5*(row%2) as f64),y0+dy*row as f64,first[2]];
-            if p[0]>maxx-r || p[1]>maxy-r{continue;}
-            let q=Value::Point(p);
-            let inside=crate::gh_curve_surface::run_item(K::PointInCurve,&[boundary,&q],stop)?;
-            if inside.first().ok_or("内外判定の出力がありません。")?.number()?!=2. {continue;}
-            if pts.windows(2).any(|w|distance_xy(p,w[0],w[1])<r){continue;}
-            if centers.iter().any(|&q|len(sub(p,q))<separation){continue;}
-            centers.push(p);
-            if centers.len()==limit{return Ok(centers.into_iter().map(Value::Point).collect());}
+    let centers = best_packing(&pts, first[2], r, gap, limit, stop)?;
+    Ok(centers.into_iter().map(Value::Point).collect())
+}
+
+const MAX_PACKING_CANDIDATES: usize = 8192;
+
+// This only accepts centers strictly inside the validated simple polygon,
+// with full radius clearance to every segment, including re-entrant corners.
+// All comparisons use local differences; no sampled-circle approximation.
+fn inside_and_clear(p: [f64; 3], closed: &[[f64; 3]], r: f64) -> bool {
+    let mut inside = false;
+    for w in closed.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        if distance_xy(p, a, b) < r {
+            return false;
+        }
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let crossing = (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]);
+            if p[0] - a[0] < crossing {
+                inside = !inside;
+            }
         }
     }
-    Ok(centers.into_iter().map(Value::Point).collect())
+    inside
+}
+
+#[derive(Clone, Copy)]
+struct PackingPattern {
+    swapped: bool,
+    hexagonal: bool,
+    phase: usize,
+}
+
+// Fixed priority keeps the original horizontal hexagonal pattern on ties.
+// A transposed hex lattice and both row phases explore narrow/concave shapes;
+// square spacing handles exact axial tangencies without inflating the pitch.
+const PACKING_PATTERNS: [PackingPattern; 5] = [
+    PackingPattern {
+        swapped: false,
+        hexagonal: true,
+        phase: 0,
+    },
+    PackingPattern {
+        swapped: false,
+        hexagonal: true,
+        phase: 1,
+    },
+    PackingPattern {
+        swapped: true,
+        hexagonal: true,
+        phase: 0,
+    },
+    PackingPattern {
+        swapped: true,
+        hexagonal: true,
+        phase: 1,
+    },
+    PackingPattern {
+        swapped: false,
+        hexagonal: false,
+        phase: 0,
+    },
+];
+
+fn best_packing(
+    closed: &[[f64; 3]],
+    z: f64,
+    r: f64,
+    gap: f64,
+    limit: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<[f64; 3]>, String> {
+    let lo = [
+        closed.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min),
+        closed.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min),
+    ];
+    let hi = [
+        closed.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max),
+        closed.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max),
+    ];
+    let separation = finite(2.0 * r + gap)?;
+    let mut best = Vec::new();
+    let mut eligible = false;
+    for pattern in PACKING_PATTERNS {
+        cancelled(stop)?;
+        let u = usize::from(pattern.swapped);
+        let v = 1 - u;
+        let x0 = lo[u] + r;
+        let y0 = lo[v] + r;
+        let xmax = hi[u] - r;
+        let ymax = hi[v] - r;
+        if x0 > xmax || y0 > ymax {
+            return Ok(Vec::new());
+        }
+        let dx = if pattern.hexagonal {
+            separation * (1.0 + 1e-12)
+        } else {
+            separation
+        };
+        let dy = if pattern.hexagonal {
+            dx * 3.0_f64.sqrt() / 2.0
+        } else {
+            dx
+        };
+        let nx = finite(((xmax - x0) / dx).floor() + 1.0)?;
+        let ny = finite(((ymax - y0) / dy).floor() + 1.0)?;
+        if nx * ny > MAX_PACKING_CANDIDATES as f64 {
+            continue;
+        }
+        eligible = true;
+        let mut centers = Vec::with_capacity(limit);
+        'rows: for row in 0..ny as usize {
+            for col in 0..nx as usize {
+                cancelled(stop)?;
+                let offset = if pattern.hexagonal {
+                    0.5 * ((row + pattern.phase) % 2) as f64
+                } else {
+                    0.0
+                };
+                let x = x0 + dx * (col as f64 + offset);
+                let y = y0 + dy * row as f64;
+                if x > xmax || y > ymax {
+                    continue;
+                }
+                let mut p = [0.0, 0.0, z];
+                p[u] = x;
+                p[v] = y;
+                if !inside_and_clear(p, closed, r) {
+                    continue;
+                }
+                if centers.iter().any(|&q| len(sub(p, q)) < separation) {
+                    continue;
+                }
+                centers.push(p);
+                if centers.len() == limit {
+                    break 'rows;
+                }
+            }
+        }
+        if centers.len() > best.len() {
+            best = centers;
+        }
+        if best.len() == limit {
+            break;
+        }
+    }
+    cancelled(stop)?;
+    if !eligible {
+        return Err("円候補数が上限を超えました。半径を大きくしてください。".into());
+    }
+    Ok(best)
 }
 
 fn frame(mesh:&Mesh,r:f64,sides:usize,boundary:bool,stop:&dyn Fn()->bool)->Result<Vec<Value>,String>{
@@ -437,6 +560,92 @@ mod tests{
             let distance = (3. - p[0]).max(0.).hypot((3. - p[1]).max(0.));
             assert!(distance >= 0.5);
         }
+    }
+
+    fn rectangle_packing(w: f64, h: f64, r: f64, gap: f64, limit: usize) -> Vec<[f64; 3]> {
+        let polygon = as_curve(
+            vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, 0.0], [0.0, h, 0.0]],
+            true,
+        )
+        .unwrap();
+        let values = packing(&polygon[0], r, gap, limit, &|| false).unwrap();
+        let repeat = packing(&polygon[0], r, gap, limit, &|| false).unwrap();
+        assert_eq!(values, repeat);
+        let centers: Vec<_> = values
+            .into_iter()
+            .map(|value| {
+                let Value::Point(p) = value else {
+                    panic!("expected point");
+                };
+                p
+            })
+            .collect();
+        for (i, p) in centers.iter().enumerate() {
+            assert!(p[0] >= r && p[0] <= w - r);
+            assert!(p[1] >= r && p[1] <= h - r);
+            assert_eq!(p[2], 0.0);
+            for q in &centers[..i] {
+                assert!((p[0] - q[0]).hypot(p[1] - q[1]) >= 2.0 * r + gap);
+            }
+        }
+        centers
+    }
+
+    #[test]
+    fn packing_exact_tangencies_and_transposed_hex_quality() {
+        let strip = rectangle_packing(4.0, 2.0, 1.0, 0.0, 128);
+        assert_eq!(strip, vec![[1.0, 1.0, 0.0], [3.0, 1.0, 0.0]]);
+        assert_eq!(rectangle_packing(6.0, 6.0, 1.0, 0.0, 128).len(), 9);
+        // Horizontal hex grid yields only two; transposed hex grid fits three.
+        assert_eq!(rectangle_packing(3.8, 5.0, 1.0, 0.0, 128).len(), 3);
+        assert_eq!(rectangle_packing(4.5, 2.0, 1.0, 0.5, 128).len(), 2);
+        assert_eq!(rectangle_packing(4.0, 2.0, 1.0, 0.0, 1).len(), 1);
+        assert!(rectangle_packing(1.9, 2.0, 1.0, 0.0, 128).is_empty());
+    }
+
+    #[test]
+    fn packing_quality_performance_fixture() {
+        let start = Instant::now();
+        let centers = rectangle_packing(30.0, 30.0, 1.0, 0.25, 512);
+        let elapsed = start.elapsed();
+        // Independent lattice enumeration for the five fixed patterns.
+        assert_eq!(centers.len(), 188);
+        let utilization = centers.len() as f64 * std::f64::consts::PI / 900.0;
+        eprintln!(
+            "circle packing: centers={} utilization={:.6} two_runs_us={}",
+            centers.len(),
+            utilization,
+            elapsed.as_micros()
+        );
+    }
+
+    #[test]
+    fn packing_rejects_over_budget_and_mid_search_cancellation() {
+        let polygon = as_curve(
+            vec![
+                [0.0, 0.0, 0.0],
+                [1000.0, 0.0, 0.0],
+                [1000.0, 1000.0, 0.0],
+                [0.0, 1000.0, 0.0],
+            ],
+            true,
+        )
+        .unwrap();
+        assert!(packing(&polygon[0], 0.01, 0.0, 512, &|| false).is_err());
+        let closed = [
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [30.0, 30.0, 0.0],
+            [0.0, 30.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let checks = std::cell::Cell::new(0);
+        let stop = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 25
+        };
+        assert!(best_packing(&closed, 0.0, 1.0, 0.25, 512, &stop).is_err());
+        assert_eq!(checks.get(), 25);
     }
 
     #[test]
