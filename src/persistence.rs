@@ -3,6 +3,8 @@
 //! Writes are prepared next to the destination, flushed to disk, and renamed in one
 //! operation. A failed write or rename leaves the old destination untouched.
 
+pub mod streaming;
+
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
