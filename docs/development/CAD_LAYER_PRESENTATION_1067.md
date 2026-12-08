@@ -40,9 +40,9 @@ the upstream branch, geometry codec, drawing/BOM, GPU or viewport implementation
 ## Verification
 
 Run `cargo test --locked --test cad_layer_presentation` and
-`cargo test --locked --bin NODES visibility_checkbox_changes_only_on_pointer_activation`.
+`cargo test --locked --bin NODES layer_editor_pointer_actions_commit_and_reload`.
 Then repository Check: fmt/check/strict clippy/test and Windows build.
-No local cargo/rustfmt or direct GitHub DNS available. The headless pointer fixture
+No local cargo/rustfmt or direct GitHub DNS available. The headless layer-editor pointer + normal-copy fixture
 and Rust tests are authored, not claimed executed. Actual Windows UI unverified.
 
 Manual Windows QA (not executed):

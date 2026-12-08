@@ -35,18 +35,26 @@ fn rgba(ui: &mut egui::Ui, color: &mut [u8; 4]) {
     });
 }
 
-fn flags(ui: &mut egui::Ui, visible: &mut bool, locked: &mut bool) -> egui::Response {
+fn flags(
+    ui: &mut egui::Ui,
+    visible: &mut bool,
+    locked: &mut bool,
+) -> (egui::Response, egui::Response) {
     let visibility = ui.checkbox(visible, "表示");
-    ui.checkbox(locked, "ロック");
-    visibility
+    let lock = ui.checkbox(locked, "ロック");
+    (visibility, lock)
 }
 
-fn edit_layer(ui: &mut egui::Ui, project: &mut Project, path: &str) -> Result<(), String> {
+fn edit_layer(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    path: &str,
+) -> Result<(egui::Response, egui::Response), String> {
     let local = project.cad_scene.cad_layer_style(path).cloned();
     let mut style = local.clone().unwrap_or_default();
     let original = style.clone();
     let effective = project.cad_scene.cad_effective_layer_style(path);
-    flags(ui, &mut style.visible, &mut style.locked);
+    let responses = flags(ui, &mut style.visible, &mut style.locked);
     ui.label(format!(
         "実効: {} / {}",
         if effective.visible { "表示" } else { "非表示" },
@@ -69,14 +77,15 @@ fn edit_layer(ui: &mut egui::Ui, project: &mut Project, path: &str) -> Result<()
     let move_requested = ui.button("階層を移動・名前変更").clicked();
     ui.data_mut(|data| data.insert_temp(draft_id, destination.clone()));
     if move_requested {
-        return project.cad_move_layer(path, &destination);
+        project.cad_move_layer(path, &destination)?;
+        return Ok(responses);
     }
     if local.is_some() && ui.button("個別設定を解除（形状は残す）").clicked() {
         project.cad_clear_layer_style(path)?;
     } else if style != original {
         project.cad_set_layer_style(path, style)?;
     }
-    Ok(())
+    Ok(responses)
 }
 
 fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String, String>) {
@@ -185,7 +194,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                                                 }
                                             });
                                     });
-                                flags(ui, &mut local.visible, &mut local.locked);
+                                let _ = flags(ui, &mut local.visible, &mut local.locked);
                                 ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
                                 rgba(ui, &mut metadata.color);
                                 line_type(ui, &mut local.line_type);
@@ -217,42 +226,64 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nodes::model::Graph;
+    use nodes::persistence;
 
     #[test]
-    fn visibility_checkbox_changes_only_on_pointer_activation() {
+    fn layer_editor_pointer_actions_commit_and_reload() {
         let ctx = egui::Context::default();
-        let mut visible = true;
-        let mut locked = false;
-        let mut center = egui::Pos2::ZERO;
+        let mut project = Project::new("GUI", Graph::default());
+        project
+            .cad_set_layer_style("試験", CadLayerStyle::default())
+            .unwrap();
+        let mut centers = [egui::Pos2::ZERO; 2];
         let mut frame = |events| {
             let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(400.0, 200.0),
+                        egui::vec2(600.0, 400.0),
                     )),
                     events,
                     ..Default::default()
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        center = flags(ui, &mut visible, &mut locked).rect.center();
+                        let (visibility, lock) = edit_layer(ui, &mut project, "試験").unwrap();
+                        centers = [visibility.rect.center(), lock.rect.center()];
                     });
                 },
             );
-            (center, visible, locked)
+            (centers, project.clone())
         };
-        let (position, initial, _) = frame(Vec::new());
-        assert!(initial);
-        let event = |pressed| egui::Event::PointerButton {
-            pos: position,
+        let (centers, initial) = frame(Vec::new());
+        assert_eq!(
+            initial.cad_scene.cad_layer_style("試験"),
+            Some(&CadLayerStyle::default())
+        );
+        let event = |pos, pressed| egui::Event::PointerButton {
+            pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        frame(vec![egui::Event::PointerMoved(position), event(true)]);
-        let (_, visible, locked) = frame(vec![event(false)]);
-        assert!(!visible);
-        assert!(!locked);
+        frame(vec![
+            egui::Event::PointerMoved(centers[0]),
+            event(centers[0], true),
+        ]);
+        let (centers, hidden) = frame(vec![event(centers[0], false)]);
+        let style = hidden.cad_scene.cad_layer_style("試験").unwrap();
+        assert!(!style.visible && !style.locked);
+        frame(vec![
+            egui::Event::PointerMoved(centers[1]),
+            event(centers[1], true),
+        ]);
+        let (_, locked) = frame(vec![event(centers[1], false)]);
+        let restored =
+            persistence::decode_project(&persistence::encode_normal_copy(&locked).unwrap())
+                .unwrap();
+        let style = restored.cad_scene.cad_layer_style("試験").unwrap();
+        assert!(!style.visible && style.locked);
+        assert_eq!(initial.graph, restored.graph);
     }
 }
