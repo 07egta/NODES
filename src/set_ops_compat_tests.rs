@@ -41,7 +41,8 @@ fn reference_fixture_checks_membership_order_and_duplicate_suppression() {
     );
 
     // SubSet's A input is the superset and B is the candidate subset.
-    assert_eq!(evaluate(K::SetIsSubset, &a, &numbers(&[2.0, 1.0, 2.0])), numbers(&[1.0]));
+    let subset = numbers(&[2.0, 1.0, 2.0]);
+    assert_eq!(evaluate(K::SetIsSubset, &a, &subset), numbers(&[1.0]));
     assert_eq!(evaluate(K::SetIsSubset, &a, &b), numbers(&[0.0]));
 }
 
@@ -80,14 +81,10 @@ fn exact_numeric_equality_has_no_tolerance_and_normalizes_signed_zero() {
         evaluate(K::SetSymmetricDifference, &a, &b),
         numbers(&[1.0, 2.0])
     );
-    assert_eq!(
-        evaluate(K::SetIsSubset, &a, &[Value::Number(next_after_one), Value::Number(0.0)]),
-        numbers(&[1.0])
-    );
-    assert_eq!(
-        evaluate(K::SetIsSubset, &a, &[Value::Number(next_after_one), Value::Number(2.0)]),
-        numbers(&[0.0])
-    );
+    let contained = [Value::Number(next_after_one), Value::Number(0.0)];
+    let not_contained = [Value::Number(next_after_one), Value::Number(2.0)];
+    assert_eq!(evaluate(K::SetIsSubset, &a, &contained), numbers(&[1.0]));
+    assert_eq!(evaluate(K::SetIsSubset, &a, &not_contained), numbers(&[0.0]));
 }
 
 #[test]
@@ -156,12 +153,8 @@ fn non_finite_numeric_members_are_rejected_by_all_set_algebra_nodes() {
     for kind in kinds {
         assert!(evaluate_result(kind, &invalid, &[]).is_err());
     }
-    assert!(evaluate_result(
-        K::SetUnion,
-        &[Value::Point([0.0, f64::INFINITY, 0.0])],
-        &[]
-    )
-    .is_err());
+    let invalid_point = [Value::Point([0.0, f64::INFINITY, 0.0])];
+    assert!(evaluate_result(K::SetUnion, &invalid_point, &[]).is_err());
 }
 
 #[test]
@@ -170,12 +163,6 @@ fn set_algebra_results_respect_the_existing_output_budget() {
     assert!(super::run(K::SetUnion, &a, &[], 2, &|| false).is_err());
     assert!(super::run(K::SetIntersection, &a, &a, 2, &|| false).is_err());
     assert!(super::run(K::SetDifference, &a, &[], 2, &|| false).is_err());
-    assert!(super::run(
-        K::SetSymmetricDifference,
-        &a,
-        &numbers(&[4.0, 5.0, 6.0]),
-        5,
-        &|| false
-    )
-    .is_err());
+    let b = numbers(&[4.0, 5.0, 6.0]);
+    assert!(super::run(K::SetSymmetricDifference, &a, &b, 5, &|| false).is_err());
 }
