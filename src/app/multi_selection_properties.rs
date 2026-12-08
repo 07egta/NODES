@@ -47,12 +47,7 @@ fn state_label(count: usize, total: usize, on: &str, off: &str) -> String {
     format!("{state}（{count}/{total}）")
 }
 
-fn apply_flag(
-    graph: &mut Graph,
-    selected: &BTreeSet<NodeId>,
-    flag: Flag,
-    value: bool,
-) -> bool {
+fn apply_flag(graph: &mut Graph, selected: &BTreeSet<NodeId>, flag: Flag, value: bool) -> bool {
     let Some(state) = selection_flags(graph, selected) else {
         return false;
     };
@@ -178,7 +173,7 @@ mod tests {
         assert!(responses[index].enabled());
         let pos = responses[index].rect.center();
         for pressed in [true, false] {
-            frame(
+            let _ = frame(
                 ctx,
                 graph,
                 selected,
