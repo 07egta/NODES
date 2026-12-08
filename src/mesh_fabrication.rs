@@ -604,12 +604,27 @@ fn closest_segment(p: P, a: P, b: P) -> P {
         add(a, mul(d, (dot(sub(p, a), d) / dd).clamp(0., 1.)))
     }
 }
+/// The closest point and its reference into the original indexed triangle mesh.
+/// Barycentric weights follow the selected triangle's three vertex indices.
+/// Distance is an unsigned NODES extension, not a Grasshopper MeshCP port.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshClosestHit {
+    pub point: [f64; 3],
+    pub face_index: usize,
+    pub barycentric: [f64; 3],
+    pub distance: f64,
+}
+
 pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, String> {
+    closest_candidate(m, p, stop).map(|(_, point, _)| point)
+}
+
+fn closest_candidate(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<(f64, P, usize), String> {
     validate_mesh(m, stop)?;
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<(f64, P)>;
+    let mut best = None::<(f64, P, usize)>;
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = t.map(|v| m.vertices[v as usize]);
@@ -621,8 +636,9 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
         let mut consider = |x: P| {
             let d = sub(p, x);
             let d = dot(d, d);
-            if best.is_none_or(|(s, _)| d < s) {
-                best = Some((d, x));
+            // Strict comparison preserves the original first-face tie rule.
+            if best.is_none_or(|(s, _, _)| d < s) {
+                best = Some((d, x, i));
             }
         };
         if inside {
@@ -633,9 +649,47 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| "面がありません。".into())
+    best.ok_or_else(|| "面がありません。".into())
 }
+
+/// Evaluate all closest-point information from the same winning candidate.
+/// The existing scan and mesh validation are shared with the legacy point API.
+pub fn closest_point_with_reference(
+    m: &Mesh,
+    p: P,
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestHit, String> {
+    let (distance_squared, point, face_index) = closest_candidate(m, p, stop)?;
+    let [a, b, c] = m.triangles[face_index].map(|v| m.vertices[v as usize]);
+    let n = cross(sub(b, a), sub(c, a));
+    let denominator = dot(n, n);
+    let [ap, bp, cp] = [a, b, c].map(|v| sub(v, point));
+    let barycentric = [
+        dot(cross(bp, cp), n) / denominator,
+        dot(cross(cp, ap), n) / denominator,
+        dot(cross(ap, bp), n) / denominator,
+    ];
+    Ok(MeshClosestHit {
+        point,
+        face_index,
+        barycentric,
+        distance: distance_squared.sqrt(),
+    })
+}
+
+/// Node-local grouped result in existing NODES input order (mesh, point).
+/// The typed mesh reference is deliberately not coerced into a Point value.
+pub fn run_mesh_closest_item(
+    a: &[&Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestHit, String> {
+    let m = mesh_arg(a)?;
+    let Some(Value::Point(p)) = a.get(1) else {
+        return Err("点を接続してください。".into());
+    };
+    closest_point_with_reference(m, *p, stop)
+}
+
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
     let mut hi = lo;
@@ -1004,12 +1058,7 @@ pub fn run_item(
             }
             as_mesh(out, stop)
         }
-        MeshClosest => {
-            let Some(Value::Point(p)) = a.get(1) else {
-                return Err("点を接続してください。".into());
-            };
-            Ok(vec![Value::Point(closest_point(m, *p, stop)?)])
-        }
+        MeshClosest => Ok(vec![Value::Point(run_mesh_closest_item(a, stop)?.point)]),
         MeshFlip => {
             let mut out = m.clone();
             for (i, t) in out.triangles.iter_mut().enumerate() {
