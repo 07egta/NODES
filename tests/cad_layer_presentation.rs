@@ -1,4 +1,6 @@
-use nodes::cad_scene::{CadLayerStyle, CadLineType, CadMetadata, CadObjectPresentation};
+use nodes::cad_scene::{
+    CadLayerStyle, CadLineType, CadMetadata, CadObjectPresentation, IDENTITY_TRANSFORM,
+};
 use nodes::model::{Graph, Value};
 use nodes::persistence::{self, History, Project};
 use std::collections::BTreeMap;
@@ -83,6 +85,9 @@ fn inherited_flags_colors_and_lines_survive_normal_copy_and_history() {
         p.cad_replace_geometry(a, &Value::Point([9.; 3]), &|| false)
             .is_err()
     );
+    let mut transform = IDENTITY_TRANSFORM;
+    transform[0][3] = 12.;
+    assert!(p.cad_set_transform(a, transform, &|| false).is_err());
     assert!(p.cad_remove(a).is_err());
     assert_eq!(p, before);
     let mut history = History::default();
@@ -187,4 +192,66 @@ fn unused_presentation_does_not_change_legacy_document_and_empty_layer_is_saved(
     assert!(p.cad_scene.cad_layer_style("空").is_some());
     p.cad_clear_layer_style("空").unwrap();
     assert_eq!(persistence::encode_normal_copy(&p).unwrap(), old);
+}
+
+#[test]
+fn move_layer_preserves_ids_metadata_geometry_and_rejects_collisions() {
+    let mut p = project();
+    let a = p
+        .cad_insert(
+            &Value::Point([1., 2., 3.]),
+            metadata("製品/外装/ねじ", [1, 2, 3, 4]),
+            &|| false,
+        )
+        .unwrap();
+    let b = p
+        .cad_insert(
+            &Value::Point([4., 5., 6.]),
+            metadata("製品/外装別", [7, 8, 9, 10]),
+            &|| false,
+        )
+        .unwrap();
+    let c = p
+        .cad_insert(
+            &Value::Point([0.; 3]),
+            metadata("別/既存/子", [0; 4]),
+            &|| false,
+        )
+        .unwrap();
+    let layer = CadLayerStyle {
+        locked: true,
+        visible: false,
+        line_type: Some(CadLineType::DashDot),
+        ..Default::default()
+    };
+    p.cad_set_layer_style("製品/外装", layer.clone())
+        .unwrap();
+    p.cad_set_layer_style("製品/外装/空", CadLayerStyle::default())
+        .unwrap();
+    let before = p.clone();
+    for destination in ["別/既存", "製品/外装/子", "製品", "別//空"] {
+        assert!(p.cad_move_layer("製品/外装", destination).is_err());
+        assert_eq!(p, before);
+    }
+    p.cad_move_layer("製品/外装", "別/外装").unwrap();
+    let object = p.cad_scene.get(a).unwrap();
+    assert_eq!(object.metadata().layer, "別/外装/ねじ");
+    assert_eq!(
+        object.metadata().attributes,
+        before.cad_scene.get(a).unwrap().metadata().attributes
+    );
+    assert_eq!(
+        object.local_value(&|| false).unwrap(),
+        Value::Point([1., 2., 3.])
+    );
+    assert_eq!(object.revision(), 0);
+    assert_eq!(p.cad_scene.get(b), before.cad_scene.get(b));
+    assert_eq!(p.cad_scene.get(c), before.cad_scene.get(c));
+    assert_eq!(p.cad_scene.cad_layer_style("別/外装"), Some(&layer));
+    assert!(p.cad_scene.cad_layer_style("別/外装/空").is_some());
+    assert!(p.cad_scene.cad_layer_style("製品/外装").is_none());
+    assert_eq!(
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap(),
+        p
+    );
 }

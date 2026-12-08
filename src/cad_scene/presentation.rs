@@ -96,6 +96,22 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
         .chain(std::iter::once(path))
 }
 
+fn subtree_suffix<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    path.strip_prefix(root)
+        .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
+fn moved_path(path: &str, from: &str, to: &str) -> Result<Option<String>, String> {
+    let Some(suffix) = subtree_suffix(path, from) else {
+        return Ok(None);
+    };
+    let target = format!("{to}{suffix}");
+    if !valid_path(&target) {
+        return Err("移動後の CAD レイヤー名が上限または規則に違反します。".into());
+    }
+    Ok(Some(target))
+}
+
 impl CadScene {
     pub(super) fn validate_layer_styles(&self) -> Result<(), String> {
         if self.layer_styles.len() > MAX_LAYER_STYLES
@@ -191,6 +207,40 @@ impl Project {
         commit(self, candidate, &|| false)
     }
 
+    /// Rename or reparent an entire layer subtree without touching geometry,
+    /// object IDs, sibling paths, or the source graph. Collisions are rejected
+    /// even if the destination is only an implicit parent of existing objects.
+    pub fn cad_move_layer(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if !valid_path(from) || !valid_path(to) {
+            return Err("CAD レイヤー名が無効です。".into());
+        }
+        let paths = self.cad_scene.cad_layer_paths();
+        if !paths.contains(from) {
+            return Err("移動元の CAD レイヤーがありません。".into());
+        }
+        if from == to {
+            return Ok(());
+        }
+        if paths.contains(to) || subtree_suffix(to, from).is_some() {
+            return Err("移動先の CAD レイヤーが重複または循環します。".into());
+        }
+        let mut candidate = self.clone();
+        for (path, style) in &self.cad_scene.layer_styles {
+            if let Some(target) = moved_path(path, from, to)? {
+                candidate.cad_scene.layer_styles.remove(path);
+                candidate.cad_scene.layer_styles.insert(target, style.clone());
+            }
+        }
+        for object in &mut candidate.cad_scene.objects {
+            if valid_path(&object.metadata.layer)
+                && let Some(target) = moved_path(&object.metadata.layer, from, to)?
+            {
+                object.metadata.layer = target;
+            }
+        }
+        commit(self, candidate, &|| false)
+    }
+
     /// Management metadata and presentation are edited in one transaction.
     /// Even a locked object can be unlocked or reassigned deliberately here.
     /// Geometry revision and reference snapshots remain unchanged.
@@ -203,6 +253,9 @@ impl Project {
         metadata.validate()?;
         let mut candidate = self.clone();
         let object = candidate.cad_scene.get_mut(id)?;
+        if object.metadata.layer != metadata.layer && !valid_path(&metadata.layer) {
+            return Err("新しい CAD レイヤー名が無効です。".into());
+        }
         object.metadata = metadata;
         object.presentation = presentation;
         commit(self, candidate, &|| false)

@@ -41,11 +41,7 @@ fn flags(ui: &mut egui::Ui, visible: &mut bool, locked: &mut bool) -> egui::Resp
     visibility
 }
 
-fn edit_layer(
-    ui: &mut egui::Ui,
-    project: &mut Project,
-    path: &str,
-) -> Result<(), String> {
+fn edit_layer(ui: &mut egui::Ui, project: &mut Project, path: &str) -> Result<(), String> {
     let local = project.cad_scene.cad_layer_style(path).cloned();
     let mut style = local.clone().unwrap_or_default();
     let original = style.clone();
@@ -64,12 +60,55 @@ fn edit_layer(
         rgba(ui, color);
     }
     line_type(ui, &mut style.line_type);
+    let draft_id = ui.make_persistent_id("move_layer_path");
+    let mut destination = ui.data_mut(|data| {
+        data.get_temp::<String>(draft_id)
+            .unwrap_or_else(|| path.to_owned())
+    });
+    ui.text_edit_singleline(&mut destination);
+    let move_requested = ui.button("階層を移動・名前変更").clicked();
+    ui.data_mut(|data| data.insert_temp(draft_id, destination.clone()));
+    if move_requested {
+        return project.cad_move_layer(path, &destination);
+    }
     if local.is_some() && ui.button("個別設定を解除（形状は残す）").clicked() {
         project.cad_clear_layer_style(path)?;
     } else if style != original {
         project.cad_set_layer_style(path, style)?;
     }
     Ok(())
+}
+
+fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String, String>) {
+    ui.menu_button("オブジェクト属性", |ui| {
+        let mut remove = None;
+        for (key, value) in values.iter_mut() {
+            ui.push_id(key, |ui| {
+                ui.label(key);
+                ui.text_edit_singleline(value);
+                if ui.button("この属性を削除").clicked() {
+                    remove = Some(key.clone());
+                }
+            });
+        }
+        if let Some(key) = remove {
+            values.remove(&key);
+        }
+        let id = ui.make_persistent_id("attribute_name");
+        let mut key = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
+        ui.text_edit_singleline(&mut key);
+        if ui
+            .add_enabled(
+                !key.is_empty() && !values.contains_key(&key),
+                egui::Button::new("属性を追加"),
+            )
+            .clicked()
+        {
+            values.insert(key.clone(), String::new());
+            key.clear();
+        }
+        ui.data_mut(|data| data.insert_temp(id, key));
+    });
 }
 
 pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
@@ -93,7 +132,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
         ui.data_mut(|data| data.insert_temp(id, draft));
         let paths: Vec<_> = project.cad_scene.cad_layer_paths().into_iter().collect();
         ui.menu_button(format!("レイヤー ({})", paths.len()), |ui| {
-            let height = ui.text_style_height(&egui::TextStyle::Body);
+            let height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .max_height(360.0)
                 .show_rows(ui, height, paths.len(), |ui, range| {
@@ -115,7 +154,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
             .map(|object| object.id())
             .collect();
         ui.menu_button(format!("オブジェクト ({})", ids.len()), |ui| {
-            let height = ui.text_style_height(&egui::TextStyle::Body);
+            let height = ui.spacing().interact_size.y;
             egui::ScrollArea::vertical()
                 .max_height(360.0)
                 .show_rows(ui, height, ids.len(), |ui, range| {
@@ -133,18 +172,24 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                                 egui::ComboBox::from_id_salt("object_layer")
                                     .selected_text(&metadata.layer)
                                     .show_ui(ui, |ui| {
-                                        for path in &paths {
-                                            ui.selectable_value(
-                                                &mut metadata.layer,
-                                                path.clone(),
-                                                path,
-                                            );
-                                        }
+                                        let height = ui.spacing().interact_size.y;
+                                        egui::ScrollArea::vertical()
+                                            .max_height(280.0)
+                                            .show_rows(ui, height, paths.len(), |ui, range| {
+                                                for path in &paths[range] {
+                                                    ui.selectable_value(
+                                                        &mut metadata.layer,
+                                                        path.clone(),
+                                                        path,
+                                                    );
+                                                }
+                                            });
                                     });
                                 flags(ui, &mut local.visible, &mut local.locked);
                                 ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
                                 rgba(ui, &mut metadata.color);
                                 line_type(ui, &mut local.line_type);
+                                attributes(ui, &mut metadata.attributes);
                                 if let Some(effective) =
                                     project.cad_scene.cad_effective_presentation(id)
                                 {

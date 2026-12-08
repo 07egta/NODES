@@ -675,6 +675,7 @@ impl Project {
         id: ObjectId,
         cancel: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), String> {
+        self.cad_scene.require_unlocked(id)?;
         let source = self
             .cad_scene
             .get(id)

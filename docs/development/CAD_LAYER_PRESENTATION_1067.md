@@ -22,8 +22,9 @@ the upstream branch, geometry codec, drawing/BOM, GPU or viewport implementation
 - Normal Display menu edits stored independent scene attributes. It is deliberately
   labeled as not yet connected to independent-object rendering. Existing node
   preview layers in #1016/#1418 must not be treated as these object layer paths.
-  No arbitrary attribute namespace migration, geometry revision changes, subtree
-  rename/reparent or renderer line-pattern algorithm in this change.
+  Atomic subtree rename/reparent validates destination, collisions and limits;
+  GUI permits adding/editing/removing opaque attribute strings. No attribute
+  namespace migration, geometry revision changes or renderer line-pattern algorithm.
 
 ## Integration gates
 
@@ -48,7 +49,9 @@ Manual Windows QA (not executed):
 1. Load a #1134 project with independent CAD objects A and B. Open 表示 →
    CAD レイヤー・属性（作品保存）. Create 製品/外装, assign A, keep B separate.
 2. Hide/lock 製品, set RGBA, choose dashed line. Child effective flags must inherit.
-   Unlock parent and verify A's own flags/overrides remain. Check geometry APIs
+   Move the subtree to a different valid parent, verify object IDs and opaque
+   attributes, and reject moving over an existing destination. Unlock parent
+   and verify A's own flags/overrides remain. Check geometry APIs
    refuse locked A; do not confuse stored presentation with rendered pixels.
 3. Save, close, reopen. Compare layer paths, effective flags and exact metadata.
    Undo/Redo should restore stored styles, not geometry. Verify no new graph node.
