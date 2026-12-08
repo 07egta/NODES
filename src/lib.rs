@@ -8,6 +8,7 @@ pub mod compatibility;
 pub mod compute;
 pub mod compute_policy;
 pub mod compute_wgpu;
+pub mod data_session;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
@@ -90,5 +91,8 @@ pub mod math_nodes;
 pub mod surface_curvature;
 pub mod surface_kernel;
 pub mod surface_nodes;
+
+pub mod tabular;
+mod tabular_xlsx;
 
 pub mod xpbd;

@@ -935,3 +935,36 @@ fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_gr
     assert_eq!(actual, [37, 41]);
     assert_eq!(fs::read(source).unwrap(), before);
 }
+
+#[test]
+fn japanese_table_cli_roundtrip_and_fixed_graph() {
+    let temporary = TemporaryDirectory::new();
+    let csv = temporary.path("測定.csv");
+    let xlsx = temporary.path("測定.xlsx");
+    let json = temporary.path("測定.json");
+    let morph = temporary.path("測定.morph");
+    let tree = temporary.path("tree.json");
+    let restored = temporary.path("restored.morph");
+    let again = temporary.path("again.json");
+    let report = temporary.path("report.xlsx");
+    fs::write(&csv, "\u{feff}名前,値,欠損\r\n試料,12.5,\r\n").unwrap();
+    let original = fs::read(&csv).unwrap();
+
+    successful("table-convert", &[&csv, &xlsx]);
+    successful("table-convert", &[&xlsx, &json]);
+    let projected = successful("table-import-skip-text", &[&json, &morph]);
+    assert_eq!(projected["missing"], 1);
+    assert_eq!(projected["skipped_paths"].as_array().unwrap().len(), 4);
+    assert_eq!(projected["fixed_snapshot"], true);
+    let id_string = projected["node_id"].as_u64().unwrap().to_string();
+    let id = Path::new(&id_string);
+    successful("tree-export", &[&morph, id, &tree]);
+    successful("tree-import", &[&tree, &restored]);
+    successful("tree-export", &[&restored, Path::new("0"), &again]);
+    assert_eq!(fs::read(&tree).unwrap(), fs::read(&again).unwrap());
+    successful("table-export", &[&restored, Path::new("0"), &report]);
+    assert_eq!(fs::read(&csv).unwrap(), original);
+    assert!(failed("table-import", &[&csv, &morph])["code"].is_string());
+    assert!(failed("table-convert", &[&csv, &csv])["code"].is_string());
+    assert_eq!(fs::read(&csv).unwrap(), original);
+}

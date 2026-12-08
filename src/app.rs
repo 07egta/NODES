@@ -37,6 +37,7 @@ mod cold_open;
 
 struct ComputeRequest {
     revision: u64,
+    document_generation: u64,
     graph: Graph,
 }
 struct ComputeResult {
@@ -61,10 +62,16 @@ impl Worker {
             .name("nodes-evaluator".into())
             .spawn(move || {
                 let mut evaluator = Evaluator::default();
+                let mut document_generation = None;
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
+                    if document_generation != Some(request.document_generation) {
+                        evaluator.reset_recorders();
+                        document_generation = Some(request.document_generation);
+                    }
+                    let checkpoint = evaluator.recorder_checkpoint();
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
                     });
@@ -77,9 +84,11 @@ impl Worker {
                                 revision.load(Ordering::Relaxed) != request.revision
                             })
                         else {
+                            evaluator.restore_recorders(checkpoint);
                             continue;
                         };
                         if revision.load(Ordering::Relaxed) != request.revision {
+                            evaluator.restore_recorders(checkpoint);
                             continue;
                         }
                         if results
@@ -93,6 +102,8 @@ impl Worker {
                             break;
                         }
                         ctx.request_repaint();
+                    } else {
+                        evaluator.restore_recorders(checkpoint);
                     }
                 }
             });
@@ -294,6 +305,7 @@ pub struct NodesApp {
     evaluation: Option<Evaluation>,
     /// Bumped whenever `evaluation` is replaced; keys the preview-item cache.
     evaluation_serial: u64,
+    document_generation: u64,
     /// Preview items of the last frame, reused while nothing they depend on changed.
     preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
@@ -482,6 +494,7 @@ impl NodesApp {
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
+            document_generation: 0,
             preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
@@ -646,6 +659,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
+                    document_generation: self.document_generation,
                     graph: self.project.graph.clone(),
                 })
                 .is_ok()
@@ -856,6 +870,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.document_generation = self.document_generation.wrapping_add(1);
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -3098,6 +3113,19 @@ impl NodesApp {
                 ui.label(theme::small(format!("{} 回", count.round())));
             });
         }
+        if node.kind == NodeKind::DataRecorder
+            && let Some(n) = self.project.graph.node_mut(id)
+        {
+            let reset = n.params.get("reset").copied().unwrap_or(0.);
+            if ui
+                .add_enabled(!n.inputs.contains_key("reset"), egui::Button::new("記録をリセット"))
+                .clicked()
+            {
+                let next = if reset >= 1_000_000. { 0. } else { reset + 1. };
+                n.params.insert("reset".into(), next);
+            }
+            ui.label(theme::small("記録はセッション内のみ。再読込時には初期化されます。"));
+        }
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);
         }
@@ -4356,6 +4384,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
+                    self.document_generation = self.document_generation.wrapping_add(1);
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();

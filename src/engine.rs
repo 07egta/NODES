@@ -149,8 +149,12 @@ struct Cache {
     result: Result<Tree, String>,
     weight: usize,
 }
+/// Opaque session state for callers that abandon an otherwise completed evaluation.
+pub struct RecorderCheckpoint(BTreeMap<NodeId, crate::data_session::GraphRecorder>);
+
 #[derive(Default)]
 pub struct Evaluator {
+    recorders: BTreeMap<NodeId, crate::data_session::GraphRecorder>,
     cache: BTreeMap<NodeId, Cache>,
     // Match the previous oldest-revision eviction policy, with logarithmic removal.
     cache_order: BTreeSet<(u64, NodeId)>,
@@ -161,6 +165,19 @@ pub struct Evaluator {
     max_threads: Option<usize>,
 }
 impl Evaluator {
+    pub fn recorder_checkpoint(&self) -> RecorderCheckpoint {
+        RecorderCheckpoint(self.recorders.clone())
+    }
+
+    pub fn restore_recorders(&mut self, checkpoint: RecorderCheckpoint) {
+        self.recorders = checkpoint.0;
+    }
+
+    /// Start an independent document session without retaining historical values.
+    pub fn reset_recorders(&mut self) {
+        self.recorders.clear();
+    }
+
     /// Limits the worker threads used for one graph level (1 = fully sequential).
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
@@ -229,6 +246,12 @@ impl Evaluator {
             self.remove_cached(id);
         }
         self.cluster_keys.begin(graph);
+        let mut staged_recorders = self.recorders.clone();
+        staged_recorders.retain(|id, _| {
+            graph.node(*id).is_some_and(|node| {
+                node.kind == NodeKind::DataRecorder && !node.off && node.baked.is_none()
+            })
+        });
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
             self.max_threads
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
@@ -266,7 +289,10 @@ impl Evaluator {
                 let hit = self
                     .cache
                     .get(&id)
-                    .filter(|c| c.key.matches(node, &revisions, &extra, remote))
+                    .filter(|c| {
+                        (node.kind != NodeKind::DataRecorder || node.baked.is_some())
+                            && c.key.matches(node, &revisions, &extra, remote)
+                    })
                     .map(|c| (c.result.clone(), c.revision, c.weight));
                 let key = if hit.is_some() {
                     None
@@ -286,8 +312,45 @@ impl Evaluator {
             // Phase 2: compute the misses. Nodes of one level never depend on each other, so
             // they may run in parallel; results are slotted by index, so the outcome does
             // not depend on scheduling.
+            // Recorders are session-local and must not run in a parallel pure-node lane.
+            // Stage candidates until the normal output budget accepts them.
+            let mut pending_recorders = BTreeMap::new();
+            for slot in &mut slots {
+                if stop() {
+                    break;
+                }
+                if slot.node.kind != NodeKind::DataRecorder || slot.node.baked.is_some() {
+                    continue;
+                }
+                let began = Instant::now();
+                let new_count = pending_recorders
+                    .keys()
+                    .filter(|id| !staged_recorders.contains_key(*id))
+                    .count();
+                let result = if !staged_recorders.contains_key(&slot.id)
+                    && staged_recorders.len().saturating_add(new_count)
+                        >= crate::data_session::MAX_ACTIVE_RECORDERS
+                {
+                    Err("同時に記録できるノード数の上限を超えました。".into())
+                } else {
+                    crate::data_session::evaluate_recorder(
+                        slot.node,
+                        &out.outputs,
+                        staged_recorders.get(&slot.id),
+                        &stop,
+                    )
+                    .map(|(state, tree)| {
+                        pending_recorders.insert(slot.id, state);
+                        tree
+                    })
+                };
+                slot.compute = began.elapsed();
+                if !stop() {
+                    slot.fresh = Some(result);
+                }
+            }
             let misses: Vec<usize> = (0..slots.len())
-                .filter(|&i| slots[i].hit.is_none())
+                .filter(|&i| slots[i].hit.is_none() && slots[i].fresh.is_none())
                 .collect();
             let outputs = &out.outputs;
             if threads > 1 && misses.len() > 1 {
@@ -406,6 +469,9 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
+                if result.is_ok() && let Some(state) = pending_recorders.remove(&id) {
+                    staged_recorders.insert(id, state);
+                }
                 if result
                     .as_ref()
                     .err()
@@ -433,6 +499,9 @@ impl Evaluator {
         // Cache-only, disabled-only and empty graphs may never execute a kernel.
         // Observe cancellation before returning even when no fresh slot was missing.
         out.cancelled |= stop();
+        if !out.cancelled {
+            self.recorders = staged_recorders;
+        }
         out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
         out
     }
@@ -587,6 +656,9 @@ pub(crate) fn evaluate_node(
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
     if let Some(baked) = &node.baked {
         return crate::baked::decode_tree(&baked.data, cancel);
+    }
+    if node.kind == NodeKind::DataRecorder {
+        return Err("データレコーダーはトップレベルのセッションでのみ使用できます。".into());
     }
     let inputs = node_inputs(node, outputs, cancel)?;
     if node.kind == NodeKind::PointComponent

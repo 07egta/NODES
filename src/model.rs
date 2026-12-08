@@ -1036,6 +1036,7 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    DataRecorder,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1892,6 +1893,7 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::DataRecorder,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2530,6 +2532,7 @@ impl NodeKind {
                 };
                 &SPEC
             }
+            Self::DataRecorder => &crate::data_session::RECORDER_SPEC,
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),
