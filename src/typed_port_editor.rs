@@ -577,7 +577,7 @@ impl Editor {
                 enabled,
                 egui::Button::new(format!("この出力の配線をすべて外す（{count} 本）")),
             );
-            if remove.clicked() {
+            if enabled && remove.clicked() {
                 if let Some((_, lease)) = intent {
                     self.notice = match self.session.disconnect_output(&lease, endpoint) {
                         Ok(n) => format!("出力の配線を {n} 本外しました。"),
@@ -590,6 +590,18 @@ impl Editor {
                 ui.close();
             }
         });
+        // Closing by Escape, an outside click or a menu action discards the
+        // captured intent. An unrelated output must not clear an open menu.
+        if !output.context_menu_opened() {
+            output.ctx.data_mut(|data| {
+                if data
+                    .get_temp::<(PortRef, PortEditLease)>(key)
+                    .is_some_and(|(from, _)| from == endpoint)
+                {
+                    data.remove::<(PortRef, PortEditLease)>(key);
+                }
+            });
+        }
     }
 
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
@@ -1330,6 +1342,35 @@ mod tests {
         assert!(!e.session.can_undo());
         click(&mut e, "やり直す", egui::PointerButton::Primary);
         assert_eq!(e.session.encoded(), after);
+
+        // Escape from a real open menu must leave both the routes and the
+        // existing Redo entry intact, not create another history checkpoint.
+        click(&mut e, "元に戻す", egui::PointerButton::Primary);
+        click(&mut e, &label, egui::PointerButton::Secondary);
+        let menu = draw(&mut e, vec![]);
+        assert!(menu.shapes.iter().any(|s| {
+            find(&s.shape, "この出力の配線をすべて外す（2 本）").is_some()
+        }));
+        let escape = |pressed| egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw(&mut e, vec![escape(true)]);
+        let _ = draw(&mut e, vec![escape(false)]);
+        let closed = draw(&mut e, vec![]);
+        assert!(
+            closed
+                .shapes
+                .iter()
+                .all(|s| find(&s.shape, "出力解除をキャンセル").is_none())
+        );
+        assert_eq!(e.session.encoded(), before);
+        assert!(!e.session.can_undo());
+        assert!(e.session.can_redo());
+        assert!(e.pending.is_none());
     }
 
     #[test]
