@@ -16,7 +16,6 @@ permissions:
 
 env:
   RUST_TOOLCHAIN: 1.100.0
-  TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_BUILD_JOBS: 2
@@ -28,10 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TARGET_SHA }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Assert exact PR head SHA (not synthetic merge commit)
-        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -54,4 +55,4 @@ jobs:
         if: always()
         run: |
           echo "Checked HEAD: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Requested HEAD: $TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Requested HEAD: ${{ github.event.pull_request.head.sha || github.sha }}" >> "$GITHUB_STEP_SUMMARY"
