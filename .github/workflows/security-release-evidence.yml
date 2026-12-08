@@ -1,0 +1,98 @@
+name: Security release evidence
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/security_release_report.py'
+      - 'tests/security_boundary_tests.rs'
+      - '.github/workflows/security-release-evidence.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'vendor/**'
+      - 'licenses/**'
+  workflow_dispatch:
+  schedule:
+    - cron: '20 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  target-evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Generate target evidence and verify deterministic fixture
+        shell: pwsh
+        run: |
+          python scripts/security_release_report.py self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Security report fixture failed' }
+          $sha = (git rev-parse HEAD).Trim()
+          if ($sha -cne $env:GITHUB_SHA) { throw 'Checkout SHA mismatch' }
+          cargo metadata --locked --format-version 1 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/full.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Full metadata failed' }
+          cargo metadata --locked --format-version 1 --filter-platform '${{ matrix.target }}' | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/filtered.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Target metadata failed' }
+          python scripts/security_release_report.py release --full "$env:RUNNER_TEMP/full.json" --filtered "$env:RUNNER_TEMP/filtered.json" --target '${{ matrix.target }}' --source $sha --output "$env:RUNNER_TEMP/security-evidence"
+          if ($LASTEXITCODE -ne 0) { throw 'Security report failed' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: security-evidence-${{ matrix.target }}-${{ github.sha }}
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
+  rustsec-lock-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Audit locked registry dependencies, no automatic fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f Cargo.lock
+          mkdir -p "$RUNNER_TEMP/rustsec-evidence"
+          cp Cargo.lock "$RUNNER_TEMP/rustsec-evidence/Cargo.lock"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/rustsec-evidence/source-sha.txt"
+          cd "$RUNNER_TEMP/rustsec-evidence"
+          sha256sum Cargo.lock > lock.sha256
+          cargo install --locked --version 0.23.0 cargo-audit
+          cargo audit --version > tool-version.txt
+          git clone --depth 1 https://github.com/RustSec/advisory-db.git "$RUNNER_TEMP/rustsec-db"
+          git -C "$RUNNER_TEMP/rustsec-db" rev-parse HEAD > advisory-db-sha.txt
+          set +e
+          cargo audit --no-fetch --db "$RUNNER_TEMP/rustsec-db" --file Cargo.lock --json > audit.json
+          status=$?
+          set -e
+          printf '%s\n' "$status" > exit-code.txt
+          sha256sum -c lock.sha256
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: rustsec-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/rustsec-evidence/
+          if-no-files-found: error
+          retention-days: 14
