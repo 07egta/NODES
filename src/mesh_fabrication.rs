@@ -704,7 +704,7 @@ specs! {
     MeshFaces => ("メッシュ面番号","三角形の頂点番号を3個ずつ連続して出力（0始まり、8192数値まで）。","mesh faces indices deconstruct 面",Number,[M]);
     MeshNormals => ("メッシュ面法線","単位面法線をXYZ点として出力（8192面まで）。","mesh face normals 法線",Point,[M]);
     MeshEdges => ("メッシュ辺","インデックスで共有する辺を1本ずつ線分として出力（8192本まで）。","mesh edges topology 辺",Curve,[M]);
-    MeshBoundary => ("メッシュ裸辺（Naked Edges）","1面だけが接続する辺を線分として出力。線分の向きは接続面の頂点順に従います。非多様体辺そのものは除外し、退化面はエラーです（8192本まで）。","mesh naked edges boundary edges open border 開境界 裸辺",Curve,[M]);
+    MeshBoundary => ("メッシュ裸辺（Naked Edges）","1面だけが接続する辺を線分として出力。線分の向きは接続面の頂点順に従います。非多様体辺そのものは除外しますが、分岐頂点の裸辺は返します。退化面はエラーです（8192本まで）。","mesh naked edges boundary edges open border 開境界 裸辺",Curve,[M]);
     MeshClosest => ("メッシュ最近点","全三角形を走査し、指定点に最も近い表面上の点を返します。","mesh closest point 最近点",Point,[M,g("point","点",DataType::Point)]);
     MeshFlip => ("メッシュ反転","全三角形の頂点順を反転します。","mesh flip normals 反転",Mesh,[M]);
     MeshWeldExact => ("メッシュ同一点結合","完全に同じXYZの頂点だけを結合。面の崩壊はエラー。Booleanではありません。","mesh weld merge exact vertices 溶接",Mesh,[M]);
