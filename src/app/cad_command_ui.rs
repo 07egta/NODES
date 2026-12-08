@@ -168,6 +168,18 @@ fn blocked_enter(events: &[egui::Event]) -> bool {
     })
 }
 
+fn eligible_shape_arg(
+    runner: &CommandRunner,
+    selected: Option<NodeId>,
+    graph: &Graph,
+) -> Option<Arg> {
+    selected.map(Arg::BrepNode).filter(|arg| {
+        runner.next_step().is_some_and(|step| {
+            step.selection_requirement().is_some() && step.validate_arg(*arg, graph).is_ok()
+        })
+    })
+}
+
 fn unavailable_reason(
     kind: CommandKind,
     graph: &Graph,
@@ -376,11 +388,7 @@ impl CommandUi {
                 blocked_enter(&input.events),
             )
         });
-        let selected_arg = selected.map(Arg::BrepNode).filter(|arg| {
-            self.runner.next_step().is_some_and(|step| {
-                step.selection_requirement().is_some() && step.validate_arg(*arg, graph).is_ok()
-            })
-        });
+        let selected_arg = eligible_shape_arg(&self.runner, selected, graph);
         let stage_enter = self.non_text_enter_action(selected_arg);
         // Capture Escape before the focused TextEdit can consume it.
         let escape_requested = ctx.input(|input| {
@@ -728,6 +736,17 @@ mod tests {
         revision: u64,
         events: Vec<egui::Event>,
     ) -> Option<Result<NodeId, String>> {
+        frame_with_selection(ctx, modal, graph, revision, None, events)
+    }
+
+    fn frame_with_selection(
+        ctx: &egui::Context,
+        modal: &mut CommandUi,
+        graph: &mut Graph,
+        revision: u64,
+        selected: Option<NodeId>,
+        events: Vec<egui::Event>,
+    ) -> Option<Result<NodeId, String>> {
         let mut outcome = None;
         let _ = ctx.run(
             egui::RawInput {
@@ -741,7 +760,7 @@ mod tests {
             },
             |ctx| {
                 modal.poll(ctx);
-                outcome = modal.show(ctx, graph, revision, None, None, [0., 0.]);
+                outcome = modal.show(ctx, graph, revision, None, selected, [0., 0.]);
             },
         );
         outcome
@@ -897,6 +916,66 @@ mod tests {
     }
 
     #[test]
+    fn panel_shape_step_rejects_absent_wrong_and_disabled_selection() {
+        use nodes::model::NodeKind;
+
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let brep = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        let disabled = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        graph.node_mut(disabled).unwrap().off = true;
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::MoveBrep, &graph, 1, [0.; 2])
+            .unwrap();
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        };
+        for selected in [None, Some(point), Some(disabled), Some(brep)] {
+            let arg = eligible_shape_arg(&modal.runner, selected, &graph);
+            assert!(
+                frame_with_selection(&ctx, &mut modal, &mut graph, 1, selected, vec![]).is_none()
+            );
+            assert_eq!(graph, before);
+            if selected != Some(brep) {
+                assert!(arg.is_none());
+                assert!(modal.non_text_enter_action(arg).is_none());
+                assert!(modal.runner.args().is_empty());
+            } else {
+                assert!(frame_with_selection(
+                    &ctx,
+                    &mut modal,
+                    &mut graph,
+                    1,
+                    selected,
+                    vec![enter()],
+                )
+                .is_none());
+                assert_eq!(modal.runner.args(), &[Arg::BrepNode(brep)]);
+            }
+        }
+        assert!(frame_with_selection(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            1,
+            Some(brep),
+            vec![escape()],
+        )
+        .is_none());
+        assert!(!modal.is_open());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
     fn panel_numeric_choices_use_existing_units_without_implicit_values() {
         let graph = Graph::default();
         let length = CommandKind::Box.steps()[1];
@@ -973,14 +1052,14 @@ mod tests {
         );
         modal.rewind_input();
         assert!(modal.runner.args().is_empty());
-        let Arg::Point(restored) = parse_panel_numeric(
+        let restored = parse_panel_numeric(
             modal.runner.next_step().unwrap(),
             &modal.entry,
             modal.numeric_unit,
             &graph,
         )
-        .unwrap()
-        else {
+        .unwrap();
+        let Arg::Point(restored) = restored else {
             panic!("expected restored point");
         };
         assert_eq!(restored.map(f64::to_bits), [-0_f64, 1e-200, -1.].map(f64::to_bits));
