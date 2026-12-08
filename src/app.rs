@@ -307,6 +307,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    recent_projects: crate::recent_projects_ui::RecentProjects,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -493,7 +494,8 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
-            external_open_failure,
+            recent_projects: crate::recent_projects_ui::RecentProjects::load(&settings),
+            external_open_failure:
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -563,6 +565,11 @@ impl NodesApp {
             .get("wire_focus")
             .and_then(|v| crate::canvas::WireFocus::parse(&v))
             .unwrap_or_default();
+        if let Some(path) = app.file_path.clone() {
+            if let Err(e) = app.recent_projects.record(&path) {
+                app.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
+            }
+        }
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
@@ -801,7 +808,10 @@ impl NodesApp {
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
-                self.file_path = Some(path);
+                self.file_path = Some(path.clone());
+                if let Err(e) = self.recent_projects.record(&path) {
+                    self.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
+                }
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -862,7 +872,12 @@ impl NodesApp {
             self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
-            self.file_path = path;
+            self.file_path = path.clone();
+            if let Some(path) = path {
+                if let Err(e) = self.recent_projects.record(&path) {
+                    self.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
+                }
+            }
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -2067,6 +2082,21 @@ impl NodesApp {
                                 self.open_dialog(ctx);
                                 ui.close();
                             }
+                            ui.menu_button("最近開いた作品", |ui| {
+                                if let Some(action) = self.recent_projects.menu(ui) {
+                                    match action {
+                                        crate::recent_projects_ui::Action::Open(path) => {
+                                            self.request(PendingAction::Open(path), ctx);
+                                        }
+                                        crate::recent_projects_ui::Action::Remove(path) => {
+                                            if let Err(e) = self.recent_projects.remove(&path) {
+                                                self.notify(format!("履歴の除去に失敗しました: {e}"), true);
+                                            }
+                                        }
+                                    }
+                                    ui.close();
+                                }
+                            });
                             if ui.button("保存  Ctrl+S").clicked() {
                                 self.save(false);
                                 ui.close();
