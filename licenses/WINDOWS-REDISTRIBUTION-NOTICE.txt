@@ -1,0 +1,87 @@
+NODES — Windows redistribution notices / Windows 配布向け第三者表示
+================================================================
+Initial source audit: 29305e2b9b9015ac1143966cab004438eed03623
+This is an attribution index and development-candidate HOLD, not a
+statement that all redistribution obligations have been satisfied.
+この表示は開発版の索引です。全素材の再配布許諾・最終バイナリの監査完了を意味しません。
+Do not remove original copyright, license or NOTICE files.
+
+NODES: MIT OR Apache-2.0. See ../LICENSE-MIT and ../LICENSE-APACHE.
+Third-party terms remain independent of the application license.
+
+Local / modified source:
+* SolidCraft geom, kernel and sketch: MIT OR Apache-2.0.
+  Copyright (c) 2026 SolidCraft contributors; Copyright (c) 2026 07egta
+  (Melt 3D changes). See local-code/SolidCraft-LICENSE-MIT.txt,
+  local-code/SolidCraft-and-Truck-LICENSE-APACHE.txt and
+  local-code/SOLIDCRAFT-CHANGES.md. Upstream: https://github.com/tangency-labs/solidcraft
+* Truck geometry, meshalgo, shapeops, stepio (modified): Apache-2.0;
+  RICOS Co. Ltd.; see local-code/SolidCraft-and-Truck-LICENSE-APACHE.txt
+  and local-code/VENDOR-CHANGES.md. https://github.com/ricosjp/truck
+* matext4cgmath: Apache-2.0; local-code/matext4cgmath-LICENSE.txt.
+* Monstertruck BasisWindow adaptation: Apache-2.0, upstream authors
+  Yoshinori Tanimura (RICOS) and Moritz Moeller (virtualritz).
+  local-code/Monstertruck-LICENSE.txt and local-code/VENDOR-CHANGES.md.
+  https://github.com/virtualritz/monstertruck/tree/467ac2f50bdca4dd75c6f3d220909443d8853d04
+* SolidCraft Forms edge-loop: MIT, Copyright (c) 2026 SolidCraft contributors;
+  solidcraft-forms/LICENSE-MIT.
+* cadmpeg-codec-rhino 0.6.12 (path-patched): Apache-2.0;
+  crates/cadmpeg-codec-rhino-0.6.12/LICENSE and SOURCE.txt (upstream pin,
+  checksum and four modified files). Do not treat a registry-only report
+  as accounting for the modified path crate.
+* smartstring 1.0.1: declared MPL-2.0+. See crates/smartstring-1.0.1/
+  for original text, copyright and source location. If present in the
+  executable, preserve MPL notices and inform recipients how to obtain
+  corresponding covered source. Recorded source:
+  https://static.crates.io/crates/smartstring/smartstring-1.0.1.crate
+  https://github.com/bodil/smartstring/tree/e407ca23c747257a812d2d2e70bf336412718c3a
+  Confirm actual selection/version and modifications before distribution.
+
+Fonts:
+* NODES JP (assets/MorphletJP.ttf, modified Noto Sans JP): OFL-1.1,
+  Copyright 2014-2021 Adobe (http://www.adobe.com/), Reserved Font Name
+  'Source'. Preserve fonts/Noto-Sans-JP-OFL.txt, do not sell the font
+  by itself, and do not relicense the font as MIT/Apache.
+  Modified family naming and upstream provenance must be verified.
+* epaint_default_fonts 0.33.3: see crates/epaint_default_fonts-0.33.3/fonts/
+  for Hack, Noto Emoji, Ubuntu Light and emoji-icon-font original notices.
+  The package's code license is not the fonts' license.
+
+Runtime / native:
+* Rust standard library and LLVM: see runtime/ (historical Rust 1.100.0
+  texts); verify exact compiler and bundled native objects for each build.
+* Historical gnullvm runtime texts in runtime/ are not proof that current
+  MSVC builds contain MinGW. Dynamic MSVC development ZIP references
+  Microsoft Visual C++ runtime; the existing package does not ship that DLL.
+  See ../docs/WINDOWS_RUNTIME.md. Static CRT and NSIS installer stubs/plugins
+  require separate tool/version, binary and redistribution review.
+  Do not copy arbitrary system DLLs or third-party installers.
+* GPU/OS drivers and runtime-loaded modules are not determined by Cargo.lock.
+  A package declaration, PE import list or successful CI is not clearance.
+
+Rust registry packages:
+* crates/ holds original notices and SOURCE.txt, and the two dependency
+  audit JSON ledgers are historical evidence. They are not a current complete
+  Windows target inventory. ../docs/DEPENDENCIES.md describes limits.
+* Retain upstream copyright/license/NOTICE, modification statements and any
+  selected-license or source-availability obligations. OR is a choice, AND
+  requires all applicable terms. Do not infer permissions from a filename.
+  GPL/LGPL/AGPL alternatives, MPL, custom/missing or ambiguous expressions
+  require review; do not silently choose a new license or replace dependencies.
+
+Assets and fixtures:
+* Examples and screenshots need per-file provenance. No blanket permission
+  for third-party content is inferred from the repository license.
+* McNeel openNURBS sample v7_my_mesh.3dm is external, tests-only; the upstream
+  blob was checked against the pinned upstream commit. Sample redistribution
+  scope remains unresolved. Rhino-generated fixtures and Open CASCADE STEP
+  outputs need generation/rights records; do not add them to the Windows ZIP.
+  Rhino and Grasshopper are third-party names, not endorsements.
+* The default Windows package copies licenses/ automatically. Static candidate
+  also copies .morph examples plus ai-vase.json; development ZIP copies docs/
+  and examples/. Both need review of those actual payload assets.
+* For source and recipient verification, see the source tree's
+  docs/development/WINDOWS_REDISTRIBUTION_ASSETS.md and
+  scripts/audit_redistribution_assets.py. Re-run for the actual package SHA.
+  Unknown rights, absent or altered texts, unreviewed native dependencies,
+  or incomplete final-payload evidence mean HOLD for public redistribution.
