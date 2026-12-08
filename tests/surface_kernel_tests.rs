@@ -641,3 +641,149 @@ mod trim_region_pick {
         check_area(&right, 9900.);
     }
 }
+
+#[test]
+fn divide_surface_grouped_native_grid_correspondence() {
+    use nodes::{
+        surface_kernel::{NurbsSurface, Surface},
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+
+    // Bilinear skew plane with different native ranges in both axes.
+    let surface = Surface::nurbs(
+        NurbsSurface::new(
+            2,
+            2,
+            1,
+            1,
+            vec![2., 2., 6., 6.],
+            vec![-5., -5., 1., 1.],
+            vec![[2., 3., 4.], [5., 11., 4.], [8., 3., 4.], [11., 11., 4.]],
+            vec![1.; 4],
+        )
+        .unwrap(),
+    );
+    let native = divide(&surface, 2., 3., GridParameters::Native, &|| false).unwrap();
+    let unit = divide(&surface, 2., 3., GridParameters::Normalized, &|| false).unwrap();
+    assert_eq!(native.points.len(), 12);
+    assert_eq!(native.normals.len(), 12);
+    assert_eq!(native.parameters.len(), 12);
+    assert_eq!(unit.points, native.points);
+    assert_eq!(unit.normals, native.normals);
+    let expected_u = [2., 4., 6.];
+    let expected_v = [-5., -3., -1., 1.];
+    for (i, &u) in expected_u.iter().enumerate() {
+        for (j, &v) in expected_v.iter().enumerate() {
+            let k = i * 4 + j;
+            let a = (u - 2.) / 4.;
+            let b = (v + 5.) / 6.;
+            xyz(native.parameters[k], [u, v, 0.]);
+            xyz(unit.parameters[k], [a, b, 0.]);
+            xyz(native.points[k], [2. + 6. * a + 3. * b, 3. + 8. * b, 4.]);
+            xyz(native.normals[k], [0., 0., 1.]);
+        }
+    }
+    assert_eq!(native.parameters[0], [2., -5., 0.]);
+    assert_eq!(native.parameters[11], [6., 1., 0.]);
+}
+
+#[test]
+fn divide_surface_grouped_seams_and_sphere_poles_keep_indices() {
+    use nodes::{
+        surface_kernel::Surface,
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+    use std::f64::consts::TAU;
+
+    let cylinder = Surface::frustum(2., 2., 6.).unwrap();
+    let grid = divide(&cylinder, 4., 2., GridParameters::Native, &|| false).unwrap();
+    assert_eq!(grid.points.len(), 15);
+    for i in 0..=4 {
+        for j in 0..=2 {
+            let k = i * 3 + j;
+            let u = i as f64 / 4.;
+            let v = j as f64 / 2.;
+            let (sin, cos) = (TAU * u).sin_cos();
+            xyz(grid.parameters[k], [u, v, 0.]);
+            xyz(grid.points[k], [2. * cos, 2. * sin, 6. * v]);
+            xyz(grid.normals[k], [cos, sin, 0.]);
+        }
+    }
+    for j in 0..3 {
+        assert_eq!(grid.points[j], grid.points[12 + j]);
+        assert_eq!(grid.normals[j], grid.normals[12 + j]);
+        assert_ne!(grid.parameters[j], grid.parameters[12 + j]);
+    }
+
+    let sphere = Surface::sphere(3.).unwrap();
+    let grid = divide(&sphere, 3., 1., GridParameters::Normalized, &|| false).unwrap();
+    assert_eq!(grid.points.len(), 8);
+    for i in 0..=3 {
+        xyz(grid.points[2 * i], [0., 0., -3.]);
+        xyz(grid.normals[2 * i], [0., 0., -1.]);
+        xyz(grid.points[2 * i + 1], [0., 0., 3.]);
+        xyz(grid.normals[2 * i + 1], [0., 0., 1.]);
+    }
+}
+
+#[test]
+fn divide_surface_grouped_invalid_counts_and_cancellation_are_atomic() {
+    use nodes::{
+        surface_kernel::Surface,
+        surface_nodes::divide_surface::{GridParameters, divide},
+    };
+    use std::cell::Cell;
+
+    let surface = Surface::plane(4., 6.).unwrap();
+    let mode = GridParameters::Normalized;
+    for invalid in [0., -1., 1.5, 33., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(divide(&surface, invalid, 2., mode, &|| false).is_err());
+        assert!(divide(&surface, 2., invalid, mode, &|| false).is_err());
+    }
+    let smallest = divide(&surface, 1., 1., mode, &|| false).unwrap();
+    assert_eq!(smallest.points.len(), 4);
+    let largest = divide(&surface, 32., 32., mode, &|| false).unwrap();
+    assert_eq!(largest.points.len(), 1089);
+    assert_eq!(largest.normals.len(), 1089);
+    assert_eq!(largest.parameters.len(), 1089);
+    assert!(divide(&surface, 2., 3., mode, &|| true).is_err());
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() >= 5
+    };
+    assert!(
+        divide(&surface, 2., 3., mode, &stop)
+            .unwrap_err()
+            .contains("停止")
+    );
+}
+
+#[test]
+fn divide_surface_grouped_legacy_point_count_is_unchanged() {
+    use nodes::{
+        surface_kernel::{Surface, SurfaceValue},
+        surface_nodes::{
+            self,
+            divide_surface::{GridParameters, divide},
+        },
+    };
+    use std::sync::Arc;
+
+    let surface = Surface::plane(4., 6.).unwrap();
+    let grouped = divide(&surface, 1., 2., GridParameters::Normalized, &|| false).unwrap();
+    let value = Value::Surface(Arc::new(SurfaceValue::new(surface, &|| false).unwrap()));
+    let legacy = surface_nodes::run(
+        K::DivideSurface,
+        &[&value, &Value::Number(2.), &Value::Number(3.)],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(legacy.len(), 6);
+    for (value, expected) in legacy.iter().zip(grouped.points) {
+        let Value::Point(actual) = value else {
+            panic!("expected legacy point");
+        };
+        xyz(*actual, expected);
+    }
+}
