@@ -592,3 +592,92 @@ fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
         102.7
     );
 }
+
+#[test]
+fn canvas_numeric_drafts_do_not_reach_the_evaluator() {
+    // Exercise an ordinary component input, not just the Number slider or a
+    // detached DragValue. The same evaluator must retain both cached results
+    // while the actual canvas text editor holds an uncommitted draft.
+    for (text, cancel, expected) in [
+        ("-1.25e-2", false, -0.0125_f64),
+        ("2.5E+1", false, 25.0),
+        ("2000000", false, 1_000_000.0),
+        ("-2000000", false, -1_000_000.0),
+        ("NaN", false, 7.0),
+        ("inf", false, 7.0),
+        ("-inf", false, 7.0),
+        ("Infinity", false, 7.0),
+        ("-Infinity", false, 7.0),
+        ("1e999", false, 7.0),
+        ("1e-", false, 7.0),
+        ("12.5", true, 7.0),
+    ] {
+        let mut graph = Graph::default();
+        let edited = graph.add(NodeKind::Add, [40., 40.]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [400., 40.]).unwrap();
+        let params = &mut graph.node_mut(edited).unwrap().params;
+        params.insert("a".into(), 7.);
+        params.insert("b".into(), 2.);
+        graph
+            .node_mut(downstream)
+            .unwrap()
+            .params
+            .insert("b".into(), 3.);
+        graph.connect(edited, downstream, "a").unwrap();
+        let before = graph.clone();
+        let mut test = CanvasTest::new(graph, 1.);
+        let mut evaluator = Evaluator::default();
+        let initial = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&initial, edited), 9.);
+        assert_eq!(scalar(&initial, downstream), 12.);
+
+        test.focus_number(edited, 0);
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        test.frame(vec![
+            key(egui::Key::A, true, select_all),
+            key(egui::Key::A, false, select_all),
+        ]);
+        for character in text.chars() {
+            test.frame(vec![egui::Event::Text(character.to_string())]);
+            assert_eq!(test.project.graph, before, "draft {text}: {character}");
+            assert!(persistence::same_parameter_bits(
+                &before,
+                &test.project.graph
+            ));
+            let evaluated = evaluator.evaluate(&test.project.graph, &|| false);
+            assert_eq!(evaluated.computed, 0, "draft {text}: {character}");
+            assert_eq!(scalar(&evaluated, edited), 9.);
+            assert_eq!(scalar(&evaluated, downstream), 12.);
+        }
+
+        if cancel {
+            for pressed in [true, false] {
+                test.frame(vec![key(egui::Key::Escape, pressed, egui::Modifiers::NONE)]);
+            }
+            test.frame(vec![]);
+            assert!(!test.context.wants_keyboard_input());
+        } else {
+            test.confirm();
+        }
+        let mut expected_graph = before;
+        expected_graph
+            .node_mut(edited)
+            .unwrap()
+            .params
+            .insert("a".into(), expected);
+        assert_eq!(test.project.graph, expected_graph, "final {text}");
+        assert!(persistence::same_parameter_bits(
+            &expected_graph,
+            &test.project.graph
+        ));
+        test.project.graph.validate().unwrap();
+        let evaluated = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(evaluated.computed, if expected == 7. { 0 } else { 2 });
+        assert_eq!(scalar(&evaluated, edited), expected + 2.);
+        assert_eq!(scalar(&evaluated, downstream), (expected + 2.) + 3.);
+    }
+}
