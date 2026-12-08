@@ -154,6 +154,11 @@ fn shift_paths_adapter_checks_scalar_input_and_depth_boundaries() {
         assert!(shift(&full, offset).is_err(), "offset={offset}");
     }
     assert!(run_tree(node, &[full, Tree::default()], &|| false).is_err());
+    let offsets = tree(&[(&[2], &[-1., 1.]), (&[3], &[0.])]);
+    assert_eq!(
+        run_tree(node, &[input(), offsets], &|| false).unwrap(),
+        trailing()
+    );
 }
 
 #[test]

@@ -267,7 +267,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::ShiftPaths => node_spec!(
             "パスをシフト",
-            "正の整数はパスの先頭、負の整数は末尾から階層を削除します。0 は変更なし。同じパスの枝は元の順番で連結し、空枝も保持します。枝の深さ以上を削除するとエラーです。",
+            "正の整数はパスの先頭、負の整数は末尾から階層を削除します。0 は変更なし。同じパスの枝は元の順番で連結し、空枝も保持します。枝の深さ以上を削除するとエラーです。オフセットは先頭の値を使います。",
             "shift paths pshift tree signed offset パス シフト 階層",
             DataType::Any,
             [
@@ -785,9 +785,8 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         }
         K::ShiftPaths => {
             let offset = first_number(&inputs[1])?;
-            if offset.fract() != 0.
-                || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&offset)
-            {
+            let range = f64::from(i32::MIN)..=f64::from(i32::MAX);
+            if offset.fract() != 0. || !range.contains(&offset) {
                 return Err("オフセットは符号付き32ビット整数にしてください。".into());
             }
             dt::shift_paths(tree, offset as i32)?
