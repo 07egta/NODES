@@ -92,7 +92,10 @@ impl fmt::Display for Error {
                 iterations,
                 residual,
                 target,
-            } => write!(f, "未収束: {iterations} 回、残差 {residual:e} N、目標 {target:e} N"),
+            } => write!(
+                f,
+                "未収束: {iterations} 回、残差 {residual:e} N、目標 {target:e} N"
+            ),
         }
     }
 }
@@ -126,6 +129,7 @@ struct Element {
     k: [[f64; 6]; 6],
     volume: f64,
     quality: f64,
+    ccw: bool,
 }
 
 fn check_stop(stop: &dyn Fn() -> bool) -> Result<(), Error> {
@@ -141,7 +145,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn norm(a: &[f64]) -> f64 {
-    a.iter().fold(0.0, |n, &v| n.hypot(v))
+    a.iter().fold(0.0_f64, |n, &v| n.hypot(v))
 }
 
 fn multiply<const N: usize, const M: usize>(a: &[[f64; M]; N], x: &[f64; M]) -> [f64; N] {
@@ -201,12 +205,10 @@ fn element(
     let [x1, y1] = ab.map(|x| x / length);
     let [x2, y2] = ac.map(|x| x / length);
     let cross = x1 * y2 - y1 * x2;
-    let sum = x1 * x1
-        + y1 * y1
-        + x2 * x2
-        + y2 * y2
-        + (x1 - x2).powi(2)
-        + (y1 - y2).powi(2);
+    let sum: f64 = [x1, y1, x2, y2, x1 - x2, y1 - y2]
+        .iter()
+        .map(|x| x * x)
+        .sum();
     let quality = 2.0 * 3.0_f64.sqrt() * cross.abs() / sum;
     if !quality.is_finite() || quality < MIN_QUALITY {
         return Err(Error::Invalid("退化または極端に細い三角形"));
@@ -223,8 +225,7 @@ fn element(
         [0.0, dy[0], 0.0, dy[1], 0.0, dy[2]],
         [dy[0], dx[0], dy[1], dx[1], dy[2], dx[2]],
     ];
-    let columns: [[f64; 3]; 6] =
-        std::array::from_fn(|j| std::array::from_fn(|i| b[i][j]));
+    let columns: [[f64; 3]; 6] = std::array::from_fn(|j| std::array::from_fn(|i| b[i][j]));
     let db = columns.map(|column| multiply(d, &column));
     // Explicitly symmetric local matrix. The operator is sparse, element-wise;
     // no global dense allocation is required.
@@ -252,6 +253,7 @@ fn element(
         k,
         volume,
         quality: quality.min(1.0),
+        ccw: cross > 0.0,
     })
 }
 
@@ -271,7 +273,7 @@ fn build_elements(
     let mut elements = Vec::with_capacity(problem.triangles.len());
     let mut parents: Vec<usize> = (0..problem.triangles.len()).collect();
     let mut used = vec![false; problem.vertices.len()];
-    let mut edges = BTreeMap::<(usize, usize), (usize, bool)>::new();
+    let mut edges = BTreeMap::<(usize, usize), (usize, bool, bool)>::new();
     let mut faces = BTreeSet::new();
     for (i, &ids) in problem.triangles.iter().enumerate() {
         if i & 255 == 0 {
@@ -288,21 +290,26 @@ fn build_elements(
         for id in ids {
             used[id] = true;
         }
+        let e = element(ids, problem.vertices, d, problem.material.thickness)?;
         for (a, b) in [(ids[0], ids[1]), (ids[1], ids[2]), (ids[2], ids[0])] {
             let key = (a.min(b), a.max(b));
-            if let Some((first, paired)) = edges.get_mut(&key) {
+            let side = (a < b) == e.ccw;
+            if let Some((first, paired, first_side)) = edges.get_mut(&key) {
                 if *paired {
                     return Err(Error::Invalid("非多様体辺"));
+                }
+                if *first_side == side {
+                    return Err(Error::Invalid("共有辺の同じ側にある重複要素"));
                 }
                 *paired = true;
                 let x = root(&mut parents, i);
                 let y = root(&mut parents, *first);
                 parents[x] = y;
             } else {
-                edges.insert(key, (i, false));
+                edges.insert(key, (i, false, side));
             }
         }
-        elements.push(element(ids, problem.vertices, d, problem.material.thickness)?);
+        elements.push(e);
     }
     let first = root(&mut parents, 0);
     if used.contains(&false) || (1..parents.len()).any(|i| root(&mut parents, i) != first) {
@@ -449,7 +456,8 @@ fn pcg(
         }
         // Recompute from the actual displacement at apparent convergence and
         // periodically; restart if recursive residual drift is significant.
-        let restart = count % 50 == 0 || norm(&r) <= target || count == options.max_iterations;
+        let restart =
+            count.is_multiple_of(50) || norm(&r) <= target || count == options.max_iterations;
         if restart {
             ku = op.apply(&u)?;
             r = free_residual(force, &ku, fixed);
@@ -481,6 +489,9 @@ fn pcg(
             return Err(Error::Numerical);
         }
         let beta = if restart { 0.0 } else { next / rz };
+        if !beta.is_finite() {
+            return Err(Error::Numerical);
+        }
         for (p, z) in direction.iter_mut().zip(z) {
             *p = z + beta * *p;
         }
@@ -579,9 +590,63 @@ pub fn solve(
         stress,
         iterations: it.count,
         residual: it.residual,
-        relative_residual: (it.initial > 0.0).then(|| it.residual / it.initial),
+        relative_residual: if it.initial > 0.0 {
+            Some(it.residual / it.initial)
+        } else {
+            None
+        },
         residual_target: it.target,
         minimum_quality,
         strain_energy,
+    })
+}
+
+#[derive(Debug)]
+pub struct ReferenceError {
+    /// Maximum Euclidean nodal displacement error [m].
+    pub maximum: f64,
+    /// RMS Euclidean nodal displacement error [m].
+    pub rms: f64,
+    /// Discrete nodal L2 error divided by reference L2; absent for zero reference.
+    pub relative_l2: Option<f64>,
+}
+
+/// Compare displacements in the same vertex order to independent reference
+/// values. This is a nodal error metric, not a certified continuum error bound.
+pub fn displacement_error(
+    solution: &Solution,
+    reference: &[[f64; 2]],
+) -> Result<ReferenceError, Error> {
+    if reference.len() != solution.displacement.len() || reference.is_empty() {
+        return Err(Error::Invalid("参照変位の件数"));
+    }
+    let mut maximum = 0.0_f64;
+    let mut total = 0.0_f64;
+    let mut reference_norm = 0.0_f64;
+    for (actual, expected) in solution.displacement.iter().zip(reference) {
+        let error = (actual[0] - expected[0]).hypot(actual[1] - expected[1]);
+        if !error.is_finite() || expected.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("参照変位の非有限値または数値異常"));
+        }
+        maximum = maximum.max(error);
+        total = total.hypot(error);
+        reference_norm = reference_norm.hypot(expected[0]).hypot(expected[1]);
+    }
+    if !total.is_finite() || !reference_norm.is_finite() {
+        return Err(Error::Numerical);
+    }
+    let relative_l2 = if reference_norm > 0.0 {
+        let relative = total / reference_norm;
+        if !relative.is_finite() {
+            return Err(Error::Numerical);
+        }
+        Some(relative)
+    } else {
+        None
+    };
+    Ok(ReferenceError {
+        maximum,
+        rms: total / (reference.len() as f64).sqrt(),
+        relative_l2,
     })
 }
