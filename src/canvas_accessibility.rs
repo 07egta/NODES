@@ -924,8 +924,14 @@ mod tests {
         use nodes::model::DataType;
 
         let (graph, from, to) = fixture();
-        let first = PortRef { node: from, port: 7 };
-        let second = PortRef { node: from, port: 42 };
+        let first = PortRef {
+            node: from,
+            port: 7,
+        };
+        let second = PortRef {
+            node: from,
+            port: 42,
+        };
         let mut backend = OrderedFixture {
             graph,
             to,
@@ -996,7 +1002,9 @@ mod tests {
 
         ports.focus = Some(Socket::Output(first));
         ports.execute(&ctx, &mut backend, Command::Enter).unwrap();
-        backend.extra_outputs.retain(|(_, port)| port.id != first.port);
+        backend
+            .extra_outputs
+            .retain(|(_, port)| port.id != first.port);
         assert!(Socket::Output(first).label(&backend).is_none());
         assert!(
             Socket::Output(first)
@@ -1007,7 +1015,11 @@ mod tests {
         assert!(ports.execute(&ctx, &mut backend, Command::Enter).is_err());
         assert_eq!(backend.sources, [second]);
         assert!(ports.source.is_none());
-        assert!(incoming_label(&backend, to, "a", Some(second)).unwrap().contains("Length"));
+        assert!(
+            incoming_label(&backend, to, "a", Some(second))
+                .unwrap()
+                .contains("Length")
+        );
     }
 
     fn fixture() -> (Graph, NodeId, NodeId) {
@@ -1277,11 +1289,15 @@ mod tests {
                 .unwrap();
             let picked = sockets(&document)
                 .into_iter()
-                .filter(|candidate| matches!(candidate, Socket::Output(source) if source.node == node))
+                .filter(
+                    |candidate| matches!(candidate, Socket::Output(source) if source.node == node),
+                )
                 .find(|candidate| {
                     candidate
                         .anchor_for(&document, &document.project, rect, &folded)
-                        .is_some_and(|pos| output_hit_rect(pos, document.project.zoom).contains(anchor))
+                        .is_some_and(|pos| {
+                            output_hit_rect(pos, document.project.zoom).contains(anchor)
+                        })
                 })
                 .unwrap();
             assert_eq!(picked, socket);

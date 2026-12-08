@@ -44,8 +44,8 @@ and #891. Do not treat this branch as completion of all six issues.
 Run cargo fmt --all -- --check; cargo check --all-targets --locked;
 cargo clippy --all-targets --locked -- -D warnings; cargo test --all-targets
 --locked; cargo test --locked --bin NODES fold_state -- --nocapture.
-Five tests cover legacy omission/roundtrip, tagged project roundtrip, actual
-scalar evaluation (11 before/after), bulk selection and stale/future ID behavior,
+Six tests cover legacy omission/roundtrip, tagged project roundtrip, actual
+scalar evaluation (11 before/after), bulk selection, metadata cap and stale/future ID behavior,
 deterministic 10k layout with unchanged graph inputs, 512 inverted two-column
 rows (130816 straight-wire order inversions to zero), and 1k-node headless egui
 compact socket hit testing, Shift selection and cross-document isolation.
@@ -65,3 +65,7 @@ tests or timings claimed. Local clone failed DNS and
 cargo/rustc/rustfmt not available; CI pending until observed on exact head.
 
 AI-generated: ChatGPT.
+
+## Inherited CI checkpoint
+
+Parent #1115 exact head Check [47938555262](https://github.com/07egta/NODES/actions/runs/47938555262) failed at fmt (Linux job 147045633345), so check/Clippy/tests and Windows were skipped. Applied its five exact logged rustfmt hunks in the child branch only; parent unchanged. New branch formatting and tests remain unverified. Earlier exact-head push runs were cancelled by the pull_request Check concurrency group; the PR merge tree was identical to its then-head tree. Inspect the final head separately.

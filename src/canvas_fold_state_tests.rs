@@ -97,6 +97,24 @@ fn fold_state_stale_ids_and_explicit_pruning() {
 }
 
 #[test]
+fn fold_state_metadata_limit_and_stale_compaction() {
+    let mut project = grid(4);
+    let maximum = nodes::model::MAX_NODES as NodeId;
+    project.graph.next_id = maximum + 11;
+    project.folded_nodes = (10..=maximum + 10).collect();
+    assert!(project.validate().is_err());
+
+    // A valid set at capacity may contain stale past IDs. Folding a live
+    // selection prunes them once rather than overflowing the metadata limit.
+    project.folded_nodes = (5..maximum + 5).collect();
+    assert_eq!(project.folded_nodes.len(), nodes::model::MAX_NODES);
+    assert!(project.validate().is_ok());
+    assert!(project.set_node_folds(&BTreeSet::from([0, 1]), true));
+    assert_eq!(project.folded_nodes, BTreeSet::from([0, 1]));
+    assert!(project.validate().is_ok());
+}
+
+#[test]
 fn fold_state_10000_node_layout_is_repeatable_and_graph_only_positions_change() {
     let mut project = grid(10_000);
     let selected = (0..10_000).filter(|id| id % 3 == 1).collect();

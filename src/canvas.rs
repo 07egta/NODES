@@ -1375,8 +1375,7 @@ impl GraphCanvas {
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
                 ) {
                     let src = &p.graph.nodes[source_index];
-                    let a =
-                        display_output(src, rect, p.pan, p.zoom, p.folded_nodes.contains(from));
+                    let a = display_output(src, rect, p.pan, p.zoom, p.folded_nodes.contains(from));
                     let b = display_input(
                         n,
                         index,
@@ -2714,8 +2713,7 @@ impl GraphCanvas {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
                 continue;
             };
-            let Some(gr) =
-                group_rect(p, &self.node_indices, &group.nodes, rect, &p.folded_nodes)
+            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect, &p.folded_nodes)
             else {
                 continue;
             };
