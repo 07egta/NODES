@@ -123,7 +123,8 @@ impl Workbook {
 
     pub fn from_json(bytes: &[u8]) -> Res<Self> {
         check_bytes(bytes)?;
-        let result: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let result: Self = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .map_err(|e| e.to_string())?;
         result.validate()?;
         Ok(result)
     }
@@ -482,4 +483,53 @@ pub fn decode_tree_json(bytes: &[u8]) -> Res<Tree> {
     let tree = Tree { branches };
     validate_topology(&tree)?;
     Ok(tree)
+}
+
+
+/// Export one row per original Data Tree branch: path, followed by numbers.
+/// Use the separate tree JSON codec for an exact graph round trip.
+pub fn workbook_from_tree(tree: &Tree) -> Res<Workbook> {
+    validate_topology(tree)?;
+    let mut rows = Vec::new();
+    let mut slots = 0usize;
+    for (path, values) in &tree.branches {
+        slots = slots.saturating_add(values.len()).saturating_add(2);
+        if slots > MAX_ITEMS {
+            return Err(LIMIT.into());
+        }
+        let mut row = vec![Cell::Text(crate::data_tree::path_text(path))];
+        for value in values {
+            row.push(Cell::Number(value.number()?.to_string()));
+        }
+        rows.push(row);
+    }
+    let book = Workbook {
+        version: 1,
+        sheets: vec![Sheet {
+            name: "DataTree".into(),
+            rows,
+        }],
+    };
+    book.validate()?;
+    Ok(book)
+}
+
+/// Read only a user-selected regular file; the byte limit also applies if it
+/// grows after the metadata check. No file is ever read during graph evaluation.
+pub fn read_file(path: &Path) -> Res<Vec<u8>> {
+    use std::io::Read;
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_TABLE_BYTES as u64 {
+        return Err(LIMIT.into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("通常ファイルを指定してください。".into());
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_TABLE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    check_bytes(&bytes)?;
+    Ok(bytes)
 }
