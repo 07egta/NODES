@@ -2,6 +2,9 @@
 //! A failed OpenGL context is never retried in the same winit event loop.
 
 use crate::{app::NodesApp, ui_polish};
+#[cfg(target_os = "windows")]
+#[path = "window_placement.rs"]
+mod window_placement;
 use eframe::egui;
 use std::{
     cell::{Cell, RefCell},
@@ -188,6 +191,8 @@ pub(crate) fn launch(
         "NODES",
         options,
         Box::new(move |cc| {
+            #[cfg(target_os = "windows")]
+            let manage_window = !args.compact && args.screenshot.is_none();
             let inner = NodesApp::new(cc, args.open_file, args.screenshot);
             let app: Box<dyn eframe::App> = if let Some(report) = creator_report {
                 let _ = report.record("app-created");
@@ -197,6 +202,10 @@ pub(crate) fn launch(
                     requested: false,
                 })
             } else {
+                #[cfg(target_os = "windows")]
+                if manage_window {
+                    return Ok(Box::new(window_placement::PlacementApp::new(inner)));
+                }
                 Box::new(inner)
             };
             Ok(app)

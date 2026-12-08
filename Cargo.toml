@@ -35,6 +35,11 @@ solidcraft-geom = { path = "crates/sc-geom" }
 solidcraft-kernel = { path = "crates/sc-kernel" }
 solidcraft-sketch = { path = "crates/sc-sketch" }
 
+# Native root window placement; both versions are already present in Cargo.lock.
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "=0.6.2"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [workspace]
 resolver = "3"
 members = [".", "crates/sc-geom", "crates/sc-kernel", "crates/sc-sketch"]
