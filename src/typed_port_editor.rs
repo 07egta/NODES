@@ -3,7 +3,7 @@ mod copy;
 
 use eframe::egui;
 use nodes::model::{Node, NodeId, NodeKind};
-use nodes::multi_port::session::{PortSession, WireGesture};
+use nodes::multi_port::session::{PortEditLease, PortSession, WireGesture};
 use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
@@ -547,6 +547,51 @@ impl Editor {
         };
     }
 
+    fn output_disconnect_menu(&mut self, output: &egui::Response, endpoint: PortRef, cancel: bool) {
+        // A menu is an intent for a particular endpoint and session generation,
+        // not permission to delete whatever happens to be connected later.
+        let key = egui::Id::new("typed-output-disconnect-intent");
+        if output.secondary_clicked() {
+            output
+                .ctx
+                .data_mut(|data| data.insert_temp(key, (endpoint, self.session.lease())));
+        }
+        output.context_menu(|ui| {
+            let intent = ui
+                .ctx()
+                .data(|data| data.get_temp::<(PortRef, PortEditLease)>(key));
+            let count = self
+                .session
+                .document()
+                .wires
+                .iter()
+                .filter(|wire| wire.from == endpoint)
+                .count();
+            let enabled = !cancel
+                && self.pending.is_none()
+                && count != 0
+                && intent.as_ref().is_some_and(|(from, lease)| {
+                    *from == endpoint && self.session.lease_is_current(lease)
+                });
+            let remove = ui.add_enabled(
+                enabled,
+                egui::Button::new(format!("この出力の配線をすべて外す（{count} 本）")),
+            );
+            if remove.clicked() {
+                if let Some((_, lease)) = intent {
+                    self.notice = match self.session.disconnect_output(&lease, endpoint) {
+                        Ok(n) => format!("出力の配線を {n} 本外しました。"),
+                        Err(e) => format!("配線を外せません。{e}"),
+                    };
+                }
+                ui.close();
+            }
+            if cancel || ui.button("出力解除をキャンセル").clicked() {
+                ui.close();
+            }
+        });
+    }
+
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
         if let Some((_, gesture)) = self.pending.take() {
             self.notice = match self.session.finish_wire(gesture, to, key) {
@@ -737,6 +782,7 @@ impl eframe::App for Editor {
                                     Err(err) => self.notice = err,
                                 }
                             }
+                            self.output_disconnect_menu(&output, endpoint, cancel);
                             if move_to_match && first_output.is_none() && output.enabled() {
                                 first_output = Some(output);
                             }
@@ -1195,6 +1241,95 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), tagged);
         assert_eq!(fs::read(&legacy).unwrap(), old);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn output_context_menu_cancel_fanout_and_history() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let a = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let b = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let z = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("output menu", graph)).unwrap();
+        doc.connect(z, a, "a").unwrap();
+        doc.connect(x, a, "b").unwrap();
+        doc.connect(z, b, "a").unwrap();
+        let mut e = Editor {
+            source: PathBuf::from("not-written.morph"),
+            session: PortSession::open_tagged(&doc.encode().unwrap()).unwrap(),
+            pending: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        let before = e.session.encoded().to_vec();
+        let ctx = egui::Context::default();
+        crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+        ctx.style_mut(|s| s.animation_time = 0.);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |e: &mut Editor, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |c| eframe::App::update(e, c, &mut frame),
+            )
+        };
+        let mut click = |e: &mut Editor, label: &str, button| {
+            let _ = draw(e, vec![]);
+            let at = draw(e, vec![])
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, label))
+                .unwrap_or_else(|| panic!("missing control: {label}"));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = draw(e, vec![egui::Event::PointerMoved(at), event(true)]);
+            let _ = draw(e, vec![event(false)]);
+        };
+        let label = format!("#{point} 出力 Z");
+        click(&mut e, &label, egui::PointerButton::Secondary);
+        click(&mut e, "出力解除をキャンセル", egui::PointerButton::Primary);
+        assert_eq!(e.session.encoded(), before);
+        assert!(!e.session.can_undo());
+        assert!(e.pending.is_none());
+
+        click(&mut e, &label, egui::PointerButton::Secondary);
+        click(
+            &mut e,
+            "この出力の配線をすべて外す（2 本）",
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(e.session.document().wires.len(), 1);
+        assert_eq!(e.input_source(a, "b"), Some(x));
+        assert_eq!(e.input_source(a, "a"), None);
+        assert_eq!(e.input_source(b, "a"), None);
+        assert!(e.pending.is_none());
+        let after = e.session.encoded().to_vec();
+        click(&mut e, "元に戻す", egui::PointerButton::Primary);
+        assert_eq!(e.session.encoded(), before);
+        assert!(!e.session.can_undo());
+        click(&mut e, "やり直す", egui::PointerButton::Primary);
+        assert_eq!(e.session.encoded(), after);
     }
 
     #[test]

@@ -203,6 +203,36 @@ impl PortSession {
         if !candidate.replace_input_wire(expected, next, to, input)? {
             return Ok(false);
         }
+        self.commit_candidate(candidate)?;
+        Ok(true)
+    }
+
+    /// Disconnect every wire originating at exactly this authored endpoint.
+    /// One validated edit means one Undo step, even for a large fan-out.
+    pub fn disconnect_output(&mut self, lease: &PortEditLease, from: PortRef) -> Result<usize, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        // Reuse the same declared-output check as an ordinary wire gesture.
+        self.begin_wire(from)?;
+        let removed = self
+            .document
+            .wires
+            .iter()
+            .filter(|wire| wire.from == from)
+            .count();
+        if removed == 0 {
+            return Ok(0);
+        }
+        let mut candidate = self.document.clone();
+        // The typed envelope owns these wires. Keep the order and identity of
+        // every unrelated route; validate the whole candidate only once.
+        candidate.wires.retain(|wire| wire.from != from);
+        self.commit_candidate(candidate)?;
+        Ok(removed)
+    }
+
+    fn commit_candidate(&mut self, candidate: PortProject) -> Result<(), String> {
         // The byte limit is enforced by encode, after topology validation.
         // Never publish an unsaveable candidate or discard Redo on failure.
         let bytes = candidate.encode()?;
@@ -210,7 +240,7 @@ impl PortSession {
         self.redo = Snapshots::default();
         self.document = candidate;
         self.epoch = Arc::new(Epoch);
-        Ok(true)
+        Ok(())
     }
 
     pub fn undo(&mut self) -> Result<bool, String> {
@@ -256,6 +286,82 @@ mod tests {
     use crate::model::{Graph, NodeKind, Value};
     use crate::multi_port::{PortEvaluator, X_PORT, Z_PORT};
     use crate::persistence::Project;
+
+    #[test]
+    fn output_disconnect_is_endpoint_scoped_atomic_and_lease_checked() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let other = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let a = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let b = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let z = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        let other_z = PortRef {
+            node: other,
+            port: Z_PORT,
+        };
+        let empty = PortRef {
+            node: point,
+            port: crate::multi_port::Y_PORT,
+        };
+        let mut doc = PortProject::from_legacy(Project::new("fan-out", graph)).unwrap();
+        doc.connect(z, a, "a").unwrap();
+        doc.connect(x, a, "b").unwrap();
+        doc.connect(z, b, "a").unwrap();
+        doc.connect(other_z, b, "b").unwrap();
+        let mut session = PortSession::open_tagged(&doc.encode().unwrap()).unwrap();
+        let before = session.encoded().to_vec();
+        let kept: Vec<_> = session
+            .document()
+            .wires
+            .iter()
+            .filter(|w| w.from != z)
+            .cloned()
+            .collect();
+
+        let lease = session.lease();
+        assert_eq!(session.disconnect_output(&lease, empty).unwrap(), 0);
+        assert!(
+            session
+                .disconnect_output(
+                    &lease,
+                    PortRef {
+                        node: point,
+                        port: 99,
+                    },
+                )
+                .is_err()
+        );
+        assert!(session.lease_is_current(&lease));
+        assert_eq!(session.encoded(), before);
+        assert!(!session.can_undo());
+
+        assert_eq!(session.disconnect_output(&lease, z).unwrap(), 2);
+        assert_eq!(session.document().wires, kept);
+        assert_eq!(session.document().project, doc.project);
+        let after = session.encoded().to_vec();
+        assert!(session.undo().unwrap());
+        assert_eq!(session.encoded(), before);
+        assert!(!session.can_undo());
+        assert!(session.can_redo());
+        assert!(session.disconnect_output(&lease, z).is_err());
+        let fresh = session.lease();
+        assert_eq!(session.disconnect_output(&fresh, empty).unwrap(), 0);
+        assert!(session.can_redo());
+        assert!(session.redo().unwrap());
+        assert_eq!(session.encoded(), after);
+        let fresh = session.lease();
+        assert_eq!(session.disconnect_output(&fresh, z).unwrap(), 0);
+        assert!(session.undo().unwrap());
+        assert_eq!(session.encoded(), before);
+        assert!(!session.can_undo());
+    }
 
     #[test]
     fn typed_z_gesture_survives_history_and_reopen_without_adapters() {
