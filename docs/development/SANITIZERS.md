@@ -89,9 +89,12 @@ These fixtures deliberately contain undefined behavior or a deliberate leak.
 They are not Cargo targets, are never linked into NODES, and must remain isolated
 subprocesses.
 
-After the negative controls, the workflow runs
-`cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --workspace --all-targets --locked -- --test-threads=1`.
-This exercises the root package and workspace crates, including the
+After the negative controls, the workflow runs:
+
+- ASan and TSan: `cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --workspace --all-targets --locked -- --test-threads=1`.
+- LSan: `cargo test --target x86_64-unknown-linux-gnu --workspace --all-targets --locked -- --test-threads=1` (no standard-library rebuild is required for leak detection).
+
+These runs exercise the root package and workspace crates, including the
 SolidCraft geometry/kernel/sketch tests and the workspace's parallel import
 paths. Third-party crates excluded from the workspace do not automatically have
 their own unit-test suites executed merely because they are dependencies; their
@@ -102,8 +105,10 @@ workspace tests that call it.
 
 - TSan must observe the synchronization operations used by the program. Rust's
   documented TSan support does not cover `std::sync::atomic::fence` or
-  synchronization implemented with inline assembly. A clean TSan run is not a
-  proof that every possible race is absent.
+  synchronization implemented with inline assembly. TSan is a data-race detector,
+  not a deadlock or all-interleavings proof; #1390 / PR #1530 provides a separate
+  bounded concurrency model. A clean TSan run is not a proof that every possible
+  race is absent.
 - MSan is not enabled in this workflow. It requires all program code to be
   instrumented, including the standard library and C/C++ dependencies. Until
   the complete native dependency graph is verified as instrumented, running it
