@@ -1424,6 +1424,8 @@ impl NodesApp {
             Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked)
         {
             self.notify(format!("削除できません。{error}"), true);
+        } else {
+            self.project.prune_folded_nodes();
         }
     }
     fn apply_canvas_delete(
@@ -5069,6 +5071,7 @@ fn document_changed(a: &Project, b: &Project) -> bool {
     a.name != b.name
         || a.graph != b.graph
         || a.controls != b.controls
+        || a.folded_nodes != b.folded_nodes
         || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
@@ -6929,6 +6932,29 @@ mod tests {
         let before = graph.clone();
         assert!(insert_nodes(&mut graph, &[node], [0., 0.], false).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn fold_edit_is_undoable_without_recalculation() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let mut project = Project::new("fold history", graph);
+        let before = project.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        assert!(project.toggle_node_fold(id));
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph, before.graph);
+        let folded = project.clone();
+        assert!(history.undo(&mut project));
+        assert_eq!(project, before);
+        assert!(history.redo(&mut project));
+        assert_eq!(project, folded);
     }
 
     #[test]

@@ -40,6 +40,10 @@ pub struct Project {
     /// unsavable. Files without this field load with an empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<NodeId>,
+    /// Root canvas compact-card state; not an input to graph evaluation.
+    /// A sorted set makes the serialized order independent of click order.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub folded_nodes: BTreeSet<NodeId>,
 }
 
 fn default_zoom() -> f32 {
@@ -55,7 +59,41 @@ impl Project {
             pan: [32.0, 100.0],
             zoom: 1.0,
             controls: Vec::new(),
+            folded_nodes: BTreeSet::new(),
         }
+    }
+
+    /// Toggle a live, non-reroute card without changing the graph.
+    pub fn toggle_node_fold(&mut self, id: NodeId) -> bool {
+        if self
+            .graph
+            .node(id)
+            .is_none_or(|node| node.kind == crate::model::NodeKind::Reroute)
+        {
+            return false;
+        }
+        if !self.folded_nodes.remove(&id) {
+            if self.folded_nodes.len() >= crate::model::MAX_NODES {
+                self.prune_folded_nodes();
+            }
+            self.folded_nodes.insert(id);
+        }
+        true
+    }
+
+    /// Drop stale view state after explicit deletion; undo retains its own snapshot.
+    pub fn prune_folded_nodes(&mut self) {
+        if self.folded_nodes.is_empty() {
+            return;
+        }
+        let live: BTreeSet<_> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind != crate::model::NodeKind::Reroute)
+            .map(|node| node.id)
+            .collect();
+        self.folded_nodes.retain(|id| live.contains(id));
     }
 
     /// Whether this node is already marked for the operation panel.
@@ -120,6 +158,13 @@ impl Project {
         }
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
+        }
+        // Deleted IDs below next_id are harmless and can be pruned on edits.
+        // Future IDs must never acquire a fold intended for an unrelated node.
+        if self.folded_nodes.len() > crate::model::MAX_NODES
+            || self.folded_nodes.iter().any(|id| *id >= self.graph.next_id)
+        {
+            return Err("折りたたみ状態のノード ID が無効です。".into());
         }
         self.graph.validate_with_cancel(cancel)
     }
