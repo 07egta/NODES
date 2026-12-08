@@ -572,8 +572,17 @@ pub fn run_item(
             let Some(Value::Point(p)) = a.first() else {
                 return Err("点を接続してください。".into());
             };
-            let axis = (num(a, 1)? as usize).min(2);
-            checked_numbers(vec![p[axis]])
+            if !finite_point(*p) {
+                return Err("点の座標が無効です。".into());
+            }
+            let axis_value = num(a, 1)?;
+            if !axis_value.is_finite()
+                || axis_value.fract() != 0.
+                || !(0.0..=2.0).contains(&axis_value)
+            {
+                return Err("座標成分には 0 (X)、1 (Y)、2 (Z) を指定してください。".into());
+            }
+            checked_numbers(vec![p[axis_value as usize]])
         }
         _ => Err("このノードは 1 つずつ計算できません。".into()),
     }
