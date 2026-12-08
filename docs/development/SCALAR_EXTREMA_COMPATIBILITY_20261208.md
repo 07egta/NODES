@@ -14,7 +14,7 @@ Only scalar Min/Max, list Bounds, the existing numeric comparison nodes, and Cla
 
 | Area | Existing contract / finding | Result |
 |---|---|---|
-| Min / Max | Two scalar inputs; finite values are read through `Value::number`. Equal values are valid. | Existing implementation retained. Added graph-level equal-value, signed-zero, finite-extreme, and non-finite regressions. |
+| Min / Max | Two scalar inputs; finite values are read through `Value::number`. Equal values are valid. Disconnected inputs retain the existing A=0 / B=10 defaults. | Existing implementation retained. Added graph-level defaults, equal-value, signed-zero, finite-extreme, and non-finite regressions. |
 | Bounds | Legacy `NodeKind::Bounds` generated (+∞, −∞) for an empty list and failed finite-output validation. `MathBounds` already returned no values. | Legacy Bounds now returns no values for an empty list, matching the existing MathBounds empty-output contract. Non-empty results remain [minimum, maximum]. |
 | Comparisons | `MathLargerOrEqual`, `MathSmallerOrEqual`, and `MathNotEqual` use finite scalar access and direct IEEE comparisons. | Existing operators retained. Fixtures verify inclusive equality, exact inequality, signed zero, missing inputs, and rejection of NaN/±∞. |
 | Clamp | Existing three-scalar NODES port contract was retained; reversed endpoints previously returned an error. | Endpoints are normalized to numeric low/high before clamping. Equal endpoints collapse to that single value. All three inputs remain finite-only. |
@@ -32,7 +32,7 @@ Public references do not define empty-list, NaN/Infinity, signed-zero, or revers
 ## Independent regression fixtures
 
 The existing `tests/aggregate_numeric_regressions.rs` suite now includes `scalar_extrema_compatibility`:
-- Min/Max: equal inputs, ±0 tie selection, and ±f64::MAX.
+- Min/Max: disconnected defaults, equal inputs, ±0 tie selection, ±f64::MAX, and non-finite rejection.
 - Bounds and MathBounds: empty, singleton, all-equal, reversed item order, signed zero, extreme finite values, and non-finite rejection.
 - Comparisons: inclusive equal cases, inequality, signed zero, missing inputs, and NaN/±∞ rejection.
 - Clamp: reversed endpoints in both directions, equal endpoints, missing input, and non-finite values in each input position.

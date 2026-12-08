@@ -154,14 +154,11 @@ mod weighted_uniform_tiny_graph {
 
 /// Grasshopper public-component contract fixtures for scalar extrema and Clamp.
 /// The public index identifies Min/Max as two-item extrema, Bounds as a list
-/// domain, and Larger/Smaller as inclusive comparisons. Edge cases not stated
-/// by the public docs are recorded as explicit NODES policies below.
+/// domain, and Larger/Smaller as inclusive comparisons. Unspecified edge cases
+/// are recorded as explicit NODES policies rather than runtime-parity claims.
 mod scalar_extrema_compatibility {
     use nodes::{
-        engine::Evaluator,
-        gh_maths,
-        gh_nodes,
-        math_nodes,
+        engine::Evaluator, gh_maths, gh_nodes, math_nodes,
         model::{Graph, NodeKind, Value},
     };
 
@@ -183,6 +180,21 @@ mod scalar_extrema_compatibility {
         graph.connect(left_id, output_id, "a")?;
         graph.connect(right_id, output_id, "b")?;
 
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        match evaluation.outputs.get(&output_id) {
+            Some(Ok(tree)) => tree
+                .branches
+                .get(&vec![0])
+                .cloned()
+                .ok_or_else(|| "scalar output branch is missing".to_string()),
+            Some(Err(error)) => Err(error.clone()),
+            None => Err("scalar output is missing".into()),
+        }
+    }
+
+    fn graph_default(kind: NodeKind) -> Result<Vec<Value>, String> {
+        let mut graph = Graph::default();
+        let output_id = graph.add(kind, [0.0, 0.0])?;
         let evaluation = Evaluator::default().evaluate(&graph, &|| false);
         match evaluation.outputs.get(&output_id) {
             Some(Ok(tree)) => tree
@@ -240,6 +252,8 @@ mod scalar_extrema_compatibility {
 
         assert_eq!(numbers(&graph_pair(Min, 7.0, 7.0).unwrap()), vec![7.0]);
         assert_eq!(numbers(&graph_pair(Max, 7.0, 7.0).unwrap()), vec![7.0]);
+        assert_eq!(numbers(&graph_default(Min).unwrap()), vec![0.0]);
+        assert_eq!(numbers(&graph_default(Max).unwrap()), vec![10.0]);
         assert_eq!(
             numbers(&graph_pair(Min, f64::MAX, -f64::MAX).unwrap()),
             vec![-f64::MAX]
@@ -276,9 +290,18 @@ mod scalar_extrema_compatibility {
 
         for kind in [Bounds, MathBounds] {
             assert!(bounds(kind, &[]).unwrap().is_empty());
-            assert_eq!(numbers(&bounds(kind, &[4.0]).unwrap()), vec![4.0, 4.0]);
-            assert_eq!(numbers(&bounds(kind, &[4.0, 4.0, 4.0]).unwrap()), vec![4.0, 4.0]);
-            assert_eq!(numbers(&bounds(kind, &[3.0, -2.0, 8.0, 1.0]).unwrap()), vec![-2.0, 8.0]);
+            assert_eq!(
+                numbers(&bounds(kind, &[4.0]).unwrap()),
+                vec![4.0, 4.0]
+            );
+            assert_eq!(
+                numbers(&bounds(kind, &[4.0, 4.0, 4.0]).unwrap()),
+                vec![4.0, 4.0]
+            );
+            assert_eq!(
+                numbers(&bounds(kind, &[3.0, -2.0, 8.0, 1.0]).unwrap()),
+                vec![-2.0, 8.0]
+            );
             assert_eq!(
                 numbers(&bounds(kind, &[f64::MAX, -f64::MAX]).unwrap()),
                 vec![-f64::MAX, f64::MAX]
@@ -298,16 +321,43 @@ mod scalar_extrema_compatibility {
     fn grasshopper_larger_smaller_comparisons_are_inclusive_and_exact() {
         use NodeKind::{MathLargerOrEqual, MathNotEqual, MathSmallerOrEqual};
 
-        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[3.0, 3.0]).unwrap()), vec![1.0]);
-        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[2.0, 3.0]).unwrap()), vec![0.0]);
-        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[3.0, 3.0]).unwrap()), vec![1.0]);
-        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[4.0, 3.0]).unwrap()), vec![0.0]);
-        assert_eq!(numbers(&comparison(MathNotEqual, &[3.0, 3.0]).unwrap()), vec![0.0]);
-        assert_eq!(numbers(&comparison(MathNotEqual, &[3.0, 4.0]).unwrap()), vec![1.0]);
+        assert_eq!(
+            numbers(&comparison(MathLargerOrEqual, &[3.0, 3.0]).unwrap()),
+            vec![1.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathLargerOrEqual, &[2.0, 3.0]).unwrap()),
+            vec![0.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathSmallerOrEqual, &[3.0, 3.0]).unwrap()),
+            vec![1.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathSmallerOrEqual, &[4.0, 3.0]).unwrap()),
+            vec![0.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathNotEqual, &[3.0, 3.0]).unwrap()),
+            vec![0.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathNotEqual, &[3.0, 4.0]).unwrap()),
+            vec![1.0]
+        );
 
-        assert_eq!(numbers(&comparison(MathLargerOrEqual, &[-0.0, 0.0]).unwrap()), vec![1.0]);
-        assert_eq!(numbers(&comparison(MathSmallerOrEqual, &[-0.0, 0.0]).unwrap()), vec![1.0]);
-        assert_eq!(numbers(&comparison(MathNotEqual, &[-0.0, 0.0]).unwrap()), vec![0.0]);
+        assert_eq!(
+            numbers(&comparison(MathLargerOrEqual, &[-0.0, 0.0]).unwrap()),
+            vec![1.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathSmallerOrEqual, &[-0.0, 0.0]).unwrap()),
+            vec![1.0]
+        );
+        assert_eq!(
+            numbers(&comparison(MathNotEqual, &[-0.0, 0.0]).unwrap()),
+            vec![0.0]
+        );
 
         for kind in [MathLargerOrEqual, MathSmallerOrEqual, MathNotEqual] {
             assert!(comparison(kind, &[]).is_err());
@@ -319,18 +369,18 @@ mod scalar_extrema_compatibility {
 
     #[test]
     fn clamp_normalizes_reversed_endpoints_and_handles_collapsed_domains() {
-        assert_eq!(clamp(&[3.0, -2.0, 5.0]).unwrap(), 3.0);
+        assert_eq!(clamp(&[99.0, -2.0, 5.0]).unwrap(), 5.0);
+        assert_eq!(clamp(&[-99.0, -2.0, 5.0]).unwrap(), -2.0);
+        assert_eq!(clamp(&[3.0, 5.0, -2.0]).unwrap(), 3.0);
         assert_eq!(clamp(&[99.0, 5.0, -2.0]).unwrap(), 5.0);
         assert_eq!(clamp(&[-99.0, 5.0, -2.0]).unwrap(), -2.0);
         assert_eq!(clamp(&[99.0, 5.0, 5.0]).unwrap(), 5.0);
         assert!(clamp(&[]).is_err());
 
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            for index in 0..3 {
-                let mut input = vec![0.0, -1.0, 1.0];
-                input[index] = invalid;
-                assert!(clamp(&input).is_err());
-            }
+            assert!(clamp(&[invalid, -1.0, 1.0]).is_err());
+            assert!(clamp(&[0.0, invalid, 1.0]).is_err());
+            assert!(clamp(&[0.0, -1.0, invalid]).is_err());
         }
     }
 }
