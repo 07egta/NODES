@@ -416,6 +416,8 @@ pub struct CommandPalette {
     pub ime_composing: bool,
     /// Set by `request_open` so the text field takes focus on the next frame.
     pub focus_requested: bool,
+    /// Widget that owned keyboard focus before the search field opened.
+    previous_focus: Option<egui::Id>,
 }
 
 /// A deterministic keyboard result.
@@ -443,11 +445,13 @@ impl CommandPalette {
         self.cursor = 0;
         self.ime_composing = false;
         self.focus_requested = true;
+        self.previous_focus = None;
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.ime_composing = false;
+        self.focus_requested = false;
     }
 
     /// Filter and rank the registry. The empty query returns the curated order.
@@ -471,6 +475,8 @@ impl CommandPalette {
             self.cursor = 0;
             return;
         }
+        // A previous filter may have shortened the list before navigation.
+        self.cursor %= count;
         let count = count as isize;
         let next = (self.cursor as isize + delta).rem_euclid(count);
         self.cursor = next as usize;
@@ -478,7 +484,7 @@ impl CommandPalette {
 
     /// Apply one key without touching egui. Called by `show` after IME tracking.
     pub fn handle_key(&mut self, key: PaletteKey, results: &[Command]) -> PaletteOutcome {
-        if self.ime_composing {
+        if !self.open || self.ime_composing {
             // The IME owns Enter (and candidate selection) during composition.
             return PaletteOutcome::None;
         }
@@ -496,6 +502,7 @@ impl CommandPalette {
                 PaletteOutcome::Moved
             }
             PaletteKey::Enter => {
+                self.cursor = self.cursor.min(results.len().saturating_sub(1));
                 let Some(item) = results.get(self.cursor) else {
                     return PaletteOutcome::None;
                 };
@@ -537,8 +544,10 @@ impl CommandPalette {
             self.ime_composing = false;
             return None;
         }
+        if self.focus_requested {
+            self.previous_focus = ctx.memory(|memory| memory.focused());
+        }
         let ime_event = self.track_ime(ctx);
-        let results = self.results(context);
         let composing = ime_event || self.ime_composing;
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -585,13 +594,17 @@ impl CommandPalette {
                     response.request_focus();
                     self.focus_requested = false;
                 }
-                if response.changed() {
+                // The text edit must finish before filtering and handling Enter.
+                // Otherwise Enter can execute a row from the previous query.
+                let query_changed = response.changed();
+                let results = self.results(context);
+                if query_changed {
                     self.cursor = 0;
                     scroll_to_cursor = true;
-                } else {
-                    if escape {
-                        self.handle_key(PaletteKey::Escape, &results);
-                    }
+                }
+                if escape {
+                    self.handle_key(PaletteKey::Escape, &results);
+                } else if !query_changed {
                     if down {
                         self.handle_key(PaletteKey::Down, &results);
                         scroll_to_cursor = true;
@@ -628,7 +641,7 @@ impl CommandPalette {
                             if index == self.cursor && scroll_to_cursor {
                                 row.scroll_to_me(Some(egui::Align::Center));
                             }
-                            if row.clicked() && item.enabled {
+                            if row.clicked() && item.enabled && !query_changed && !composing {
                                 chosen = Some(item.action);
                             }
                         }
@@ -642,14 +655,20 @@ impl CommandPalette {
                     });
             });
 
-        if let Some(action) = chosen {
+        if chosen.is_some() || !open || escape {
             self.close();
-            return Some(action);
+            // Return focus to the previous widget, or release the search field
+            // so normal application shortcuts work again after Escape.
+            let previous = self.previous_focus.take();
+            ctx.memory_mut(|memory| {
+                if let Some(id) = previous {
+                    memory.request_focus(id);
+                } else {
+                    memory.surrender_focus(egui::Id::new("command_palette_query"));
+                }
+            });
         }
-        if !open || escape {
-            self.close();
-        }
-        None
+        chosen
     }
 }
 
@@ -921,6 +940,101 @@ mod tests {
         assert_eq!(palette.cursor, 0);
         palette.move_cursor(1, 0);
         assert_eq!(palette.cursor, 0);
+    }
+
+
+    #[test]
+    fn keyboard_fixture_wrapping_and_stale_cursor() {
+        let items = commands(&sample_context());
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        palette.cursor = items.len() + 5;
+        assert_eq!(palette.handle_key(PaletteKey::Down, &items), PaletteOutcome::Moved);
+        assert_eq!(palette.cursor, 6);
+        assert_eq!(palette.handle_key(PaletteKey::Up, &items), PaletteOutcome::Moved);
+        assert_eq!(palette.cursor, 5);
+        palette.cursor = usize::MAX;
+        assert_eq!(
+            palette.handle_key(PaletteKey::Enter, &items),
+            PaletteOutcome::Execute(CommandAction::Tutorial)
+        );
+        assert!(!palette.open);
+        assert_eq!(palette.handle_key(PaletteKey::Down, &items), PaletteOutcome::None);
+    }
+
+    #[test]
+    fn keyboard_fixture_empty_disabled_and_reopen() {
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        palette.query = "unmatched-query".into();
+        let empty = palette.results(&sample_context());
+        assert!(empty.is_empty());
+        assert_eq!(palette.handle_key(PaletteKey::Down, &empty), PaletteOutcome::Moved);
+        assert_eq!(palette.cursor, 0);
+        assert_eq!(palette.handle_key(PaletteKey::Enter, &empty), PaletteOutcome::None);
+        assert!(palette.open);
+        let disabled = commands(&AppCommandContext::default());
+        palette.cursor = disabled.iter().position(|item| item.id == "edit.undo").unwrap();
+        assert_eq!(palette.handle_key(PaletteKey::Enter, &disabled), PaletteOutcome::None);
+        assert!(palette.open);
+        assert_eq!(palette.handle_key(PaletteKey::Escape, &disabled), PaletteOutcome::Closed);
+        palette.request_open();
+        assert!(palette.open);
+        assert_eq!(palette.cursor, 0);
+        assert!(palette.query.is_empty());
+        assert!(palette.focus_requested);
+    }
+
+    #[test]
+    fn keyboard_fixture_ime_preedit_does_not_navigate_or_close() {
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let items = commands(&sample_context());
+        palette.ime_composing = true;
+        for key in [PaletteKey::Up, PaletteKey::Down, PaletteKey::Enter, PaletteKey::Escape] {
+            assert_eq!(palette.handle_key(key, &items), PaletteOutcome::None);
+            assert_eq!(palette.cursor, 0);
+            assert!(palette.open);
+        }
+        palette.ime_composing = false;
+        assert_eq!(palette.handle_key(PaletteKey::Escape, &items), PaletteOutcome::Closed);
+    }
+
+    #[test]
+    fn keyboard_fixture_headless_escape_releases_query_focus() {
+        let ctx = egui::Context::default();
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let context = sample_context();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ctx.run(input(vec![]), |ctx| {
+                assert!(palette.show(ctx, &context).is_none());
+            });
+        }
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        ctx.run(input(vec![escape]), |ctx| {
+            assert!(palette.show(ctx, &context).is_none());
+        });
+        assert!(!palette.open);
+        assert!(!palette.focus_requested);
+        assert_ne!(
+            ctx.memory(|memory| memory.focused()),
+            Some(egui::Id::new("command_palette_query"))
+        );
     }
 
     #[test]
