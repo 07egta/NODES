@@ -14,6 +14,7 @@ pub mod demand_eval;
 pub mod diagnostics;
 pub mod engine;
 pub mod export_3dm;
+pub mod fabrication_estimates;
 pub mod expr;
 mod field_nodes;
 pub mod friendly;
