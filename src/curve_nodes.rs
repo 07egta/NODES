@@ -418,7 +418,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "曲線の最高点・最低点",
             "curve extremes highest lowest x-tremez plane normal",
             "Grasshopper 1 Extremes互換: 平面法線方向の最高点(H)と最低点(L)。mode=0/1で選択。mode=2/3はNODES拡張の正規化曲線パラメータ。基準平面は原点と法線で指定。複数同値極値は最小パラメータを採用、全区間平坦時は始点を採用。解析保証は折れ線と低次数非有理NURBSに限り、それ以外は明示エラー。",
-            Point,
+            Any,
             [
                 C,
                 g("origin", "基準平面の原点", DataType::Point),
@@ -496,10 +496,10 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
             return Err("Extremes: 高さが有限ではありません。".into());
         }
         // Earlier t wins ties (including a perfectly flat interval).
-        if lo.as_ref().is_none_or(|(h, _, _)| height < *h) {
+        if lo.as_ref().is_none_or(|(h, _, _)| height < *h - 1e-12 * h.abs().max(1.)) {
             lo = Some((height, t, point));
         }
-        if hi.as_ref().is_none_or(|(h, _, _)| height > *h) {
+        if hi.as_ref().is_none_or(|(h, _, _)| height > *h + 1e-12 * h.abs().max(1.)) {
             hi = Some((height, t, point));
         }
     }
@@ -864,6 +864,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
         CurveExtremes => {
             let mode = num(a, 3)? as usize;
+            if mode > 3 { return Err("Extremes: modeは0〜3です。".into()); }
+            // Origin shifts heights equally and cannot change either selected point.
+            let _origin = arg(a, 1)?;
             return curve_extremes(curve(a, 0)?, arg(a, 2)?, mode, cancel);
         }
         CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
