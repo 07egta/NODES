@@ -69,13 +69,14 @@ fn write_request(path: &Path, edits: &[Json]) -> Vec<u8> {
     bytes
 }
 
-fn number_preview(report: &Json, id: u64) -> &Json {
-    &report["result"]["evaluation"]["nodes"]
+fn number_preview(report: &Json, id: u64) -> Json {
+    report["result"]["evaluation"]["nodes"]
         .as_array()
         .unwrap()
         .iter()
         .find(|node| node["node_id"] == id)
         .unwrap()["data"]["preview"][0]["value"]
+        .clone()
 }
 
 // Native IDs are deterministic in a newly built project: 0 and 1 are
@@ -118,25 +119,14 @@ fn existing_cli_rewire_fanout_and_replay_preserve_v1_connection_semantics() {
 
     // Replace the old source of sum.a, and connect the same new source to
     // a DIFFERENT input. Per-target duplicate rejection must not ban fanout.
-    let request_bytes = write_request(
-        &request,
-        &[wire("1", "3", "a"), wire("1", "4", "b")],
-    );
+    let request_bytes = write_request(&request, &[wire("1", "3", "a"), wire("1", "4", "b")]);
     let applied = cli("apply", &[&source, &request, &destination], 0);
     assert_eq!(number_preview(&applied, 3), 14.0);
     assert_eq!(number_preview(&applied, 4), 25.0);
-    expected
-        .graph
-        .node_mut(3)
-        .unwrap()
-        .inputs
-        .insert("a".into(), 1);
-    expected
-        .graph
-        .node_mut(4)
-        .unwrap()
-        .inputs
-        .insert("b".into(), 1);
+    let sum = expected.graph.node_mut(3).unwrap();
+    sum.inputs.insert("a".into(), 1);
+    let downstream = expected.graph.node_mut(4).unwrap();
+    downstream.inputs.insert("b".into(), 1);
     assert_eq!(persistence::load(&destination).unwrap(), expected);
     assert_eq!(fs::read(&source).unwrap(), before);
     assert_eq!(fs::read(&request).unwrap(), request_bytes);
