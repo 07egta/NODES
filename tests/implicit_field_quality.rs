@@ -79,3 +79,75 @@ fn clipped_gyroid_band_is_audited_at_two_resolutions() {
         assert!(error <= lipschitz * pitch * (3.0_f64).sqrt());
     }
 }
+
+#[path = "../tools/gpu-compute/examples/field_mesh_handoff/cube.rs"]
+mod handoff;
+
+#[test]
+fn sampled_grid_handoff() {
+    let extent = 2.3;
+    let resolution = 32;
+    let radius = 1.17;
+    let side = handoff::side(extent, resolution).unwrap();
+    let pitch = 2.0 * extent / resolution as f64;
+    let point = |i: usize| {
+        [i % side, (i / side) % side, i / (side * side)]
+            .map(|index| -extent + (index as f64 - 0.5) * pitch)
+    };
+    let values: Vec<_> = (0..side.pow(3))
+        .map(|i| sphere_sdf(point(i), radius))
+        .collect();
+    let cpu = handoff::Cube::new(extent, resolution, values).unwrap();
+    let mut bytes = Vec::new();
+    cpu.write(&mut bytes).unwrap();
+    let decoded = handoff::Cube::read(bytes.as_slice()).unwrap();
+    assert_eq!(decoded.at(point(0)).unwrap(), cpu.at(point(0)).unwrap());
+    assert!(decoded.at([0.0; 3]).is_err());
+    assert!(handoff::Cube::read(&bytes[..bytes.len() - 1]).is_err());
+    bytes.push(0);
+    assert!(handoff::Cube::read(bytes.as_slice()).is_err());
+
+    // CI can supply the file emitted by the standalone sampler, and a hardware
+    // run can supply a fully validated GPU export. The file is not itself a
+    // proof of backend; verify the sampler's separate receipt.
+    let external = std::env::var_os("NODES_FIELD_GRID");
+    let grid = match &external {
+        Some(path) => handoff::Cube::read(std::io::BufReader::new(
+            std::fs::File::open(path).unwrap(),
+        ))
+        .unwrap(),
+        None => decoded,
+    };
+    assert_eq!(grid.extent, extent);
+    assert_eq!(grid.resolution, resolution);
+    let mut max_sample_error = 0.0_f64;
+    for i in 0..side.pow(3) {
+        let p = point(i);
+        let expected = sphere_sdf(p, radius);
+        let actual = grid.at(p).unwrap();
+        assert_eq!(actual < 0.0, expected < 0.0);
+        max_sample_error = max_sample_error.max((actual - expected).abs());
+        assert!((actual - expected).abs() <= 2e-4 + 1e-5 * expected.abs());
+    }
+    let start = std::time::Instant::now();
+    let mesh = mesh_field(extent, resolution, |p| grid.at(p), &|| false).unwrap();
+    let elapsed = start.elapsed();
+    check_topology(&mesh);
+    let max_vertex_error = mesh
+        .vertices
+        .iter()
+        .map(|&p| sphere_sdf(p, radius).abs())
+        .fold(0.0_f64, f64::max);
+    let relative_volume_error =
+        (volume(&mesh).abs() - 4.0 * PI * radius.powi(3) / 3.0).abs()
+            / (4.0 * PI * radius.powi(3) / 3.0);
+    assert!(max_vertex_error <= 3.0 * pitch * pitch / radius);
+    assert!(relative_volume_error <= 0.05);
+    assert!(mesh_field(extent, resolution, |p| grid.at(p), &|| true).is_err());
+    println!(
+        "external={} samples={} max_sample_error={max_sample_error:e} max_vertex_error={max_vertex_error:e} volume_error={relative_volume_error:e} mesh_ms={:.3}",
+        external.is_some(),
+        side.pow(3),
+        elapsed.as_secs_f64() * 1000.0
+    );
+}
