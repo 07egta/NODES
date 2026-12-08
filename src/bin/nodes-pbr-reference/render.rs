@@ -489,6 +489,9 @@ pub fn render(
             let mut coverage = 0usize;
             for sy in 0..options.samples {
                 for sx in 0..options.samples {
+                    if cancel() {
+                        return Err("Rendering cancelled.".into());
+                    }
                     let fx = (x as f64 + (sx as f64 + 0.5) / options.samples as f64)
                         / options.width as f64
                         - 0.5;
