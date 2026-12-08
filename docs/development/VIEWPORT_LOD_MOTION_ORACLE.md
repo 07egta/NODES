@@ -8,6 +8,14 @@ Do not create a competing production LOD selector or change those PRs here.
 This is a main-based test-only contribution, not an implementation of
 hysteresis, asynchronous adoption, mesh simplification or culling.
 
+Post-publication overlap check found earlier Draft #1796, stacked on
+#1192, which owns candidate-side geometry update/adoption, projection
+quality, fractional DPI and painter tests plus parent formatting fixes.
+This PR is the main-based legacy baseline and actual RawInput wheel
+handler replay only. Do not replace #1796 or duplicate its adoption
+fixtures. The two test modules append at the end of viewport.rs; keep
+both declarations only if the integrated review finds them useful.
+
 ## Root cause (source inspection)
 
 The main viewport enables LOD above 100,000 retained triangles. In
@@ -50,10 +58,14 @@ Run from repository root:
 
 ```powershell
 cargo test --locked --bin NODES lod_motion_sparse_oracle_is_visible_during_zoom_and_after_idle
+cargo test --locked --bin NODES lod_motion_dense_legacy_baseline_or_fixed
 cargo test --locked --bin NODES lod_motion_dense_matches_full_detail_during_zoom_and_after_idle -- --ignored --nocapture
 ```
 
-The second test is deliberately ignored by the normal suite on legacy
+The normal-suite dense characterization accepts only the known legacy
+missing frames (0, 2, 4, 6, 7, 8 with a mismatched final RGBA) or exact
+reference equality. It does not establish acceptance of the fix.
+The third test is deliberately ignored by the normal suite on legacy
 main: it is a strict regression test expected to fail until #1192 (or
 an equivalent reviewed production fix) is integrated. Remove its ignore
 attribute after it passes on the integrated exact SHA. Do not weaken
