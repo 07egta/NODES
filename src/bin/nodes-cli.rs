@@ -33,6 +33,8 @@ Usage:
   nodes-cli diagnose PROJECT.morph
   nodes-cli diff BEFORE.morph AFTER.morph
   nodes-cli diff-content BEFORE.morph AFTER.morph
+  nodes-cli collab-review BASE.morph OURS.morph THEIRS.morph
+  nodes-cli collab-merge BASE.morph OURS.morph THEIRS.morph RESOLUTIONS.json NEW_DIRECTORY
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
@@ -51,6 +53,8 @@ Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage
 validate checks structure and the restricted capability policy without evaluation.
 diagnose evaluates once and reports root failure candidates and measured node costs.
 diff compares native files without evaluating them; diff-content ignores presentation and metadata.
+collab-review reports three-way changes and conflicts; collab-merge requires revision-bound decisions.
+collab-merge writes merged.morph only to a newly created directory; originals stay untouched.
 Evaluation failures also include error.diagnostics; exit code remains 1.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
@@ -506,13 +510,59 @@ fn export_stl(
     }))
 }
 
+fn collaboration_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::collaboration::{self, Resolutions};
+    let load = |index: usize| {
+        persistence::load(Path::new(&arguments[index]))
+            .map_err(|message| problem("invalid_project", message))
+    };
+    let (base, ours, theirs) = (load(0)?, load(1)?, load(2)?);
+    let resolutions = if command == "collab-merge" {
+        let bytes = read_request_bytes(Path::new(&arguments[3]))?;
+        Some(
+            serde_json::from_slice::<Resolutions>(&bytes)
+                .map_err(|error| problem("invalid_resolution", error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let prepared = collaboration::prepare(&base, &ours, &theirs, resolutions.as_ref(), &|| false)
+        .map_err(|message| problem("collaboration_failed", message))?;
+    if command == "collab-review" || !prepared.review.applicable {
+        return Ok(json!({"review": prepared.review, "saved": false}));
+    }
+    // Reread all snapshots before publication. Do not replace any input,
+    // existing directory, symlink or previous merge output.
+    for (index, expected) in [&base, &ours, &theirs].into_iter().enumerate() {
+        let current = load(index)?;
+        let exact = |project: &Project| {
+            persistence::encode_normal_copy(project)
+                .map_err(|message| problem("collaboration_failed", message))
+        };
+        if exact(expected)? != exact(&current)? {
+            return Err(problem("stale_revision", "Input changed; review again."));
+        }
+    }
+    let candidate = prepared
+        .candidate()
+        .ok_or_else(|| problem("collaboration_failed", "No validated candidate."))?;
+    let directory = Path::new(&arguments[4]);
+    fs::create_dir(directory).map_err(|error| problem("new_directory", error.to_string()))?;
+    if let Err(message) = persistence::save(&directory.join("merged.morph"), candidate) {
+        let _ = fs::remove_dir(directory);
+        return Err(problem("save_failed", message));
+    }
+    Ok(json!({"review": prepared.review, "saved": true}))
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" => 2,
-        "apply" | "pack-part" => 3,
+        "apply" | "pack-part" | "collab-review" => 3,
+        "collab-merge" => 5,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
@@ -576,6 +626,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 .map_err(|message| problem("diff_failed", message))?;
             Ok(json!(report))
         }
+        "collab-review" | "collab-merge" => collaboration_command(command, arguments),
         "build" => {
             protect_request(Path::new(&arguments[0]), Path::new(&arguments[1]))?;
             let request = read_request(Path::new(&arguments[0]))?;
@@ -678,6 +729,16 @@ fn main() -> ExitCode {
     }
     let command = arguments[0].to_str().unwrap_or("<invalid-command>");
     let (result, status) = match run(command, &arguments[1..]) {
+        Ok(value) if command == "collab-merge" && value["saved"] == json!(false) => (
+            json!({
+                "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
+                "command": command, "ok": false, "error": {
+                    "code": "merge_blocked", "message": "Resolve conflicts or validation errors first.",
+                    "nodes": []
+                }, "result": value
+            }),
+            ExitCode::FAILURE,
+        ),
         Ok(value) => (
             json!({
                 "cli_version": CLI_VERSION, "api_version": graph_api::API_VERSION,
