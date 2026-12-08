@@ -107,8 +107,10 @@ fn save_existing_tagged(path: &Path, source: &[u8], bytes: &[u8]) -> Result<(), 
                 return Err("元の作品が見つかりません。別名で保存してください。".into());
             }
             let previous = read_project_bytes(path)?;
-            if previous != source {
-                return Err("元の作品が変更されました。再読込するか別名で保存してください。".into());
+            if previous.as_slice() != source {
+                return Err(
+                    "元の作品が変更されました。再読込するか別名で保存してください。".into(),
+                );
             }
             backup_project_bytes(path, &previous)
         },

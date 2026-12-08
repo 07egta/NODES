@@ -1,9 +1,9 @@
-use nodes::model::DataType;
+use nodes::model::{DataType, Graph, NodeKind};
 use nodes::multi_port::native_file::NativePortProject;
 use nodes::multi_port::{OutputPort, PortProject, PortRef};
 use nodes::persistence::ports::SourceFormat;
 use nodes::persistence::ports::native::{NativePortFile, save_copy, save_legacy_copy};
-use nodes::persistence::{decode_project, load};
+use nodes::persistence::{Project, decode_project, load};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -117,8 +117,13 @@ fn native_fanin_exact_order_identity_and_partial_disconnect_survive_disk() {
     let exact_wires = saved.graph.wires().to_vec();
     opened.save().unwrap();
     assert_eq!(
-        fs::read(dir.0.join(".nodes-backups").join("複数接続.morph").join("previous.morph"))
-            .unwrap(),
+        fs::read(
+            dir.0
+                .join(".nodes-backups")
+                .join("複数接続.morph")
+                .join("previous.morph")
+        )
+        .unwrap(),
         NATIVE_V2
     );
     opened.reload().unwrap();
@@ -146,12 +151,20 @@ fn rejected_future_unknown_and_ambiguous_data_never_replace_document_or_file() {
     let bad = [
         valid.replacen("\"schema_version\": 2", "\"schema_version\": 99", 1),
         valid.replacen("\"format\": \"nodes-port-graph\"", "\"format\": \"other\"", 1),
-        valid.replacen("\"wires\": [", "\"future_field\": {\"keep\": [1, 2]}, \"wires\": [", 1),
-        valid.replacen("\"preview\": true", "\"future_node_field\": 7, \"preview\": true", 1),
+        valid.replacen(
+            "\"wires\": [",
+            "\"future_field\": {\"keep\": [1, 2]}, \"wires\": [",
+            1,
+        ),
+        valid.replacen(
+            "\"preview\": true",
+            "\"future_node_field\": 7, \"preview\": true",
+            1,
+        ),
         valid.replacen("\"kind\": \"point\"", "\"kind\": \"future_node\"", 1),
         valid.replacen("\"port\": 3", "\"port\": 999", 1),
         valid.replacen("\"x\": 2", "\"x\": 2, \"\\u0078\": 99", 1),
-        valid[..valid.len() / 2].to_owned(),
+        valid.trim_end().trim_end_matches('}').to_owned(),
     ];
     for bytes in bad {
         assert_ne!(bytes, valid);
@@ -194,4 +207,35 @@ fn unwired_dynamic_outputs_and_unsafe_exports_fail_without_data_loss() {
     assert!(opened.save().is_err());
     assert_eq!(fs::read(&path).unwrap(), NATIVE_V2);
     assert!(!dir.0.join(".nodes-backups").exists());
+}
+
+#[test]
+fn primary_only_fanin_is_also_not_representable_in_v1() {
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
+    let b = graph.add(NodeKind::Number, [0.0, 0.0]).unwrap();
+    let target = graph.add(NodeKind::Add, [0.0, 0.0]).unwrap();
+    let mut document = NativePortProject::from_legacy(Project::new("primary", graph)).unwrap();
+    document
+        .graph
+        .connect(PortRef::primary(b), target, "a")
+        .unwrap();
+    document
+        .graph
+        .connect(PortRef::primary(a), target, "a")
+        .unwrap();
+    let expected = [PortRef::primary(b), PortRef::primary(a)];
+    let reopened = NativePortProject::decode(&document.encode().unwrap()).unwrap();
+    assert_eq!(reopened.graph.incoming(target, "a").unwrap(), expected);
+    assert!(reopened.to_legacy().is_err());
+
+    let dir = Scratch::new();
+    let path = dir.0.join("existing.morph");
+    fs::write(&path, V1).unwrap();
+    assert!(save_legacy_copy(&path, &reopened).is_err());
+    assert_eq!(fs::read(&path).unwrap(), V1);
+    // Removing just one source makes this primary-only graph representable.
+    document.graph.disconnect(expected[1], target, "a").unwrap();
+    let legacy = document.to_legacy().unwrap();
+    assert_eq!(legacy.graph.node(target).unwrap().inputs["a"], b);
 }

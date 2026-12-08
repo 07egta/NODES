@@ -13,7 +13,7 @@ This integration branch pins main `29305e2b9b9015ac1143966cab004438eed03623`, th
 
 ## Verification / integration limits
 
-`cargo test --locked --test native_port_file_1045` checks literal v1, historical staged v2, and a new literal native v2 fixture: XYZ/Dispatch fan-in, an interleaved independent route, sparse u64 ID beyond JavaScript integer precision, disabled node, signed zero, ordered controls, reordering/disconnect, backup and exact reloaded bytes, unknown/ambiguous inputs, stale save, no-clobber and strict downgrade.
+`cargo test --locked --test native_port_file_1045` checks literal v1, historical staged v2, and a new literal native v2 fixture: XYZ/Dispatch fan-in, an interleaved independent route, sparse u64 ID beyond JavaScript integer precision, disabled node, signed zero, ordered controls, reordering/disconnect, backup and exact reloaded bytes, unknown/ambiguous inputs, stale save, no-clobber and strict downgrade (including primary-only fan-in).
 
 This is the native file boundary, not a claim that the ordinary desktop is already port-aware. The current app, history, autosave and evaluator still own legacy Project/Graph; their adoption must use one NativePortProject authority (see #1042/#1043/#1044). Nested cluster multi-port, runtime labels, durable retired IDs, and real user project/physical Windows testing are not complete. Do not route a native graph's empty metadata inputs into the old evaluator or serializer. No GUI, evaluator, recovery or unrelated codec changes.
 
