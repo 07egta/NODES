@@ -2353,6 +2353,17 @@ impl NodesApp {
                             self.show_library = !self.show_library;
                         }
                     }
+                    if plan.name_edit {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.project.name)
+                                .desired_width(150.0)
+                                .frame(false),
+                        )
+                        .on_hover_text("作品名を編集");
+                        if self.dirty {
+                            ui.label(theme::small("未保存"));
+                        }
+                    }
                     if plan.overflow {
                         ui.menu_button("その他 ▾", |ui| {
                             ui.set_min_width(190.0);
