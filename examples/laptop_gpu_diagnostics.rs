@@ -190,7 +190,9 @@ fn runtime_report() -> Value {
             .iter()
             .map(adapter_report)
             .collect();
-        let selection = match wait_for(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+        let selection = match wait_for(
+            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+        ) {
             Some(Ok(adapter)) => json!({"status": "selected", "adapter": adapter_report(&adapter)}),
             Some(Err(error)) => json!({"status": "unavailable", "detail": error.to_string()}),
             None => json!({"status": "timeout"}),
@@ -203,11 +205,16 @@ fn runtime_report() -> Value {
     // Keep its receipt separate; enumeration/default selection are not proof
     // that this execution used the same physical GPU or a hardware GPU.
     let mut accelerator = WgpuVectorAccelerator::default();
+    let compiled_gl = enabled.contains(wgpu::Backends::GL);
     let smoke = compute::add_vectors(
         &[[1.0, 2.0, 3.0]],
         &[[4.0, 5.0, 6.0]],
         ComputeMode::PreferAccelerator,
-        Some(&mut accelerator),
+        if compiled_gl {
+            Some(&mut accelerator)
+        } else {
+            None
+        },
         &AtomicBool::new(false),
     );
     json!({
@@ -222,6 +229,7 @@ fn runtime_report() -> Value {
         "enumerated_adapters": inventory,
         "default_adapter_probe": selection,
         "production_vector_smoke": {
+            "accelerator_attempted": compiled_gl,
             "result": result_report(smoke),
             "adapter": accelerator.adapter_info().map(adapter_identity),
         },
@@ -401,11 +409,41 @@ mod tests {
         assert_eq!(vector_ceiling(&limits, true), 262_144);
         assert_eq!(vector_ceiling(&limits, false), 0);
         for (changed, expected) in [
-            (wgpu::Limits { max_buffer_size: 31, ..limits.clone() }, 1),
-            (wgpu::Limits { max_storage_buffer_binding_size: 511, ..limits.clone() }, 31),
-            (wgpu::Limits { max_compute_workgroups_per_dimension: 2, ..limits.clone() }, 128),
-            (wgpu::Limits { max_compute_workgroup_size_x: 63, ..limits.clone() }, 0),
-            (wgpu::Limits { max_storage_buffers_per_shader_stage: 2, ..limits.clone() }, 0),
+            (
+                wgpu::Limits {
+                    max_buffer_size: 31,
+                    ..limits.clone()
+                },
+                1,
+            ),
+            (
+                wgpu::Limits {
+                    max_storage_buffer_binding_size: 511,
+                    ..limits.clone()
+                },
+                31,
+            ),
+            (
+                wgpu::Limits {
+                    max_compute_workgroups_per_dimension: 2,
+                    ..limits.clone()
+                },
+                128,
+            ),
+            (
+                wgpu::Limits {
+                    max_compute_workgroup_size_x: 63,
+                    ..limits.clone()
+                },
+                0,
+            ),
+            (
+                wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 2,
+                    ..limits.clone()
+                },
+                0,
+            ),
         ] {
             assert_eq!(vector_ceiling(&changed, true), expected);
         }
@@ -430,9 +468,17 @@ mod tests {
         let limited = &adapters["limited_fixture"]["capabilities"];
         assert_eq!(limited["adapter_vector_ceiling"], 32);
         assert_eq!(limited["production_requested_vector_ceiling"], 0);
-        assert!(!limited["production_limit_mismatches"].as_array().unwrap().is_empty());
+        assert!(
+            !limited["production_limit_mismatches"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         let software = &adapters["software_fixture"];
-        assert_eq!(software["identity"]["device_class"], "cpu_adapter_reported");
+        assert_eq!(
+            software["identity"]["device_class"],
+            "cpu_adapter_reported"
+        );
         assert!(software["identity"]["driver"].is_null());
         assert!(software["identity"]["driver_info"].is_null());
         assert_eq!(software["capabilities"]["adapter_vector_ceiling"], 0);
@@ -445,14 +491,30 @@ mod tests {
         assert_eq!(cases["forced_cpu"]["result"]["backend"], "CpuForced");
         assert_eq!(cases["forced_cpu"]["accelerator_calls"], 0);
         assert_eq!(cases["absent_adapter"]["backend"], "CpuUnavailable");
-        assert_eq!(cases["verified"]["result"]["backend"], "AcceleratorVerified");
-        assert_eq!(cases["wrong_output"]["result"]["backend"], "CpuFallback(InvalidOutput)");
+        assert_eq!(
+            cases["verified"]["result"]["backend"],
+            "AcceleratorVerified"
+        );
+        assert_eq!(
+            cases["wrong_output"]["result"]["backend"],
+            "CpuFallback(InvalidOutput)"
+        );
         assert_eq!(cases["cancelled"]["result"]["error"], "Cancelled");
         assert!(cases["cancelled"]["result"]["values"].is_null());
         assert_eq!(cases["cancelled"]["accelerator_calls"], 0);
-        for reason in ["Unavailable", "DeviceLost", "ResourceLimit", "Dispatch", "Readback", "InvalidOutput"] {
+        for reason in [
+            "Unavailable",
+            "DeviceLost",
+            "ResourceLimit",
+            "Dispatch",
+            "Readback",
+            "InvalidOutput",
+        ] {
             let case = &cases["failures"][reason];
-            assert_eq!(case["result"]["backend"], json!(format!("CpuFallback({reason})")));
+            assert_eq!(
+                case["result"]["backend"],
+                json!(format!("CpuFallback({reason})"))
+            );
             assert_eq!(case["result"]["values"], json!([[5.0, 7.0, 9.0]]));
             assert_eq!(case["accelerator_calls"], 1);
         }
