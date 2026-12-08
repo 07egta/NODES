@@ -944,6 +944,11 @@ mod tests {
             PlaneFrame::from_normal(origin, [1., 0., 0.]).unwrap().parts()[1],
             [0., 1., 0.],
         );
+        let tied = PlaneFrame::from_normal(origin, [1., 1., 1.]).unwrap().parts();
+        let tie_z = unit([1., 1., 1.]).unwrap();
+        let tie_x = unit(sub([1., 0., 0.], scale(tie_z, dot([1., 0., 0.], tie_z))))
+            .unwrap();
+        near(tied[1], tie_x);
     }
 
     #[test]
