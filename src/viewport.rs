@@ -4520,6 +4520,185 @@ mod lod_tests {
         );
     }
 
+    // The foreground is deliberately triangle index 1: the legacy every-fourth
+    // heuristic discarded it whenever both projected extents were below 1 point.
+    // Offscreen padding activates dense-scene LOD without a costly test raster.
+    fn motion_viewport() -> Viewport {
+        let mut view = Viewport::default();
+        view.show_grid = false;
+        view.first_fit = false;
+        view.yaw = -FRAC_PI_2;
+        view.pitch = FRAC_PI_2;
+        view.scene.triangles.push(face(
+            [[-3.0, 3.0, 0.0], [3.0, 3.0, 0.0], [0.0, -3.0, 0.0]],
+            1,
+        ));
+        view.scene.triangles.push(face(
+            [[0.03, -0.04, 1.0], [0.97, -0.04, 1.0], [0.5, -0.95, 1.0]],
+            2,
+        ));
+        view.scene.triangles.push(face(
+            [[2.01, -2.01, 0.0], [2.03, -2.01, 0.0], [2.01, -2.03, 0.0]],
+            3,
+        ));
+        view.scene.triangles.resize_with(LOD_MIN_TRIANGLES + 1, || {
+            face(
+                [
+                    [10_000.0, 10_000.0, 0.0],
+                    [10_001.0, 10_000.0, 0.0],
+                    [10_000.0, 10_001.0, 0.0],
+                ],
+                4,
+            )
+        });
+        view
+    }
+
+    fn assert_motion_owners(actual: &Projection, full: &Projection) {
+        assert_eq!(actual.raster_size, full.raster_size);
+        assert_eq!(actual.raster_owners.len(), full.raster_owners.len());
+        for (&a, &b) in actual.raster_owners.iter().zip(&full.raster_owners) {
+            assert_eq!(owner(actual, a), owner(full, b));
+        }
+    }
+
+    #[test]
+    fn continuous_zoom_across_micro_lod_boundary_retains_foreground() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for (perspective, dpi) in [(false, 1.0), (true, 1.375)] {
+            let mut view = motion_viewport();
+            let mut crossed = [false; 2];
+            let mut saved_work = false;
+            // Repeatedly cross one raster pixel, edit the foreground, then stop.
+            for (step, zoom) in [1.13, 1.02, 1.14, 1.01, 1.12, 1.03, 1.08, 1.08]
+                .into_iter()
+                .enumerate()
+            {
+                if step == 4 {
+                    view.scene.triangles[1].p[2] = [0.53, -0.98, 1.0];
+                }
+                let mut camera = test_camera(perspective, zoom / f64::from(dpi), 100.0);
+                if step < 6 {
+                    let pan = if step % 2 == 0 { 0.02 } else { -0.02 };
+                    camera.target = [pan, -pan, 0.0];
+                }
+                let full = view.project_with_lod(camera, rect, dpi, true, 0, false);
+                let actual = view.project(camera, rect, dpi, true, 0);
+                let [width, height] = full.raster_size;
+                let raster_points = view.scene.triangles[1]
+                    .p
+                    .map(|p| raster_position(rect, full.raster_size, camera.project(p)));
+                let bbox = Rect::from_points(&raster_points);
+                crossed[usize::from(bbox.width() > 1.0 || bbox.height() > 1.0)] = true;
+                let center = (height / 2) * width + width / 2;
+                assert_eq!(owner(&full, full.raster_owners[center]), Some(2));
+                assert_eq!(owner(&actual, actual.raster_owners[center]), Some(2));
+                assert_eq!(
+                    actual.image.as_ref().map(|image| &image.pixels),
+                    full.image.as_ref().map(|image| &image.pixels),
+                    "projection mode {perspective}, step {step}"
+                );
+                assert_motion_owners(&actual, &full);
+                saved_work |= actual.raster_nodes.len() < full.raster_nodes.len();
+            }
+            assert_eq!(crossed, [true, true], "fixture must cross the LOD boundary");
+            assert!(saved_work, "fixture must exercise actual micro-LOD rejection");
+        }
+    }
+
+    fn motion_frame(view: &mut Viewport, ctx: &egui::Context, time: f64) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(160.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    // Same viewport route as a pending graph evaluation; retain
+                    // the last complete scene while camera motion continues.
+                    view.show_previous(ui);
+                });
+            },
+        )
+    }
+
+    fn assert_uploaded_full_detail(
+        view: &Viewport,
+        ctx: &egui::Context,
+        output: &egui::FullOutput,
+    ) {
+        let cached = view.projected.as_ref().unwrap();
+        let scale = raster_scale(cached.rect, ctx.pixels_per_point());
+        let full = view.project_with_lod(
+            view.camera(cached.rect),
+            cached.rect,
+            scale,
+            true,
+            cached.hash,
+            false,
+        );
+        assert_motion_owners(cached, &full);
+        let texture = view.texture.as_ref().unwrap().id();
+        let (_, delta) = output
+            .textures_delta
+            .set
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == texture)
+            .expect("fresh camera projection uploads its texture");
+        let egui::ImageData::Color(image) = &delta.image;
+        let reference = full.image.as_ref().unwrap();
+        assert_eq!(image.size, reference.size);
+        assert_eq!(image.pixels, reference.pixels);
+    }
+
+    #[test]
+    fn pending_camera_motion_uploads_full_detail_and_idle_reuses_it() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut view = motion_viewport();
+        let first = motion_frame(&mut view, &ctx, 0.0);
+        assert_uploaded_full_detail(&view, &ctx, &first);
+        let rect = view.projected.as_ref().unwrap().rect;
+        let mut previous_hash = view.projected.as_ref().unwrap().hash;
+        for (step, zoom) in [1.09, 0.94, 1.07, 0.91, 1.06, 0.96].into_iter().enumerate() {
+            // Exercise the real camera math; not a native device-input test.
+            view.zoom_by(rect, zoom, None);
+            view.pan_by_screen(rect, Vec2::new(0.04, -0.03));
+            view.yaw += 0.01;
+            view.pitch -= 0.005;
+            let output = motion_frame(&mut view, &ctx, (step + 1) as f64 * 0.016);
+            let hash = view.projected.as_ref().unwrap().hash;
+            assert_ne!(hash, previous_hash);
+            assert_uploaded_full_detail(&view, &ctx, &output);
+            previous_hash = hash;
+        }
+        // A stopped camera needs no extra upload: the preceding motion frame
+        // already had the full retained-scene quality and matching pick owners.
+        let output = motion_frame(&mut view, &ctx, 0.5);
+        assert_eq!(view.projected.as_ref().unwrap().hash, previous_hash);
+        let texture = view.texture.as_ref().unwrap().id();
+        assert!(!output.textures_delta.set.iter().any(|(id, _)| *id == texture));
+        assert_eq!(view.scene.triangles.len(), LOD_MIN_TRIANGLES + 1);
+    }
+
+    #[test]
+    fn painter_and_wireframe_retain_micro_face_during_zoom() {
+        let mut view = motion_viewport();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for (wireframe, accurate_depth) in [(true, true), (false, false)] {
+            view.wireframe = wireframe;
+            view.accurate_depth = accurate_depth;
+            for zoom in [1.13, 1.02, 1.14, 1.01] {
+                let camera = test_camera(false, zoom, 100.0);
+                let projected = view.project(camera, rect, 1.0, true, 0);
+                assert!(!projected.raster);
+                assert!(projected.triangles.iter().any(|triangle| triangle.node_id == 2));
+            }
+        }
+    }
+
     #[test]
     fn micro_lod_handles_pixel_boundary_winding_and_nonfinite_input() {
         let v = |x, y| RasterVertex {
