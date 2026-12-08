@@ -1,6 +1,8 @@
 //! Sidebar layout bounds in egui points (DPI-independent logical units).
 //! Keep this independent of docking, project persistence and canvas transforms.
 
+use eframe::egui;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SidebarBounds {
     pub min: f32,
