@@ -1016,15 +1016,23 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     // A 2D hull is defined only for a coplanar point set. Use the existing
     // exact predicate on represented binary64 coordinates; do not silently
     // flatten non-planar input or modify the shared predicate implementation.
-    for (k, &point) in points.iter().enumerate() {
-        if k % 128 == 0 {
-            cancelled(cancel)?;
-        }
-        let side = orient3d(a, b, plane_point, point)
-            .map(|result| result.sign)
-            .ok_or_else(|| "凸包の平面判定に有限な座標が必要です。".to_string())?;
-        if side != Ordering::Equal {
-            return Err("二次元凸包には同一平面上の点が必要です。".into());
+    let omitted_axis = 3 - axes.0 - axes.1;
+    // Coordinate-aligned planes need no exact 3D determinant per point.
+    // All other planes are checked against the selected non-collinear triple.
+    if points
+        .iter()
+        .any(|point| point[omitted_axis] != a[omitted_axis])
+    {
+        for (k, &point) in points.iter().enumerate() {
+            if k % 128 == 0 {
+                cancelled(cancel)?;
+            }
+            let side = orient3d(a, b, plane_point, point)
+                .map(|result| result.sign)
+                .ok_or_else(|| "凸包の平面判定に有限な座標が必要です。".to_string())?;
+            if side != Ordering::Equal {
+                return Err("二次元凸包には同一平面上の点が必要です。".into());
+            }
         }
     }
 
@@ -1536,6 +1544,13 @@ mod tests {
         assert!(ring.len() >= 3);
         assert_ne!(ring.first(), ring.last());
         assert!(ring.iter().all(|vertex| input.contains(vertex)));
+        let mut unique = ring
+            .iter()
+            .map(|&vertex| hull_project(vertex, axes))
+            .collect::<Vec<_>>();
+        unique.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        unique.dedup();
+        assert_eq!(unique.len(), ring.len());
 
         let first = hull_project(ring[0], axes);
         for &vertex in &ring[1..] {
@@ -1695,6 +1710,24 @@ mod tests {
             [m, m, 0.],
             [-m, m, 0.],
             [0., 0., 0.],
+        ];
+        let values = hull(&points, &|| false).unwrap();
+        assert_eq!(c(&values[0]).points.len(), 4);
+        assert_hull_contract(&points, (0, 1), &values[0]);
+    }
+
+    #[test]
+    fn hull_handles_large_offsets_with_ulp_sized_edges() {
+        let base = 2_f64.powi(500);
+        let step = 2_f64.powi(448);
+        let far = base + 4. * step;
+        let middle = base + 2. * step;
+        let points = [
+            [base, base, 0.],
+            [far, base, 0.],
+            [far, far, 0.],
+            [base, far, 0.],
+            [middle, middle, 0.],
         ];
         let values = hull(&points, &|| false).unwrap();
         assert_eq!(c(&values[0]).points.len(), 4);
