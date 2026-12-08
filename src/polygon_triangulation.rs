@@ -16,6 +16,66 @@ const MIN_CROSS: f64 = 1.0e-12;
 type Point = [f64; 3];
 type Point2 = [f64; 2];
 
+use std::cell::RefCell;
+use std::mem::size_of;
+
+// Only numeric/index scratch is retained, never output geometry or references.
+// At most 64 KiB of requested Vec capacity per thread between operations.
+const MAX_RETAINED_SCRATCH_BYTES: usize = 64 * 1024;
+
+struct Scratch {
+    local: Vec<Point>,
+    projected: Vec<Point2>,
+    ring: Vec<usize>,
+}
+
+impl Scratch {
+    const fn new() -> Self {
+        Self {
+            local: Vec::new(),
+            projected: Vec::new(),
+            ring: Vec::new(),
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.local.capacity() * size_of::<Point>()
+            + self.projected.capacity() * size_of::<Point2>()
+            + self.ring.capacity() * size_of::<usize>()
+    }
+
+    fn clear(&mut self) {
+        self.local.clear();
+        self.projected.clear();
+        self.ring.clear();
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch::new()) };
+}
+
+/// Release this thread's idle triangulation scratch (e.g. on memory pressure).
+/// Active calls own their buffers; call at an idle operation boundary.
+pub fn release_thread_scratch() {
+    SCRATCH.with(|slot| *slot.borrow_mut() = Scratch::new());
+}
+
+fn prepare<T>(buffer: &mut Vec<T>, count: usize) {
+    buffer.clear();
+    if buffer.capacity() < count {
+        // count has passed MAX_POLYGON_VERTICES; class growth is bounded.
+        buffer.reserve_exact(count.next_power_of_two());
+    }
+}
+
+fn recycle(mut scratch: Scratch) {
+    scratch.clear();
+    if scratch.retained_bytes() <= MAX_RETAINED_SCRATCH_BYTES {
+        SCRATCH.with(|slot| *slot.borrow_mut() = scratch);
+    }
+}
+
 fn sub(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
@@ -86,6 +146,23 @@ pub(crate) fn triangulate_with_budget(
     stop: &dyn Fn() -> bool,
     remaining: &mut usize,
 ) -> Result<Vec<[usize; 3]>, String> {
+    // Move scratch out before invoking cancellation callbacks. Reentrant calls
+    // can obtain their own buffers; no RefCell borrow spans the computation.
+    let mut scratch = SCRATCH.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Scratch::new()));
+    let result = triangulate_with_scratch(points, stop, remaining, &mut scratch);
+    if result.is_ok() {
+        recycle(scratch);
+    }
+    // On cancellation/error/unwind the local buffers are dropped, not pooled.
+    result
+}
+
+fn triangulate_with_scratch(
+    points: &[Point],
+    stop: &dyn Fn() -> bool,
+    remaining: &mut usize,
+    scratch: &mut Scratch,
+) -> Result<Vec<[usize; 3]>, String> {
     if !(3..=MAX_POLYGON_VERTICES).contains(&points.len()) {
         return Err("多角形の頂点数は 3 〜 2048 にしてください。".into());
     }
@@ -107,10 +184,11 @@ pub(crate) fn triangulate_with_budget(
     if scale == 0. {
         return Err("多角形の頂点が重複しています。".into());
     }
-    let local: Vec<Point> = points
-        .iter()
-        .map(|&p| sub(p, origin).map(|x| x / scale))
-        .collect();
+    prepare(&mut scratch.local, points.len());
+    scratch
+        .local
+        .extend(points.iter().map(|&p| sub(p, origin).map(|x| x / scale)));
+    let local = &scratch.local;
     let n = local.len();
     let mut normal = [0.; 3];
     for i in 0..n {
@@ -130,14 +208,13 @@ pub(crate) fn triangulate_with_budget(
     let axis = (0..3)
         .max_by(|&a, &b| normal[a].abs().total_cmp(&normal[b].abs()))
         .unwrap_or(2);
-    let projected: Vec<Point2> = local
-        .iter()
-        .map(|p| match axis {
-            0 => [p[1], p[2]],
-            1 => [p[2], p[0]],
-            _ => [p[0], p[1]],
-        })
-        .collect();
+    prepare(&mut scratch.projected, n);
+    scratch.projected.extend(local.iter().map(|p| match axis {
+        0 => [p[1], p[2]],
+        1 => [p[2], p[0]],
+        _ => [p[0], p[1]],
+    }));
+    let projected = &scratch.projected;
     let winding = normal[axis].signum();
     for i in 0..n {
         let next = (i + 1) % n;
@@ -164,7 +241,9 @@ pub(crate) fn triangulate_with_budget(
             }
         }
     }
-    let mut ring: Vec<usize> = (0..n).collect();
+    prepare(&mut scratch.ring, n);
+    scratch.ring.extend(0..n);
+    let ring = &mut scratch.ring;
     let mut triangles = Vec::with_capacity(n - 2);
     while ring.len() > 3 {
         let mut ear = None;
@@ -177,7 +256,7 @@ pub(crate) fn triangulate_with_budget(
                 continue;
             }
             let mut contains = false;
-            for &v in &ring {
+            for &v in ring.iter() {
                 checkpoint(&mut work, remaining, stop)?;
                 if v == a || v == b || v == c {
                     continue;
@@ -248,6 +327,58 @@ pub fn triangulate_indexed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scratch_is_reused_cleared_bounded_and_released_on_failure() {
+        release_thread_scratch();
+        let expected = triangulate(&L, &|| false).unwrap();
+        let idle = || SCRATCH.with(|slot| {
+            let s = slot.borrow();
+            assert!(s.local.is_empty() && s.projected.is_empty() && s.ring.is_empty());
+            (s.retained_bytes(), s.local.as_ptr(), s.projected.as_ptr(), s.ring.as_ptr())
+        });
+        let first = idle();
+        assert!(first.0 > 0 && first.0 <= MAX_RETAINED_SCRATCH_BYTES);
+        assert_eq!(triangulate(&L, &|| false).unwrap(), expected);
+        assert_eq!(idle(), first);
+        assert!(triangulate(&L, &|| true).is_err());
+        assert_eq!(idle().0, 0);
+        assert_eq!(triangulate(&L, &|| false).unwrap(), expected);
+        assert!(triangulate(&L[..2], &|| false).is_err());
+        assert_eq!(idle().0, 0);
+
+        let mut oversized = Scratch::new();
+        prepare(&mut oversized.local, MAX_POLYGON_VERTICES);
+        prepare(&mut oversized.projected, MAX_POLYGON_VERTICES);
+        prepare(&mut oversized.ring, MAX_POLYGON_VERTICES);
+        assert!(oversized.retained_bytes() > MAX_RETAINED_SCRATCH_BYTES);
+        recycle(oversized);
+        assert_eq!(idle().0, 0);
+        assert_eq!(triangulate(&L, &|| false).unwrap(), expected);
+        release_thread_scratch();
+        assert_eq!(idle().0, 0);
+    }
+
+    #[test]
+    fn scratch_drops_on_unwind_and_callbacks_can_reenter() {
+        release_thread_scratch();
+        let expected = triangulate(&L, &|| false).unwrap();
+        let panic = std::panic::catch_unwind(|| {
+            let _ = triangulate(&L, &|| panic!("test callback"));
+        });
+        assert!(panic.is_err());
+        assert_eq!(SCRATCH.with(|s| s.borrow().retained_bytes()), 0);
+        let called = std::cell::Cell::new(false);
+        let result = triangulate(&L, &|| {
+            if !called.replace(true) {
+                assert_eq!(triangulate(&L, &|| false).unwrap(), expected);
+            }
+            false
+        })
+        .unwrap();
+        assert_eq!(result, expected);
+        release_thread_scratch();
+    }
+
     const L: [Point; 6] = [
         [0., 0., 0.],
         [3., 0., 0.],

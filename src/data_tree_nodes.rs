@@ -3,7 +3,7 @@
 use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::model::*;
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 
 /// Validate the reserved, non-executable tree settings shared by native graphs
 /// and the structured API. `false` means that this is an ordinary parameter.
@@ -379,16 +379,16 @@ fn checked_list(
     Ok(values.into_owned())
 }
 
-fn first(inputs: &[Tree], index: usize) -> Result<f64, String> {
+fn first<T: Borrow<Tree>>(inputs: &[T], index: usize) -> Result<f64, String> {
     inputs
         .get(index)
-        .and_then(|t| t.branches.values().flatten().next())
+        .and_then(|t| t.borrow().branches.values().flatten().next())
         .ok_or("設定の値がありません。")?
         .number()
 }
-fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
+fn input_path<T: Borrow<Tree>>(inputs: &[T]) -> Result<dt::Path, String> {
     let mut path = Vec::new();
-    for value in inputs[1].branches.values().flatten() {
+    for value in inputs[1].borrow().branches.values().flatten() {
         let n = value.number()?;
         if n.fract() != 0. || n < 0. || n > i32::MAX as f64 {
             return Err("パスの各番号は非負整数です。".into());
@@ -403,6 +403,16 @@ fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
 }
 
 pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    run_tree_borrowed(node, inputs, cancel)
+}
+
+/// Read connected Cow trees in place; only the result owns its branch storage.
+/// The public owned-slice adapter and the evaluator share all validation.
+pub(crate) fn run_tree_borrowed<T: Borrow<Tree>>(
+    node: &Node,
+    inputs: &[T],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
     use NodeKind::*;
     cancelled(cancel)?;
     // Keep the former two-input public adapter contract for PruneTree.
@@ -412,12 +422,13 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         return Err("入力数が一致しません。".into());
     }
     for (spec, input) in node.kind.spec().inputs.iter().zip(inputs) {
+        let input = input.borrow();
         dt::validate_topology(input)?;
         for values in input.branches.values() {
             validate_port(spec, values)?;
         }
     }
-    let t = inputs.first().ok_or("ツリーがありません。")?;
+    let t = inputs.first().ok_or("ツリーがありません。")?.borrow();
     let result = match node.kind {
         SimplifyTree => dt::simplify(t),
         TrimTree => dt::trim(t, first(inputs, 1)? as usize),
@@ -440,10 +451,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             }
             Ok(out)
         }
-        MergeTree => dt::merge(inputs),
-        EntwineTree => dt::entwine(inputs),
+        MergeTree => dt::merge_iter(inputs.iter().map(Borrow::borrow)),
+        EntwineTree => dt::entwine_iter(inputs.iter().map(Borrow::borrow)),
         FlipMatrix => dt::flip_matrix(t),
-        UnflattenTree => dt::unflatten(t, &inputs[1]),
+        UnflattenTree => dt::unflatten(t, inputs[1].borrow()),
         PathMapper => dt::path_mapper(t, &node.script),
         PartitionList => dt::partition(t, first(inputs, 1)? as usize),
         TreeBranch | TreeItem => {
@@ -463,9 +474,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             })
         }
         TreeStatistics => Ok(Tree {
-            branches: dt::statistics(t)
-                .into_iter()
-                .map(|(p, n)| (p, vec![Value::Number(n as f64)]))
+            branches: t
+                .branches
+                .iter()
+                .map(|(p, values)| (p.clone(), vec![Value::Number(values.len() as f64)]))
                 .collect(),
         }),
         _ => Err("ツリーノードではありません。".into()),
