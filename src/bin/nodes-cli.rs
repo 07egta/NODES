@@ -42,6 +42,12 @@ Usage:
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
+  nodes-cli table-convert INPUT.{csv,tsv,json,xlsx} OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli table-import INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-import-skip-text INPUT.{csv,tsv,json,xlsx} OUTPUT.morph
+  nodes-cli table-export PROJECT.morph NODE_ID OUTPUT.{csv,tsv,json,xlsx}
+  nodes-cli tree-export PROJECT.morph NODE_ID OUTPUT.json
+  nodes-cli tree-import INPUT.json OUTPUT.morph
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
@@ -506,13 +512,93 @@ fn export_stl(
     }))
 }
 
+fn table_command(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    use nodes::tabular::{self, Format};
+    let input = Path::new(&arguments[0]);
+    let output = Path::new(&arguments[arguments.len() - 1]);
+    protect_input(input, output, "Table output must differ from its input.")?;
+    let fail = |message: String| problem("table_exchange", message);
+    match command {
+        "table-convert" => {
+            let workbook = Format::for_path(input)
+                .and_then(|format| format.decode(&tabular::read_file(input)?))
+                .map_err(fail)?;
+            let bytes = Format::for_path(output)
+                .and_then(|format| format.encode(&workbook))
+                .map_err(fail)?;
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"sheets": workbook.sheets.len(), "bytes": bytes.len()}))
+        }
+        "table-import" | "table-import-skip-text" | "tree-import" => {
+            if !output
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("morph"))
+            {
+                return Err(problem("invalid_destination", "Expected .morph output."));
+            }
+            let bytes = tabular::read_file(input).map_err(fail)?;
+            let mut graph = nodes::model::Graph::default();
+            let (id, missing, skipped) = if command == "tree-import" {
+                let tree = tabular::decode_tree_json(&bytes).map_err(fail)?;
+                let id = graph.add(NodeKind::Number, [0., 0.]).map_err(fail)?;
+                graph.bake_node(id, &tree).map_err(fail)?;
+                (id, 0, Vec::new())
+            } else {
+                let workbook = Format::for_path(input)
+                    .and_then(|format| format.decode(&bytes))
+                    .map_err(fail)?;
+                let (id, projected) = workbook
+                    .import_fixed(&mut graph, [0., 0.], command == "table-import-skip-text")
+                    .map_err(fail)?;
+                (id, projected.missing, projected.skipped)
+            };
+            let project = Project::new("Table snapshot", graph);
+            persistence::save(output, &project).map_err(fail)?;
+            Ok(json!({
+                "node_id": id, "missing": missing, "skipped_paths": skipped,
+                "fixed_snapshot": true
+            }))
+        }
+        "table-export" | "tree-export" => {
+            let id = arguments[1]
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| problem("usage", "Expected numeric node ID."))?;
+            let project = load_project(input)?;
+            let evaluation = checked_evaluate(&project, None)?;
+            let tree = evaluation
+                .outputs
+                .get(&id)
+                .ok_or_else(|| problem("table_exchange", "Node not found."))?
+                .as_ref()
+                .map_err(|message| problem("table_exchange", message))?;
+            let bytes = if command == "tree-export" {
+                if Format::for_path(output).map_err(fail)? != Format::Json {
+                    return Err(problem("invalid_destination", "Expected .json output."));
+                }
+                tabular::encode_tree_json(tree).map_err(fail)?
+            } else {
+                let book = tabular::workbook_from_tree(tree).map_err(fail)?;
+                Format::for_path(output)
+                    .and_then(|format| format.encode(&book))
+                    .map_err(fail)?
+            };
+            persistence::save_bytes_atomic(output, &bytes).map_err(fail)?;
+            Ok(json!({"node_id": id, "bytes": bytes.len()}))
+        }
+        _ => Err(problem("usage", "Unknown table command.")),
+    }
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "unpack-part" | "vector-add" => 2,
-        "apply" | "pack-part" => 3,
+        "table-convert" | "table-import" | "table-import-skip-text" | "tree-import" => 2,
+        "apply" | "pack-part" | "table-export" | "tree-export" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
@@ -547,6 +633,8 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         ));
     }
     match command {
+        "table-convert" | "table-import" | "table-import-skip-text" | "tree-import"
+        | "table-export" | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
