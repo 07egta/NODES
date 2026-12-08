@@ -953,11 +953,9 @@ impl eframe::App for Inspector {
                             let _ = heading.on_hover_text(
                                 self.published.get(&row.endpoint).map_or_else(
                                     || {
-                                        let state = if self
-                                            .job
-                                            .as_ref()
-                                            .is_some_and(|job| job.requested.contains(&row.endpoint))
-                                        {
+                                        let state = if self.job.as_ref().is_some_and(|job| {
+                                            job.requested.contains(&row.endpoint)
+                                        }) {
                                             "計算中"
                                         } else {
                                             "未計算"
