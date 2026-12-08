@@ -124,6 +124,14 @@ mod tests {
         }
     }
     #[test]
+    fn transition_boundary_fixtures() {
+        for width in 180..1800 {
+            let p = plan(width as f32);
+            assert!(p.used_width() <= width as f32 + 0.01, "width={width}");
+            assert!(Action::ALL.iter().all(|action| p.show(*action) || p.overflow));
+        }
+    }
+    #[test]
     fn nonfinite_width_is_safe() {
         for width in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert!(plan(width).overflow);
