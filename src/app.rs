@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod toolbar_layout;
 
 struct ComputeRequest {
     revision: u64,
