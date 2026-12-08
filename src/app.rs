@@ -4670,6 +4670,10 @@ impl eframe::App for NodesApp {
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
         }
+        // Track graph changes before finish() refreshes its baseline. This
+        // includes edits that do not require geometry evaluation (wire layout).
+        let graph_edited = !self.suppress_history
+            && self.edits.previous.graph != self.project.graph;
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
@@ -4677,9 +4681,7 @@ impl eframe::App for NodesApp {
             &mut self.history,
         );
         self.dirty |= edited;
-        if edited {
-            // The edit tracker has already compared the current document. Rebuild
-            // the edge counter here, never in statusbar() or a repaint callback.
+        if graph_edited {
             self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
         }
         if recalculate {
