@@ -2,14 +2,15 @@
 //! Only callers that have adopted an evaluation may pass its serial here.
 use crate::data_tree::{MAX_DEPTH, validate_topology};
 use crate::engine::Evaluation;
-use crate::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
+use crate::model::{DataType, Graph, MAX_ITEMS, Node, NodeId, NodeKind, NodeSpec, Tree, Value, g, i};
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub const MAX_RECORDS: usize = 1024;
 pub const MAX_RECORD_WEIGHT: usize = 32_768;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Recorder {
     samples: VecDeque<Arc<Tree>>,
     capacity: usize,
@@ -109,6 +110,12 @@ impl Recorder {
             .ok_or("記録元の計算結果がありません。")?
             .as_ref()
             .map_err(Clone::clone)?;
+        let changed = self.record_tree(tree)?;
+        self.last_serial = Some(serial);
+        Ok(changed)
+    }
+
+    fn record_tree(&mut self, tree: &Tree) -> Result<bool, String> {
         validate_topology(tree)?;
         if tree.branches.keys().any(|path| path.len() >= MAX_DEPTH) {
             return Err("記録の枝階層が深すぎます。".into());
@@ -120,7 +127,6 @@ impl Recorder {
             return Err("1回の記録が容量上限を超えました。".into());
         }
         if self.samples.back().is_some_and(|old| same_tree(old, tree)) {
-            self.last_serial = Some(serial);
             return Ok(false);
         }
 
@@ -131,17 +137,32 @@ impl Recorder {
             || self.branches.saturating_add(branches) > MAX_ITEMS
             || self.items.saturating_add(items) > MAX_ITEMS
         {
-            let old = self.samples.pop_front().ok_or("記録容量が不正です。")?;
-            self.weight -= record_weight(&old);
-            self.branches -= branch_count(&old);
-            self.items -= old.item_count();
+            self.evict_one()?;
         }
         self.samples.push_back(Arc::new(tree.clone()));
         self.weight += weight;
         self.branches += branches;
         self.items += items;
-        self.last_serial = Some(serial);
         Ok(true)
+    }
+
+    fn evict_one(&mut self) -> Result<(), String> {
+        let old = self.samples.pop_front().ok_or("記録容量が不正です。")?;
+        self.weight -= record_weight(&old);
+        self.branches -= branch_count(&old);
+        self.items -= old.item_count();
+        Ok(())
+    }
+
+    fn set_capacity(&mut self, capacity: usize) -> Result<(), String> {
+        if !(1..=MAX_RECORDS).contains(&capacity) {
+            return Err("記録件数の上限が無効です。".into());
+        }
+        self.capacity = capacity;
+        while self.samples.len() > capacity {
+            self.evict_one()?;
+        }
+        Ok(())
     }
 
     /// Oldest retained sample has index 0; each original path is prefixed by
@@ -234,4 +255,66 @@ impl ReleaseClock {
         };
         Ok((next, release))
     }
+}
+
+
+pub(crate) const MAX_ACTIVE_RECORDERS: usize = 16;
+
+pub(crate) static RECORDER_SPEC: NodeSpec = NodeSpec {
+    label: "データレコーダー",
+    category: "データ",
+    description: "入力が変化するたびに枝を保持します。容量を超える古い記録を破棄し、リセット番号を変更すると記録を初期化します。作品を開き直すと記録は初期化されます。",
+    keywords: "data recorder history record データ 記録 履歴 レコーダー",
+    inputs: &[
+        g("data", "データ", DataType::Any),
+        i("capacity", "記録件数", 64., 1., MAX_RECORDS as f64),
+        i("reset", "リセット番号", 0., 0., 1_000_000.),
+    ],
+    output: DataType::Any,
+};
+
+#[derive(Clone)]
+pub(crate) struct GraphRecorder {
+    recorder: Recorder,
+    reset: u64,
+    source: Option<NodeId>,
+}
+
+fn scalar(tree: &Tree) -> Result<f64, String> {
+    if tree.item_count() != 1 {
+        return Err("記録件数とリセット番号は単一の数値が必要です。".into());
+    }
+    tree.branches
+        .values()
+        .flatten()
+        .next()
+        .ok_or_else(|| "記録設定がありません。".to_string())?
+        .number()
+}
+
+pub(crate) fn evaluate_recorder(
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    previous: Option<&GraphRecorder>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(GraphRecorder, Tree), String> {
+    let inputs = crate::engine::node_inputs(node, outputs, cancel)?;
+    let data = inputs.first().ok_or("記録データがありません。")?;
+    let capacity = scalar(inputs.get(1).ok_or("記録件数がありません。")?)? as usize;
+    let reset = scalar(inputs.get(2).ok_or("リセット番号がありません。")?)? as u64;
+    let source = node.inputs.get("data").copied();
+    let mut state = if let Some(previous) = previous.filter(|p| p.reset == reset && p.source == source) {
+        previous.clone()
+    } else {
+        GraphRecorder {
+            recorder: Recorder::new(capacity)?,
+            reset,
+            source,
+        }
+    };
+    state.recorder.set_capacity(capacity)?;
+    crate::engine::cancelled(cancel)?;
+    state.recorder.record_tree(data)?;
+    let snapshot = crate::engine::checked_tree(state.recorder.snapshot()?, cancel)?;
+    Ok((state, snapshot))
 }
