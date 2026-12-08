@@ -77,7 +77,7 @@ fn named_output_lifecycle_preserves_values_across_fanout_and_rewires() {
     // different values. Every oracle below is literal, independent of the
     // routing implementation. Subtraction also exposes input-slot swaps.
     let mut evaluator = PortEvaluator::default();
-    let mut check = |doc: &PortProject, difference: &[f64], visible: [bool; 2], req: &[PortRef]| {
+    let mut check = |doc: &PortProject, diff: &[f64], visible: [bool; 2], req: &[PortRef]| {
         let before = doc.encode().unwrap();
         let result = evaluator.evaluate_safe(doc, req, &|| false).unwrap();
         assert!(!result.cancelled);
@@ -88,7 +88,7 @@ fn named_output_lifecycle_preserves_values_across_fanout_and_rewires() {
             (right_b, &[401., 409.][..]),
             (PortRef::primary(left_sink), &[11., 13.][..]),
             (PortRef::primary(right_sink), &[401., 409.][..]),
-            (PortRef::primary(subtract), difference),
+            (PortRef::primary(subtract), diff),
         ] {
             assert_numbers(&result, port, expected);
         }
