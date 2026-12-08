@@ -7,9 +7,7 @@ use std::f64::consts::FRAC_PI_2;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    MAX_CAMERA_SPAN, MAX_COORDINATE, MIN_CAMERA_SPAN, Viewport,
-};
+use super::{MAX_CAMERA_SPAN, MAX_COORDINATE, MIN_CAMERA_SPAN, Viewport};
 
 const SETTINGS_KEY: &str = "viewport_named_views_v1";
 const FORMAT_VERSION: u32 = 1;
@@ -46,14 +44,11 @@ impl CameraState {
         {
             return Err("注視点が座標の許容範囲外です。");
         }
-        if !self.span.is_finite()
-            || !(MIN_CAMERA_SPAN..=MAX_CAMERA_SPAN).contains(&self.span)
-        {
+        if !self.span.is_finite() || !(MIN_CAMERA_SPAN..=MAX_CAMERA_SPAN).contains(&self.span) {
             return Err("ズーム範囲が許容範囲外です。");
         }
         Ok(())
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,10 +76,14 @@ pub(super) struct NamedViews {
 impl NamedViews {
     pub(super) fn load() -> Self {
         let settings = crate::ui_polish::SettingsSnapshot::load();
-        let Some(encoded) = settings.get(SETTINGS_KEY) else {
+        Self::from_setting(settings.get(SETTINGS_KEY).as_deref())
+    }
+
+    fn from_setting(encoded: Option<&str>) -> Self {
+        let Some(encoded) = encoded else {
             return Self::default();
         };
-        match Self::decode(&encoded) {
+        match Self::decode(encoded) {
             Ok(views) => views,
             Err(error) => Self {
                 views: Vec::new(),
@@ -132,7 +131,7 @@ impl NamedViews {
         .map_err(|error| format!("保存ビューをJSON化できません: {error}"))
     }
 
-    pub(super) fn save(&self) -> Result<(), String> {
+    fn save(&self) -> Result<(), String> {
         if let Some(error) = &self.load_error {
             return Err(format!("設定を保護中のため保存できません: {error}"));
         }
@@ -140,15 +139,15 @@ impl NamedViews {
         crate::ui_polish::save_setting_line(&format!("{SETTINGS_KEY}={encoded}"))
     }
 
-    pub(super) fn can_edit(&self) -> bool {
+    fn can_edit(&self) -> bool {
         self.load_error.is_none()
     }
 
-    pub(super) fn load_error(&self) -> Option<&str> {
+    fn load_error(&self) -> Option<&str> {
         self.load_error.as_deref()
     }
 
-    pub(super) fn get(&self, name: &str) -> Option<CameraState> {
+    fn get(&self, name: &str) -> Option<CameraState> {
         let key = name_key(name.trim()).ok()?;
         self.views
             .iter()
@@ -156,15 +155,14 @@ impl NamedViews {
             .map(|view| view.state)
     }
 
-    pub(super) fn register(
-        &mut self,
-        name: &str,
-        state: CameraState,
-    ) -> Result<(String, bool), String> {
+    fn register(&mut self, name: &str, state: CameraState) -> Result<(String, bool), String> {
         if let Some(error) = &self.load_error {
             return Err(format!("設定を保護中のため変更できません: {error}"));
         }
         state.validate().map_err(str::to_owned)?;
+        if name.chars().any(char::is_control) {
+            return Err("ビュー名に制御文字は使用できません。".into());
+        }
         let name = name.trim();
         let key = name_key(name).map_err(str::to_owned)?;
 
@@ -186,7 +184,7 @@ impl NamedViews {
         Ok((name.to_owned(), false))
     }
 
-    pub(super) fn remove(&mut self, name: &str) -> Result<String, String> {
+    fn remove(&mut self, name: &str) -> Result<String, String> {
         if let Some(error) = &self.load_error {
             return Err(format!("設定を保護中のため変更できません: {error}"));
         }
@@ -305,9 +303,8 @@ impl Viewport {
         let previous = selected.clone();
         let can_edit = self.named_views.can_edit();
         ui.horizontal_wrapped(|ui| {
-            ui.label("保存ビュー").on_hover_text(
-                "アプリ共通の設定です。作品ファイルには含まれません。",
-            );
+            ui.label("保存ビュー")
+                .on_hover_text("アプリ共通の設定です。作品ファイルには含まれません。");
             egui::ComboBox::from_id_salt("viewport-named-views")
                 .selected_text(selected.as_deref().unwrap_or("選択してください"))
                 .show_ui(ui, |ui| {
@@ -330,7 +327,7 @@ impl Viewport {
                 && let Some(name) = &selected
             {
                 let result = self.recall_named_view(name);
-                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+                self.named_view_status = Some(result.unwrap_or_else(std::convert::identity));
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -347,7 +344,7 @@ impl Viewport {
             {
                 let name = self.named_view_name.clone();
                 let result = self.register_named_view(&name, &save);
-                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+                self.named_view_status = Some(result.unwrap_or_else(std::convert::identity));
             }
             if ui
                 .add_enabled(can_edit && selected.is_some(), egui::Button::new("更新"))
@@ -356,7 +353,7 @@ impl Viewport {
                 && let Some(name) = &selected
             {
                 let result = self.register_named_view(name, &save);
-                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+                self.named_view_status = Some(result.unwrap_or_else(std::convert::identity));
             }
             if ui
                 .add_enabled(can_edit && selected.is_some(), egui::Button::new("削除"))
@@ -365,7 +362,7 @@ impl Viewport {
                 && let Some(name) = &selected
             {
                 let result = self.delete_named_view(name, &save);
-                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+                self.named_view_status = Some(result.unwrap_or_else(std::convert::identity));
             }
         });
         if let Some(error) = self.named_views.load_error() {
@@ -408,12 +405,14 @@ mod tests {
 
     #[test]
     fn camera_state_round_trips_position_projection_target_and_zoom() {
-        let mut source = Viewport::default();
-        source.yaw = -FRAC_PI_2;
-        source.pitch = 0.0;
-        source.target = [10.0, 20.0, 30.0];
-        source.orthographic = false;
-        source.span = 5.0;
+        let source = Viewport {
+            yaw: -FRAC_PI_2,
+            pitch: 0.0,
+            target: [10.0, 20.0, 30.0],
+            orthographic: false,
+            span: 5.0,
+            ..Default::default()
+        };
         let saved = source.camera_state();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
         let camera = source.camera(rect);
@@ -424,9 +423,11 @@ mod tests {
             assert!((actual - expected).abs() < 1.0e-10);
         }
 
-        let mut restored = Viewport::default();
-        restored.auto_rotate = true;
-        restored.fit_requested = true;
+        let mut restored = Viewport {
+            auto_rotate: true,
+            fit_requested: true,
+            ..Default::default()
+        };
         restored.restore_camera_state(saved).unwrap();
         assert_eq!(restored.camera_state(), saved);
         assert!(!restored.auto_rotate);
@@ -437,10 +438,12 @@ mod tests {
 
     #[test]
     fn invalid_restore_is_transactional() {
-        let mut viewport = Viewport::default();
-        viewport.yaw = 0.73;
-        viewport.target = [4.0, 5.0, 6.0];
-        viewport.span = 73.0;
+        let mut viewport = Viewport {
+            yaw: 0.73,
+            target: [4.0, 5.0, 6.0],
+            span: 73.0,
+            ..Default::default()
+        };
         let before = viewport.camera_state();
 
         let mut invalid = before;
@@ -465,7 +468,10 @@ mod tests {
         let first = state(-FRAC_PI_2, 0.0, [0.0; 3], true, 140.0);
         let second = state(-FRAC_PI_4, 0.3, [2.0, 3.0, 4.0], false, 80.0);
 
-        assert_eq!(views.register("  Desk  ", first).unwrap(), ("Desk".into(), false));
+        assert_eq!(
+            views.register("  Desk  ", first).unwrap(),
+            ("Desk".into(), false)
+        );
         assert_eq!(views.register("desk", second).unwrap(), ("Desk".into(), true));
         assert_eq!(views.views.len(), 1);
         assert_eq!(views.get("DESK"), Some(second));
@@ -479,7 +485,7 @@ mod tests {
         let mut views = NamedViews::default();
         let valid = state(0.0, 0.0, [0.0; 3], true, 140.0);
         let too_long = "x".repeat(MAX_NAME_CHARS + 1);
-        for name in ["", "   ", "two\nlines", too_long.as_str()] {
+        for name in ["", "   ", "two\nlines", "\tDesk", "Desk\n", too_long.as_str()] {
             assert!(views.register(name, valid).is_err(), "{name:?}");
         }
         let duplicate = r#"{"version":1,"views":[{"name":"Desk","state":{"yaw":0.0,"pitch":0.0,"target":[0.0,0.0,0.0],"orthographic":true,"span":140.0}},{"name":"desk","state":{"yaw":0.0,"pitch":0.0,"target":[0.0,0.0,0.0],"orthographic":true,"span":140.0}}]}"#;
@@ -501,10 +507,12 @@ mod tests {
 
     #[test]
     fn built_in_views_and_saved_views_are_independent() {
-        let mut viewport = Viewport::default();
-        viewport.target = [12.0, -4.0, 8.0];
-        viewport.span = 120.0;
-        viewport.orthographic = true;
+        let mut viewport = Viewport {
+            target: [12.0, -4.0, 8.0],
+            span: 120.0,
+            orthographic: true,
+            ..Default::default()
+        };
         viewport.set_view("top");
         let top = viewport.camera_state();
 
@@ -543,10 +551,16 @@ mod tests {
 
         view.span = 20.0;
         let edited = view.camera_state();
-        assert!(view.register_named_view("透視", |_| Err("disk full".into())).is_err());
+        assert!(
+            view.register_named_view("透視", |_| Err("disk full".into()))
+                .is_err()
+        );
         assert_eq!(view.camera_state(), edited);
         assert_eq!(view.named_views.get("透視"), Some(iso));
-        assert!(view.delete_named_view("透視", |_| Err("read only".into())).is_err());
+        assert!(
+            view.delete_named_view("透視", |_| Err("read only".into()))
+                .is_err()
+        );
         assert_eq!(view.selected_named_view.as_deref(), Some("透視"));
         assert_eq!(view.named_views.get("透視"), Some(iso));
 
@@ -638,6 +652,19 @@ mod tests {
         click(&ctx, &mut view, "削除");
         assert!(view.named_views.get("正面").is_none());
         assert_eq!(view.camera_state(), updated);
+    }
+
+    #[test]
+    fn malformed_saved_setting_is_read_only() {
+        let mut views = NamedViews::from_setting(Some("{bad json"));
+        assert!(!views.can_edit());
+        assert!(views.load_error().is_some());
+        assert!(views.views.is_empty());
+        let valid = state(0.0, 0.0, [0.0; 3], true, 140.0);
+        assert!(views.register("New", valid).is_err());
+        assert!(views.remove("New").is_err());
+        assert!(views.save().is_err());
+        assert!(NamedViews::from_setting(None).can_edit());
     }
 
     #[test]
