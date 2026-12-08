@@ -12,6 +12,8 @@ The fixture defines:
 - Curve B: a degree-one polyline with parameter domain `[0, 5]`, one unit interval per segment, through:
   `(0,-1) → (0,1) → (1,1) → (1,-1) → (0,-1) → (0,1)`.
 
+These are explicit reference parameterizations for the analytic oracle. The test feeds the vertex lists to the legacy `Curve` input type; it does not claim that the current NODES API exposes these native parameter domains or returns these parameters.
+
 There are three transverse event parameter pairs:
 
 | A span | B span | Point | tA | tB |
@@ -22,7 +24,7 @@ There are three transverse event parameter pairs:
 
 The first and third events are different events: B visits the same geometric line segment twice, at different parameters. The legacy point projection contains only the two unique positions `(0,0,0)` and `(1,0,0)`.
 
-`tests/ccx_repeated_event_provenance_dec08.rs` runs this fixture through the current `nurbs_nodes::run(K::ExactCurveCurve, ...)` entry point. It asserts the three independent event pairs and the two point-only results separately. The test intentionally characterizes information loss; it does not claim that the legacy output is a complete CCX event result.
+`tests/ccx_repeated_event_provenance_dec08.rs` runs this fixture through the current `nurbs_nodes::run(K::ExactCurveCurve, ...)` entry point. It verifies the reference parameter pairs against both piecewise-linear definitions, then asserts the two point-only results separately. The test intentionally characterizes information loss; it does not claim that the legacy output is a complete CCX event result.
 
 ## Source-level finding
 
