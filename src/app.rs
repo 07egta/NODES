@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod document_display;
 
 struct ComputeRequest {
     revision: u64,
@@ -2156,6 +2157,8 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
+                            ui.menu_button("単位と表示精度", document_display::show);
+                            ui.separator();
                             ui.label("操作モード");
                             for mode in WorkspaceMode::ALL {
                                 if ui
@@ -2707,7 +2710,9 @@ impl NodesApp {
                             self.partial_3dm_notice_open = true;
                         }
                         if ui.available_width() > 260. {
-                            ui.label(theme::small("mm / °"));
+                            ui.menu_button("mm / °", document_display::show)
+                                .response
+                                .on_hover_text("長さ・角度の単位と数値表示を確認");
                             ui.separator();
                             ui.label(theme::small("オフライン"));
                             ui.separator();
