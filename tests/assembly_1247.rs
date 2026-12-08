@@ -2,9 +2,11 @@
 //! assembly module under test. Angles use radians, distances model units.
 use nodes::assembly::{
     Anchor, ContactStatus, Frame, Limits, Mate, MateKind, Motion, Part, Tolerance, analyze, contact,
+    plan_placements,
 };
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{box_solid, nodes_topology};
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 const TOL: Tolerance = Tolerance {
@@ -21,10 +23,7 @@ fn origin() -> Frame {
 }
 
 fn near(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-7,
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() < 1e-7, "{actual} != {expected}");
 }
 
 fn vector_near(actual: Vec3, expected: Vec3) {
@@ -385,4 +384,67 @@ fn native_contact_separated_touching_overlapping_and_contained_boxes() {
         assert!(result.clearance.is_none());
     }
     assert!(contact(&a, &b, &|| true).is_err());
+}
+
+#[test]
+fn chained_hinge_slider_placement_plan_is_order_independent_and_atomic() {
+    let parts = [part(1, true), part(2, false), part(3, false)];
+    // Deliberately list the second joint first, and use different local
+    // anchors on part 2 for each end of the two joints.
+    let mut slider = mate(
+        2,
+        3,
+        MateKind::Prismatic {
+            limits: limit(0.0, 5.0),
+        },
+    );
+    slider.parent.reference = "out".into();
+    let hinge = mate(
+        1,
+        2,
+        MateKind::Revolute {
+            limits: limit(0.0, FRAC_PI_2),
+        },
+    );
+    let local = |anchor: &Anchor<String>| {
+        let p = match (anchor.object, anchor.reference.as_str()) {
+            (1, "anchor-1") => Vec3::new(2.0, 0.0, 0.0),
+            (2, "anchor-2") => Vec3::new(1.0, 0.0, 0.0),
+            (2, "out") => Vec3::new(0.0, 3.0, 0.0),
+            (3, "anchor-3") => Vec3::new(0.0, 0.0, 1.0),
+            _ => return Err("reference missing".into()),
+        };
+        Frame::new(p, Vec3::X, Vec3::Z)
+    };
+    let root = frame(Vec3::new(10.0, 0.0, 0.0), Vec3::Y, Vec3::Z);
+    let roots = BTreeMap::from([(1, root)]);
+    let mut motions = BTreeMap::from([
+        (2, Motion::Revolute { radians: FRAC_PI_2 }),
+        (3, Motion::Prismatic { distance: 4.0 }),
+    ]);
+    let mates = [slider, hinge];
+    let plan = plan_placements(&parts, &mates, &roots, &motions, local, &|| false).unwrap();
+    assert_eq!(plan[&1], root);
+    vector_near(plan[&2].origin(), Vec3::new(11.0, 2.0, 0.0));
+    vector_near(plan[&2].x(), -Vec3::X);
+    vector_near(plan[&3].origin(), Vec3::new(11.0, -1.0, 3.0));
+    vector_near(plan[&3].x(), -Vec3::X);
+    let resolved_world = |anchor: &Anchor<String>| {
+        plan[&anchor.object].transform_frame(local(anchor)?)
+    };
+    let report = analyze(&parts, &mates, TOL, resolved_world, &|| false).unwrap();
+    assert_eq!(report.nominal_dof, 2);
+    assert!(report.current_satisfied);
+    near(report.mates[0].residual.unwrap().coordinate.unwrap(), 4.0);
+    near(report.mates[1].residual.unwrap().coordinate.unwrap(), FRAC_PI_2);
+
+    let json = serde_json::to_string(&motions).unwrap();
+    let roundtrip: BTreeMap<u64, Motion> = serde_json::from_str(&json).unwrap();
+    assert_eq!(motions, roundtrip);
+    motions.insert(3, Motion::Prismatic { distance: 6.0 });
+    assert!(plan_placements(&parts, &mates, &roots, &motions, local, &|| false).is_err());
+    assert_eq!(roots, BTreeMap::from([(1, root)]));
+    motions.remove(&3);
+    assert!(plan_placements(&parts, &mates, &roots, &motions, local, &|| false).is_err());
+    assert!(plan_placements(&parts, &mates, &roots, &roundtrip, local, &|| true).is_err());
 }

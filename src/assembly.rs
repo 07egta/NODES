@@ -67,6 +67,16 @@ impl Frame {
         self.z.cross(self.x)
     }
 
+    /// Transform a local frame through this part's world placement.
+    pub fn transform_frame(self, local: Self) -> Result<Self, String> {
+        let transform = |v: Vec3| self.x * v.x + self.y() * v.y + self.z * v.z;
+        Self::new(
+            self.origin + transform(local.origin),
+            transform(local.x),
+            transform(local.z),
+        )
+    }
+
     /// Column-major rigid transform mapping a local mating frame to this
     /// world frame; compatible with the existing kernel place_matrix API.
     pub fn placement_from(self, local: Self) -> Result<[[f64; 4]; 4], String> {
@@ -149,7 +159,8 @@ pub enum MateKind {
 }
 
 /// Coordinates are relative to the parent mating frame. Angles are radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Motion {
     Fixed,
     Concentric { slide: f64, radians: f64 },
@@ -166,9 +177,7 @@ pub struct Tolerance {
 
 impl Tolerance {
     fn validate(self) -> Result<(), String> {
-        if !(1e-9..=100.0).contains(&self.linear)
-            || !(1e-12..=0.1).contains(&self.angular)
-        {
+        if !(1e-9..=100.0).contains(&self.linear) || !(1e-12..=0.1).contains(&self.angular) {
             return Err("拘束の長さ・角度公差が範囲外です。".into());
         }
         Ok(())
@@ -351,18 +360,19 @@ pub struct AssemblyReport {
     pub mates: Vec<MateReport>,
 }
 
-/// Count independent freedoms of a directed forest. Cycles, multiple mates
-/// per child and a grounded child are outside this contract, not evidence
-/// of a specific mathematical rank or overconstraint. Reject explicitly.
-pub fn analyze<R>(
+struct Forest {
+    roots: Vec<u64>,
+    floating_roots: Vec<u64>,
+    nominal_dof: usize,
+    order: Vec<usize>,
+}
+
+fn forest<R>(
     parts: &[Part],
     mates: &[Mate<R>],
-    tolerance: Tolerance,
-    resolve: impl Fn(&Anchor<R>) -> Result<Frame, String>,
     cancel: &dyn Fn() -> bool,
-) -> Result<AssemblyReport, String> {
+) -> Result<Forest, String> {
     stop(cancel)?;
-    tolerance.validate()?;
     if parts.is_empty() || parts.len() > MAX_PARTS || mates.len() >= MAX_PARTS {
         return Err("アセンブリの部品・拘束数が範囲外です。".into());
     }
@@ -388,21 +398,91 @@ pub fn analyze<R>(
         }
         nominal_dof += mate.kind.dof();
     }
-    for object in objects.keys() {
-        let mut seen = BTreeSet::new();
-        let mut cursor = *object;
-        while let Some(&parent) = parents.get(&cursor) {
-            if !seen.insert(cursor) {
-                return Err("閉ループ拘束は未対応です。".into());
+    let roots: Vec<_> = objects
+        .keys()
+        .filter(|id| !parents.contains_key(*id))
+        .copied()
+        .collect();
+    let floating_roots: Vec<_> = roots.iter().copied().filter(|id| !objects[id]).collect();
+    nominal_dof += 6 * floating_roots.len();
+    let mut reached: BTreeSet<_> = roots.iter().copied().collect();
+    let mut order = Vec::with_capacity(mates.len());
+    while order.len() < mates.len() {
+        stop(cancel)?;
+        let before = order.len();
+        for (index, mate) in mates.iter().enumerate() {
+            if reached.contains(&mate.parent.object) && reached.insert(mate.child.object) {
+                order.push(index);
             }
-            cursor = parent;
+        }
+        if before == order.len() {
+            return Err("閉ループ拘束は未対応です。".into());
         }
     }
-    let floating_roots: Vec<_> = objects
-        .iter()
-        .filter_map(|(&id, &grounded)| (!grounded && !parents.contains_key(&id)).then_some(id))
-        .collect();
-    nominal_dof += 6 * floating_roots.len();
+    Ok(Forest {
+        roots,
+        floating_roots,
+        nominal_dof,
+        order,
+    })
+}
+
+/// Compute an all-or-nothing rigid placement plan for a directed forest.
+/// Root poses (including ungrounded roots) stay unchanged. Local frames must
+/// be uniquely resolved by the caller. Motions are keyed by child object ID.
+/// This function changes no scene, part definition, or saved document.
+pub fn plan_placements<R>(
+    parts: &[Part],
+    mates: &[Mate<R>],
+    roots: &BTreeMap<u64, Frame>,
+    motions: &BTreeMap<u64, Motion>,
+    resolve_local: impl Fn(&Anchor<R>) -> Result<Frame, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BTreeMap<u64, Frame>, String> {
+    let forest = forest(parts, mates, cancel)?;
+    if roots.len() != forest.roots.len() || forest.roots.iter().any(|id| !roots.contains_key(id)) {
+        return Err("根部品の配置が欠落または余分です。".into());
+    }
+    if motions.len() != mates.len()
+        || mates
+            .iter()
+            .any(|mate| !motions.contains_key(&mate.child.object))
+    {
+        return Err("拘束の指定座標が欠落または余分です。".into());
+    }
+    let mut plan = roots.clone();
+    for index in forest.order {
+        stop(cancel)?;
+        let mate = &mates[index];
+        let parent = plan[&mate.parent.object].transform_frame(resolve_local(&mate.parent)?)?;
+        stop(cancel)?;
+        let local_child = resolve_local(&mate.child)?;
+        stop(cancel)?;
+        let target = mate.kind.target(parent, motions[&mate.child.object])?;
+        let matrix = target.placement_from(local_child)?;
+        let placed = Frame::new(
+            Vec3::new(matrix[3][0], matrix[3][1], matrix[3][2]),
+            Vec3::new(matrix[0][0], matrix[0][1], matrix[0][2]),
+            Vec3::new(matrix[2][0], matrix[2][1], matrix[2][2]),
+        )?;
+        plan.insert(mate.child.object, placed);
+    }
+    stop(cancel)?;
+    Ok(plan)
+}
+
+/// Count independent freedoms of a directed forest. Cycles, multiple mates
+/// per child and a grounded child are outside this contract, not evidence
+/// of a specific mathematical rank or overconstraint. Reject explicitly.
+pub fn analyze<R>(
+    parts: &[Part],
+    mates: &[Mate<R>],
+    tolerance: Tolerance,
+    resolve: impl Fn(&Anchor<R>) -> Result<Frame, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<AssemblyReport, String> {
+    tolerance.validate()?;
+    let forest = forest(parts, mates, cancel)?;
     let mut reports = Vec::with_capacity(mates.len());
     for mate in mates {
         stop(cancel)?;
@@ -425,8 +505,8 @@ pub fn analyze<R>(
         .iter()
         .all(|report| report.residual.is_some_and(|r| r.satisfied));
     Ok(AssemblyReport {
-        nominal_dof,
-        floating_roots,
+        nominal_dof: forest.nominal_dof,
+        floating_roots: forest.floating_roots,
         current_satisfied,
         mates: reports,
     })
