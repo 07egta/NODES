@@ -610,10 +610,12 @@ fn known_kernel_remedy(failure: &NodeFailure) -> Option<(&'static str, &'static 
         .strip_prefix("枝 ")
         .and_then(|branch| branch.split_once(": "))
         .map_or(failure.message.as_str(), |(_, message)| message);
+    const NONZERO_REMEDY: &str =
+        "0 以外の有限な数値を指定してください。接続時は入力元の値を修正してください。";
     match (failure.node.kind, message) {
         (Divide, "ゼロでは割れません。B を 0 以外にしてください。")
         | (Modulo, "ゼロでの剰余は計算できません。B を 0 以外にしてください。") => {
-            Some(("b", "0 以外の有限な数値を指定してください。接続時は入力元の値を修正してください。"))
+            Some(("b", NONZERO_REMEDY))
         }
         _ => None,
     }
@@ -853,19 +855,23 @@ mod tests {
         assert_eq!(key, "b");
         assert!(remedy.contains("0 以外"));
         let inputs = inspect_failure_inputs(&graph, &evaluation, root).unwrap();
-        assert!(inputs.iter().any(|input| input.key == key
-            && !input.label.is_empty()
-            && matches!(input.state, InputState::LocalNumber(value) if value == 0.)));
+        let divisor = inputs.iter().find(|input| input.key == key).unwrap();
+        assert!(!divisor.label.is_empty());
+        assert!(matches!(divisor.state, InputState::LocalNumber(value) if value == 0.));
 
         let blocked_failure = failure_for_detail(&report, blocked).unwrap();
         assert_eq!(blocked_failure.upstream_roots, vec![root]);
         assert!(known_kernel_remedy(blocked_failure).is_none());
         let inputs = inspect_failure_inputs(&graph, &evaluation, blocked).unwrap();
-        assert!(inputs.iter().any(|input| input.key == "a"
-            && matches!(input.state, InputState::Connected {
+        let input = inputs.iter().find(|input| input.key == "a").unwrap();
+        assert!(!input.label.is_empty());
+        assert!(matches!(
+            input.state,
+            InputState::Connected {
                 source,
                 result: SourceResult::Failed,
-            } if source == root)));
+            } if source == root
+        ));
         assert!(failure_for_detail(&report, healthy).is_none());
 
         graph.node_mut(root).unwrap().params.insert("b".into(), 1.);
@@ -888,8 +894,29 @@ mod tests {
         failure.message_truncated = false;
         failure.message = "未知のエラー: ゼロでは割れません".into();
         assert!(known_kernel_remedy(&failure).is_none());
+        failure.message = "枝 {0}: ゼロでの剰余は計算できません。B を 0 以外にしてください。".into();
+        assert!(known_kernel_remedy(&failure).is_none());
+        failure.node.kind = NodeKind::Modulo;
+        assert_eq!(known_kernel_remedy(&failure).unwrap().0, "b");
         report.graph_error = Some("グラフ構造のエラー".into());
         assert!(failure_for_detail(&report, id).is_none());
+    }
+
+    #[test]
+    fn actual_missing_input_remains_an_input_observation() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Move, [0.; 2]).unwrap();
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let failure = failure_for_detail(&report, id).unwrap();
+        assert!(!failure.message.is_empty());
+        let inputs = inspect_failure_inputs(&graph, &evaluation, id).unwrap();
+        let missing = inputs
+            .iter()
+            .find(|input| matches!(input.state, InputState::MissingRequired))
+            .unwrap();
+        assert!(!missing.label.is_empty());
+        assert!(known_kernel_remedy(failure).is_none());
     }
 
     #[test]
@@ -897,7 +924,11 @@ mod tests {
         use nodes::model::DataType;
 
         let fixtures = [
-            (InputIssue::TypeMismatch(DataType::Number), "必要な型", "入力元"),
+            (
+                InputIssue::TypeMismatch(DataType::Number),
+                "必要な型",
+                "入力元",
+            ),
             (InputIssue::NonFinite, "有限ではありません", "有限な数値"),
             (
                 InputIssue::OutOfRange {
