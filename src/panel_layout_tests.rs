@@ -3,12 +3,7 @@
 use super::*;
 use eframe::egui;
 
-const CASES: &[(f32, f32)] = &[
-    (1280., 800.),
-    (800., 600.),
-    (480., 320.),
-    (1920., 1080.),
-];
+const CASES: &[(f32, f32)] = &[(1280., 800.), (800., 600.), (480., 320.), (1920., 1080.)];
 
 fn screen(w: f32, h: f32) -> egui::RawInput {
     egui::RawInput {
