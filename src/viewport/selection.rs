@@ -549,6 +549,72 @@ mod tests {
         assert!(primary_release(&[release.clone(), release]).is_none());
     }
 
+    /// Front/back and coincident shapes are represented by the already
+    /// projected pick owners; this fixture must never invent hidden hits.
+    #[test]
+    fn overlap_fixture_front_back_and_coincident_points() {
+        let mut p = fixture();
+        let point = Pos2::new(30.0, 30.0);
+        assert_eq!(candidates(&p, point, SelectionMode::Object), [4, 3, 5, 7]);
+        // The back raster owner (99) is fully hidden by owner 7.
+        assert!(!candidates(&p, point, SelectionMode::Object).contains(&99));
+        // Two coincident points from one source are one cycle candidate.
+        assert_eq!(candidates(&p, point, SelectionMode::Vertex), [4, 3]);
+        p.raster_owners[30 * 100 + 30] = 2;
+        assert_eq!(candidates(&p, point, SelectionMode::Face), [99]);
+        assert_eq!(candidates(&p, point, SelectionMode::Object), [4, 3, 5, 99]);
+    }
+
+    #[test]
+    fn overlap_cycle_walks_all_candidates_wraps_and_cancel_resets() {
+        let p = fixture();
+        let point = Pos2::new(30.0, 30.0);
+        let nodes = candidates(&p, point, SelectionMode::Object);
+        let camera = Viewport::default().camera(p.rect);
+        let mut cycle = Cycle::default();
+        for &expected in nodes.iter().chain(nodes.first()) {
+            let chosen = cycle.choose(
+                &nodes,
+                Some(17),
+                camera,
+                SelectionMode::Object,
+                point,
+            );
+            assert_eq!(chosen, Some(expected));
+            cycle.remember(chosen, Some(17), camera, SelectionMode::Object, point);
+        }
+        // Cancel discards the anchor, without mutating any selection set.
+        cycle.clear();
+        assert_eq!(
+            cycle.choose(&nodes, Some(17), camera, SelectionMode::Object, point),
+            nodes.first().copied()
+        );
+        cycle.remember(Some(nodes[0]), Some(17), camera, SelectionMode::Object, point);
+        // A blank Alt click does not clear the selection or advance the cycle.
+        assert!(click_edit(None, egui::Modifiers::ALT).is_none());
+        assert_eq!(
+            cycle.choose(&[], Some(17), camera, SelectionMode::Object, point),
+            None
+        );
+        assert_eq!(
+            cycle.choose(&nodes, Some(17), camera, SelectionMode::Object, point),
+            Some(nodes[1])
+        );
+    }
+
+    #[test]
+    fn explicit_cancel_and_empty_click_have_distinct_edits() {
+        let plain = egui::Modifiers::NONE;
+        let alt = egui::Modifiers::ALT;
+        assert!(click_edit(None, alt).is_none());
+        let cleared = click_edit(None, plain).expect("plain empty click clears");
+        assert_eq!(cleared.mode, BoxSelectMode::Replace);
+        assert!(cleared.nodes.is_empty());
+        let selected = click_edit(Some(99), alt).expect("alt cycles valid hit");
+        assert_eq!(selected.nodes, BTreeSet::from([99]));
+        assert_eq!(selected.mode, BoxSelectMode::Replace);
+    }
+
     /// Opt-in CPU policy timing; not an end-to-end UI or GPU measurement.
     #[test]
     #[ignore = "manual release-mode benchmark"]
