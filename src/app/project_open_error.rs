@@ -307,4 +307,150 @@ mod tests {
                 .any(|s| has_label(&s.shape, &failure.detail))
         );
     }
+
+    fn button_center(shape: &egui::Shape, expected: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == expected => {
+                Some(text.pos + text.galley.size() / 2.0)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| button_center(s, expected)),
+            _ => None,
+        }
+    }
+
+    fn interaction_input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 600.),
+            )),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn primary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn dirty_confirmation_buttons_keep_current_project_on_failed_open() {
+        for (button, save_expected, failure_expected) in [
+            ("戻る", false, false),
+            ("保存せず進む", false, true),
+            ("保存して進む", true, true),
+        ] {
+            let scratch = Scratch::new();
+            let current = scratch.0.join("編集中.morph");
+            let target = scratch.0.join("未対応.morph");
+            let original = Project::new("Original", Graph::default());
+            persistence::save(&current, &original).unwrap();
+            let original_bytes = fs::read(&current).unwrap();
+            let (_, fixture, _) = FIXTURES[1];
+            fs::write(&target, fixture).unwrap();
+
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                Some(current.clone()),
+                Some(scratch.0.join("unused.png")),
+            );
+            app.recovery.clear();
+            app.history.checkpoint(&app.project);
+            let id = app.project.graph.add(NodeKind::Number, [5., 10.]).unwrap();
+            app.project.name = "未保存の編集".into();
+            app.canvas.select_only(id);
+            app.dirty = true;
+            let edited = app.project.clone();
+            let selection = app.canvas.selected.clone();
+
+            let _ = ctx.run(interaction_input(vec![]), |ctx| {
+                app.request(PendingAction::Open(target.clone()), ctx);
+            });
+            assert!(app.confirm_action.is_some());
+            assert!(app.project_open_failure.is_none());
+
+            let frame = |app: &mut NodesApp, events| {
+                ctx.run(interaction_input(events), |ctx| app.confirm_dialog(ctx))
+            };
+            let pos = frame(&mut app, vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| button_center(&shape.shape, button))
+                .expect("expected confirmation button");
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![primary_button(pos, pressed)]);
+            }
+
+            assert!(app.confirm_action.is_none(), "{button}");
+            assert_eq!(app.project_open_failure.is_some(), failure_expected);
+            if let Some(failure) = &app.project_open_failure {
+                assert_eq!(failure.kind, Kind::Version);
+            }
+            assert_eq!(app.project, edited);
+            assert_eq!(app.file_path.as_ref(), Some(&current));
+            assert_eq!(app.canvas.selected, selection);
+            assert!(app.history.can_undo());
+            assert!(!app.replaced_document_this_frame);
+            assert_eq!(app.dirty, !save_expected);
+            assert_eq!(fs::read(&target).unwrap(), fixture);
+            if save_expected {
+                assert_eq!(persistence::load(&current).unwrap(), edited);
+            } else {
+                assert_eq!(fs::read(&current).unwrap(), original_bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn real_version_error_detail_and_dismiss_buttons() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("未来.morph");
+        let (_, fixture, _) = FIXTURES[1];
+        fs::write(&path, fixture).unwrap();
+        let reason = persistence::load(&path).unwrap_err();
+        let mut failure = Failure::new(&path, &reason);
+        let ctx = egui::Context::default();
+        let frame = |failure: &mut Failure, events| {
+            let mut dismissed = false;
+            let output = ctx.run(interaction_input(events), |ctx| {
+                dismissed |= failure.show(ctx);
+            });
+            (output, dismissed)
+        };
+        let find = |output: &egui::FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| button_center(&shape.shape, label))
+        };
+        let (compact, dismissed) = frame(&mut failure, vec![]);
+        assert!(!dismissed);
+        assert!(find(&compact, Kind::Version.guidance()).is_some());
+        assert!(find(&compact, &reason).is_none());
+
+        let expand = find(&compact, "技術詳細を表示").unwrap();
+        frame(&mut failure, vec![egui::Event::PointerMoved(expand)]);
+        for pressed in [true, false] {
+            assert!(!frame(&mut failure, vec![primary_button(expand, pressed)]).1);
+        }
+        let (expanded, dismissed) = frame(&mut failure, vec![]);
+        assert!(failure.expanded && !dismissed);
+        assert!(find(&expanded, &reason).is_some());
+        assert!(find(&expanded, Kind::Version.guidance()).is_some());
+
+        let close = find(&expanded, "閉じる").unwrap();
+        frame(&mut failure, vec![egui::Event::PointerMoved(close)]);
+        assert!(!frame(&mut failure, vec![primary_button(close, true)]).1);
+        assert!(frame(&mut failure, vec![primary_button(close, false)]).1);
+        assert_eq!(fs::read(path).unwrap(), fixture);
+    }
+
 }
