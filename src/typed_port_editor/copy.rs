@@ -1,0 +1,144 @@
+use nodes::multi_port::PortProject;
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug)]
+pub enum CopyError {
+    Encode(String),
+    Existing,
+    Reserved,
+    Stage(io::Error),
+    Publish(io::Error),
+}
+impl CopyError {
+    pub fn notice(&self) -> String {
+        match self {
+            Self::Encode(detail) => format!("複数出力のコピーを作成できません。{detail}"),
+            Self::Existing => "保存先にはすでにファイルがあります。別の名前を選んでください。元の作品も保存先のファイルも変更していません。".into(),
+            Self::Reserved => "その名前は保存処理が使います。作品用の別の名前を選んでください。".into(),
+            Self::Stage(e) | Self::Publish(e) => format!("複数出力のコピーを保存できません。別の保存先を試してください。元の作品は変更していません。{e}"),
+        }
+    }
+}
+struct Temporary {
+    directory: PathBuf,
+    payload: PathBuf,
+}
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.payload);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+/// A fresh filename only. This does not change the document mode, filename,
+/// history, recovery slot or dirty flag, even after successful export.
+pub fn publish_copy(
+    source: &PortProject,
+    destination: &Path,
+    before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
+) -> Result<(), CopyError> {
+    let bytes = source.encode().map_err(CopyError::Encode)?;
+    publish_bytes(&bytes, destination, before_publish)
+}
+
+pub fn publish_normal_copy(
+    source: &PortProject,
+    destination: &Path,
+    before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
+) -> Result<(), CopyError> {
+    let project = source
+        .materialize_point_ports_for_legacy_copy()
+        .map_err(CopyError::Encode)?;
+    let bytes = nodes::persistence::encode_normal_copy(&project).map_err(CopyError::Encode)?;
+    publish_bytes(&bytes, destination, before_publish)
+}
+
+fn publish_bytes(
+    bytes: &[u8],
+    destination: &Path,
+    before_publish: impl FnOnce(&Path) -> Result<(), CopyError>,
+) -> Result<(), CopyError> {
+    let name = destination.file_name().ok_or_else(|| {
+        CopyError::Stage(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "保存先の名前がありません",
+        ))
+    })?;
+    // Keep ordinary Windows case-insensitive aliases out of staging's prefix.
+    // Staging in a sibling directory also ensures a short-name alias can never
+    // make our temporary payload appear to be the requested regular file.
+    if name
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .starts_with(".nodes-port-copy-")
+    {
+        return Err(CopyError::Reserved);
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(_) => return Err(CopyError::Existing),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(CopyError::Stage(e)),
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for _ in 0..32 {
+        let basename = format!(
+            ".nodes-port-copy-{}-{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let directory = parent.join(basename);
+        // Only the Unix-only mode call needs a mutable builder.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut dirs = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dirs.mode(0o700);
+        }
+        match dirs.create(&directory) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(CopyError::Stage(e)),
+        }
+        let temporary = Temporary {
+            payload: directory.join("payload"),
+            directory,
+        };
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary.payload)
+            .map_err(CopyError::Stage)?;
+        let written = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file); // close the file before a Windows cleanup could run
+        written.map_err(CopyError::Stage)?;
+        before_publish(&temporary.payload)?;
+        // Existing files never replaced, even files raced into existence.
+        // Unsupported FS => safe refusal, not a replacement/direct-write fallback.
+        match fs::hard_link(&temporary.payload, destination) {
+            Ok(()) => {
+                drop(temporary);
+                #[cfg(unix)]
+                if let Ok(directory) = fs::File::open(parent) {
+                    let _ = directory.sync_all();
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(CopyError::Existing),
+            Err(e) => return Err(CopyError::Publish(e)),
+        }
+    }
+    Err(CopyError::Stage(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "保存用の一時ファイル名を確保できませんでした",
+    )))
+}

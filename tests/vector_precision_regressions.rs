@@ -3,6 +3,7 @@
 use nodes::engine::Evaluator;
 use nodes::math_nodes;
 use nodes::model::{Graph, NodeId, NodeKind, Value};
+use nodes::persistence;
 
 fn run(kind: NodeKind, a: [f64; 3], b: [f64; 3]) -> Result<Value, String> {
     let values = [Value::Point(a), Value::Point(b)];
@@ -195,4 +196,18 @@ fn real_vector_nodes_preserve_grafted_paths_and_single_branch_broadcasting() {
         assert_eq!(warm.cached, graph.nodes.len());
         assert_eq!(warm.computed, 0);
     }
+}
+
+#[test]
+fn saved_vector_sum_preserves_small_residuals_independent_of_branch_item_order() {
+    let document =
+        persistence::decode_project(include_bytes!("fixtures/vector-sum-order-branches.morph"))
+            .unwrap();
+    let reopened = persistence::decode_project(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let output = Evaluator::default().evaluate(&reopened.graph, &|| false);
+    let tree = output.outputs[&8].as_ref().unwrap();
+    assert_eq!(tree.branches.len(), 2);
+    let expected = vec![Value::Point([1e-18, -2e-18, 3e-18])];
+    assert_eq!(tree.branches[&vec![0, 0]], expected);
+    assert_eq!(tree.branches[&vec![1, 0]], expected);
 }

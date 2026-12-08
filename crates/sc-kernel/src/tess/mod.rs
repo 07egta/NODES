@@ -84,6 +84,14 @@ fn unsupported(what: impl std::fmt::Display) -> KernelError {
 /// was read from declares, `None` for a body this kernel built (see
 /// [`crate::body::Body::boundary_tol`]).
 pub(crate) fn plan(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_tol: Option<f64>) -> Result<(TessPlan, PlanStats)> {
+    plan_inner(solid, tol, turn, boundary_tol, true)
+}
+
+pub(crate) fn plan_without_fills(solid: &Solid, tol: f64, boundary_tol: Option<f64>) -> Result<TessPlan> {
+    plan_inner(solid, tol, None, boundary_tol, false).map(|(plan, _)| plan)
+}
+
+fn plan_inner(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_tol: Option<f64>, allow_fills: bool) -> Result<(TessPlan, PlanStats)> {
     let faces: Vec<&mt::Face> = solid.face_iter().collect();
     let (edges, edge_faces) = edge_order(faces.iter().copied());
     let rules = size::Rules::new(tol, size::extent(solid.vertex_iter().map(|v| crate::body::from_p3(v.point()))), turn, boundary_tol);
@@ -100,16 +108,21 @@ pub(crate) fn plan(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_t
     let face_h = |f: usize| sized.get(f).and_then(|(_, s)| s.map(|(h, _)| h)).unwrap_or(rules.max_len);
     let edge_h: Vec<f64> = edge_faces.iter().map(|fs| fs.iter().map(|&f| face_h(f)).fold(rules.max_len, f64::min)).collect();
     let jobs: Vec<(&mt::Edge, f64)> = edges.iter().zip(edge_h).collect();
-    let solved = edges.iter().filter(|e| matches!(e.curve(), mt::Curve::IntersectionCurve(_))).count();
-    let sampled = crate::par::map("edge nodes", &jobs, solved >= PARALLEL_CURVES || edges.len() >= PARALLEL_EDGES, |(e, h)| {
-        Ok(edges::sample_edge(e, &rules, *h))
-    });
-    let mut nodes: HashMap<_, edges::Nodes> = HashMap::with_capacity(edges.len());
-    for (e, n) in edges.iter().zip(sampled) {
-        nodes.insert(e.id(), n?);
-    }
-    relax_crowded_faces(&faces, &jobs, &rules, &mut nodes);
-    divide_collapsed_faces(&faces, &jobs, &rules, &mut nodes);
+    let mut nodes = if allow_fills {
+        let solved = edges.iter().filter(|e| matches!(e.curve(), mt::Curve::IntersectionCurve(_))).count();
+        let mut nodes: HashMap<_, edges::Nodes> = HashMap::with_capacity(edges.len());
+        let sampled = crate::par::map("edge nodes", &jobs, solved >= PARALLEL_CURVES || edges.len() >= PARALLEL_EDGES, |(e, h)| {
+            Ok(edges::sample_edge(e, &rules, *h))
+        });
+        for (e, n) in edges.iter().zip(sampled) {
+            nodes.insert(e.id(), n?);
+        }
+        relax_crowded_faces(&faces, &jobs, &rules, &mut nodes);
+        divide_collapsed_faces(&faces, &jobs, &rules, &mut nodes);
+        nodes
+    } else {
+        sample_strict_edges(&jobs, &rules)?
+    };
     let indexed: Vec<(usize, &mt::Face)> = faces.iter().copied().enumerate().collect();
     // A face's boundary nodes, loop by loop (each edge's last node is the next edge's first),
     // with their parameters on the face's surface where the edge knows them (an intersection
@@ -182,7 +195,7 @@ pub(crate) fn plan(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_t
     // triangulation cannot follow, between nodes too far apart) has its edges divided again,
     // finer, and it and the faces beside those edges, which share their nodes, are planned
     // again from them.
-    if planned.iter().any(Result::is_err) {
+    if allow_fills && planned.iter().any(Result::is_err) {
         let index_of: HashMap<mt::EdgeID, usize> = edges.iter().enumerate().map(|(i, e)| (e.id(), i)).collect();
         let face_edges: Vec<Vec<usize>> = faces
             .iter()
@@ -222,14 +235,16 @@ pub(crate) fn plan(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_t
     }
     // A face refused however finely its edges are divided is filled flat from its boundary
     // nodes (see `fallback`), so the rest of the body keeps its plan.
-    for (fi, slot) in planned.iter_mut().enumerate() {
-        if slot.is_ok() {
-            continue;
-        }
-        let (Some(face), Ok((eval, _))) = (faces.get(fi), surface_of(fi)) else { continue };
-        let Ok((loops3, _)) = boundary(face, &eval, &nodes) else { continue };
-        if let Some(fp) = fallback::fill(fi, &eval, &loops3, off_surface(&rules), rules.tol) {
-            *slot = Ok((oriented_face(face, fp), eval, PlanStats { filled: 1, ..PlanStats::default() }));
+    if allow_fills {
+        for (fi, slot) in planned.iter_mut().enumerate() {
+            if slot.is_ok() {
+                continue;
+            }
+            let (Some(face), Ok((eval, _))) = (faces.get(fi), surface_of(fi)) else { continue };
+            let Ok((loops3, _)) = boundary(face, &eval, &nodes) else { continue };
+            if let Some(fp) = fallback::fill(fi, &eval, &loops3, off_surface(&rules), rules.tol) {
+                *slot = Ok((oriented_face(face, fp), eval, PlanStats { filled: 1, ..PlanStats::default() }));
+            }
         }
     }
     let oriented = |e: &mt::Edge| -> Option<Vec<Vec3>> {
@@ -254,6 +269,22 @@ pub(crate) fn plan(solid: &Solid, tol: f64, turn: Option<size::Turn>, boundary_t
     plan.edges = edges.iter().filter_map(oriented).collect();
     plan.edge_faces = edge_faces.into_iter().map(|fs| fs.into_iter().map(|f| u32::try_from(f).unwrap_or(u32::MAX)).collect()).collect();
     Ok((plan, stats))
+}
+
+/// The strict planner never truncates samples: either all incident faces can
+/// reuse these complete edge nodes inside the shared budget, or it refuses.
+fn sample_strict_edges(jobs: &[(&mt::Edge, f64)], rules: &size::Rules) -> Result<HashMap<mt::EdgeID, edges::Nodes>> {
+    const EDGE_NODE_BUDGET: usize = 4096;
+    const EDGE_NODE_LIMIT: usize = 512;
+    let mut remaining = EDGE_NODE_BUDGET;
+    let mut nodes = HashMap::with_capacity(jobs.len());
+    for (edge, h) in jobs {
+        let n = edges::sample_edge_bounded(edge, rules, *h, remaining.min(EDGE_NODE_LIMIT))
+            .ok_or_else(|| KernelError::TooLarge("strict display edge samples or resolution".into()))?;
+        remaining -= n.points.len();
+        nodes.insert(edge.id(), n);
+    }
+    Ok(nodes)
 }
 
 /// Whether every curved face's boundary lies on the face's surface, within `accept`: a point
@@ -943,3 +974,58 @@ fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>, cap: usize) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod strict_display_budgets {
+    use super::*;
+
+    #[test]
+    fn strict_aggregate_accepts_exact_limit_and_refuses_one_more_sample() {
+        let rules = size::Rules { tol: 0.01, max_len: f64::INFINITY, extent: 1024., turn: None, boundary_tol: None };
+        // The first seven are legal at the per-edge limit. The eighth varies
+        // by one segment; the two-node ninth is legal by itself either way.
+        let build = |eighth_length| {
+            (0..9)
+                .map(|i| {
+                    let len = match i {
+                        7 => eighth_length,
+                        8 => 1.,
+                        _ => 511.,
+                    };
+                    mt::builder::line(
+                        &mt::builder::vertex(mt::Point3::new(0., f64::from(i), 0.)),
+                        &mt::builder::vertex(mt::Point3::new(len, f64::from(i), 0.)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let exact = build(509.);
+        let jobs: Vec<_> = exact.iter().map(|e| (e, 1.)).collect();
+        let accepted = sample_strict_edges(&jobs, &rules).unwrap();
+        assert_eq!(accepted.len(), 9);
+        assert_eq!(accepted.values().map(|n| n.points.len()).sum::<usize>(), 4096);
+
+        let overflow = build(510.);
+        let jobs: Vec<_> = overflow.iter().map(|e| (e, 1.)).collect();
+        assert_eq!(jobs.iter().map(|(e, h)| edges::sample_edge_bounded(e, &rules, *h, 512).unwrap().points.len()).sum::<usize>(), 4097);
+        assert!(
+            matches!(sample_strict_edges(&jobs, &rules), Err(KernelError::TooLarge(message)) if message == "strict display edge samples or resolution")
+        );
+    }
+
+    fn triangular_face(x: f64) -> mt::Face {
+        let vertices = [mt::Point3::new(x, 0., 0.), mt::Point3::new(x + 1., 0., 0.), mt::Point3::new(x, 1., 0.)].map(mt::builder::vertex);
+        let wire: mt::Wire = (0..3).map(|i| mt::builder::line(&vertices[i], &vertices[(i + 1) % 3])).collect();
+        mt::builder::try_attach_plane(&[wire]).unwrap()
+    }
+
+    #[test]
+    fn strict_face_budget_refuses_seventeenth_face_without_changing_normal_plan() {
+        let many = |count| crate::surfaces::surface_body((0..count).map(|i| triangular_face(2. * f64::from(i))).collect());
+        let small = many(16);
+        assert_eq!(small.display_plan_without_fills(0.01).unwrap().faces.len(), 16);
+        let large = many(17);
+        assert_eq!(large.display_plan(0.01).unwrap().faces.len(), 17);
+        assert!(matches!(large.display_plan_without_fills(0.01), Err(KernelError::TooLarge(message)) if message == "strict display face budget"));
+    }
+}
