@@ -935,6 +935,15 @@ mod tests {
             assert!(dot(x, z).abs() < 1e-12);
             assert!(dot(y, z).abs() < 1e-12);
             near(cross(x, y), z);
+            let opposite = PlaneFrame::from_normal(
+                origin,
+                [-normal[0], -normal[1], -normal[2]],
+            )
+            .unwrap()
+            .parts();
+            near(opposite[1], x);
+            near(opposite[2], scale(y, -1.));
+            near(opposite[3], scale(z, -1.));
         }
         let north = PlaneFrame::from_normal(origin, [2f64.powi(-40), -2f64.powi(-39), 1.])
             .unwrap()
@@ -992,6 +1001,8 @@ mod tests {
         )
         .unwrap()
         .parts();
+        near(reversed[1], [1., 0., 0.]);
+        near(reversed[2], [0., -1., 0.]);
         near(reversed[3], [0., 0., -1.]);
     }
 
