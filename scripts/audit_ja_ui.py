@@ -27,9 +27,20 @@ def check_sources(sources: dict[str, str]) -> list[str]:
             problems.append(f"missing or nonstandard Japanese label: {command_id}")
 
     # Allow familiar technical loanwords, preserve the Grasshopper vocabulary.
-    for phrase in ("ブーリアン演算", "許容差", "データツリー", "フラット化", "ブランチ", "グラフト"):
-        if phrase not in help_text:
-            problems.append(f"missing CAD/Grasshopper term: {phrase}")
+    for node, phrases in {
+        "MeshExactContactPairs": ("許容差", "ブーリアン演算"),
+        "Flatten": ("データツリー", "ブランチ", "フラット化"),
+        "Graft": ("ブランチ", "グラフト"),
+    }.items():
+        match = re.search(
+            rf"NodeKind::{node},\\s*\\n\\s*\\\"([^\\\"]*)\\\"", help_text
+        )
+        if not match:
+            problems.append(f"missing node-specific help: {node}")
+            continue
+        for phrase in phrases:
+            if phrase not in match.group(1):
+                problems.append(f"missing CAD/Grasshopper term in {node}: {phrase}")
 
     # No free-standing locale dictionaries exist at this SHA; relevant labels are
     # currently inline in Rust. Track that fact instead of pretending to audit
@@ -53,7 +64,9 @@ def check_sources(sources: dict[str, str]) -> list[str]:
         if len(placeholders) != expected_count:
             problems.append(f"placeholder mismatch: {file_name}: {placeholders}")
 
-    # Ensure legacy UI-only labels do not reappear. Existing identifiers and\n    # search aliases must remain untouched.\n    # Ensure this audit doesn't promote English-only visual terminology.
+    # Ensure legacy UI-only labels do not reappear. Existing identifiers and
+    # search aliases must remain untouched.
+    # Ensure this audit doesn't promote English-only visual terminology.
     for legacy in ('"ワイヤー表示を切り替える"', '"格子に吸着を切り替える"'):
         if legacy in palette:
             problems.append(f"legacy inconsistent label: {legacy}")
