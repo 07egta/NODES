@@ -69,10 +69,7 @@ fn output_anchor_uses_the_painted_edge_even_at_large_world_coordinates() {
         } else {
             (218., 70. + 28. * kind.spec().inputs.len() as f32)
         };
-        let card = Rect::from_min_size(
-            egui::pos2(-229., 392.),
-            egui::vec2(width, height) * zoom,
-        );
+        let card = Rect::from_min_size(egui::pos2(-229., 392.), egui::vec2(width, height) * zoom);
         let expected_y = if kind == NodeKind::Reroute {
             card.center().y
         } else {
@@ -127,12 +124,7 @@ fn has_circle(shape: &Shape, center: Pos2, radius: f32) -> bool {
     }
 }
 
-fn assert_wire_and_marker(
-    output: &egui::FullOutput,
-    start: Pos2,
-    end: Pos2,
-    zoom: f32,
-) {
+fn assert_wire_and_marker(output: &egui::FullOutput, start: Pos2, end: Pos2, zoom: f32) {
     let mut curves = Vec::new();
     for clipped in &output.shapes {
         collect_curves(&clipped.shape, &mut curves);
@@ -152,13 +144,7 @@ fn assert_wire_and_marker(
     );
 }
 
-fn oracle(
-    rect: Rect,
-    world: [f32; 2],
-    pan: [f32; 2],
-    zoom: f32,
-    offset: [f32; 2],
-) -> Pos2 {
+fn oracle(rect: Rect, world: [f32; 2], pan: [f32; 2], zoom: f32, offset: [f32; 2]) -> Pos2 {
     egui::pos2(
         rect.left() + pan[0] + (world[0] + offset[0]) * zoom,
         rect.top() + pan[1] + (world[1] + offset[1]) * zoom,
