@@ -38,8 +38,7 @@ fn short_ui_resource_lifetimes_are_bounded() {
         // Model a cancelled dialog and a new document's owned viewport.
         picker = None;
         assert!(picker.is_none());
-        let viewport = Viewport::default();
-        drop(viewport);
+        drop(Viewport::default());
     }
 }
 
