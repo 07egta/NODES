@@ -218,6 +218,80 @@ pub struct CanvasOutcome {
     pub(crate) coordinates: Option<CoordinateIntent>,
 }
 
+/// Membership is edited from the empty-canvas menu, not by clicking a group
+/// header (which would replace the selection). This also reaches groups that
+/// have no live members and therefore no drawable rectangle.
+fn group_membership_menu(ui: &mut egui::Ui, graph: &mut Graph, selected: &BTreeSet<NodeId>) {
+    if graph.groups.is_empty() {
+        return;
+    }
+    ui.menu_button("グループの所属ノードを編集", |ui| {
+        ui.label("先にノードを選択してから追加・除外できます。");
+        let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+        let selected: BTreeSet<_> = selected.intersection(&live).copied().collect();
+        let mut action = None;
+        egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+            for (index, group) in graph.groups.iter().enumerate() {
+                let members: BTreeSet<_> = group
+                    .nodes
+                    .iter()
+                    .copied()
+                    .filter(|id| live.contains(id))
+                    .collect();
+                let name = if group.name.is_empty() {
+                    "グループ"
+                } else {
+                    group.name.as_str()
+                };
+                ui.push_id(index, |ui| {
+                    let short_name: String = name.chars().take(28).collect();
+                    ui.label(format!(
+                        "{}: {}（{} ノード）",
+                        index + 1,
+                        short_name,
+                        members.len()
+                    ))
+                    .on_hover_text(name);
+                    if ui
+                        .add_enabled(
+                            !selected.is_subset(&members),
+                            egui::Button::new("選択ノードを追加"),
+                        )
+                        .clicked()
+                    {
+                        action = Some((index, Some(annotations::MembershipEdit::Add)));
+                    }
+                    if ui
+                        .add_enabled(
+                            !selected.is_disjoint(&members),
+                            egui::Button::new("選択ノードを除外"),
+                        )
+                        .on_hover_text("最後のノードを除外するとグループだけ解除されます。")
+                        .clicked()
+                    {
+                        action = Some((index, Some(annotations::MembershipEdit::Remove)));
+                    }
+                    if members.is_empty() && ui.button("空グループを削除").clicked() {
+                        action = Some((index, None));
+                    }
+                    ui.separator();
+                });
+            }
+        });
+        if let Some((index, edit)) = action {
+            match edit {
+                Some(edit) => {
+                    annotations::edit_group_members(graph, index, &selected, edit);
+                }
+                None => {
+                    annotations::delete_empty_group(graph, index);
+                }
+            }
+            ui.close();
+        }
+    });
+}
+
 /// Screen rectangle of a group: the union of its live members plus a label band.
 fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect) -> Option<Rect> {
     let mut bounds = Rect::NOTHING;
@@ -1187,6 +1261,7 @@ impl GraphCanvas {
                 out.group = true;
                 ui.close();
             }
+            group_membership_menu(ui, &mut p.graph, &self.selected);
             if ui.button("ノード辞典  F1").clicked() {
                 out.help_index = true;
                 ui.close();
@@ -2628,9 +2703,7 @@ impl GraphCanvas {
             lr.context_menu(|ui| {
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
-                    if ui.text_edit_singleline(&mut g.name).changed()
-                        && g.name.len() > MAX_GROUP_NAME_BYTES
-                    {
+                    if ui.text_edit_singleline(&mut g.name).changed() {
                         g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
                     }
                     ui.horizontal(|ui| {
@@ -2655,6 +2728,7 @@ impl GraphCanvas {
                         }
                     });
                 }
+                ui.label(theme::small("所属ノードの編集はキャンバス空白の右クリックから"));
                 if ui.button("グループを解除（ノードは残す）").clicked() {
                     remove = Some(gi);
                     ui.close();
