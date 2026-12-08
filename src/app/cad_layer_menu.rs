@@ -128,6 +128,10 @@ fn object_name_editor(
     id: nodes::cad_scene::ObjectId,
 ) -> Option<String> {
     let committed = project.cad_scene.get(id)?.metadata().name.clone();
+    let read_only = project
+        .cad_scene
+        .cad_effective_presentation(id)
+        .is_none_or(|style| style.locked);
     let root = ui.make_persistent_id(("cad_object_name", id.0));
     let is_editing = root.with("editing");
     let draft_id = root.with("draft");
@@ -140,12 +144,18 @@ fn object_name_editor(
     if !editing {
         ui.horizontal(|ui| {
             ui.label(if committed.is_empty() { "(無題)" } else { &committed });
-            if ui.small_button("名前を変更").clicked() {
+            if ui
+                .add_enabled(!read_only, egui::Button::new("名前を変更"))
+                .clicked()
+            {
                 editing = true;
                 draft = committed.clone();
                 ui.memory_mut(|memory| memory.request_focus(root.with("input")));
             }
         });
+    } else if read_only {
+        editing = false;
+        error = Some("読み取り専用の CAD オブジェクトは名前を変更できません。".into());
     } else {
         ui.horizontal(|ui| {
             let response = ui.add(
@@ -338,6 +348,42 @@ mod tests {
         let restored = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
         assert_eq!(restored.cad_scene.get(first).unwrap().metadata().name, "  日本語 名前  ");
         assert_eq!(restored.cad_scene.get(second).unwrap().metadata().name, "部品 A");
+    }
+
+    #[test]
+    fn object_rename_long_name_and_locked_state_fixture() {
+        use nodes::cad_scene::{CadLayerStyle, CadMetadata};
+        use nodes::model::Value;
+        let mut project = Project::new("GUI", Graph::default());
+        let id = project
+            .cad_insert(&Value::Point([0.0, 0.0, 0.0]), CadMetadata::default(), &|| false)
+            .unwrap();
+        let original = project.clone();
+        let long_name = "日本語".repeat(100);
+        assert!(long_name.len() > 512);
+        let mut metadata = project.cad_scene.get(id).unwrap().metadata().clone();
+        metadata.name = long_name;
+        assert!(project.cad_set_metadata(id, metadata).is_err());
+        assert_eq!(project, original);
+
+        let valid = "部品".repeat(80);
+        let mut metadata = project.cad_scene.get(id).unwrap().metadata().clone();
+        metadata.name = valid.clone();
+        project.cad_set_metadata(id, metadata).unwrap();
+        assert_eq!(project.cad_scene.get(id).unwrap().metadata().name, valid);
+
+        let mut locked = CadLayerStyle::default();
+        locked.locked = true;
+        project.cad_set_layer_style("Default", locked).unwrap();
+        let before = project.clone();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(object_name_editor(ui, &mut project, id).is_none());
+                assert!(object_name_editor(ui, &mut project, nodes::cad_scene::ObjectId(u64::MAX)).is_none());
+            });
+        });
+        assert_eq!(project, before);
     }
 
     #[test]
