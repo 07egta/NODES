@@ -63,8 +63,8 @@ pub struct GraphCanvas {
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
-    /// The one wire menu being shown, independent of current pointer hover.
-    wire_menu: Option<Id>,
+    /// A right-click owns a frozen set of exact legacy edges, not the current hover.
+    wire_menu: Option<WireContext>,
     /// A replacement project may reuse node IDs and port names.
     wire_menu_epoch: u64,
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
@@ -577,7 +577,7 @@ impl GraphCanvas {
         self.note_focus = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
-        self.wire_menu = None;
+        // Close the old popup on the next frame, even if the new graph reuses IDs.
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
@@ -934,6 +934,14 @@ impl GraphCanvas {
         keyboard_allowed: bool,
     ) -> CanvasOutcome {
         let mut out = CanvasOutcome::default();
+        if self
+            .wire_menu
+            .as_ref()
+            .is_some_and(|menu| menu.epoch != self.wire_menu_epoch)
+            && let Some(menu) = self.wire_menu.take()
+        {
+            egui::Popup::close_id(ui.ctx(), menu.response_id.with("popup"));
+        }
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
         let keep_keyboard_menu = keyboard_allowed
@@ -1174,24 +1182,6 @@ impl GraphCanvas {
         }
         let menu_at = self.menu_at;
         let has_selection = !self.selected.is_empty();
-        response.context_menu(|ui| {
-            if ui.button("ここにノードを追加").clicked() {
-                out.add_at = Some(menu_at);
-                ui.close();
-            }
-            if ui.button("ここにメモを追加").clicked() {
-                out.add_note_at = Some(menu_at);
-                ui.close();
-            }
-            if has_selection && ui.button("選択をグループにする  Ctrl+G").clicked() {
-                out.group = true;
-                ui.close();
-            }
-            if ui.button("ノード辞典  F1").clicked() {
-                out.help_index = true;
-                ui.close();
-            }
-        });
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
@@ -1258,7 +1248,7 @@ impl GraphCanvas {
         }
         let mut to_connect = None;
         let mut to_disconnect = None;
-        let mut to_disconnect_wire: Option<(NodeId, String)> = None;
+        let mut to_disconnect_wire: Option<WireMenuTarget> = None;
         let mut to_disconnect_all = None;
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
@@ -1266,7 +1256,28 @@ impl GraphCanvas {
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
         let any_selected = !self.selected.is_empty();
-        let mut kept_wire_menu = false;
+        let mut midpoint_menu: Option<egui::Response> = None;
+        // Use the release event's position, not a subsequent queued pointer move.
+        let context_pointer = ui
+            .input(|i| {
+                i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+            })
+            .filter(|&pos| {
+                rect.contains(pos)
+                    && !map_rect.is_some_and(|map| map.contains(pos))
+                    && !pan_active
+                    && self.connecting.is_none()
+                    && !point_over_card(p, rect, pos)
+            });
+        let mut context_candidates = Vec::new();
         let probe_pointer = pointer.filter(|&pos| {
             rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
         });
@@ -1328,15 +1339,34 @@ impl GraphCanvas {
                             wire_probe = Some(candidate);
                         }
                     }
-                    // Clicks, reroutes and the context menu still belong to
-                    // the original midpoint. The menu also survives leaving it.
+                    if let Some(pos) = context_pointer {
+                        let at_midpoint =
+                            Rect::from_center_size(mid, egui::vec2(18., 18.)).contains(pos);
+                        if let Some(distance) = wire_probe_distance(a, b, bounds, pos)
+                            .or_else(|| at_midpoint.then(|| pos.distance_sq(mid)))
+                        {
+                            context_candidates.push(WireProbe {
+                                from: *from,
+                                to: n.id,
+                                key,
+                                distance,
+                                at_midpoint,
+                            });
+                        }
+                    }
+                    // Keep the original primary-click midpoint gesture. Secondary
+                    // clicks on either this widget or the canvas share one menu.
                     let near = self.connecting.is_none()
                         && !over_map
                         && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
                     if near || self.wire_menu.is_some() {
                         let id =
                             Id::new(("wire_dot", self.wire_menu_epoch, *from, n.id, key.as_str()));
-                        if near || self.wire_menu == Some(id) {
+                        let owns_menu = self
+                            .wire_menu
+                            .as_ref()
+                            .is_some_and(|menu| menu.response_id == id);
+                        if near || owns_menu {
                             if near {
                                 painter.circle_stroke(mid, 6., Stroke::new(1.4_f32, theme::teal()));
                                 painter.circle_filled(mid, 2., theme::teal());
@@ -1346,19 +1376,9 @@ impl GraphCanvas {
                                 id,
                                 Sense::click(),
                             );
-                            hit.context_menu(|ui| {
-                                if ui.button("値のプローブを固定").clicked() {
-                                    self.probe_source = Some(*from);
-                                    ui.close();
-                                }
-                                if ui.button("このワイヤを切断").clicked() {
-                                    to_disconnect_wire = Some((n.id, key.clone()));
-                                    ui.close();
-                                }
-                            });
-                            if hit.context_menu_opened() {
-                                self.wire_menu = Some(id);
-                                kept_wire_menu = true;
+                            if hit.secondary_clicked() || (owns_menu && midpoint_menu.is_none())
+                            {
+                                midpoint_menu = Some(hit.clone());
                             }
                             if near && hit.clicked() {
                                 if primary_click_has_shift(ui, &hit) {
@@ -1372,9 +1392,68 @@ impl GraphCanvas {
                 }
             }
         }
-        if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
-            egui::Popup::close_id(ui.ctx(), id.with("popup"));
+        let menu_response = midpoint_menu.as_ref().unwrap_or(&response);
+        if self
+            .wire_menu
+            .as_ref()
+            .is_some_and(|menu| menu.response_id != menu_response.id)
+            && let Some(menu) = self.wire_menu.take()
+        {
+            egui::Popup::close_id(ui.ctx(), menu.response_id.with("popup"));
         }
+        if menu_response.secondary_clicked() {
+            context_candidates.sort_by(|a, b| {
+                a.distance
+                    .total_cmp(&b.distance)
+                    .then_with(|| (a.to, a.key, a.from).cmp(&(b.to, b.key, b.from)))
+            });
+            self.wire_menu = (!context_candidates.is_empty()).then(|| WireContext {
+                response_id: menu_response.id,
+                epoch: self.wire_menu_epoch,
+                targets: context_candidates
+                    .iter()
+                    .map(|candidate| WireMenuTarget {
+                        from: candidate.from,
+                        to: candidate.to,
+                        key: candidate.key.to_owned(),
+                    })
+                    .collect(),
+            });
+        }
+        if let Some(menu) = &self.wire_menu {
+            menu_response.context_menu(|ui| {
+                if let Some((target, disconnect)) = wire_context_menu(ui, &p.graph, &menu.targets) {
+                    if disconnect {
+                        to_disconnect_wire = Some(target);
+                    } else {
+                        self.probe_source = Some(target.from);
+                    }
+                }
+            });
+            if !menu_response.context_menu_opened() {
+                self.wire_menu = None;
+            }
+        } else {
+            response.context_menu(|ui| {
+                if ui.button("ここにノードを追加").clicked() {
+                    out.add_at = Some(menu_at);
+                    ui.close();
+                }
+                if ui.button("ここにメモを追加").clicked() {
+                    out.add_note_at = Some(menu_at);
+                    ui.close();
+                }
+                if has_selection && ui.button("選択をグループにする  Ctrl+G").clicked() {
+                    out.group = true;
+                    ui.close();
+                }
+                if ui.button("ノード辞典  F1").clicked() {
+                    out.help_index = true;
+                    ui.close();
+                }
+            });
+        }
+        let kept_wire_menu = self.wire_menu.is_some();
         if let (Some(probe), Some(pos)) = (wire_probe, probe_pointer)
             && !kept_wire_menu
             && !p.graph.nodes.iter().any(|node| {
@@ -1404,7 +1483,7 @@ impl GraphCanvas {
                     ui.label(theme::small("クリックで中継点 · Shift＋クリックで値を見る"));
                     ui.label(theme::small("右クリックで切断／プローブ"));
                 } else {
-                    ui.label(theme::small("値の固定は配線の中央で操作できます"));
+                    ui.label(theme::small("右クリックで接続先の確認／切断／プローブ"));
                 }
                 show_probe_result(ui, evaluation, stale, probe.from);
             });
@@ -2296,8 +2375,8 @@ impl GraphCanvas {
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
         }
-        if let Some((to, key)) = to_disconnect_wire {
-            p.graph.disconnect(to, &key);
+        if let Some(target) = to_disconnect_wire {
+            target.disconnect(&mut p.graph);
         }
         if let Some(source) = to_disconnect_all {
             disconnect_output(&mut p.graph, source);
@@ -2958,7 +3037,105 @@ fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
     })
 }
 
-/// Value preview only. Ties use immutable edge identity instead of draw order.
+/// A legacy edge is identified by both node IDs and the exact input key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WireMenuTarget {
+    from: NodeId,
+    to: NodeId,
+    key: String,
+}
+
+struct WireContext {
+    response_id: Id,
+    epoch: u64,
+    targets: Vec<WireMenuTarget>,
+}
+
+impl WireMenuTarget {
+    fn endpoints<'a>(&self, graph: &'a Graph) -> Option<(&'a Node, &'a Node, &'static InputSpec)> {
+        let source = graph.node(self.from)?;
+        let target = graph.node(self.to)?;
+        let input = target
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|input| input.key == self.key)?;
+        (target.inputs.get(&self.key) == Some(&self.from)).then_some((source, target, input))
+    }
+
+    fn disconnect(&self, graph: &mut Graph) {
+        // A menu can outlive the edge that opened it. Never disconnect a replacement.
+        if self.endpoints(graph).is_some() {
+            graph.disconnect(self.to, &self.key);
+        }
+    }
+}
+
+fn wire_context_menu(
+    ui: &mut egui::Ui,
+    graph: &Graph,
+    targets: &[WireMenuTarget],
+) -> Option<(WireMenuTarget, bool)> {
+    let mut action = None;
+    let mut rows = |ui: &mut egui::Ui| {
+        for target in targets {
+            let Some((source, destination, input)) = target.endpoints(graph) else {
+                continue;
+            };
+            ui.push_id((target.from, target.to, target.key.as_str()), |ui| {
+                ui.label(format!(
+                    "接続元: {} (#{}), 出力 [{}]",
+                    source.name,
+                    source.id,
+                    source.kind.spec().output.label()
+                ));
+                ui.label(format!(
+                    "接続先: {} (#{}), {} ({})",
+                    destination.name, destination.id, input.label, input.key
+                ));
+                let pin_label = if targets.len() == 1 {
+                    "値のプローブを固定".to_owned()
+                } else {
+                    format!("プローブ #{} → #{} / {}", target.from, target.to, target.key)
+                };
+                let cut_label = if targets.len() == 1 {
+                    "このワイヤを切断".to_owned()
+                } else {
+                    format!("切断 #{} → #{} / {}", target.from, target.to, target.key)
+                };
+                if ui.button(pin_label).clicked() {
+                    action = Some((target.clone(), false));
+                    ui.close();
+                }
+                if ui.button(cut_label).clicked() {
+                    action = Some((target.clone(), true));
+                    ui.close();
+                }
+                if targets.len() > 1 {
+                    ui.separator();
+                }
+            });
+        }
+        if !targets
+            .iter()
+            .any(|target| target.endpoints(graph).is_some())
+        {
+            ui.label("接続が変更されました。右クリックし直してください。");
+        }
+    };
+    if targets.len() > 1 {
+        ui.label("対象のワイヤを選択");
+        egui::ScrollArea::vertical()
+            .max_height(260.)
+            .show(ui, &mut rows);
+    } else {
+        rows(ui);
+    }
+    action
+}
+
+/// Value preview and context candidates use immutable edge identity for ties.
 #[derive(Clone, Copy)]
 struct WireProbe<'a> {
     from: NodeId,
@@ -4696,6 +4873,114 @@ mod premium_tests {
             assert_eq!(project.graph.nodes.len(), 2);
             assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
         }
+    }
+
+    fn wire_menu_text(output: &egui::FullOutput, expected: &str) -> Option<Pos2> {
+        fn find(shape: &Shape, expected: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == expected => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, expected)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|shape| {
+            find(&shape.shape, expected).filter(|point| shape.clip_rect.contains(*point))
+        })
+    }
+
+    #[test]
+    fn wire_context_off_midpoint_identifies_and_disconnects_one_input() {
+        let (ctx, mut canvas, mut project, from, to, midpoint) = wire_midpoint_fixture();
+        project.graph.connect(from, to, "b").unwrap();
+        let rect = canvas.last_rect.unwrap();
+        let a = output_pos(project.graph.node(from).unwrap(), rect, project.pan, 1.);
+        let b = input_pos(project.graph.node(to).unwrap(), 0, rect, project.pan, 1.);
+        let pos = cubic::<41>(a, b)[30];
+        assert!(pos.distance(midpoint) > 18.);
+        let before = project.graph.clone();
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            pos,
+            egui::PointerButton::Secondary,
+            false,
+        );
+        let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let source = project.graph.node(from).unwrap();
+        let source_label = format!(
+            "接続元: {} (#{}), 出力 [{}]",
+            source.name,
+            source.id,
+            source.kind.spec().output.label()
+        );
+        assert!(wire_menu_text(&menu, &source_label).is_some());
+        let destination = project.graph.node(to).unwrap();
+        let input = &destination.kind.spec().inputs[0];
+        let destination_label = format!(
+            "接続先: {} (#{}), {} ({})",
+            destination.name, destination.id, input.label, input.key
+        );
+        assert!(wire_menu_text(&menu, &destination_label).is_some());
+        let cut = wire_menu_text(&menu, "このワイヤを切断").expect("curve context menu");
+        assert_eq!(
+            project.graph, before,
+            "opening the menu must not edit the graph"
+        );
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            cut,
+            egui::PointerButton::Primary,
+            false,
+        );
+        let mut expected = before;
+        expected.disconnect(to, "a");
+        assert_eq!(project.graph, expected);
+    }
+
+    #[test]
+    fn wire_context_coincident_edges_expose_independent_targets() {
+        let (ctx, mut canvas, mut project, from, to, midpoint) = wire_midpoint_fixture();
+        let other = project.graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        project.graph.connect(from, other, "a").unwrap();
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            midpoint,
+            egui::PointerButton::Secondary,
+            false,
+        );
+        let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let first = format!("切断 #{from} → #{to} / a");
+        let second = format!("切断 #{from} → #{other} / a");
+        assert!(wire_menu_text(&menu, &first).is_some());
+        let cut = wire_menu_text(&menu, &second).expect("second coincident edge is selectable");
+        let mut expected = project.graph.clone();
+        expected.disconnect(other, "a");
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            cut,
+            egui::PointerButton::Primary,
+            false,
+        );
+        assert_eq!(project.graph, expected);
+    }
+
+    #[test]
+    fn wire_context_revalidates_source_before_disconnect() {
+        let (_, _, mut project, from, to, _) = wire_midpoint_fixture();
+        let replacement = project.graph.add(NodeKind::Number, [30., 200.]).unwrap();
+        let target = WireMenuTarget {
+            from,
+            to,
+            key: "a".to_owned(),
+        };
+        assert!(target.endpoints(&project.graph).is_some());
+        project.graph.connect(replacement, to, "a").unwrap();
+        let before = project.graph.clone();
+        target.disconnect(&mut project.graph);
+        assert_eq!(project.graph, before);
+        assert!(target.endpoints(&project.graph).is_none());
     }
 
     #[test]
