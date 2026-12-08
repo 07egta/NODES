@@ -1,7 +1,8 @@
 //! Ordinary display menu for the persistent CAD scene's metadata.
 //! It does not claim to render the independent scene before integration.
 use eframe::egui;
-use nodes::cad_scene::{CadLayerStyle, CadLineType};
+use nodes::cad_scene::{CadLayerStyle, CadLineType, CadScene, ObjectId};
+use nodes::model::DataType;
 use nodes::persistence::Project;
 
 fn line_type(ui: &mut egui::Ui, value: &mut Option<CadLineType>) {
@@ -120,7 +121,247 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
     });
 }
 
-pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum VisibilityFilter {
+    #[default]
+    All,
+    Visible,
+    Hidden,
+}
+
+impl VisibilityFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "すべて",
+            Self::Visible => "表示",
+            Self::Hidden => "非表示",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ObjectListState {
+    query: String,
+    kind: Option<DataType>,
+    visibility: VisibilityFilter,
+    selected: Option<ObjectId>,
+}
+
+impl ObjectListState {
+    fn clear_filters(&mut self) {
+        self.query.clear();
+        self.kind = None;
+        self.visibility = VisibilityFilter::All;
+    }
+
+    fn reconcile_selection(&mut self, scene: &CadScene) {
+        if self.selected.is_some_and(|id| scene.get(id).is_none()) {
+            self.selected = None;
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ObjectRow {
+    id: ObjectId,
+    kind: Option<DataType>,
+    visible: bool,
+}
+
+const OBJECT_TYPES: [DataType; 6] = [
+    DataType::Point,
+    DataType::Curve,
+    DataType::Mesh,
+    DataType::Surface,
+    DataType::Brep,
+    DataType::Cage,
+];
+
+/// Rebuild only lightweight rows, only when the object list is open.
+/// The existing scene ID order is retained. No geometry decoding or cloning.
+fn filtered_rows(scene: &CadScene, state: &ObjectListState) -> Vec<ObjectRow> {
+    let query = state.query.trim().to_lowercase();
+    scene
+        .objects()
+        .iter()
+        .filter_map(|object| {
+            if !query.is_empty() && !object.metadata().name.to_lowercase().contains(&query) {
+                return None;
+            }
+            let kind = object.geometry_type();
+            if state.kind.is_some() && state.kind != kind {
+                return None;
+            }
+            let id = object.id();
+            let visible = scene.cad_effective_presentation(id)?.visible;
+            if match state.visibility {
+                VisibilityFilter::All => false,
+                VisibilityFilter::Visible => !visible,
+                VisibilityFilter::Hidden => visible,
+            } {
+                return None;
+            }
+            Some(ObjectRow { id, kind, visible })
+        })
+        .collect()
+}
+
+fn object_label(row: &ObjectRow, name: &str) -> String {
+    format!(
+        "{}: {} · {} · {}",
+        row.id.0,
+        if name.is_empty() { "（名称なし）" } else { name },
+        row.kind.map_or("種類不明", DataType::label),
+        if row.visible { "表示" } else { "非表示" },
+    )
+}
+
+fn edit_object(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    id: ObjectId,
+    paths: &[String],
+) -> Result<(), String> {
+    let Some(object) = project.cad_scene.get(id) else {
+        return Ok(());
+    };
+    let mut metadata = object.metadata().clone();
+    let mut local = object.presentation().clone();
+    let before = (metadata.clone(), local.clone());
+    ui.label("名前");
+    ui.text_edit_singleline(&mut metadata.name);
+    egui::ComboBox::from_id_salt("object_layer")
+        .selected_text(&metadata.layer)
+        .show_ui(ui, |ui| {
+            let height = ui.spacing().interact_size.y;
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .show_rows(ui, height, paths.len(), |ui, range| {
+                    for path in &paths[range] {
+                        ui.selectable_value(&mut metadata.layer, path.clone(), path);
+                    }
+                });
+        });
+    let _ = flags(ui, &mut local.visible, &mut local.locked);
+    ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
+    rgba(ui, &mut metadata.color);
+    line_type(ui, &mut local.line_type);
+    attributes(ui, &mut metadata.attributes);
+    if let Some(effective) = project.cad_scene.cad_effective_presentation(id) {
+        ui.label(format!(
+            "実効: {} / {}",
+            if effective.visible { "表示" } else { "非表示" },
+            if effective.locked { "ロック" } else { "解除" }
+        ));
+    }
+    if metadata != before.0 || local != before.1 {
+        project.cad_set_object_properties(id, metadata, local)?;
+    }
+    Ok(())
+}
+
+fn show_object_list(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    state: &mut ObjectListState,
+    paths: &[String],
+) -> Option<String> {
+    ui.set_min_width(320.0);
+    ui.add(
+        egui::TextEdit::singleline(&mut state.query)
+            .hint_text("オブジェクト名で検索")
+            .desired_width(240.0),
+    );
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_id_salt("object_kind_filter")
+            .selected_text(state.kind.map_or("すべての種類", DataType::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.kind, None, "すべての種類");
+                for kind in OBJECT_TYPES {
+                    ui.selectable_value(&mut state.kind, Some(kind), kind.label());
+                }
+            });
+        egui::ComboBox::from_id_salt("object_visibility_filter")
+            .selected_text(state.visibility.label())
+            .show_ui(ui, |ui| {
+                for option in [
+                    VisibilityFilter::All,
+                    VisibilityFilter::Visible,
+                    VisibilityFilter::Hidden,
+                ] {
+                    ui.selectable_value(&mut state.visibility, option, option.label());
+                }
+            });
+        if ui.small_button("絞り込み解除").clicked() {
+            state.clear_filters();
+        }
+    });
+    ui.label("表示状態はオブジェクトと親レイヤーの実効設定です。");
+    state.reconcile_selection(&project.cad_scene);
+    let rows = filtered_rows(&project.cad_scene, state);
+    let total = project.cad_scene.objects().len();
+    ui.label(format!("{} / {} 件", rows.len(), total));
+    if total == 0 {
+        ui.label("CAD オブジェクトがありません。");
+    } else if rows.is_empty() {
+        ui.label("条件に一致するオブジェクトがありません。");
+    } else {
+        let height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical()
+            .id_salt("filtered_cad_objects")
+            .max_height(360.0)
+            .show_rows(ui, height, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    let Some(object) = project.cad_scene.get(row.id) else {
+                        continue;
+                    };
+                    let label = object_label(row, &object.metadata().name);
+                    ui.push_id(row.id.0, |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(label.as_str())
+                                    .selected(state.selected == Some(row.id))
+                                    .wrap_mode(egui::TextWrapMode::Truncate),
+                            )
+                            .on_hover_text(label.as_str())
+                            .clicked()
+                        {
+                            state.selected = Some(row.id);
+                        }
+                    });
+                }
+            });
+    }
+    let mut error = None;
+    if let Some(id) = state.selected {
+        ui.horizontal(|ui| {
+            ui.label(format!("選択中: {}", id.0));
+            if ui.small_button("選択解除").clicked() {
+                state.selected = None;
+            }
+        });
+        if state.selected.is_some() {
+            if rows.iter().any(|row| row.id == id) {
+                ui.push_id(id.0, |ui| {
+                    ui.menu_button("選択中の属性を編集", |ui| {
+                        if let Err(message) = edit_object(ui, project, id, paths) {
+                            error = Some(message);
+                        }
+                    });
+                });
+            } else {
+                ui.label("選択中のオブジェクトは絞り込み対象外です。");
+            }
+        }
+    }
+    error
+}
+
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    object_list: &mut ObjectListState,
+) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
         ui.label("独立CAD用。ビューポートの描画連携は未実装。");
@@ -156,69 +397,14 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                     }
                 });
         });
-        let ids: Vec<_> = project
-            .cad_scene
-            .objects()
-            .iter()
-            .map(|object| object.id())
-            .collect();
-        ui.menu_button(format!("オブジェクト ({})", ids.len()), |ui| {
-            let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show_rows(ui, height, ids.len(), |ui, range| {
-                    for &id in &ids[range] {
-                        let Some(object) = project.cad_scene.get(id) else {
-                            continue;
-                        };
-                        let mut metadata = object.metadata().clone();
-                        let mut local = object.presentation().clone();
-                        let before = (metadata.clone(), local.clone());
-                        ui.push_id(id.0, |ui| {
-                            ui.menu_button(format!("{}: {}", id.0, metadata.name), |ui| {
-                                ui.label("名前");
-                                ui.text_edit_singleline(&mut metadata.name);
-                                egui::ComboBox::from_id_salt("object_layer")
-                                    .selected_text(&metadata.layer)
-                                    .show_ui(ui, |ui| {
-                                        let height = ui.spacing().interact_size.y;
-                                        egui::ScrollArea::vertical()
-                                            .max_height(280.0)
-                                            .show_rows(ui, height, paths.len(), |ui, range| {
-                                                for path in &paths[range] {
-                                                    ui.selectable_value(
-                                                        &mut metadata.layer,
-                                                        path.clone(),
-                                                        path,
-                                                    );
-                                                }
-                                            });
-                                    });
-                                let _ = flags(ui, &mut local.visible, &mut local.locked);
-                                ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
-                                rgba(ui, &mut metadata.color);
-                                line_type(ui, &mut local.line_type);
-                                attributes(ui, &mut metadata.attributes);
-                                if let Some(effective) =
-                                    project.cad_scene.cad_effective_presentation(id)
-                                {
-                                    ui.label(format!(
-                                        "実効: {} / {}",
-                                        if effective.visible { "表示" } else { "非表示" },
-                                        if effective.locked { "ロック" } else { "解除" }
-                                    ));
-                                }
-                            });
-                        });
-                        if before != (metadata.clone(), local.clone())
-                            && let Err(message) =
-                                project.cad_set_object_properties(id, metadata, local)
-                        {
-                            error = Some(message);
-                        }
-                    }
-                });
-        });
+        ui.menu_button(
+            format!("オブジェクト ({})", project.cad_scene.objects().len()),
+            |ui| {
+                if let Some(message) = show_object_list(ui, project, object_list, &paths) {
+                    error = Some(message);
+                }
+            },
+        );
     });
     error
 }
@@ -226,8 +412,226 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::model::Graph;
+    use nodes::cad_scene::{CadMetadata, CadObjectPresentation, MAX_CAD_OBJECTS};
+    use nodes::model::{Graph, Mesh, Value};
     use nodes::persistence;
+    use std::sync::Arc;
+
+    fn insert(project: &mut Project, name: &str, value: &Value, layer: &str) -> ObjectId {
+        project
+            .cad_insert(
+                value,
+                CadMetadata {
+                    name: name.into(),
+                    layer: layer.into(),
+                    ..Default::default()
+                },
+                &|| false,
+            )
+            .unwrap()
+    }
+
+    fn ids(rows: &[ObjectRow]) -> Vec<ObjectId> {
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    fn mesh() -> Value {
+        Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }))
+    }
+
+    #[test]
+    fn cad_object_filter_combines_live_metadata_kind_and_effective_visibility() {
+        let mut project = Project::new("一覧", Graph::default());
+        let a = insert(&mut project, "部品 A", &Value::Point([0.; 3]), "A");
+        let b = insert(&mut project, "部品 A", &mesh(), "B/Child");
+        let c = insert(&mut project, "部品 A", &mesh(), "A");
+        let d = insert(&mut project, "別名", &mesh(), "A");
+        project
+            .cad_set_layer_style(
+                "B",
+                CadLayerStyle {
+                    visible: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let metadata = project.cad_scene.get(c).unwrap().metadata().clone();
+        project
+            .cad_set_object_properties(
+                c,
+                metadata,
+                CadObjectPresentation {
+                    visible: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut state = ObjectListState {
+            query: " 部品 a ".into(),
+            kind: Some(DataType::Mesh),
+            visibility: VisibilityFilter::Hidden,
+            selected: Some(b),
+        };
+        let before = project.clone();
+        assert_eq!(ids(&filtered_rows(&project.cad_scene, &state)), vec![b, c]);
+        state.visibility = VisibilityFilter::Visible;
+        assert!(filtered_rows(&project.cad_scene, &state).is_empty());
+        state.reconcile_selection(&project.cad_scene);
+        assert_eq!(state.selected, Some(b));
+        assert_eq!(project, before);
+
+        let mut metadata = project.cad_scene.get(b).unwrap().metadata().clone();
+        metadata.name = "改名".into();
+        project.cad_set_metadata(b, metadata).unwrap();
+        state.visibility = VisibilityFilter::Hidden;
+        assert_eq!(ids(&filtered_rows(&project.cad_scene, &state)), vec![c]);
+        state.query = "改名".into();
+        assert_eq!(ids(&filtered_rows(&project.cad_scene, &state)), vec![b]);
+        state.clear_filters();
+        assert_eq!(
+            ids(&filtered_rows(&project.cad_scene, &state)),
+            vec![a, b, c, d]
+        );
+        assert_eq!(state.selected, Some(b));
+        project.cad_remove(b).unwrap();
+        state.reconcile_selection(&project.cad_scene);
+        assert_eq!(state.selected, None);
+    }
+
+    fn list_frame(
+        ctx: &egui::Context,
+        project: &mut Project,
+        state: &mut ObjectListState,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 520.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(show_object_list(ui, project, state, &[]).is_none());
+                });
+            },
+        )
+    }
+
+    fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, label))
+    }
+
+    #[test]
+    fn cad_object_filter_display_fixture_preserves_selected_id() {
+        let ctx = egui::Context::default();
+        let mut project = Project::new("表示", Graph::default());
+        let mut state = ObjectListState::default();
+        let empty = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&empty, "CAD オブジェクトがありません。").is_some());
+        let id = insert(&mut project, "Panel-A", &Value::Point([0.; 3]), "A");
+        let other = insert(&mut project, "Panel-A", &mesh(), "A");
+        let before = project.clone();
+        let label = format!("{}: Panel-A · 点 · 表示", id.0);
+        let out = list_frame(&ctx, &mut project, &mut state, vec![]);
+        let pos = find_text(&out, &label).expect("point row");
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        list_frame(
+            &ctx,
+            &mut project,
+            &mut state,
+            vec![egui::Event::PointerMoved(pos), event(true)],
+        );
+        list_frame(&ctx, &mut project, &mut state, vec![event(false)]);
+        assert_eq!(state.selected, Some(id));
+        state.kind = Some(DataType::Mesh);
+        let out = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&out, "1 / 2 件").is_some());
+        let other_label = format!("{}: Panel-A · メッシュ · 表示", other.0);
+        assert!(find_text(&out, &other_label).is_some());
+        assert!(find_text(&out, "選択中のオブジェクトは絞り込み対象外です。").is_some());
+        state.query = "none".into();
+        let out = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&out, "条件に一致するオブジェクトがありません。").is_some());
+        state.clear_filters();
+        let out = list_frame(&ctx, &mut project, &mut state, vec![]);
+        assert!(find_text(&out, &label).is_some());
+        assert_eq!(state.selected, Some(id));
+        assert_eq!(project, before);
+    }
+
+    #[test]
+    fn cad_object_filter_max_scene_perf() {
+        // Construct a capacity fixture from an actual inserted point and
+        // validate once. Transactional insertion time is not filter time.
+        let mut project = Project::new("性能", Graph::default());
+        insert(&mut project, "fixture", &Value::Point([0.; 3]), "A");
+        let mut scene = serde_json::to_value(&project.cad_scene).unwrap();
+        let template = scene["objects"][0].clone();
+        let objects: Vec<_> = (0..MAX_CAD_OBJECTS)
+            .map(|i| {
+                let mut object = template.clone();
+                object["id"] = serde_json::json!(i);
+                object["metadata"]["name"] = serde_json::json!(format!(
+                    "{}-{i:04}",
+                    if i % 2 == 0 { "panel" } else { "bolt" }
+                ));
+                object
+            })
+            .collect();
+        scene["objects"] = serde_json::json!(objects);
+        scene["next_id"] = serde_json::json!(MAX_CAD_OBJECTS);
+        project.cad_scene = serde_json::from_value(scene).unwrap();
+        project.validate().unwrap();
+        let mut state = ObjectListState {
+            query: "PANEL".into(),
+            kind: Some(DataType::Point),
+            visibility: VisibilityFilter::Visible,
+            selected: None,
+        };
+        let start = std::time::Instant::now();
+        let passes = 100;
+        for _ in 0..passes {
+            let rows = std::hint::black_box(filtered_rows(&project.cad_scene, &state));
+            assert_eq!(rows.len(), MAX_CAD_OBJECTS / 2);
+            assert!(rows.windows(2).all(|w| w[0].id < w[1].id));
+        }
+        let elapsed = start.elapsed();
+        println!(
+            "cad_object_filter objects={} passes={} total={elapsed:?} mean={:?}",
+            MAX_CAD_OBJECTS,
+            passes,
+            elapsed / passes,
+        );
+        let ctx = egui::Context::default();
+        let output = list_frame(&ctx, &mut project, &mut state, vec![]);
+        let last = MAX_CAD_OBJECTS - 2;
+        assert!(find_text(&output, "0: panel-0000 · 点 · 表示").is_some());
+        assert!(find_text(&output, &format!("{last}: panel-{last:04} · 点 · 表示")).is_none());
+    }
 
     #[test]
     fn layer_editor_pointer_actions_commit_and_reload() {

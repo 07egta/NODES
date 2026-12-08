@@ -49,6 +49,7 @@ fn graph_free_objects_persist_metadata_transform_and_identity() {
     assert_eq!(p, restored);
     let object = restored.cad_scene.get(id).unwrap();
     assert_eq!(object.metadata(), &metadata);
+    assert_eq!(object.geometry_type(), Some(mesh(0.).kind()));
     assert_eq!(object.transform(), transform);
     assert_eq!(object.local_value(&|| false).unwrap(), mesh(0.));
     assert_eq!(object.world_value(&|| false).unwrap(), mesh(12.));
@@ -109,6 +110,7 @@ fn exact_geometry_round_trips_without_mesh_fallback() {
     let p = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
     for (object, expected) in p.cad_scene.objects().iter().zip(&values) {
         let actual = object.local_value(&|| false).unwrap();
+        assert_eq!(object.geometry_type(), Some(expected.kind()));
         assert_eq!(actual.kind(), expected.kind());
         match (actual, expected) {
             (Value::Curve(a), Value::Curve(b)) => {
