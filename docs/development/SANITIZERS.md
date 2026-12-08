@@ -76,6 +76,10 @@ negative controls:
 1. a Rust fixture with a deliberate heap overflow, leak, or data race;
 2. a C++ fixture that triggers the same class of defect through a Rust FFI call.
 
+The ASan job additionally performs a 128-bit SSE2 vector load beyond an
+8-byte stack buffer. This is a negative control for vector-load instrumentation,
+not a correctness test for every application SIMD algorithm.
+
 A probe passes only when the process exits unsuccessfully **and** the expected
 sanitizer diagnostic appears in its log. A compiler error, missing runtime,
 unexpected memory mapping, plain crash, or missing diagnostic fails the job;
@@ -107,7 +111,9 @@ workspace tests that call it.
 - Rust's documented sanitizer list does not include an `undefined` sanitizer
   mode. Native-only UBSan may be evaluated separately; it must not be described
   as Rust workspace UBSan coverage.
-- SIMD-specific correctness, GPU kernels, hardware races, GUI behavior, and
+- The SIMD negative control verifies vector-load instrumentation only; it does
+  not prove every application SIMD algorithm correct. GPU kernels, hardware
+  races, GUI behavior, and
   physical-device behavior require their own tests. Sanitizers do not replace
   numerical/property tests, fuzzing, Miri, or Windows integration tests.
 - The workflow's artifact records the tested SHA, compiler versions, probe
