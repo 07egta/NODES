@@ -268,8 +268,8 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathMassAddition => node_spec!(
             "累積和",
             "数値",
-            "リストを先頭から足していった途中経過のリスト。最後の値が全体の合計です。",
-            "mass addition running total cumulative sum partial 累積和 合計 途中経過",
+            "枝ごとに入力順の累積値を返します。空枝は空リスト。GrasshopperのPartial Results (Pr) に相当します。総和は「合計」を使用してください。",
+            "mass addition partial results running total cumulative sum 累積和 合計 途中経過",
             DataType::Number,
             [g("values", "数値のリスト", DataType::Number)]
         ),
