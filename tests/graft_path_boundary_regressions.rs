@@ -69,10 +69,10 @@ fn prefix_collisions_do_not_drop_or_reorder_items() {
     assert_eq!(
         output.branches,
         BTreeMap::from([
-        (vec![1, 0], vec![Value::Number(8.)]),
-        (vec![1, 1], vec![Value::Number(9.)]),
-        (vec![1, 1, 0], vec![Value::Number(10.)]),
-        (vec![2], vec![]),
+            (vec![1, 0], vec![Value::Number(8.)]),
+            (vec![1, 1], vec![Value::Number(9.)]),
+            (vec![1, 1, 0], vec![Value::Number(10.)]),
+            (vec![2], vec![]),
         ])
     );
 }
