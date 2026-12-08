@@ -73,8 +73,7 @@ fn crossing() -> CurveGeometry {
 fn cases() -> Vec<Case> {
     let u = 0.247_f64 - 0.5;
     let angle = 0.003_f64;
-    let circle =
-        CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU).unwrap();
+    let circle = CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU).unwrap();
     vec![
         narrow_span(),
         Case {
@@ -100,14 +99,8 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "open arc endpoint neighborhood",
-            curve: CurveGeometry::arc(
-                [0.; 3],
-                [3., 0., 0.],
-                [0., 3., 0.],
-                0.,
-                TAU / 4.,
-            )
-            .unwrap(),
+            curve: CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU / 4.)
+                .unwrap(),
             query: [3. * angle.cos(), 3. * angle.sin(), 0.],
             expected: 0.,
             tolerance: 1e-7,
@@ -172,13 +165,18 @@ fn analytic_distance_and_orientation_regressions() {
         for curve in [case.curve.clone(), case.curve.reversed()] {
             let t = candidate(&curve, case.query, &Cell::new(0));
             assert!((0.0..=1.0).contains(&t));
-            let actual = norm(sub(curve.point(t).unwrap(), case.query));
+            let point = curve.point(t).unwrap();
+            let actual = norm(sub(point, case.query));
             assert!(
                 (actual - case.expected).abs() <= case.tolerance,
                 "{}: distance {actual}, expected {} at t={t}",
                 case.name,
                 case.expected
             );
+            if case.name == "closed seam" {
+                let expected = case.query.map(|coordinate| coordinate * 0.75);
+                assert!(norm(sub(point, expected)) < 1e-6);
+            }
             if case.name == "self crossing tie" {
                 assert!((t - 0.25).abs() < 1e-6 || (t - 0.75).abs() < 1e-6);
             }
@@ -198,6 +196,16 @@ fn narrow_span_reproduction_and_refinement_work() {
     legacy(&curve, query, &old);
     candidate(&curve, query, &new);
     assert!(new.get() < old.get(), "new={} old={}", new.get(), old.get());
+}
+
+#[test]
+fn constrained_arc_endpoints_remain_candidates() {
+    let curve = CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU / 4.).unwrap();
+    let query = [4., -1., 0.];
+    for (curve, expected) in [(curve.clone(), 0.), (curve.reversed(), 1.)] {
+        let t = candidate(&curve, query, &Cell::new(0));
+        assert_eq!(t, expected);
+    }
 }
 
 #[test]
