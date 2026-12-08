@@ -16,10 +16,16 @@ pub(super) struct Toast {
 
 impl Toast {
     pub fn duration(&self) -> Duration {
-        if self.error { ERROR_DURATION } else { SUCCESS_DURATION }
+        if self.error {
+            ERROR_DURATION
+        } else {
+            SUCCESS_DURATION
+        }
     }
+
     pub fn remaining(&self, now: Instant) -> Duration {
-        self.duration().saturating_sub(now.saturating_duration_since(self.started))
+        self.duration()
+            .saturating_sub(now.saturating_duration_since(self.started))
     }
 }
 
@@ -31,47 +37,66 @@ pub(super) struct ToastQueue {
 
 impl ToastQueue {
     /// Repeated text at the same severity does not restart the timer or grow the queue.
-    /// Errors interrupt success messages. Different messages retain FIFO order within
-    /// each severity. A bounded queue prevents an input burst from growing forever.
+    /// Errors interrupt success messages. A bounded queue prevents unlimited growth.
     pub fn notify(&mut self, message: impl Into<String>, error: bool, now: Instant) {
         self.tick(now);
         let message = message.into();
-        if message.is_empty() { return; }
-        if self.active.as_ref().is_some_and(|t| t.message == message && t.error == error)
-            || self.pending.iter().any(|t| t.message == message && t.error == error)
+        if message.is_empty() {
+            return;
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|t| t.message == message && t.error == error)
+            || self
+                .pending
+                .iter()
+                .any(|t| t.message == message && t.error == error)
         {
             return;
         }
-        let toast = Toast { message, error, started: now };
+        let toast = Toast {
+            message,
+            error,
+            started: now,
+        };
         if self.active.is_none() {
             self.active = Some(toast);
         } else if error && self.active.as_ref().is_some_and(|t| !t.error) {
-            // Keep the interrupted success for later, without prolonging its old timer.
-            // An interrupted burst also respects the bounded pending capacity.
-            if self.pending.len() == MAX_PENDING {
-                let victim = self.pending.iter().position(|t| !t.error).unwrap_or(0);
-                self.pending.remove(victim);
-            }
+            // Preserve interrupted success, including queue capacity.
+            self.ensure_room();
             if let Some(previous) = self.active.take() {
                 self.pending.push_front(previous);
             }
             self.active = Some(toast);
         } else {
-            if self.pending.len() == MAX_PENDING {
-                // Discard the oldest low-priority pending toast first.
-                let victim = self.pending.iter().position(|t| !t.error).unwrap_or(0);
-                self.pending.remove(victim);
-            }
+            self.ensure_room();
             self.pending.push_back(toast);
         }
     }
 
-    pub fn active(&self) -> Option<&Toast> { self.active.as_ref() }
-    pub fn is_empty(&self) -> bool { self.active.is_none() && self.pending.is_empty() }
+    fn ensure_room(&mut self) {
+        if self.pending.len() == MAX_PENDING {
+            let victim = self.pending.iter().position(|t| !t.error).unwrap_or(0);
+            self.pending.remove(victim);
+        }
+    }
+
+    pub fn active(&self) -> Option<&Toast> {
+        self.active.as_ref()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.active.is_none() && self.pending.is_empty()
+    }
 
     /// Only the active toast consumes screen time. Queued toasts start on promotion.
     pub fn tick(&mut self, now: Instant) {
-        if self.active.as_ref().is_some_and(|toast| toast.remaining(now).is_zero()) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|toast| toast.remaining(now).is_zero())
+        {
             self.dismiss(now);
         }
     }
@@ -88,7 +113,11 @@ impl ToastQueue {
     /// Cancel a presentation-only progress message without touching other notices.
     pub fn remove_message(&mut self, message: &str, now: Instant) {
         self.pending.retain(|t| t.message != message);
-        if self.active.as_ref().is_some_and(|t| t.message == message) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|t| t.message == message)
+        {
             self.dismiss(now);
         }
     }
@@ -99,77 +128,111 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Copy)]
-    enum Step { Notify(&'static str, bool, u64), Tick(u64), Dismiss(u64), Remove(&'static str, u64) }
+    enum Step {
+        Notify(&'static str, bool, u64),
+        Tick(u64),
+        Dismiss(u64),
+        Remove(&'static str, u64),
+    }
 
     fn fixture(steps: &[Step], expected: &[(&str, bool)]) {
         let origin = Instant::now();
         let mut queue = ToastQueue::default();
         for step in steps {
             match *step {
-                Step::Notify(text, error, t) => queue.notify(text, error, origin + Duration::from_secs(t)),
+                Step::Notify(text, error, t) => {
+                    queue.notify(text, error, origin + Duration::from_secs(t));
+                }
                 Step::Tick(t) => queue.tick(origin + Duration::from_secs(t)),
                 Step::Dismiss(t) => queue.dismiss(origin + Duration::from_secs(t)),
-                Step::Remove(text, t) => queue.remove_message(text, origin + Duration::from_secs(t)),
+                Step::Remove(text, t) => {
+                    queue.remove_message(text, origin + Duration::from_secs(t));
+                }
             }
         }
-        let actual = queue.active().into_iter().chain(queue.pending.iter())
-            .map(|t| (t.message.as_str(), t.error)).collect::<Vec<_>>();
+        let actual = queue
+            .active()
+            .into_iter()
+            .chain(queue.pending.iter())
+            .map(|t| (t.message.as_str(), t.error))
+            .collect::<Vec<_>>();
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn deduplication_preserves_original_timeout() {
-        fixture(&[
-            Step::Notify("同じ通知", false, 0),
-            Step::Notify("同じ通知", false, 3),
-            Step::Tick(4),
-        ], &[]);
-        fixture(&[
-            Step::Notify("a", false, 0),
-            Step::Notify("b", false, 1),
-            Step::Notify("b", false, 2),
-        ], &[("a", false), ("b", false)]);
+        fixture(
+            &[
+                Step::Notify("同じ通知", false, 0),
+                Step::Notify("同じ通知", false, 3),
+                Step::Tick(4),
+            ],
+            &[],
+        );
+        fixture(
+            &[
+                Step::Notify("a", false, 0),
+                Step::Notify("b", false, 1),
+                Step::Notify("b", false, 2),
+            ],
+            &[("a", false), ("b", false)],
+        );
     }
 
     #[test]
     fn severity_preempts_success_without_dropping_it() {
-        fixture(&[
-            Step::Notify("saved", false, 0),
-            Step::Notify("failed", true, 1),
-            Step::Notify("other", false, 2),
-        ], &[("failed", true), ("saved", false), ("other", false)]);
-        fixture(&[
-            Step::Notify("same", false, 0),
-            Step::Notify("same", true, 1),
-        ], &[("same", true), ("same", false)]);
+        fixture(
+            &[
+                Step::Notify("saved", false, 0),
+                Step::Notify("failed", true, 1),
+                Step::Notify("other", false, 2),
+            ],
+            &[("failed", true), ("saved", false), ("other", false)],
+        );
+        fixture(
+            &[
+                Step::Notify("same", false, 0),
+                Step::Notify("same", true, 1),
+            ],
+            &[("same", true), ("same", false)],
+        );
     }
 
     #[test]
     fn duration_and_manual_dismissal_and_queued_expiry() {
-        fixture(&[
-            Step::Notify("error", true, 0),
-            Step::Tick(8),
-            Step::Notify("next", false, 8),
-            Step::Tick(9),
-            Step::Tick(12),
-        ], &[("next", false)]);
-        fixture(&[
-            Step::Notify("one", false, 0),
-            Step::Notify("two", false, 1),
-            Step::Dismiss(2),
-            Step::Tick(5),
-        ], &[("two", false)]);
+        fixture(
+            &[
+                Step::Notify("error", true, 0),
+                Step::Tick(8),
+                Step::Notify("next", false, 8),
+                Step::Tick(9),
+                Step::Tick(12),
+            ],
+            &[("next", false)],
+        );
+        fixture(
+            &[
+                Step::Notify("one", false, 0),
+                Step::Notify("two", false, 1),
+                Step::Dismiss(2),
+                Step::Tick(5),
+            ],
+            &[("two", false)],
+        );
     }
 
     #[test]
     fn continuous_burst_and_progress_removal() {
-        fixture(&[
-            Step::Notify("exporting", false, 0),
-            Step::Notify("warning", true, 1),
-            Step::Notify("done", false, 2),
-            Step::Remove("exporting", 3),
-            Step::Dismiss(4),
-        ], &[("done", false)]);
+        fixture(
+            &[
+                Step::Notify("exporting", false, 0),
+                Step::Notify("warning", true, 1),
+                Step::Notify("done", false, 2),
+                Step::Remove("exporting", 3),
+                Step::Dismiss(4),
+            ],
+            &[("done", false)],
+        );
         let mut queue = ToastQueue::default();
         let now = Instant::now();
         for n in 0..100 {
@@ -178,5 +241,17 @@ mod tests {
         assert_eq!(queue.pending.len(), MAX_PENDING);
         assert_eq!(queue.active().unwrap().message, "message-0");
         assert!(!queue.is_empty());
+    }
+
+    #[test]
+    fn error_burst_remains_bounded() {
+        let mut queue = ToastQueue::default();
+        let now = Instant::now();
+        for n in 0..100 {
+            queue.notify(format!("success-{n}"), false, now);
+            queue.notify(format!("error-{n}"), true, now);
+        }
+        assert!(queue.pending.len() <= MAX_PENDING);
+        assert!(queue.active().unwrap().error);
     }
 }
