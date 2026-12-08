@@ -23,16 +23,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Pin checked-out PR head SHA
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ -n "$EXPECTED_SHA" ]; then
-            test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          else
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          fi
-          git rev-parse HEAD
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record exact checked-out commit SHA
+        run: git rev-parse HEAD
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: '1.100.0'
