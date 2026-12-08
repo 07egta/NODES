@@ -7,6 +7,7 @@ use crate::{
     cluster::ClusterDef,
     model::{Graph, MAX_NODES, Node, NodeId},
     multi_port::{PortProject, PortRef, Wire},
+    persistence::same_history_cluster,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -128,7 +129,11 @@ impl GraphClipboard {
             return Err("グループ数の上限を超えるため追加できません。".into());
         }
         for definition in &self.definitions {
-            if !candidate.clusters.iter().any(|other| other == definition) {
+            if !candidate
+                .clusters
+                .iter()
+                .any(|other| same_history_cluster(other, definition))
+            {
                 return Err("貼り付け先に同じ部品の定義がありません。".into());
             }
         }

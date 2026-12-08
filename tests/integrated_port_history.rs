@@ -190,3 +190,36 @@ fn failed_tagged_paste_preserves_redo_and_lease() {
     assert!(session.redo().unwrap());
     check(&session, &after);
 }
+
+#[test]
+fn tagged_cross_document_paste_undo_keeps_colliding_destination_ids() {
+    let source = fixture();
+    let source_bytes = source.encode().unwrap();
+    let clipboard = PortClipboard::capture(&source, &BTreeSet::from([0, 1, 2])).unwrap();
+    for value in [41., 83.] {
+        let mut target = fixture();
+        target.project.name = format!("destination {value}");
+        target
+            .project
+            .graph
+            .node_mut(0)
+            .unwrap()
+            .params
+            .insert("x".into(), value);
+        let before = target.encode().unwrap();
+        let mut session = PortSession::open_tagged(&before).unwrap();
+        let ids = session
+            .paste_nodes(&session.lease(), &clipboard, [100., 0.])
+            .unwrap();
+        assert_eq!(ids, BTreeSet::from([3, 4, 5]));
+        check_value(&session, 1, 100. + value);
+        check_value(&session, 4, 102.);
+        check_value(&session, 5, 119.);
+        let after = session.encoded().to_vec();
+        assert!(session.undo().unwrap());
+        check(&session, &before);
+        assert!(session.redo().unwrap());
+        check(&session, &after);
+        assert_eq!(source.encode().unwrap(), source_bytes);
+    }
+}

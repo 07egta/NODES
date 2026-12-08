@@ -575,6 +575,7 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
 
 mod history;
 pub use history::{History, same_history_document};
+pub(crate) use history::same_cluster as same_history_cluster;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {

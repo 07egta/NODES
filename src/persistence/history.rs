@@ -373,7 +373,7 @@ fn same_note(a: &Note, b: &Note) -> bool {
     a.text == b.text && same_position(a.position, b.position)
 }
 
-fn same_cluster(a: &ClusterDef, b: &ClusterDef) -> bool {
+pub(crate) fn same_cluster(a: &ClusterDef, b: &ClusterDef) -> bool {
     a.id == b.id
         && a.name == b.name
         && a.inputs == b.inputs

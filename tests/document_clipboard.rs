@@ -136,6 +136,16 @@ fn same_numeric_cluster_id_cannot_bind_to_a_different_definition() {
 }
 
 #[test]
+fn signed_zero_cluster_definition_collision_is_rejected_without_edit() {
+    let (source, id) = with_cluster(-0.);
+    let (mut target, _) = with_cluster(0.);
+    let fragment = GraphClipboard::capture(&source, &BTreeSet::from([id])).unwrap();
+    let before = serde_json::to_vec(&target).unwrap();
+    assert!(fragment.paste(&mut target, [0.; 2]).is_err());
+    assert_eq!(serde_json::to_vec(&target).unwrap(), before);
+}
+
+#[test]
 fn tagged_cross_document_preserves_exact_xyz_ports_order_and_values() {
     let mut graph = Graph::default();
     let point = add(&mut graph, NodeKind::Point);
