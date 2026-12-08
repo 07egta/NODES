@@ -2033,6 +2033,8 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 let plan = toolbar_layout::plan(ui.available_width());
+                // Minimum supported logical width is 180pt. Below this,
+                // egui may clip the File / overflow pair rather than wrap it.
                 // One flow avoids the old independent left/right layouts painting
                 // into each other at narrow widths.
                 ui.horizontal(|ui| {
