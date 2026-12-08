@@ -47,6 +47,11 @@ impl ToastQueue {
             self.active = Some(toast);
         } else if error && self.active.as_ref().is_some_and(|t| !t.error) {
             // Keep the interrupted success for later, without prolonging its old timer.
+            // An interrupted burst also respects the bounded pending capacity.
+            if self.pending.len() == MAX_PENDING {
+                let victim = self.pending.iter().position(|t| !t.error).unwrap_or(0);
+                self.pending.remove(victim);
+            }
             if let Some(previous) = self.active.take() {
                 self.pending.push_front(previous);
             }
