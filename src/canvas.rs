@@ -61,6 +61,8 @@ pub struct GraphCanvas {
     menu_at: [f32; 2],
     node_indices: NodeIndices,
     minimap: Option<MinimapDrawing>,
+    /// World-space grab offset during a primary minimap drag.
+    minimap_drag_offset: Option<Vec2>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
     /// The one wire menu being shown, independent of current pointer hover.
@@ -139,6 +141,38 @@ impl MinimapDrawing {
         self.inner.center() + (point - self.bounds.center()) * self.scale
     }
 
+    fn unproject(&self, point: Pos2) -> Pos2 {
+        self.bounds.center() + (point - self.inner.center()) / self.scale
+    }
+
+    fn viewport(&self, canvas: Rect, pan: [f32; 2], zoom: f32) -> Rect {
+        let a = to_world(canvas.min, canvas, pan, zoom);
+        let b = to_world(canvas.max, canvas, pan, zoom);
+        Rect::from_two_pos(self.project(a.into()), self.project(b.into()))
+    }
+
+    fn clamp_to_inner(&self, point: Pos2) -> Pos2 {
+        egui::pos2(
+            point.x.clamp(self.inner.min.x, self.inner.max.x),
+            point.y.clamp(self.inner.min.y, self.inner.max.y),
+        )
+    }
+
+    fn drag_offset(&self, origin: Pos2, canvas: Rect, pan: [f32; 2], zoom: f32) -> Vec2 {
+        let view = self.viewport(canvas, pan, zoom);
+        if view.contains(origin) && self.inner.contains(origin) {
+            (view.center() - origin) / self.scale
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    fn pan_for(&self, point: Pos2, offset: Vec2, canvas: Rect, zoom: f32) -> [f32; 2] {
+        let world = self.unproject(self.clamp_to_inner(point)) + offset;
+        let pan = canvas.size() / 2. - world.to_vec2() * zoom;
+        [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)]
+    }
+
     fn new(
         nodes: &[Node],
         selected: &BTreeSet<NodeId>,
@@ -150,10 +184,15 @@ impl MinimapDrawing {
         let bounds = nodes.iter().fold(Rect::NOTHING, |bounds, node| {
             bounds.union(Rect::from_min_size(node.position.into(), node_size(node)))
         });
-        if !bounds.is_positive() {
+        if !bounds.is_positive() || inner.width() <= 4. || inner.height() <= 4. {
             return None;
         }
-        let scale = (inner.width() / bounds.width()).min(inner.height() / bounds.height());
+        // Leave room for the minimum-sized marker at either graph edge.
+        let fit = inner.shrink(2.);
+        let scale = (fit.width() / bounds.width()).min(fit.height() / bounds.height());
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
         let mut drawing = Self {
             inner,
             dark,
@@ -171,8 +210,8 @@ impl MinimapDrawing {
         tessellator.set_clip_rect(inner);
         let mut mesh = egui::Mesh::default();
         for node in nodes {
-            let start = drawing.project(node.position.into());
             let full = node_size(node);
+            let center = drawing.project(Pos2::from(node.position) + full / 2.);
             let size = egui::vec2((full.x * scale).max(1.), (full.y * scale).max(1.));
             let color = if selected.contains(&node.id) {
                 theme::teal()
@@ -180,7 +219,7 @@ impl MinimapDrawing {
                 theme::category_color(node.kind.spec().category).gamma_multiply(0.65)
             };
             tessellator.tessellate_rect(
-                &RectShape::filled(Rect::from_min_size(start, size), 1, color),
+                &RectShape::filled(Rect::from_center_size(center, size), 1, color),
                 &mut mesh,
             );
         }
@@ -1001,7 +1040,16 @@ impl GraphCanvas {
                 egui::vec2(154., 96.),
             )
         });
-        let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
+        if map_rect.is_none() {
+            self.minimap_drag_offset = None;
+            if p.graph.nodes.is_empty() {
+                self.minimap = None;
+            }
+        }
+        // Retain ownership of a minimap drag until its release, even outside
+        // the overlay. Underlying canvas cards must not receive that gesture.
+        let over_map = self.minimap_drag_offset.is_some()
+            || pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         // Keep the underlying tooltip and its diagnostics intact. Only the
         // optional type prefix is suppressed while moving or making a wire.
         let type_hints = ui_polish::hover_labels_enabled()
@@ -1108,7 +1156,10 @@ impl GraphCanvas {
             ui.input(|i| i.pointer.middle_down() || (keyboard_pan && i.pointer.primary_down()));
         let pan_captured = response.dragged_by(egui::PointerButton::Middle)
             || (keyboard_pan && response.dragged_by(egui::PointerButton::Primary));
-        if pan_active && (pan_captured || (!over_map && response.hovered())) {
+        if pan_active
+            && self.minimap_drag_offset.is_none()
+            && (pan_captured || (!over_map && response.hovered()))
+        {
             let d = ui.input(|i| i.pointer.delta());
             p.pan[0] = (p.pan[0] + d.x).clamp(-1.0e7, 1.0e7);
             p.pan[1] = (p.pan[1] + d.y).clamp(-1.0e7, 1.0e7);
@@ -2519,14 +2570,49 @@ impl GraphCanvas {
         };
         let response = ui
             .interact(map, Id::new("canvas_minimap"), Sense::click_and_drag())
-            .on_hover_text("ミニマップ：クリック・ドラッグで表示位置を移動");
-        if (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let world = drawing.bounds.center() + (pos - inner.center()) / drawing.scale;
-            let pan = canvas.size() / 2. - world.to_vec2() * p.zoom;
-            p.pan = [pan.x.clamp(-1e7, 1e7), pan.y.clamp(-1e7, 1e7)];
-            ui.ctx().request_repaint();
+            .on_hover_text("ミニマップ：クリックで中心を移動・表示枠をドラッグ");
+        let primary = egui::PointerButton::Primary;
+        if !ui.input(|i| i.raw.focused) {
+            self.minimap_drag_offset = None;
+        } else {
+            if response.drag_started_by(primary)
+                && let Some(origin) =
+                    ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos())
+            {
+                self.minimap_drag_offset =
+                    Some(drawing.drag_offset(origin, canvas, p.pan, p.zoom));
+            }
+            let released = response.drag_stopped_by(primary);
+            // Use the actual release event, not a subsequent hover in the same frame.
+            let position = if released {
+                ui.input(|i| {
+                    i.events.iter().rev().find_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    })
+                })
+            } else {
+                response.interact_pointer_pos()
+            };
+            let offset = if response.clicked_by(primary) {
+                Some(Vec2::ZERO)
+            } else if response.dragged_by(primary) || released {
+                self.minimap_drag_offset
+            } else {
+                None
+            };
+            if let (Some(pos), Some(offset)) = (position, offset) {
+                p.pan = drawing.pan_for(pos, offset, canvas, p.zoom);
+                ui.ctx().request_repaint();
+            }
+            if released || !ui.input(|i| i.pointer.primary_down()) {
+                self.minimap_drag_offset = None;
+            }
         }
         painter.rect_filled(map, 8, theme::panel_bg());
         painter.rect_stroke(
@@ -2537,20 +2623,37 @@ impl GraphCanvas {
         );
         let mini = painter.with_clip_rect(inner);
         mini.add(drawing.shape.clone());
-        let a = to_world(canvas.min, canvas, p.pan, p.zoom);
-        let b = to_world(canvas.max, canvas, p.pan, p.zoom);
-        let view = Rect::from_two_pos(drawing.project(a.into()), drawing.project(b.into()));
-        if view.intersects(inner) {
-            mini.rect_filled(view.intersect(inner), 2, theme::teal().gamma_multiply(0.14));
+        let view = drawing.viewport(canvas, p.pan, p.zoom);
+        let visible = view.intersect(inner);
+        if visible.is_positive() {
+            mini.rect_filled(visible, 2, theme::teal().gamma_multiply(0.14));
+            // Clip the real outline, not a replacement outline along the map edge.
             mini.rect_stroke(
-                view.intersect(inner),
+                view,
                 2,
                 Stroke::new(1.5_f32, theme::teal()),
                 egui::StrokeKind::Inside,
             );
         }
+        let center = view.center();
+        if inner.contains(center) {
+            mini.circle_filled(center, 2., theme::teal());
+        } else {
+            // Keep a hollow position indicator visible even when the entire
+            // viewport is outside the graph. Inset it to avoid clipping.
+            let edge = inner.shrink(4.);
+            let marker = egui::pos2(
+                center.x.clamp(edge.min.x, edge.max.x),
+                center.y.clamp(edge.min.y, edge.max.y),
+            );
+            mini.circle_stroke(marker, 3., Stroke::new(1.5_f32, theme::teal()));
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_minimap_tests.rs"]
+mod minimap_tests;
 
 impl GraphCanvas {
     /// Coloured rectangles behind member nodes. The label band selects (click), moves
