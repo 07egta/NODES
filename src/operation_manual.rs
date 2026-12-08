@@ -39,7 +39,11 @@ fn content(section: Section) -> &'static str {
 }
 
 fn show_section(ui: &mut egui::Ui, section: Section) {
-    let label = SECTIONS.iter().find(|(s, _, _)| *s == section).unwrap().1;
+    let label = SECTIONS
+        .iter()
+        .find(|(s, _, _)| *s == section)
+        .expect("section belongs to SECTIONS")
+        .1;
     ui.heading(label);
     ui.add_space(7.0);
     // Plain UTF-8 keeps the native UI readable without an HTML engine.
@@ -64,15 +68,16 @@ pub fn show(ctx: &egui::Context, open: &mut bool) {
         .default_size([740.0, 590.0])
         .max_width((available.x - 24.0).max(320.0))
         .show(ctx, |ui| {
-            ui.label(RichText::new("インターネット不要・アプリ内蔵の日本語操作説明")
-                .small());
+            ui.label(RichText::new("インターネット不要・アプリ内蔵の日本語操作説明").small());
             ui.label("開発版の対応範囲です。ノード別の入力は「ノード辞典」を参照してください。");
             ui.separator();
-            egui::ScrollArea::vertical().id_salt("offline_manual_scroll").show(ui, |ui| {
-                for (section, label, _) in SECTIONS {
-                    ui.collapsing(label, |ui| show_section(ui, section));
-                }
-            });
+            egui::ScrollArea::vertical()
+                .id_salt("offline_manual_scroll")
+                .show(ui, |ui| {
+                    for (section, label, _) in SECTIONS {
+                        ui.collapsing(label, |ui| show_section(ui, section));
+                    }
+                });
         });
 }
 
@@ -86,16 +91,24 @@ mod tests {
         for (section, label, key) in SECTIONS {
             let body = content(section);
             assert!(body.chars().count() > 90, "{key} is missing content");
-            assert!(body.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c)));
+            assert!(body
+                .chars()
+                .any(|c| ('\u{3040}'..='\u{9fff}').contains(&c)));
             assert!(MANUAL.contains(label), "source manual missing {key}");
-            assert!(!body.contains("https://") && !body.contains("http://"), "offline body must not require network");
+            assert!(
+                !body.contains("https://") && !body.contains("http://"),
+                "offline body must not require network"
+            );
         }
     }
 
     #[test]
     fn unsupported_capabilities_are_not_advertised_as_available() {
         for term in ["GH バイナリ", "IGES", "glTF", "3MF 読み込み", "実機造形"] {
-            assert!(content(Section::Limits).contains(term), "missing limitation: {term}");
+            assert!(
+                content(Section::Limits).contains(term),
+                "missing limitation: {term}"
+            );
         }
     }
 
