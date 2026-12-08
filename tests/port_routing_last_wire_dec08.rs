@@ -90,12 +90,11 @@ fn routing_lifecycle(first_id: Option<NodeId>) {
         (r, 14.),
         (c, 68.),
     ];
-    check(&mut evaluator, &doc, &[], &initial, &[z, other_y, other_z]);
+    let unused = [z, other_y, other_z];
+    check(&mut evaluator, &doc, &[], &initial, &unused);
     // Delete just one of three X branches. The other two must still resolve X.
-    assert!(
-        doc.replace_input_wire(Some(x), None, left, "a")
-            .unwrap()
-    );
+    let changed = doc.replace_input_wire(Some(x), None, left, "a").unwrap();
+    assert!(changed);
     check(
         &mut evaluator,
         &doc,
@@ -110,26 +109,17 @@ fn routing_lifecycle(first_id: Option<NodeId>) {
         ],
         &[z, other_y, other_z],
     );
-    assert!(
-        doc.replace_input_wire(Some(x), Some(y), right, "b")
-            .unwrap()
-    );
-    assert!(
-        doc.replace_input_wire(Some(x), Some(y), cross, "b")
-            .unwrap()
-    );
+    let changed = doc.replace_input_wire(Some(x), Some(y), right, "b").unwrap();
+    assert!(changed);
+    let changed = doc.replace_input_wire(Some(x), Some(y), cross, "b").unwrap();
+    assert!(changed);
 
     // X is no longer connected. Its old cache entry must not appear as a
     // published output. A different producer's X remains connected.
     let detached = [(y, 17.), (other_x, 71.), (l, 84.), (r, 0.), (c, 54.)];
     let wires = doc.wires.clone();
-    check(
-        &mut evaluator,
-        &doc,
-        &[],
-        &detached,
-        &[x, z, other_y, other_z],
-    );
+    let disconnected = [x, z, other_y, other_z];
+    check(&mut evaluator, &doc, &[], &detached, &disconnected);
     check(
         &mut evaluator,
         &doc,
@@ -145,13 +135,7 @@ fn routing_lifecycle(first_id: Option<NodeId>) {
         ],
         &[other_y, other_z],
     );
-    check(
-        &mut evaluator,
-        &doc,
-        &[],
-        &detached,
-        &[x, z, other_y, other_z],
-    );
+    check(&mut evaluator, &doc, &[], &detached, &disconnected);
     assert_eq!(doc.wires, wires);
 
     // Edit the disconnected producer, inspect it, then reconnect it. A
@@ -177,10 +161,8 @@ fn routing_lifecycle(first_id: Option<NodeId>) {
         &[z, other_y, other_z],
     );
     assert_eq!(doc.wires, wires);
-    assert!(
-        doc.replace_input_wire(None, Some(x), left, "a")
-            .unwrap()
-    );
+    let changed = doc.replace_input_wire(None, Some(x), left, "a").unwrap();
+    assert!(changed);
     check(
         &mut evaluator,
         &doc,
