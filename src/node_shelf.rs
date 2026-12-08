@@ -64,12 +64,32 @@ impl LibraryPurpose {
         match kind {
             ImportMesh | Output | ExactStepImport | ExactStepExport | Exact3dmImport => Self::Files,
             ParamMesh | ParamCurve | ParamPoint => Self::Data,
-            ExactVolume | ExactArea | ExactCentroid | ExactContinuity | ExactDiagnose
-            | ExactDraftAnalysis | ExactZebra | DisplayLinearDimension | DisplayAngleArc
-            | DisplayMeshNormals | CloudPlaneDeviation | CloudDirectedDeviation
-            | CloudDeviationRms | SolarDaylightHours | SolarAzimuth | SolarAltitude => Self::Measure,
-            ExactMove | ExactMirror | ExactFillet | ExactChamfer | ExactShell | ExactOffsetSolid
-            | MeshRemesh | MeshFillHoles | CloudVoxelCentroids | CloudStatisticalFilter
+            ExactVolume
+            | ExactArea
+            | ExactCentroid
+            | ExactContinuity
+            | ExactDiagnose
+            | ExactDraftAnalysis
+            | ExactZebra
+            | DisplayLinearDimension
+            | DisplayAngleArc
+            | DisplayMeshNormals
+            | CloudPlaneDeviation
+            | CloudDirectedDeviation
+            | CloudDeviationRms
+            | SolarDaylightHours
+            | SolarAzimuth
+            | SolarAltitude => Self::Measure,
+            ExactMove
+            | ExactMirror
+            | ExactFillet
+            | ExactChamfer
+            | ExactShell
+            | ExactOffsetSolid
+            | MeshRemesh
+            | MeshFillHoles
+            | CloudVoxelCentroids
+            | CloudStatisticalFilter
             | CloudEstimateNormals => Self::Transform,
             ExactLinearArray | ExactPolarArray | MeshGeodesicContours | MeshGeodesicRipple
             | MeshDiffuseRelief => Self::Pattern,
