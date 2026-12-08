@@ -25,7 +25,10 @@ fn undo_redo_restores_group_order_metadata_and_membership_after_dissolution() {
         &BTreeSet::from([b]),
         MembershipEdit::Add,
     ));
-    assert_eq!(project.graph.groups[0].name, format!("設計{}", "界".repeat(83)));
+    assert_eq!(
+        project.graph.groups[0].name,
+        format!("設計{}", "界".repeat(83))
+    );
     assert_eq!(project.graph.groups[0].color, GROUP_COLORS[4]);
     assert_eq!(project.graph.groups[0].nodes, vec![a, b]);
     assert_eq!(project.graph.groups[1], original.graph.groups[1]);

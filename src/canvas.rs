@@ -4541,8 +4541,7 @@ mod premium_tests {
                 .shapes
                 .iter()
                 .filter_map(|shape| {
-                    find(&shape.shape, label, below)
-                        .filter(|point| shape.clip_rect.contains(*point))
+                    find(&shape.shape, label, below).filter(|point| shape.clip_rect.contains(*point))
                 })
                 .min_by(|a, b| a.y.total_cmp(&b.y))
         }
@@ -4589,9 +4588,11 @@ mod premium_tests {
             ),
         ] {
             let ctx = egui::Context::default();
-            let mut canvas = GraphCanvas::default();
-            canvas.hide_minimap = true;
-            canvas.selected = BTreeSet::from([a]);
+            let mut canvas = GraphCanvas {
+                hide_minimap: true,
+                selected: BTreeSet::from([a]),
+                ..Default::default()
+            };
             wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
             let blank = canvas.last_rect.unwrap().left_top() + egui::vec2(50., 50.);
             wire_click(
@@ -4601,8 +4602,9 @@ mod premium_tests {
                 false,
             );
             let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
-            let submenu = text_position(&menu, "グループの所属ノードを編集", f32::NEG_INFINITY)
-                .expect("empty canvas must expose group membership editing");
+            let submenu =
+                text_position(&menu, "グループの所属ノードを編集", f32::NEG_INFINITY)
+                    .expect("empty canvas must expose group membership editing");
             wire_frame(
                 &ctx,
                 &mut canvas,
