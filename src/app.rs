@@ -6126,7 +6126,6 @@ fn apply_batch_parameter(
     changed
 }
 
-/// Only a deliberate choice changes the saved transform; rendering does not repair invalid codes.
 /// Keep the existing byte-limited name field, but publish its accepted text
 /// only on explicit confirmation. This is local UI state, not document data.
 fn transactional_inspector_node_name(
@@ -6148,18 +6147,20 @@ fn transactional_inspector_node_name(
     // replacement/undo, or a hidden Inspector invalidate the old draft.
     let key = ui.make_persistent_id("inspector_display_name_transaction");
     let frame = ui.ctx().cumulative_frame_nr();
-    let draft = ui.data(|data| data.get_temp::<Draft>(key)).filter(|draft| {
-        draft.id == id
-            && draft.revision == revision
-            && draft.original == *name
-            && frame.saturating_sub(draft.last_frame) <= 1
-    });
+    let draft = ui
+        .data(|data| data.get_temp::<Draft>(key))
+        .filter(|draft| {
+            draft.id == id
+                && draft.revision == revision
+                && draft.original == *name
+                && frame.saturating_sub(draft.last_frame) <= 1
+        });
 
     if let Some(mut draft) = draft {
         inspector_node_name(ui, id, &mut draft.text);
         ui.label(theme::small("確定すると現在の入力欄の名前を反映します。"));
         let (apply, cancel) = ui
-            .horizontal(|ui| {
+            .horizontal_wrapped(|ui| {
                 let apply = ui
                     .add_enabled(draft.text != *name, egui::Button::new("名前を確定"))
                     .clicked();
@@ -6201,6 +6202,7 @@ fn transactional_inspector_node_name(
     }
 }
 
+/// Only a deliberate choice changes the saved transform; rendering does not repair invalid codes.
 fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
     use crate::canvas::{INPUT_TRANSFORM_OPTIONS, input_transform_label};
     use nodes::data_tree::PORT_PREFIX;
