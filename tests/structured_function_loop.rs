@@ -97,10 +97,7 @@ fn call(x: f64, y: f64) -> FunctionCall {
 
 fn plan() -> LoopPlan {
     LoopPlan {
-        feedback: BTreeMap::from([
-            ("x".into(), "next_x".into()),
-            ("y".into(), "next_y".into()),
-        ]),
+        feedback: BTreeMap::from([("x".into(), "next_x".into()), ("y".into(), "next_y".into())]),
         max_steps: 3,
         time_limit: Duration::from_secs(2),
         stop_output: None,
@@ -127,7 +124,9 @@ fn nested_multi_output_feedback_is_simultaneous_and_calls_are_isolated() {
     assert_eq!(second.outputs["next_x"], number(23.));
     assert_eq!(second.outputs["next_y"], number(103.));
     assert_eq!(
-        library.invoke_loop(call(2., 10.), &plan, &|| false).unwrap(),
+        library
+            .invoke_loop(call(2., 10.), &plan, &|| false)
+            .unwrap(),
         first
     );
 }
@@ -166,17 +165,33 @@ fn invalid_bounds_feedback_and_stop_are_rejected() {
     let mut invalid = plan();
     for steps in [0, MAX_LOOP_STEPS + 1] {
         invalid.max_steps = steps;
-        assert!(library.invoke_loop(call(0., 0.), &invalid, &|| false).is_err());
+        assert!(
+            library
+                .invoke_loop(call(0., 0.), &invalid, &|| false)
+                .is_err()
+        );
     }
     invalid = plan();
     invalid.time_limit = Duration::ZERO;
-    assert!(library.invoke_loop(call(0., 0.), &invalid, &|| false).is_err());
+    assert!(
+        library
+            .invoke_loop(call(0., 0.), &invalid, &|| false)
+            .is_err()
+    );
     invalid = plan();
     invalid.feedback.insert("x".into(), "absent".into());
-    assert!(library.invoke_loop(call(0., 0.), &invalid, &|| false).is_err());
+    assert!(
+        library
+            .invoke_loop(call(0., 0.), &invalid, &|| false)
+            .is_err()
+    );
     invalid = plan();
     invalid.stop_output = Some("absent".into());
-    assert!(library.invoke_loop(call(0., 0.), &invalid, &|| false).is_err());
+    assert!(
+        library
+            .invoke_loop(call(0., 0.), &invalid, &|| false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -215,7 +230,5 @@ fn recursive_snapshot_cannot_enter_loop_library() {
     let child = &mut graph.clusters[0].graph;
     let back = child.add(NodeKind::Cluster, [100., 0.]).unwrap();
     child.node_mut(back).unwrap().cluster = Some(2);
-    assert!(
-        FunctionDefinition::from_cluster(&graph, 2, reference(), inputs, outputs).is_err()
-    );
+    assert!(FunctionDefinition::from_cluster(&graph, 2, reference(), inputs, outputs).is_err());
 }

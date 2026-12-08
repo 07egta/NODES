@@ -79,7 +79,9 @@ impl FunctionLibrary {
             }
         };
         check()?;
-        let body = self.get(&call.target).ok_or("Unknown loop function version")?;
+        let body = self
+            .get(&call.target)
+            .ok_or("Unknown loop function version")?;
         for key in call.arguments.keys() {
             if !body.inputs().iter().any(|input| input.name == *key) {
                 return Err(format!("Unknown loop argument: {key}"));
@@ -97,7 +99,9 @@ impl FunctionLibrary {
                 .find(|output| output.name == *output_name)
                 .ok_or_else(|| format!("Unknown feedback output: {output_name}"))?;
             if !subset(output.kind, input.kind) {
-                return Err(format!("Incompatible feedback: {output_name} -> {input_name}"));
+                return Err(format!(
+                    "Incompatible feedback: {output_name} -> {input_name}"
+                ));
             }
         }
         if let Some(name) = &plan.stop_output
