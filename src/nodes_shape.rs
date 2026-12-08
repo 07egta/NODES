@@ -1352,21 +1352,30 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
     let mut out = Mesh::default();
     let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
     let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+    // Coincident runs are common in position-grouped meshes. An exactly
+    // repeated position has the same quantized key, including signed zero.
+    // Keep the first representative and never skip a new cell or reorder faces.
+    let mut last: Option<([f64; 3], u32)> = None;
     for (k, p) in m.vertices.iter().enumerate() {
         if k % 512 == 0 {
             cancelled(cancel)?;
         }
-        let key = [
-            (p[0] / tolerance).round() as i64,
-            (p[1] / tolerance).round() as i64,
-            (p[2] / tolerance).round() as i64,
-        ];
-        let index = match cells.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = out.vertices.len() as u32;
-                out.vertices.push(*p);
-                cells.insert(key, index);
+        let index = match last {
+            Some((previous, index)) if previous == *p => index,
+            _ => {
+                let key = [
+                    (p[0] / tolerance).round() as i64,
+                    (p[1] / tolerance).round() as i64,
+                    (p[2] / tolerance).round() as i64,
+                ];
+                // One entry operation instead of a lookup followed by an
+                // insertion for each new cell.
+                let index = *cells.entry(key).or_insert_with(|| {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    index
+                });
+                last = Some((*p, index));
                 index
             }
         };
@@ -1773,6 +1782,9 @@ fn push_oriented(mesh: &mut Mesh, tri: [u32; 3], outside: [f64; 3]) {
 }
 
 // ------------------------------------------------------------------ tests
+
+#[cfg(test)]
+mod weld_tests;
 
 #[cfg(test)]
 mod tests {
