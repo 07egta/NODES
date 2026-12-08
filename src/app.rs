@@ -5161,7 +5161,7 @@ mod import_path_ui_tests {
 
     #[test]
     fn existing_windows_text_and_space_are_not_normalized() {
-        let path = r"C:\\CAD Projects\\日本語 モデル.step";
+        let path = r"C:\CAD Projects\日本語 モデル.step";
         let display = import_path_display(path);
         #[cfg(windows)]
         assert_eq!(display.name, "日本語 モデル.step");
@@ -5183,14 +5183,20 @@ mod import_path_ui_tests {
         graph.node_mut(id).unwrap().script = old.to_str().unwrap().into();
         let before = graph.clone();
         let mut picker = FilePicker::new(FileTask::ImportMesh, dir.0.clone(), String::new());
+        // Exercise the picker API without calling the app's Chosen handler.
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            let _ = picker.show(ctx);
-        });
-        let cancelled = PickerEvent::Cancelled;
-        if let PickerEvent::Chosen(_) = cancelled {
-            unreachable!("cancellation must not write a new path");
-        }
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                let _ = picker.show(ctx);
+            },
+        );
         assert_eq!(graph, before);
     }
 }
