@@ -515,6 +515,25 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_toolbar_has_same_click_and_focus_actions() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        theme::set_reduced_motion(&ctx, true);
+        paint_tools(&ctx, 0.0, vec![], true);
+        let ([open, save], _) = paint_tools(&ctx, 0.5, vec![key_press(egui::Key::Tab)], true);
+        assert!(open.has_focus() && !save.has_focus());
+        let ([open, save], _) = paint_tools(&ctx, 1.0, vec![key_press(egui::Key::Tab)], true);
+        assert!(!open.has_focus() && save.has_focus());
+        let ([open, save], _) = paint_tools(&ctx, 1.5, vec![key_press(egui::Key::Enter)], true);
+        assert!(!open.clicked() && save.clicked());
+        let ([open, save], _) = paint_tools(&ctx, 2.0, vec![key_press(egui::Key::Enter)], false);
+        assert!(!open.clicked() && !save.clicked());
+        assert_eq!(ctx.style().animation_time, 0.0);
+        theme::set_reduced_motion(&ctx, false);
+        assert_eq!(ctx.style().animation_time, 0.12);
+    }
+
+    #[test]
     fn melt_toolbar_preserves_idle_and_pressed_paint_without_a_disabled_ring() {
         let ctx = egui::Context::default();
         theme::configure(&ctx, theme::Mode::Melt);

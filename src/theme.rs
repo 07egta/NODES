@@ -685,6 +685,24 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_fixture_all_themes_and_switches() {
+        let ctx = egui::Context::default();
+        for enabled in [false, true, false] {
+            set_reduced_motion(&ctx, enabled);
+            assert_eq!(reduced_motion_enabled(), enabled);
+            assert_eq!(decorative_animation_time(0.10), if enabled { 0.0 } else { 0.10 });
+            for mode in Mode::ALL {
+                set_mode(mode);
+                apply_style(&ctx);
+                assert_eq!(ctx.style().animation_time, if enabled { 0.0 } else { 0.12 });
+                let active = ctx.style();
+                assert_eq!(active.spacing.interact_size.x, 40.0);
+            }
+        }
+        set_reduced_motion(&ctx, false);
+    }
+
+    #[test]
     fn shared_layout_does_not_inherit_previous_theme_geometry() {
         let mut fresh = egui::Style::default();
         let mut previous = fresh.clone();

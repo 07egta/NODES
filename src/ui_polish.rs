@@ -1177,6 +1177,24 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_settings_fixture_handles_legacy_and_invalid_values() {
+        for (input, expected) in [
+            ("theme=light\n", false),
+            ("reduced_motion=on\n", true),
+            ("reduced_motion=off\n", false),
+            ("reduced_motion=invalid\n", false),
+            ("reduced_motion=ON\n", false),
+        ] {
+            assert_eq!(load_reduced_motion(&SettingsSnapshot::from_text(input)), expected);
+        }
+        let old = "theme=dark\nrecent=box\nreduced_motion=off\n";
+        let saved = replace_settings(old, &["reduced_motion=on"]).unwrap();
+        assert!(load_reduced_motion(&SettingsSnapshot::from_text(&saved)));
+        assert!(saved.contains("theme=dark\nrecent=box\n"));
+        assert_eq!(saved.matches("reduced_motion=").count(), 1);
+    }
+
+    #[test]
     fn settings_snapshot_reads_each_key_like_a_fresh_file_read() {
         let settings = SettingsSnapshot::from_text(
             "theme=dark\ngrid=off \nworkspace_mode=easy\nthemex=light\n",
