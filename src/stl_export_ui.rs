@@ -1357,7 +1357,6 @@ mod split_overwrite_tests {
     }
 }
 
-
 #[cfg(test)]
 mod selected_export_target_fixtures {
     use super::*;
@@ -1442,6 +1441,9 @@ mod selected_export_target_fixtures {
         ui.finish_picker(&changed, &path);
         assert!(ui.pending_export.is_none());
         assert!(ui.take_notice().unwrap().1);
-        assert_ne!(ui.source_key(&changed).unwrap(), ui.source_key(&src).unwrap());
+        assert_ne!(
+            ui.source_key(&changed).unwrap(),
+            ui.source_key(&src).unwrap()
+        );
     }
 }
