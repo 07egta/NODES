@@ -69,6 +69,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveFrameY
             | CurveLineLine
             | CurveLinePlane
+            | CurveExtremes
     )
 }
 pub fn is_list_kind(k: NodeKind) -> bool {
@@ -413,8 +414,101 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
                 TOL
             ]
         ),
+        CurveExtremes => spec!(
+            "曲線の最高点・最低点",
+            "curve extremes highest lowest x-tremez plane normal",
+            "Grasshopper 1 Extremes互換: 平面法線方向の最高点(H)と最低点(L)。mode=0/1で選択。mode=2/3はNODES拡張の正規化曲線パラメータ。基準平面は原点と法線で指定。複数同値極値は最小パラメータを採用、全区間平坦時は始点を採用。解析保証は折れ線と低次数非有理NURBSに限り、それ以外は明示エラー。",
+            Point,
+            [
+                C,
+                g("origin", "基準平面の原点", DataType::Point),
+                g("normal", "基準平面の法線", DataType::Point),
+                i("mode", "0:最高点 1:最低点 2:最高t 3:最低t", 0., 0., 3.)
+            ]
+        ),
         _ => unreachable!("curve node dispatch"),
     }
+}
+/// Search exact stationary values of the plane-normal height on an admissible
+/// piecewise polynomial curve. GH1 only has H/L point outputs; t modes are
+/// NODES-specific adapters until the engine exposes two typed output trees.
+/// This intentionally does not invoke the bounding-box or general analysis APIs.
+fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let normal = cg::unit(normal)?;
+    let g = geometry(c)?;
+    let nurbs = g.as_nurbs().ok_or("Extremes: 非NURBS解析曲線は未対応です。")?;
+    if nurbs.weights().iter().any(|w| (w - 1.).abs() > 1e-12) {
+        return Err("Extremes: 有理NURBSは未対応です（円を含む）。".into());
+    }
+    if nurbs.degree() > 2 {
+        return Err("Extremes: 3次以上の曲線は未対応です。".into());
+    }
+    // Split at every distinct internal knot so no stationary point at a knot
+    // is missed. All candidates are represented in normalized [0,1].
+    let domain = g.domain();
+    let span = domain[1] - domain[0];
+    if !span.is_finite() || span == 0. {
+        return Err("Extremes: 曲線パラメータ区間が無効です。".into());
+    }
+    let mut cuts = vec![0., 1.];
+    for &k in nurbs.knots() {
+        let t = (k - domain[0]) / span;
+        if t.is_finite() && t > 0. && t < 1. {
+            cuts.push(t);
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut candidates = cuts.clone();
+    // Within each knot span, the derivative of a quadratic non-rational
+    // B-spline projection is affine. Its zero is determined by the endpoint
+    // derivative values, evaluated strictly inside the span to avoid the
+    // endpoint knot's one-sided derivative convention.
+    for window in cuts.windows(2) {
+        cancelled(cancel)?;
+        let (a, b) = (window[0], window[1]);
+        let width = b - a;
+        if width <= 0. { continue; }
+        let t1 = a + width * 0.25;
+        let t2 = a + width * 0.75;
+        let d1 = cg::dot(g.derivatives(t1)?[1], normal);
+        let d2 = cg::dot(g.derivatives(t2)?[1], normal);
+        if !d1.is_finite() || !d2.is_finite() {
+            return Err("Extremes: 導関数が有限ではありません。".into());
+        }
+        let slope = (d2 - d1) / (t2 - t1);
+        if slope != 0. && slope.is_finite() {
+            let zero = t1 - d1 / slope;
+            if zero.is_finite() && zero > a && zero < b {
+                candidates.push(zero);
+            }
+        }
+    }
+    candidates.sort_by(f64::total_cmp);
+    candidates.dedup();
+    let mut lo: Option<(f64, f64, Point3)> = None;
+    let mut hi: Option<(f64, f64, Point3)> = None;
+    for t in candidates {
+        cancelled(cancel)?;
+        let point = g.point(t)?;
+        let height = cg::dot(point, normal);
+        if !height.is_finite() {
+            return Err("Extremes: 高さが有限ではありません。".into());
+        }
+        // Earlier t wins ties (including a perfectly flat interval).
+        if lo.as_ref().is_none_or(|(h, _, _)| height < *h) {
+            lo = Some((height, t, point));
+        }
+        if hi.as_ref().is_none_or(|(h, _, _)| height > *h) {
+            hi = Some((height, t, point));
+        }
+    }
+    let (_, t, p) = if mode == 1 || mode == 3 {
+        lo.ok_or("Extremes: 候補点がありません。")?
+    } else {
+        hi.ok_or("Extremes: 候補点がありません。")?
+    };
+    Ok(vec![if mode >= 2 { Value::Number(t) } else { Value::Point(p) }])
 }
 fn point(v: &Value) -> R<Point3> {
     match v {
@@ -768,6 +862,10 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         }
         CurveLineLine => return line_line(curve(a, 0)?, curve(a, 1)?, num(a, 2)?),
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
+        CurveExtremes => {
+            let mode = num(a, 3)? as usize;
+            return curve_extremes(curve(a, 0)?, arg(a, 2)?, mode, cancel);
+        }
         CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
         CurveReverse => {
             let c = curve(a, 0)?;
