@@ -993,9 +993,10 @@ mod tests {
             dialog.open_format(format);
             assert!(dialog.is_open());
             assert_eq!(dialog.options.format, format);
-            let Some(UiRequest::Pick {
+            let request = dialog.pick_request(&source).unwrap();
+            let UiRequest::Pick {
                 task, file_name, ..
-            }) = dialog.pick_request(&source)
+            } = request
             else {
                 panic!("chosen format did not request its picker");
             };

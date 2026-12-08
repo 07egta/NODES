@@ -999,11 +999,18 @@ impl NodesApp {
                             .and_then(|(id, revision)| self.save_step(&path, id, revision));
                         match result {
                             Ok(bytes) => {
-                                let iges = path.extension().and_then(|ext| ext.to_str()).is_some_and(
-                                    |ext| ext.eq_ignore_ascii_case("iges") || ext.eq_ignore_ascii_case("igs"),
-                                );
+                                let iges = path
+                                    .extension()
+                                    .and_then(|ext| ext.to_str())
+                                    .is_some_and(|ext| {
+                                        ext.eq_ignore_ascii_case("iges")
+                                            || ext.eq_ignore_ascii_case("igs")
+                                    });
                                 let format = if iges { "IGES" } else { "STEP" };
-                                self.notify(format!("{format} を保存しました（{bytes} バイト）"), false);
+                                self.notify(
+                                    format!("{format} を保存しました（{bytes} バイト）"),
+                                    false,
+                                );
                             }
                             Err(e) => self.notify(e, true),
                         }
@@ -3903,7 +3910,7 @@ impl NodesApp {
             SaveAs => {
                 self.save(true);
             }
-            Export => self.open_export_formats(),
+            Export => self.stl_export.open_dialog(),
             Help => self.open_help(),
             Tutorial => self.tutorial.start(),
             Examples => self.template_open = true,

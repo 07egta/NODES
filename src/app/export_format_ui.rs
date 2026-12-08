@@ -30,10 +30,7 @@ const GROUPS: [(&str, &[Format]); 4] = [
             Format::VaseGcode,
         ],
     ),
-    (
-        "CAD 交換",
-        &[Format::Step, Format::Iges, Format::Rhino3dm],
-    ),
+    ("CAD 交換", &[Format::Step, Format::Iges, Format::Rhino3dm]),
     (
         "CG・3D ソフト",
         &[
@@ -214,7 +211,8 @@ mod tests {
         for format in [Format::Step, Format::Iges, Format::Rhino3dm, Format::VaseGcode] {
             assert_eq!(formats.iter().filter(|f| **f == format).count(), 1);
         }
-        assert_eq!(GROUPS[3], ("2D 出力", &[][..]));
+        assert_eq!(GROUPS[3].0, "2D 出力");
+        assert!(GROUPS[3].1.is_empty());
         assert!(Format::Mesh(OutputFormat::Obj).support().contains("プレビュー"));
         assert!(Format::Rhino3dm.support().contains("最大1体"));
         assert!(Format::Rhino3dm.support().contains("未対応"));
@@ -287,12 +285,8 @@ mod tests {
         (choice, labels)
     }
 
-    fn click(
-        ctx: &egui::Context,
-        availability: Availability,
-        label: &str,
-    ) -> Option<Format> {
-        frame(ctx, availability, vec![]);
+    fn click(ctx: &egui::Context, availability: Availability, label: &str) -> Option<Format> {
+        let _ = frame(ctx, availability, vec![]);
         let (_, labels) = frame(ctx, availability, vec![]);
         let (_, pos) = labels.iter().find(|(text, _)| text == label).unwrap();
         let button = |pressed| egui::Event::PointerButton {
@@ -301,7 +295,7 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        frame(
+        let _ = frame(
             ctx,
             availability,
             vec![egui::Event::PointerMoved(*pos), button(true)],
@@ -313,7 +307,7 @@ mod tests {
     fn export_format_chooser_paints_group_labels_and_clicks_only_enabled_formats() {
         let ctx = egui::Context::default();
         let unavailable = Availability::default();
-        frame(&ctx, unavailable, vec![]);
+        let _ = frame(&ctx, unavailable, vec![]);
         let (_, labels) = frame(&ctx, unavailable, vec![]);
         for (group, formats) in GROUPS {
             assert!(labels.iter().any(|(text, _)| text == group));
@@ -334,5 +328,101 @@ mod tests {
         );
         let obj = Format::Mesh(OutputFormat::Obj);
         assert_eq!(click(&ctx, available, obj.label()), Some(obj));
+    }
+
+    #[test]
+    fn export_format_chooser_dispatches_only_current_ready_exchange_nodes() {
+        use crate::file_picker::FileTask;
+        use nodes::{
+            engine::Evaluation,
+            model::{Graph, NodeKind, Tree, Value},
+        };
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-export-format-fixture-unused.png")),
+        );
+        app.recovery.clear();
+        app.project.graph = Graph::default();
+        let id = app
+            .project
+            .graph
+            .add(NodeKind::ExactStepExport, [0., 0.])
+            .unwrap();
+        app.edits.previous = app.project.clone();
+        app.result_revision = app.revision;
+        app.pending_compute = false;
+        app.worker_failed = false;
+        // Synthetic evaluated output: this fixture tests the UI gate and route,
+        // not the geometry converter or STEP/IGES bytes.
+        let mut evaluation = Evaluation::default();
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Number(1.))));
+        app.evaluation = Some(evaluation);
+        app.canvas.selected.clear();
+        app.dispatch_export_format(Format::Iges);
+        assert!(app.file_picker.is_none());
+
+        app.canvas.select_only(id);
+        for format in [Format::Step, Format::Iges] {
+            app.dispatch_export_format(format);
+            assert_eq!(
+                app.file_picker.as_ref().map(|picker| picker.task),
+                Some(FileTask::ExportStep)
+            );
+            assert_eq!(app.step_export, Some((id, app.revision)));
+            app.file_picker = None;
+            app.step_export = None;
+        }
+
+        app.pending_compute = true;
+        app.dispatch_export_format(Format::Iges);
+        assert!(app.file_picker.is_none());
+        assert!(app.step_export.is_none());
+    }
+
+    #[test]
+    fn export_format_chooser_cancel_does_not_choose_a_format() {
+        let ctx = egui::Context::default();
+        let frame = |time, events| {
+            let mut action = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 900.0),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| action = action.or_else(|| show(ctx, Availability::default())),
+            );
+            (output, action)
+        };
+        let _ = frame(0.0, vec![]);
+        let (output, action) = frame(0.1, vec![]);
+        assert!(action.is_none());
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut labels);
+        }
+        let (_, pos) = labels
+            .iter()
+            .find(|(text, _)| text == "キャンセル")
+            .expect("cancel button is visible");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: *pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(0.2, vec![egui::Event::PointerMoved(*pos), button(true)]);
+        let (_, action) = frame(0.3, vec![button(false)]);
+        assert_eq!(action, Some(Action::Cancel));
     }
 }

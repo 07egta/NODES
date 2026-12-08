@@ -1040,6 +1040,28 @@ mod directory_listing_tests {
     }
 
     #[test]
+    fn export_format_chooser_exchange_picker_accepts_only_step_and_iges() {
+        let directory = temp_directory("exchange-format-chooser");
+        for extension in ["step", "STP", "iges", "IGS"] {
+            let filename = format!("作品.{extension}");
+            let mut picker =
+                FilePicker::new(FileTask::ExportStep, directory.0.clone(), filename.clone());
+            assert!(
+                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(filename))
+            );
+        }
+        for extension in ["obj", "dxf", "svg", "glb"] {
+            let mut picker = FilePicker::new(
+                FileTask::ExportStep,
+                directory.0.clone(),
+                format!("作品.{extension}"),
+            );
+            assert!(picker.choose().is_none());
+            assert!(picker.error.is_some());
+        }
+    }
+
+    #[test]
     fn step_picker_accepts_both_extensions_and_prompts_for_overwrite() {
         let id = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
