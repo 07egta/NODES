@@ -23,3 +23,6 @@ For base/head comparison, copy the two new harness files unchanged to a detached
  
 ## Validation status
 Native compiler and direct checkout networking unavailable in authoring environment. No native speed, RSS, build or CI success claims. Tests and benchmark are authored, not executed. Existing Check CI runs on PR, but sc-geom package tests should be explicitly run; see dedicated workflow if available. Keep Draft until candidate SHA passes and baseline/head performance is recorded. Both umbrella issues remain open.
+
+## Independent arithmetic model
+A separate Python model evaluated the new error-envelope formula against exact Fraction determinants for 20,000 generated binary64 inputs (both 2D and 3D, scales 2^-1000 through 2^980, duplicates and nextafter perturbations). 3,760 accepted signs, 16,240 deferred, zero incorrect accepted signs. This is not native Rust execution or a performance result. Generic nearest-AABB queries are also benchmarked against the brute scan; they are not certified nearest-triangle queries.

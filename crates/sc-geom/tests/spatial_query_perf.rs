@@ -1,4 +1,5 @@
 use solidcraft_geom::{Aabb3, Bvh, Mesh, MeshIndex, Vec3};
+use std::cell::Cell;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -44,7 +45,15 @@ fn bounds(mesh: &Mesh) -> Vec<Aabb3> {
     mesh.triangles.iter().map(|t| t.iter().map(|&i| mesh.positions[i as usize]).collect()).collect()
 }
 
-fn run_queries(mesh: &Mesh, n: u32, samples: usize) {
+fn box_distance2(b: &Aabb3, p: Vec3) -> f64 {
+    let axis = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.);
+    let x = axis(p.x, b.min.x, b.max.x);
+    let y = axis(p.y, b.min.y, b.max.y);
+    let z = axis(p.z, b.min.z, b.max.z);
+    x * x + y * y + z * z
+}
+
+fn run_queries(mesh: &Mesh, n: u32, samples: usize, fixture: &str) {
     let boxes = bounds(mesh);
     let rays: Vec<_> = (0..16)
         .map(|i| Vec3::new(f64::from((i * 17) % n) + 0.25, f64::from((i * 31) % n) + 0.75, 10.))
@@ -61,6 +70,8 @@ fn run_queries(mesh: &Mesh, n: u32, samples: usize) {
     let mut box_build = Vec::new();
     let mut region = Vec::new();
     let mut region_scan = Vec::new();
+    let mut nearest = Vec::new();
+    let mut nearest_scan = Vec::new();
     let mut candidate_count = 0usize;
     for _ in 0..samples {
         let time = Instant::now();
@@ -101,6 +112,40 @@ fn run_queries(mesh: &Mesh, n: u32, samples: usize) {
         region_scan.push(time.elapsed().as_secs_f64());
         assert_eq!(actual, expected);
         candidate_count = actual.iter().map(Vec::len).sum();
+
+        // Nearest AABB, not nearest triangle. Include ties when pruning.
+        let time = Instant::now();
+        let actual: Vec<_> = rays
+            .iter()
+            .map(|&p| {
+                let best = Cell::new((f64::INFINITY, u32::MAX));
+                tree.visit(
+                    |b| box_distance2(b, p) <= best.get().0,
+                    |id| {
+                        let candidate = (box_distance2(&boxes[id as usize], p), id);
+                        if candidate < best.get() {
+                            best.set(candidate);
+                        }
+                    },
+                );
+                best.get()
+            })
+            .collect();
+        nearest.push(time.elapsed().as_secs_f64());
+        let time = Instant::now();
+        let expected: Vec<_> = rays
+            .iter()
+            .map(|&p| {
+                boxes
+                    .iter()
+                    .enumerate()
+                    .map(|(id, b)| (box_distance2(b, p), id as u32))
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                    .unwrap()
+            })
+            .collect();
+        nearest_scan.push(time.elapsed().as_secs_f64());
+        assert_eq!(actual, expected);
     }
     for (name, mut values) in [
         ("mesh_build", build),
@@ -109,10 +154,12 @@ fn run_queries(mesh: &Mesh, n: u32, samples: usize) {
         ("box_build", box_build),
         ("region_batch", region),
         ("region_scan_batch", region_scan),
+        ("nearest_aabb_batch", nearest),
+        ("nearest_aabb_scan_batch", nearest_scan),
     ] {
         values.sort_by(f64::total_cmp);
         println!(
-            "triangles={} queries={} candidates={} phase={} samples={} p50_s={:.9} p95_s={:.9} all_s={values:?}",
+            "fixture={fixture} triangles={} queries={} candidates={} phase={} samples={} p50_s={:.9} p95_s={:.9} all_s={values:?}",
             mesh.triangles.len(),
             rays.len(),
             candidate_count,
@@ -127,11 +174,11 @@ fn run_queries(mesh: &Mesh, n: u32, samples: usize) {
 #[test]
 fn spatial_query_small_oracle() {
     let mut mesh = grid(12);
-    run_queries(&mesh, 12, 1);
+    run_queries(&mesh, 12, 1, "flat");
     for p in &mut mesh.positions {
         p.z = (p.x + p.y) * 0.125;
     }
-    run_queries(&mesh, 12, 1);
+    run_queries(&mesh, 12, 1, "deformed");
 }
 
 #[test]
@@ -139,10 +186,10 @@ fn spatial_query_small_oracle() {
 fn spatial_query_large_benchmark() {
     for n in [224, 708] {
         let mut mesh = grid(n);
-        run_queries(&mesh, n, 7);
+        run_queries(&mesh, n, 7, "flat");
         for p in &mut mesh.positions {
-            p.z = (p.x + p.y) * 0.001;
+            p.z = (p.x + p.y) * 0.0009765625;
         }
-        run_queries(&mesh, n, 7);
+        run_queries(&mesh, n, 7, "deformed");
     }
 }

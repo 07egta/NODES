@@ -436,9 +436,7 @@ pub fn segment_contact(
     }
     // Strict separation uses only comparisons of represented coordinates:
     // touching boxes, point segments and collinear overlap remain candidates.
-    if (0..2).any(|i| {
-        a[i].max(b[i]) < c[i].min(d[i]) || c[i].max(d[i]) < a[i].min(b[i])
-    }) {
+    if (0..2).any(|i| a[i].max(b[i]) < c[i].min(d[i]) || c[i].max(d[i]) < a[i].min(b[i])) {
         return Some(SegmentContact::Disjoint);
     }
     let o = [
