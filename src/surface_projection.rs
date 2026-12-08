@@ -60,6 +60,39 @@ struct Seed {
     distance: f64,
 }
 
+// The full and one-axis steps share exactly the same bounded line search.
+// Clamping at a cell boundary can map several trial lengths to one UV.
+fn line_search(
+    surface: &NurbsSurface,
+    start: Seed,
+    seed: &mut Seed,
+    target: Point3,
+    delta: [f64; 2],
+) -> R<()> {
+    if !delta.iter().all(|x| x.is_finite()) {
+        return Ok(());
+    }
+    let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
+    let mut previous = start.uv;
+    for i in 0..6 {
+        let factor = 0.5_f64.powi(i);
+        let uv = std::array::from_fn(|j| {
+            (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
+        });
+        if uv == start.uv || uv == previous {
+            continue;
+        }
+        previous = uv;
+        let sample = start.cell.sample(surface, uv)?;
+        if sample.point == target || better(sample.point, seed.sample.point, target) {
+            seed.uv = uv;
+            seed.sample = sample;
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn improve(
     surface: &NurbsSurface,
     mut seed: Seed,
@@ -69,73 +102,92 @@ fn improve(
     let mut radius = 0.25_f64;
     for _ in 0..MAX_ITERATIONS {
         check_cancel(stop)?;
+        if seed.sample.point == target {
+            break;
+        }
         let start = seed;
         let residual = sub(start.sample.point, target);
         let lu = length(start.sample.du);
         let lv = length(start.sample.dv);
-        // Normalize the Jacobian columns before solving the two-variable
-        // Gauss-Newton step. Singular or ill-conditioned cases use a pattern search.
-        if lu > 0. && lv > 0. && lu.is_finite() && lv.is_finite() {
-            let a = start.sample.du.map(|x| x / lu);
-            let b = start.sample.dv.map(|x| x / lv);
+        // A rank-deficient chart can still have a usable tangent along one
+        // axis. Solve that one-dimensional least-squares problem before
+        // falling back to the parameter-space pattern search.
+        let normalized = |tangent: Point3, len: f64| {
+            (len > 0. && len.is_finite()).then(|| tangent.map(|x| x / len))
+        };
+        let a = normalized(start.sample.du, lu);
+        let b = normalized(start.sample.dv, lv);
+        let x = a.map_or(0., |a| -dot(a, residual));
+        let y = b.map_or(0., |b| -dot(b, residual));
+        let axis_delta = [x / lu, y / lv];
+        let mut try_axes = true;
+        let mut attempted = None;
+        if let (Some(a), Some(b)) = (a, b) {
             let correlation = dot(a, b);
             let det = (-correlation).mul_add(correlation, 1.);
             if det > 1e-12 {
-                let x = -dot(a, residual);
-                let y = -dot(b, residual);
                 let delta = [
                     (-correlation).mul_add(y, x) / det / lu,
                     (-correlation).mul_add(x, y) / det / lv,
                 ];
-                // A blocked outward step at an active edge must not set the
-                // scale of the step along that edge, especially for distant
-                // targets and cells whose tangent lengths differ greatly.
+                // Remove an outward component before scaling the step.
                 let outward = |t, d| (t == 0. && d < 0.) || (t == 1. && d > 0.);
-                let delta = match (
+                let blocked = [
                     outward(start.uv[0], delta[0]),
                     outward(start.uv[1], delta[1]),
-                ) {
+                ];
+                let delta = match (blocked[0], blocked[1]) {
                     (true, true) => [0., 0.],
-                    (true, false) => [0., y / lv],
-                    (false, true) => [x / lu, 0.],
+                    (true, false) => [0., axis_delta[1]],
+                    (false, true) => [axis_delta[0], 0.],
                     (false, false) => delta,
                 };
-                if delta.iter().all(|x| x.is_finite()) {
-                    let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
-                    for i in 0..6 {
-                        let factor = 0.5_f64.powi(i);
-                        let uv = std::array::from_fn(|j| {
-                            (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
-                        });
-                        if uv == start.uv {
-                            continue;
-                        }
-                        let sample = start.cell.sample(surface, uv)?;
-                        if better(sample.point, seed.sample.point, target) {
-                            seed.uv = uv;
-                            seed.sample = sample;
-                            break;
-                        }
-                    }
+                try_axes = blocked[0] || blocked[1] || !delta.iter().all(|x| x.is_finite());
+                attempted = Some(delta);
+                line_search(surface, start, &mut seed, target, delta)?;
+            }
+        }
+        // At a constrained corner, a blocked two-axis step does not imply
+        // that both one-axis steps are blocked. Test each remaining direction
+        // from the same start and retain the better feasible candidate.
+        if try_axes && seed.uv == start.uv {
+            for delta in [[axis_delta[0], 0.], [0., axis_delta[1]]] {
+                if seed.sample.point == target {
+                    break;
+                }
+                if Some(delta) != attempted {
+                    line_search(surface, start, &mut seed, target, delta)?;
                 }
             }
         }
-        // Probe axial and diagonal neighbors when Newton stalls, and handle
-        // constrained minima on boundaries, corners and singular parameterizations.
+        // Keep axial and diagonal probes for rank-zero charts, saddles and
+        // curved regions where the linearized step cannot reduce distance.
         if seed.uv == start.uv {
-            for du in [-radius, 0., radius] {
+            let mut previous_u = None;
+            'pattern: for du in [-radius, 0., radius] {
+                let u = (start.uv[0] + du).clamp(0., 1.);
+                if previous_u == Some(u) {
+                    continue;
+                }
+                previous_u = Some(u);
+                let mut previous_v = None;
                 for dv in [-radius, 0., radius] {
-                    let uv = [
-                        (start.uv[0] + du).clamp(0., 1.),
-                        (start.uv[1] + dv).clamp(0., 1.),
-                    ];
+                    let v = (start.uv[1] + dv).clamp(0., 1.);
+                    if previous_v == Some(v) {
+                        continue;
+                    }
+                    previous_v = Some(v);
+                    let uv = [u, v];
                     if uv == start.uv {
                         continue;
                     }
                     let sample = start.cell.sample(surface, uv)?;
-                    if better(sample.point, seed.sample.point, target) {
+                    if sample.point == target || better(sample.point, seed.sample.point, target) {
                         seed.uv = uv;
                         seed.sample = sample;
+                        if sample.point == target {
+                            break 'pattern;
+                        }
                     }
                 }
             }
@@ -189,8 +241,15 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
     let mut best = *seeds.first().ok_or("NURBS の探索区間がありません。")?;
     for seed in seeds.into_iter().take(MAX_STARTS) {
         check_cancel(stop)?;
+        // An exact hit cannot be improved by another knot-cell start.
+        // Keep the first representative for a non-unique UV.
+        if best.sample.point == target {
+            break;
+        }
         let candidate = improve(surface, seed, target, stop)?;
-        if better(candidate.sample.point, best.sample.point, target) {
+        if candidate.sample.point == target
+            || better(candidate.sample.point, best.sample.point, target)
+        {
             best = candidate;
         }
     }
