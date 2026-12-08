@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(any(target_os = "windows", test))]
+#[path = "portable_profile.rs"]
+mod portable_profile;
+
 /// How many recently added nodes are remembered (newest first).
 pub const RECENT_LIMIT: usize = 8;
 /// Bonus per position in the recent list: the newest node gets `RECENT_LIMIT * RECENT_STEP`.
@@ -692,6 +696,10 @@ pub fn format_theme(mode: theme::Mode) -> String {
 
 /// Settings file beside the autosave file (same folder rules as `recovery.morph`).
 pub fn settings_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = portable_profile::current() {
+        return profile.file("settings.txt");
+    }
     if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join("NODES").join("settings.txt"))
@@ -701,6 +709,23 @@ pub fn settings_path() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
             .map(|p| p.join("morphlet/settings.txt"))
     }
+}
+
+/// Outer None means ordinary distribution; inner None is a blocked portable profile.
+pub fn portable_recovery_path() -> Option<Option<PathBuf>> {
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = portable_profile::current() {
+        return Some(profile.file("recovery.morph"));
+    }
+    None
+}
+
+pub fn portable_profile_warning() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = portable_profile::current() {
+        return profile.warning().map(str::to_owned);
+    }
+    None
 }
 
 /// User zoom is independent of the operating system's native display scale.

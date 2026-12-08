@@ -417,7 +417,7 @@ impl NodesApp {
         let mut opened = None;
         let mut file_path = None;
         let mut external_open_failure = None;
-        let mut initial_error = None;
+        let mut initial_error = ui_polish::portable_profile_warning();
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
             match cold_open::load(path) {
@@ -6019,6 +6019,9 @@ mod save_shortcut_ui_tests {
 }
 
 fn recovery_path() -> Option<PathBuf> {
+    if let Some(path) = ui_polish::portable_recovery_path() {
+        return path;
+    }
     if cfg!(target_os = "windows") {
         std::env::var_os("LOCALAPPDATA")
             .map(|p| PathBuf::from(p).join("NODES").join("recovery.morph"))
