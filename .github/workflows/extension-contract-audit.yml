@@ -1,0 +1,47 @@
+name: Extension contract audit
+
+on:
+  pull_request:
+    paths:
+      - 'src/extension_contract.rs'
+      - 'src/bin/nodes-contract-audit.rs'
+      - 'tests/node_extension_contract.rs'
+      - '.github/workflows/extension-contract-audit.yml'
+  push:
+    branches: [develop/node-extension-contract-audit-267-1353-408]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked --lib extension_contract::tests
+      - run: cargo test --locked --test node_extension_contract
+      - run: cargo clippy --locked --bin nodes-contract-audit --test node_extension_contract -- -D warnings
+      - name: Machine-readable registry check
+        shell: bash
+        run: cargo run --locked --bin nodes-contract-audit -- registry

@@ -13,6 +13,7 @@ pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod diagnostics;
 pub mod engine;
+pub mod extension_contract;
 pub mod export_3dm;
 pub mod expr;
 mod field_nodes;
