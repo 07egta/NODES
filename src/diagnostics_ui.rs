@@ -64,6 +64,7 @@ impl DiagnosticsWindow {
         egui::Window::new("診断と処理時間")
             .id(egui::Id::new("graph_diagnostics"))
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .default_width(590.)
             .default_height(460.)
             .min_width(300.)
