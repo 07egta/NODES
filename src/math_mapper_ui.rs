@@ -109,6 +109,21 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
         }
     }
     if mode == 1 {
+        // Apply the reset before painting so the handles, curve and readout all
+        // represent the same parameters in the click's release frame.
+        if !connected && ui.small_button("制御点をリセット").clicked() {
+            for (axis, key, value) in [
+                (0, "x1", 0.25),
+                (1, "y1", 0.1),
+                (2, "x2", 0.75),
+                (3, "y2", 0.9),
+            ] {
+                if c[axis] != value {
+                    c[axis] = value;
+                    node.params.insert(key.into(), value);
+                }
+            }
+        }
         for k in 0..2 {
             let p = position(rect, c[k * 2], c[k * 2 + 1]);
             let endpoint = if k == 0 {
@@ -118,11 +133,6 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
             };
             painter.line_segment([endpoint, p], Stroke::new(1.0_f32, fg.gamma_multiply(0.5)));
             painter.circle_filled(p, 5.0, Color32::from_rgb(235, 176, 92));
-        }
-        if !connected && ui.small_button("制御点をリセット").clicked() {
-            for (key, value) in [("x1", 0.25), ("y1", 0.1), ("x2", 0.75), ("y2", 0.9)] {
-                node.params.insert(key.into(), value);
-            }
         }
     }
     let color = Color32::from_rgb(74, 170, 157);
@@ -138,11 +148,16 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     }
     if !node.inputs.contains_key("x") && !connected {
         let x = read(node, "x", 0.5);
-        if let Ok(y) = mapper(x, mode, c) {
-            let p = position(rect, x, y);
-            painter.line_segment([position(rect, x, 0.0), p], Stroke::new(1.0_f32, color));
-            painter.circle_filled(p, 4.0, color);
-            ui.small(format!("x = {x:.3} → y = {y:.3}"));
+        match mapper(x, mode, c) {
+            Ok(y) => {
+                let p = position(rect, x, y);
+                painter.line_segment([position(rect, x, 0.0), p], Stroke::new(1.0_f32, color));
+                painter.circle_filled(p, 4.0, color);
+                ui.small(format!("x = {x:.3} → y = {y:.3}"));
+            }
+            Err(message) => {
+                ui.small(format!("x = {x:.3}: {message}"));
+            }
         }
     }
 }
@@ -246,3 +261,6 @@ mod tests {
         assert_eq!(node.params.get("mode"), Some(&4.));
     }
 }
+
+#[cfg(test)]
+mod operation_fixtures;
