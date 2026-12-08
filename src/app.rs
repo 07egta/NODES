@@ -1901,7 +1901,7 @@ impl NodesApp {
                 self.select_neighbours(true);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
-                self.canvas.fit_requested = true;
+                self.canvas.request_fit_all();
             }
             let question = ctx.input(|i| {
                 i.events
@@ -1921,10 +1921,10 @@ impl NodesApp {
                 self.canvas.selected = self.project.graph.nodes.iter().map(|n| n.id).collect();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
-                self.canvas.fit_selection_requested = true;
+                self.canvas.request_fit_selection();
             } else if ctx.input(|i| i.key_pressed(egui::Key::F)) {
                 self.fit_preview();
-                self.canvas.fit_requested = true;
+                self.canvas.request_fit_all();
             }
             if ctx.input_mut(|i| {
                 i.consume_key(
@@ -2234,11 +2234,11 @@ impl NodesApp {
                                 ui.close();
                             }
                             if ui.button("選択にズーム  Shift+F").clicked() {
-                                self.canvas.fit_selection_requested = true;
+                                self.canvas.request_fit_selection();
                                 ui.close();
                             }
                             if ui.button("全体表示  F").clicked() {
-                                self.canvas.fit_requested = true;
+                                self.canvas.request_fit_all();
                                 self.fit_preview();
                                 ui.close();
                             }
@@ -2356,7 +2356,7 @@ impl NodesApp {
                         )
                         .clicked()
                         {
-                            self.canvas.fit_requested = true;
+                            self.canvas.request_fit_all();
                             self.fit_preview();
                         }
                         if melt::tool_button(
@@ -3019,7 +3019,7 @@ impl NodesApp {
             && self.project.graph.node(source).is_some()
         {
             self.canvas.select_only(source);
-            self.canvas.fit_selection_requested = true;
+            self.canvas.request_fit_selection();
         }
         if nodes::data_tree_nodes::supports_transform(node.kind) {
             egui::CollapsingHeader::new("データツリー設定")
@@ -3492,17 +3492,17 @@ impl NodesApp {
                             }
                             if ui
                                 .small_button("全体")
-                                .on_hover_text("すべてのノードを画面に収める · F")
+                                .on_hover_text("すべてのノードを画面に収める · Home")
                                 .clicked()
                             {
-                                self.canvas.fit_requested = true;
+                                self.canvas.request_fit_all();
                             }
                             if ui
                                 .small_button("選択")
                                 .on_hover_text("選んだノードにズーム · Shift+F")
                                 .clicked()
                             {
-                                self.canvas.fit_selection_requested = true;
+                                self.canvas.request_fit_selection();
                             }
                             ui.menu_button("整列ほか", |ui| {
                                 if ui.button("全体を自動整列").clicked() {
@@ -3579,7 +3579,13 @@ impl NodesApp {
                                     ui.close();
                                 }
                             });
-                            ui.label(theme::small(format!("{:.0}%", self.project.zoom * 100.)));
+                            let percent = self.project.zoom * 100.;
+                            let zoom_label = if percent < 1. {
+                                format!("{percent:.4}%")
+                            } else {
+                                format!("{percent:.0}%")
+                            };
+                            ui.label(theme::small(zoom_label));
                         });
                     });
                 let stale = self.stale();
@@ -3735,7 +3741,7 @@ impl NodesApp {
             });
         if let Some(id) = goto {
             self.canvas.select_only(id);
-            self.canvas.fit_selection_requested = true;
+            self.canvas.request_fit_selection();
             self.focus_mode = false;
             self.show_workspace = true;
         }
@@ -3913,7 +3919,7 @@ impl NodesApp {
             Shortcuts => self.shortcuts_open = true,
             Diagnostics => self.diagnostics_window.open = true,
             Fit => {
-                self.canvas.fit_requested = true;
+                self.canvas.request_fit_all();
                 self.fit_preview();
             }
         }
@@ -4032,10 +4038,10 @@ impl NodesApp {
             Duplicate => self.duplicate_selected(),
             Delete => self.delete_selected(),
             FitAll => {
-                self.canvas.fit_requested = true;
+                self.canvas.request_fit_all();
                 self.fit_preview();
             }
-            FitSelection => self.canvas.fit_selection_requested = true,
+            FitSelection => self.canvas.request_fit_selection(),
             ToggleCanvasGrid => self.toggle_canvas_grid(),
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
@@ -4570,7 +4576,7 @@ impl eframe::App for NodesApp {
             self.revision,
         ) {
             self.canvas.select_only(id);
-            self.canvas.fit_selection_requested = true;
+            self.canvas.request_fit_selection();
             self.focus_mode = false;
             self.show_workspace = true;
         }

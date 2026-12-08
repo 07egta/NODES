@@ -8,7 +8,7 @@ use nodes::{
     annotations::{self, GROUP_COLORS, MAX_GROUP_NAME_BYTES, MAX_NOTE_BYTES},
     engine::Evaluation,
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
-    persistence::Project,
+    persistence::{MIN_CANVAS_ZOOM, Project},
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -575,6 +575,7 @@ impl GraphCanvas {
         self.box_base.clear();
         self.editing_note = None;
         self.note_focus = false;
+        self.fit_requested = false;
         self.fit_selection_requested = false;
         self.probe_source = None;
         self.wire_menu = None;
@@ -608,13 +609,48 @@ impl GraphCanvas {
             }
         }
     }
+    /// Queue a canvas-only fit. The latest explicit request wins.
+    pub fn request_fit_all(&mut self) {
+        self.fit_selection_requested = false;
+        self.fit_requested = true;
+    }
+
+    pub fn request_fit_selection(&mut self) {
+        self.fit_requested = false;
+        self.fit_selection_requested = true;
+    }
+
+    /// Consume the request against the actual allocated canvas, not last_rect.
+    /// Keep it pending while a collapsed panel has no usable area.
+    fn apply_fit_request(&mut self, project: &mut Project, rect: Rect) -> bool {
+        if !self.fit_requested && !self.fit_selection_requested {
+            return false;
+        }
+        if !fit_rect_usable(rect) {
+            return true;
+        }
+        if std::mem::take(&mut self.fit_selection_requested) {
+            self.fit_nodes(project, rect, true);
+        } else {
+            self.fit(project, rect);
+        }
+        self.fit_requested = false;
+        true
+    }
+
     pub fn fit(&self, project: &mut Project, rect: Rect) {
         self.fit_nodes(project, rect, false);
     }
+
     fn fit_nodes(&self, project: &mut Project, rect: Rect, selected_only: bool) {
+        if !fit_rect_usable(rect) || (selected_only && self.selected.is_empty()) {
+            return;
+        }
         if project.graph.nodes.is_empty() {
-            project.pan = [40., 60.];
-            project.zoom = 1.;
+            if !selected_only {
+                project.pan = [40., 60.];
+                project.zoom = 1.;
+            }
             return;
         }
         let mut bounds = Rect::NOTHING;
@@ -781,7 +817,7 @@ impl GraphCanvas {
         for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
             node.position = position;
         }
-        self.fit_requested = true;
+        self.request_fit_all();
     }
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {
@@ -959,14 +995,8 @@ impl GraphCanvas {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
-        if self.fit_selection_requested {
-            self.fit_nodes(p, rect, true);
-            self.fit_selection_requested = false;
-            self.fit_requested = false;
-        } else if self.fit_requested {
-            self.fit(p, rect);
-            self.fit_requested = false;
-        } else if keyboard_idle
+        if !self.apply_fit_request(p, rect)
+            && keyboard_idle
             && keyboard_zoom_focus_free
             && self.keyboard_output_popup.is_none()
             && !egui::Popup::is_any_open(ui.ctx())
@@ -1175,6 +1205,23 @@ impl GraphCanvas {
         let menu_at = self.menu_at;
         let has_selection = !self.selected.is_empty();
         response.context_menu(|ui| {
+            if ui.button("キャンバス全体表示  Home").clicked() {
+                self.request_fit_all();
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.selected
+                        .iter()
+                        .any(|id| self.node_indices.get(*id).is_some()),
+                    egui::Button::new("選択ノードにズーム  Shift+F"),
+                )
+                .clicked()
+            {
+                self.request_fit_selection();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("ここにノードを追加").clicked() {
                 out.add_at = Some(menu_at);
                 ui.close();
@@ -2882,10 +2929,25 @@ fn short(text: &str, max: usize) -> String {
     out
 }
 
+fn fit_rect_usable(rect: Rect) -> bool {
+    rect.min.x.is_finite()
+        && rect.min.y.is_finite()
+        && rect.max.x.is_finite()
+        && rect.max.y.is_finite()
+        && rect.width().is_finite()
+        && rect.height().is_finite()
+        && rect.width() >= 4.
+        && rect.height() >= 4.
+}
+
 fn fit_transform(bounds: Rect, rect: Rect) -> ([f32; 2], f32) {
-    let zoom = ((rect.width() - 48.).max(1.) / bounds.width().max(1.))
-        .min((rect.height() - 64.).max(1.) / bounds.height().max(1.))
-        .clamp(0.1, 1.15);
+    // Preserve the normal 24/32-point margins, but do not spend the
+    // entire viewport on padding when the workspace is narrow.
+    let width = (rect.width() - 48.).max(rect.width() * 0.8);
+    let height = (rect.height() - 64.).max(rect.height() * 0.8);
+    let zoom = (width / bounds.width().max(1.))
+        .min(height / bounds.height().max(1.))
+        .clamp(MIN_CANVAS_ZOOM, 1.15);
     let pan = rect.size() / 2. - bounds.center().to_vec2() * zoom;
     (
         [pan.x.clamp(-1.0e7, 1.0e7), pan.y.clamp(-1.0e7, 1.0e7)],
@@ -2932,7 +2994,7 @@ fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
 
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     let old = to_world(pos, rect, p.pan, p.zoom);
-    p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
+    p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(MIN_CANVAS_ZOOM, 2.5);
     let v = pos - rect.min - egui::vec2(old[0], old[1]) * p.zoom;
     p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
 }
@@ -3291,6 +3353,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_fit_tests.rs"]
+mod fit_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
@@ -4069,7 +4135,7 @@ mod premium_tests {
         for size in [[640., 360.], [1280., 720.], [1920., 1080.], [2560., 1600.]] {
             let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(size[0], size[1]));
             let (pan, zoom) = fit_transform(bounds, rect);
-            assert!((0.1..=1.15).contains(&zoom));
+            assert!((MIN_CANVAS_ZOOM..=1.15).contains(&zoom));
             assert!(pan.iter().all(|v| v.is_finite()));
         }
     }
