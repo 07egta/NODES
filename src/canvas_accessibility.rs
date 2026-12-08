@@ -1119,8 +1119,11 @@ mod tests {
         for zoom in [0.38, 0.62, 1., 2.] {
             let card = Rect::from_min_size(Pos2::ZERO, egui::vec2(WIDTH, 43.) * zoom);
             let flags = NodeFlag::ALL.map(|flag| flag.rect(card, zoom));
+            let disclosure = super::super::fold_button_rect(card, zoom);
+            assert!(card.contains_rect(disclosure));
             for (index, rect) in flags.iter().enumerate() {
                 assert!(card.contains_rect(*rect));
+                assert!(!rect.intersects(disclosure));
                 for other in &flags[index + 1..] {
                     assert!(!rect.intersects(*other));
                 }
@@ -1444,6 +1447,186 @@ mod tests {
             },
         );
         outcome
+    }
+
+
+    // Use the same RawInput path as the desktop canvas, not a direct set edit.
+    fn click_fold(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        node: NodeId,
+    ) {
+        let card = Rect::from_min_size(
+            super::super::to_screen(
+                project.graph.node(node).unwrap().position,
+                canvas.last_rect.unwrap(),
+                project.pan,
+                project.zoom,
+            ),
+            egui::vec2(WIDTH, 43.) * project.zoom,
+        );
+        let pos = super::super::fold_button_rect(card, project.zoom).center();
+        pointer_frame(
+            ctx,
+            canvas,
+            project,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        for pressed in [true, false] {
+            let out = pointer_frame(
+                ctx,
+                canvas,
+                project,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+            assert!(out.add_at.is_none() && out.delete.is_none() && out.error.is_none());
+            assert!(!out.duplicate && !out.toggle_off && !out.bake && !out.unbake);
+            assert!(out.drop_wire.is_none() && out.help.is_none());
+        }
+        pointer_frame(ctx, canvas, project, vec![]);
+    }
+
+    #[test]
+    fn fold_disclosure_roundtrip_preserves_fanout_selection_and_anchors() {
+        let (mut graph, from, to) = fixture();
+        let other = graph.add(NodeKind::Add, [450., 230.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        graph.connect(from, to, "b").unwrap();
+        graph.connect(from, other, "a").unwrap();
+        graph
+            .node_mut(other)
+            .unwrap()
+            .params
+            .insert("b".into(), 7.);
+        let before = graph.clone();
+        for zoom in [0.75, 1.] {
+            let mut project = Project::new("fold operation", graph.clone());
+            project.pan = [0., 0.];
+            project.zoom = zoom;
+            let ctx = egui::Context::default();
+            let mut canvas = GraphCanvas::default();
+            canvas.selected.extend([from, other]);
+            let selection = canvas.selected.clone();
+            pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+            pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+            let rect = canvas.last_rect.unwrap();
+            let ports = sockets(&project.graph);
+            let anchors = |project: &Project, folded: &BTreeSet<NodeId>| {
+                ports
+                    .iter()
+                    .map(|socket| socket.anchor(project, rect, folded).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let expanded = anchors(&project, &canvas.folded);
+            for _ in 0..3 {
+                click_fold(&ctx, &mut canvas, &mut project, from);
+                click_fold(&ctx, &mut canvas, &mut project, to);
+                assert_eq!(canvas.folded, BTreeSet::from([from, to]));
+                assert_eq!(canvas.selected, selection);
+                assert_eq!(project.graph, before);
+                assert_eq!(sockets(&project.graph), ports);
+                assert_ne!(anchors(&project, &canvas.folded), expanded);
+                for key in ["a", "b"] {
+                    let anchor = Socket::Input(to, key)
+                        .anchor(&project, rect, &canvas.folded)
+                        .unwrap();
+                    let target = super::super::nearest_wire_target(
+                        &project,
+                        rect,
+                        anchor,
+                        nodes::model::DataType::Number,
+                        &BTreeSet::new(),
+                        &canvas.folded,
+                    )
+                    .unwrap();
+                    assert_eq!((target.node, target.key), (to, key));
+                }
+                click_fold(&ctx, &mut canvas, &mut project, to);
+                click_fold(&ctx, &mut canvas, &mut project, from);
+                assert!(canvas.folded.is_empty());
+                assert_eq!(anchors(&project, &canvas.folded), expanded);
+                assert_eq!(canvas.selected, selection);
+                assert_eq!(project.graph, before);
+            }
+        }
+    }
+
+    #[test]
+    fn fold_disclosure_does_not_move_ports_during_pending_wire() {
+        let (graph, from, to) = fixture();
+        let mut project = Project::new("pending wire", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        let ctx = egui::Context::default();
+        canvas.selected.insert(from);
+        canvas.connecting = Some(from);
+        pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+        pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+        let before = project.graph.clone();
+        click_fold(&ctx, &mut canvas, &mut project, to);
+        assert!(canvas.folded.is_empty());
+        assert_eq!(project.graph, before);
+    }
+
+    #[test]
+    fn fold_disclosure_keeps_tagged_named_outputs_in_declaration_order() {
+        use nodes::multi_port::{X_PORT, Y_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [30., 40.]).unwrap();
+        let targets = [
+            graph.add(NodeKind::Add, [450., 40.]).unwrap(),
+            graph.add(NodeKind::Add, [450., 200.]).unwrap(),
+            graph.add(NodeKind::Add, [450., 360.]).unwrap(),
+        ];
+        let mut document = PortProject::from_legacy(Project::new("named fold", graph)).unwrap();
+        document.project.pan = [0., 0.];
+        document.project.zoom = 1.;
+        let sources = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: point, port });
+        for (source, target) in sources.into_iter().zip(targets) {
+            document.connect(source, target, "a").unwrap();
+        }
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.insert(point);
+        pointer_frame(&ctx, &mut canvas, &mut document.project, vec![]);
+        pointer_frame(&ctx, &mut canvas, &mut document.project, vec![]);
+        let before = document.clone();
+        let rect = canvas.last_rect.unwrap();
+        let ports = sockets(&document);
+        let anchors = |document: &PortProject, folded: &BTreeSet<NodeId>| {
+            sources.map(|source| {
+                Socket::Output(source)
+                    .anchor_for(document, &document.project, rect, folded)
+                    .unwrap()
+            })
+        };
+        let expanded = anchors(&document, &canvas.folded);
+        click_fold(&ctx, &mut canvas, &mut document.project, point);
+        assert!(canvas.folded.contains(&point));
+        assert_eq!(canvas.selected, BTreeSet::from([point]));
+        assert_eq!(document, before);
+        assert_eq!(sockets(&document), ports);
+        let compact = anchors(&document, &canvas.folded);
+        assert_ne!(compact, expanded);
+        for (index, anchor) in compact.iter().enumerate() {
+            for other in &compact[index + 1..] {
+                assert!(anchor.y < other.y);
+                assert!(!output_hit_rect(*anchor, 1.).intersects(output_hit_rect(*other, 1.)));
+            }
+            assert_eq!(document.wires[index].from, sources[index]);
+        }
+        click_fold(&ctx, &mut canvas, &mut document.project, point);
+        assert!(canvas.folded.is_empty());
+        assert_eq!(anchors(&document, &canvas.folded), expanded);
+        assert_eq!(document, before);
     }
 
     #[test]

@@ -289,6 +289,59 @@ fn display_size(node: &Node, folded: bool) -> Vec2 {
     }
 }
 
+/// The disclosure occupies the otherwise empty second header row, away from
+/// the title, help button, status flags and all input/output sockets.
+fn fold_button_rect(card: Rect, zoom: f32) -> Rect {
+    Rect::from_center_size(
+        card.min + egui::vec2(19., 31.) * zoom,
+        egui::vec2(22., 16.) * zoom,
+    )
+}
+
+fn fold_button(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    card: Rect,
+    zoom: f32,
+    node: NodeId,
+    folded: bool,
+    enabled: bool,
+) -> bool {
+    let rect = fold_button_rect(card, zoom);
+    let response = enabled.then(|| {
+        ui.interact(rect, Id::new(("node_fold", node)), Sense::click())
+            .on_hover_text(if folded {
+                "ノードを展開（接続は保持）"
+            } else {
+                "ノードを折りたたむ（接続は保持）"
+            })
+    });
+    let highlighted = response
+        .as_ref()
+        .is_some_and(|r| r.hovered() || r.has_focus());
+    if highlighted {
+        painter.rect_filled(rect, 3, theme::line());
+    }
+    let c = rect.center();
+    let at = |x, y| c + egui::vec2(x, y) * zoom;
+    let points = if folded {
+        [at(-2., -5.), at(3., 0.), at(-2., 5.)]
+    } else {
+        [at(-5., -2.), at(0., 3.), at(5., -2.)]
+    };
+    let stroke = Stroke::new(
+        (1.5 * zoom).max(0.8),
+        if highlighted {
+            theme::ink()
+        } else {
+            theme::muted()
+        },
+    );
+    painter.line_segment([points[0], points[1]], stroke);
+    painter.line_segment([points[1], points[2]], stroke);
+    response.is_some_and(|r| r.clicked())
+}
+
 fn display_output(node: &Node, rect: Rect, pan: [f32; 2], zoom: f32, folded: bool) -> Pos2 {
     if !folded || node.kind == NodeKind::Reroute {
         return output_pos(node, rect, pan, zoom);
@@ -1832,13 +1885,23 @@ impl GraphCanvas {
                 n.name,
                 n.kind.spec().description
             ));
+            // Do not move the socket anchors during an in-flight wire or pan.
+            // Both entry points defer the view change until this frame is done.
+            let can_toggle_fold = !over_map
+                && !pan_active
+                && self.connecting.is_none()
+                && !self.wire_drag
+                && self.dragging.is_none();
             hr.context_menu(|ui| {
                 if ui
-                    .button(if folded {
-                        "ノードを展開"
-                    } else {
-                        "ノードを折りたたむ"
-                    })
+                    .add_enabled(
+                        can_toggle_fold,
+                        egui::Button::new(if folded {
+                            "ノードを展開"
+                        } else {
+                            "ノードを折りたたむ"
+                        }),
+                    )
                     .clicked()
                 {
                     toggle_fold = Some(n.id);
@@ -1929,6 +1992,9 @@ impl GraphCanvas {
                 // At overview zoom, keep card silhouettes, selection and wires, not
                 // illegible labels/sliders. Zoom in or Shift+F to edit.
                 continue;
+            }
+            if fold_button(ui, &painter, nr, p.zoom, n.id, folded, can_toggle_fold) {
+                toggle_fold = Some(n.id);
             }
             if selected {
                 let q = Rect::from_center_size(
