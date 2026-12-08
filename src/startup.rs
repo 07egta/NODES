@@ -47,8 +47,8 @@ impl GuiArgs {
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("morph")) =>
                 {
-                    if result.open_file.is_none() {
-                        result.open_file = Some(PathBuf::from(arg));
+                    if result.open_file.replace(PathBuf::from(arg)).is_some() {
+                        return Err("Only one .morph project may be opened at launch".into());
                     }
                 }
                 _ => return Err(format!("Unknown GUI argument: {}", arg.to_string_lossy())),
@@ -327,6 +327,35 @@ mod tests {
             options.open_file.as_deref(),
             Some(Path::new("日本語の作品.MORPH"))
         );
+    }
+
+    #[test]
+    fn explorer_launch_argument_fixtures() {
+        // Each element is an OS argument, not a shell-joined or whitespace-split command.
+        for path in [
+            r"C:\\Users\\Taro\\Documents\\日本語 作品.morph",
+            r"C:\\Users\\Taro\\Documents\\space in name.MORPH",
+            r"\\\\server\\共有 フォルダー\\作品.morph",
+            "存在しない 作品.morph",
+        ] {
+            let parsed = GuiArgs::parse(&args(&[path])).unwrap();
+            assert_eq!(parsed.open_file.as_deref(), Some(Path::new(path)));
+        }
+        let parsed = GuiArgs::parse(&args(&[
+            "--compact-window",
+            r"C:\\作品 フォルダー\\サンプル.morph",
+            "--software-rendering",
+        ]))
+        .unwrap();
+        assert!(parsed.compact && parsed.software);
+        assert_eq!(
+            parsed.open_file.as_deref(),
+            Some(Path::new(r"C:\\作品 フォルダー\\サンプル.morph"))
+        );
+        assert!(GuiArgs::parse(&args(&["first.morph", "second.morph"])).is_err());
+        assert!(GuiArgs::parse(&args(&["first.morph", "unsupported.step"])).is_err());
+        assert!(GuiArgs::parse(&args(&["--unknown-option", "first.morph"])).is_err());
+        assert!(GuiArgs::parse(&args(&[""])).is_err());
     }
 
     #[test]
