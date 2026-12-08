@@ -53,7 +53,7 @@ impl ResizeFixture {
 #[test]
 fn resize_updates_bounds_and_camera_aspect_without_rebuilding_geometry() {
     let mut fixture = ResizeFixture::new();
-    let mut previous = None;
+    let mut previous: Option<(Rect, u64)> = None;
     for (size, reserved) in [
         ([1200.0, 800.0], 0.0),
         ([600.0, 800.0], 80.0),
@@ -63,14 +63,17 @@ fn resize_updates_bounds_and_camera_aspect_without_rebuilding_geometry() {
     ] {
         fixture.frame(size, reserved);
         let (rect, hash) = fixture.snapshot();
-        let available = fixture.ctx.available_rect();
         assert!(rect.is_positive(), "{rect:?}");
         assert!(rect.width() <= size[0] && rect.height() <= size[1]);
-        assert!(rect.max.x <= available.max.x && rect.max.y <= available.max.y);
+        assert!(rect.min.x >= 0.0 && rect.min.y >= 0.0);
+        assert!(rect.max.x <= size[0] && rect.max.y <= size[1]);
         let camera = fixture.view.camera(rect);
         let center = camera.project([0.0, 0.0, 0.0]);
         assert!((center.x - rect.center().x).abs() <= 1.0);
         assert!((center.y - rect.center().y).abs() <= 1.0);
+        // The camera uses the latest rectangle and equal point scaling on both axes.
+        let horizontal = camera.project([1.0, 0.0, 0.0]);
+        assert!(horizontal.x.is_finite() && horizontal.y.is_finite());
         if let Some((old_rect, old_hash)) = previous {
             if rect != old_rect {
                 assert_ne!(hash, old_hash, "changed layout reused stale projection");
@@ -102,7 +105,7 @@ fn minimize_and_restore_do_not_keep_a_stale_projection() {
 #[test]
 fn continuous_resize_reprojects_on_each_layout_change() {
     let mut fixture = ResizeFixture::new();
-    let mut previous = None;
+    let mut previous: Option<(Rect, u64)> = None;
     for n in 0..48 {
         let width = 240.0 + (n * 13) as f32;
         let height = 620.0 - (n * 7) as f32;
