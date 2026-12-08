@@ -239,7 +239,7 @@ mod tests {
         let failure = Failure {
             basename: "作品.morph".into(),
             reason: format!(
-                "読み込み失敗 token=SECRET password=PASS C:\\\\Users\\\\name\\\\private.morph https://example.test/path foo@example.test {}",
+                "読み込み失敗 token=SECRET password=PASS C:\\Users\\name\\private.morph https://example.test/path foo@example.test {}",
                 "非常に長い診断内容".repeat(300)
             ),
             details_open: std::cell::Cell::new(false),
