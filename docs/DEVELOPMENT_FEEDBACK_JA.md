@@ -1112,3 +1112,9 @@
 - [#903](https://github.com/07egta/NODES/pull/903) を `479a946` に統合。値ビューや配線上の表示で体積を毎回計算せず、厳密B-repの位相と表示メッシュの状態を区別する。開いた面と、閉じたB-repだが表示メッシュが水密でない場合は別の表示にした。
 - [mainのCheck](https://github.com/07egta/NODES/actions/runs/47672006629)で Linux 2,141件・Windows 2,137件合格（失敗0件・無視25件）。[mainのWindows配布物](https://github.com/07egta/NODES/actions/runs/47672006629/artifacts/15998924767)はSHA-256、1,026ファイルの整合性、ビルドコミットと両実行ファイルのx64形式を別に照合。
 - [mainのLinux配布物](https://github.com/07egta/NODES/actions/runs/47672006629/artifacts/15996919263)で、開いた平面の面積300 mm²、閉じた箱の体積6,000 mm³を明示的なノードで確認。保存・再読込で同じ値になり、開いた平面に対する体積計算は拒否された。Windows実機の操作速度と、印刷可否は未検証。
+
+### 2026-12-09 01:14 JST: Grasshopper移行レポートの配布物を検証
+
+- [#1100](https://github.com/07egta/NODES/pull/1100) の旧ベース合成コミット `f20f16d344a4412e75f1b242d7733aa4072d8ef3` は、[公式 Check](https://github.com/07egta/NODES/actions/runs/48039152288) で Linux 2,223 件、Windows 2,219 件が合格（両方とも失敗0件、無視27件）。GHX移行レポートの対象7テストは両OSで合格。
+- [同じコミットのLinux配布物](https://github.com/07egta/NODES/actions/runs/48039152288/artifacts/16163766455)のSHA-256とビルド情報を照合し、CLIで別途7件を確認。2本のサンプルで配線順と変換後の値を保存・再読込まで確認。未知の部品と解決できない配線は実行せずにレポートへ残り、不正XMLでは既存のレポートを上書きしない。
+- 現行mainは `b6e148016e1a7a6c5827b76f21647addb8bc2685`。この組み合わせの必須CIは未確認で、#1100は未マージ。次は最新mainとの合成候補を両OSで検証する。バイナリ形式の .gh と一般的なGrasshopper互換、Windows実機のGUIは未検証。
