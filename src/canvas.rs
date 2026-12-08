@@ -1021,21 +1021,9 @@ impl GraphCanvas {
                     p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
                     p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
                 }
-            } else if scroll.y.abs() > 0.1
-                && let Some(pos) = pointer
-            {
-                zoom_about(p, rect, pos, scroll.y);
             }
-            // Trackpad pinch zooms; zoom_about takes the same log-scale step as a wheel.
-            let pinch = f64::from(pinch);
-            if preset == ui_polish::NavPreset::Trackpad
-                && !command
-                && pinch.is_finite()
-                && pinch > 0.0
-                && (pinch - 1.0).abs() > 1.0e-4
-                && let Some(pos) = pointer
-            {
-                zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
+            if let Some(pos) = pointer {
+                pointer_zoom(p, rect, pos, preset, scroll.y, pinch);
             }
         }
         let (space_down, space_frame_allowed) = ui.input(|i| {
@@ -2882,6 +2870,44 @@ fn short(text: &str, max: usize) -> String {
     out
 }
 
+// egui separates ordinary scroll from pinch and Ctrl/Cmd-scroll zoom.
+// Consume both channels at most once, using the current logical canvas rect.
+fn pointer_zoom(
+    p: &mut Project,
+    rect: Rect,
+    pos: Pos2,
+    preset: ui_polish::NavPreset,
+    scroll_y: f32,
+    gesture_zoom: f32,
+) {
+    if !rect.is_positive() || !rect.contains(pos) {
+        return;
+    }
+    // In the trackpad preset ordinary scroll belongs exclusively to pan,
+    // even when a previous scroll's smoothing overlaps a modifier change.
+    let wheel = if preset != ui_polish::NavPreset::Trackpad
+        && scroll_y.is_finite()
+        && scroll_y.abs() > 0.1
+    {
+        scroll_y
+    } else {
+        0.
+    };
+    // zoom_delta already includes modified-wheel smoothing, even after the
+    // modifier is released. Do not discard it or count raw_scroll_delta again.
+    let gesture = if gesture_zoom.is_finite() && gesture_zoom > 0. {
+        gesture_zoom.ln() / 0.002
+    } else {
+        0.
+    };
+    let delta = wheel + gesture;
+    // An outward pointer gesture at either limit must be a strict no-op.
+    // Keep the common transform and its existing pan bounds unchanged.
+    if (delta > 0. && p.zoom < 2.5) || (delta < 0. && p.zoom > 0.1) {
+        zoom_about(p, rect, pos, delta);
+    }
+}
+
 fn fit_transform(bounds: Rect, rect: Rect) -> ([f32; 2], f32) {
     let zoom = ((rect.width() - 48.).max(1.) / bounds.width().max(1.))
         .min((rect.height() - 64.).max(1.) / bounds.height().max(1.))
@@ -3291,6 +3317,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_pointer_zoom_tests.rs"]
+mod pointer_zoom_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
