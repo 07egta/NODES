@@ -2130,7 +2130,8 @@ fn spline_endpoints_match(a: Vec3, b: Vec3, start: Vec3, end: Vec3, tol: f64) ->
 /// A spline with positive weights stays in the convex hull of its Euclidean poles.
 /// Certify the entire control hull instead of sampling a few points that can miss a short span.
 fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
-    let mut previous = None;
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
     let mut increasing = true;
     let mut decreasing = true;
     for point in points {
@@ -2140,13 +2141,14 @@ fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3
         if !(along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol) {
             return false;
         }
-        if let Some(before) = previous {
-            increasing &= before <= along + tol;
-            decreasing &= along <= before + tol;
-        }
-        previous = Some(along);
+        // A series of individually small steps can still retrace more than the
+        // tolerance. Compare against the full prefix, in both orientations.
+        increasing &= max_along <= along + tol;
+        decreasing &= along <= min_along + tol;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
     }
-    previous.is_some() && (increasing || decreasing)
+    min_along.is_finite() && (increasing || decreasing)
 }
 
 fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {

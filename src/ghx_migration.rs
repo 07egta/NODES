@@ -458,10 +458,7 @@ mod tests {
         assert!(!r.structural_conversion_succeeded);
         assert_eq!(r.source.source_xml, xml);
         assert_eq!(r.source.connections.len(), 2);
-        assert!(matches!(
-            r.nodes[0].disposition,
-            Disposition::CandidateOnly
-        ));
+        assert!(matches!(r.nodes[0].disposition, Disposition::CandidateOnly));
         assert!(matches!(r.nodes[1].disposition, Disposition::Placeholder));
         assert!(r.nodes.iter().all(|n| n.native_node_id.is_none()));
         assert_eq!(r.nodes[1].candidate_basis, "name_only_unverified");
@@ -484,7 +481,12 @@ mod tests {
         let r = report(&xml);
         assert!(!r.structural_conversion_succeeded);
         assert_eq!(r.source.summary.unresolved_connections, 2);
-        assert!(r.source.connections.iter().all(|w| w.source_object.is_none()));
+        assert!(
+            r.source
+                .connections
+                .iter()
+                .all(|w| w.source_object.is_none())
+        );
         assert_eq!(r.source.source_xml, xml);
     }
 

@@ -37,6 +37,8 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | 平面境界の直線近似前にスプライン制御点の直線性を確認。累積した微小な折り返しの検出は別途対応 | 少数のサンプル点の間に隠れた湾曲を、直線境界として保存しないため |
+| 2026-12-07 | `crates/sc-kernel/src/{lib,ops,radial_bound}.rs` | 円筒の内周に近い貫通切削で、確実に外へ出る境界を含む候補を拒否 | 極薄い壁を無傷と誤判定しないため |
+| 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | スプライン制御点の並びに対し、最も進んだ位置を保持して累積する折り返しも検出 | 小さな後退が続く境界を、誤って一本の直線として保存しないため |
 
 ## 2026-11-28 の取り込み: `crates/sc-sketch`
 
