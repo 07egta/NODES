@@ -513,6 +513,9 @@ impl PortGraph {
         to: NodeId,
         input: &str,
     ) -> Result<bool, PortGraphError> {
+        if self.is_retired_output(old) {
+            return Err(PortGraphError::RetiredOutput(old));
+        }
         let current = self.incoming(to, input)?;
         let index = current
             .iter()

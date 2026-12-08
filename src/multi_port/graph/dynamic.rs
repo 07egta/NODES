@@ -86,6 +86,34 @@ impl PortGraph {
         self.parts.dynamic_outputs.get(&source).copied()
     }
 
+    /// Return the lowest unused non-primary identity without allocating by ID
+    /// magnitude. This is a suggestion, not a reservation: the edit validates
+    /// it again. Component owners may instead supply their own fresh IDs.
+    pub fn next_dynamic_output_id(&self, node: NodeId) -> Result<u32, PortGraphError> {
+        let declared = self.outputs(node)?;
+        if self.remaining_output_slots() == 0 {
+            return Err(PortGraphError::OutputLimit);
+        }
+        let mut reserved: BTreeSet<_> = declared.iter().map(|port| port.id).collect();
+        reserved.extend(
+            self.parts
+                .dynamic_outputs
+                .keys()
+                .filter(|source| source.node == node)
+                .map(|source| source.port),
+        );
+        let mut candidate = 1;
+        for id in reserved {
+            if id > candidate {
+                break;
+            }
+            if id == candidate {
+                candidate = candidate.checked_add(1).ok_or(PortGraphError::OutputLimit)?;
+            }
+        }
+        Ok(candidate)
+    }
+
     pub(super) fn is_retired_output(&self, source: PortRef) -> bool {
         self.dynamic_output_status(source) == Some(DynamicOutputStatus::Retired)
     }
@@ -220,9 +248,7 @@ impl PortGraph {
         } else {
             candidate.extra_outputs.insert(node, next.to_vec());
         }
-        candidate
-            .wires
-            .retain(|wire| !removed.contains(&wire.from));
+        candidate.wires.retain(|wire| !removed.contains(&wire.from));
         *self = Self::from_parts(candidate)?;
         Ok(DynamicOutputEdit {
             changed: true,
