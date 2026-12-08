@@ -1,5 +1,6 @@
 //! Process-specific dimensional calibration. Proposals never mutate the graph or a mesh.
 //! Units are mm. No automatic application, extrapolation or print-quality guarantee.
+use crate::fabrication_estimates::Catalog;
 use serde::{Deserialize, Serialize};
 
 const MAX_SAMPLES: usize = 4096;
@@ -303,10 +304,18 @@ fn residual_fit(
 pub fn propose(
     dataset: &Dataset,
     expected: &Process,
+    catalog: &Catalog,
     max_residual_mm: f64,
     stop: &dyn Fn() -> bool,
 ) -> R<Proposal> {
     dataset.validate()?;
+    catalog.validate()?;
+    if catalog
+        .find(&expected.material_id, &expected.material_revision)
+        .is_none()
+    {
+        return Err("材料カタログに校正対象の材料版がありません。".into());
+    }
     if &dataset.process != expected
         || !max_residual_mm.is_finite()
         || !(0.0..=5.0).contains(&max_residual_mm)
@@ -365,4 +374,90 @@ pub fn compensated_dimension_mm(
         return Err("補正により輪郭寸法が消失または範囲外になりました。".into());
     }
     Ok(result)
+}
+
+/// An explicitly reviewed proposal. Construction re-fits the supplied dataset so edited
+/// or stale serialized coefficients cannot bypass the measurement and material checks.
+/// This is a read-only dimension-planning contract, not a graph-history transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovedCalibration {
+    proposal: Proposal,
+}
+
+pub fn approve_calibration(
+    dataset: &Dataset,
+    catalog: &Catalog,
+    reviewed: &Proposal,
+    max_residual_mm: f64,
+    confirmed: bool,
+    stop: &dyn Fn() -> bool,
+) -> R<ApprovedCalibration> {
+    if !confirmed {
+        return Err("校正提案の明示的な承認が必要です。".into());
+    }
+    let current = propose(dataset, &reviewed.process, catalog, max_residual_mm, stop)?;
+    if &current != reviewed {
+        return Err("測定データまたは校正提案が変更されています。".into());
+    }
+    Ok(ApprovedCalibration { proposal: current })
+}
+
+impl ApprovedCalibration {
+    pub fn proposal(&self) -> &Proposal {
+        &self.proposal
+    }
+
+    /// Calculate an approved command dimension in mm. Refuse unavailable feature fits,
+    /// incompatible process revisions and commands outside the calibrated domain.
+    pub fn command_dimension(
+        &self,
+        process: &Process,
+        feature: Feature,
+        target_mm: f64,
+    ) -> R<f64> {
+        if process != &self.proposal.process {
+            return Err("承認済み校正の材料・機種・設定・試験片が一致しません。".into());
+        }
+        let (axis_index, hole) = match feature {
+            Feature::OuterX | Feature::FirstLayerOuterX => (0, false),
+            Feature::OuterY | Feature::FirstLayerOuterY => (1, false),
+            Feature::OuterZ => (2, false),
+            Feature::HoleX | Feature::FirstLayerHoleX => (0, true),
+            Feature::HoleY | Feature::FirstLayerHoleY => (1, true),
+        };
+        let axis = self.proposal.axis_scale[axis_index];
+        let hole_fit = if hole {
+            Some(
+                self.proposal.hole_diameter_delta_mm[axis_index]
+                    .ok_or("穴径校正が不足しています。")?,
+            )
+        } else {
+            None
+        };
+        let foot_fit = if feature.is_first_layer() {
+            let fit = if hole {
+                self.proposal.first_layer_hole_expansion_mm[axis_index]
+            } else {
+                self.proposal.first_layer_outer_inset_mm[axis_index]
+            };
+            Some(fit.ok_or("初層校正が不足しています。")?)
+        } else {
+            None
+        };
+        let foot = foot_fit.map_or(0.0, |fit| fit.coefficient);
+        let command = compensated_dimension_mm(
+            target_mm,
+            axis.coefficient,
+            hole_fit.map_or(0.0, |fit| fit.coefficient),
+            if hole { -foot } else { foot },
+            u32::from(!feature.is_first_layer()),
+        )?;
+        for fit in [Some(axis), hole_fit, foot_fit].into_iter().flatten() {
+            let [lo, hi] = fit.commanded_range_mm;
+            if !(lo..=hi).contains(&command) {
+                return Err("補正後の指令寸法が測定範囲外です。外挿は行いません。".into());
+            }
+        }
+        Ok(command)
+    }
 }

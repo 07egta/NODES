@@ -1,9 +1,9 @@
 use nodes::fabrication_calibration::{
-    Dataset, Feature, Measurement, Process, compensated_dimension_mm, propose,
+    Dataset, Feature, Measurement, Process, approve_calibration, compensated_dimension_mm, propose,
 };
 use nodes::fabrication_estimates::{
     Catalog, Environment, Estimate, Material, Part, PriceBasis, Rate, Source, SourceKind, Sourced,
-    gcode_inputs, prusament_petg, prusament_pla, report, solid_volume_mm3,
+    compare_reports, gcode_inputs, prusament_petg, prusament_pla, report, solid_volume_mm3,
 };
 use nodes::gcode_job::Stats;
 use nodes::model::Mesh;
@@ -210,7 +210,7 @@ fn intervals_enclose_extremes_and_unknowns_are_not_zero() {
     let mut p = part();
     p.yield_fraction = Estimate::new(0.8, Some([0.7, 0.9])).unwrap();
     p.machine_hours_per_unit = Some(Estimate::new(0.5, Some([0.4, 0.6])).unwrap());
-    let r = report(&c, &[p.clone()], &basis(), &never).unwrap();
+    let r = report(&c, std::slice::from_ref(&p), &basis(), &never).unwrap();
     let [lo, hi] = r.totals.purchased_kg.unwrap().bounds.unwrap();
     near(lo, 0.18 / 0.9);
     near(hi, 0.22 / 0.7);
@@ -265,7 +265,7 @@ fn existing_mesh_and_gcode_adapters_do_not_assume_pla() {
         solid_volume_mm3(&tetra, &never).unwrap().nominal,
         1000.0 / 6.0,
     );
-    tetra.triangles.pop();
+    assert!(tetra.triangles.pop().is_some());
     assert!(solid_volume_mm3(&tetra, &never).is_err());
     let stats = Stats {
         seconds: 1800.0,
@@ -340,7 +340,7 @@ fn recover_known_axis_hole_and_first_layer_bias() {
     let d = dataset();
     let copy = Dataset::from_json(&d.to_json().unwrap()).unwrap();
     assert_eq!(d, copy);
-    let p = propose(&copy, &process(), 0.001, &never).unwrap();
+    let p = propose(&copy, &process(), &catalog(), 0.001, &never).unwrap();
     for (fit, s) in p.axis_scale.iter().zip([0.98, 1.01, 0.995]) {
         near(fit.coefficient, 1.0 / s);
         assert!(fit.coefficient_error > 0.0);
@@ -393,13 +393,13 @@ fn compensation_order_identity_and_collapse() {
 fn rejects_mismatched_process_outlier_missing_data_and_extrapolation() {
     let mut other = process();
     other.printer = "another-printer".into();
-    assert!(propose(&dataset(), &other, 0.01, &never).is_err());
+    assert!(propose(&dataset(), &other, &catalog(), 0.01, &never).is_err());
     let mut d = dataset();
     d.samples[0].measured_mm += 3.0;
-    assert!(propose(&d, &process(), 0.01, &never).is_err());
+    assert!(propose(&d, &process(), &catalog(), 0.01, &never).is_err());
     let mut d = dataset();
     d.samples.retain(|s| s.feature != Feature::OuterZ);
-    assert!(propose(&d, &process(), 0.01, &never).is_err());
+    assert!(propose(&d, &process(), &catalog(), 0.01, &never).is_err());
     let mut d = dataset();
     let s = d
         .samples
@@ -407,7 +407,7 @@ fn rejects_mismatched_process_outlier_missing_data_and_extrapolation() {
         .find(|s| s.feature == Feature::HoleX)
         .unwrap();
     s.commanded_mm = 5.0;
-    assert!(propose(&d, &process(), 0.01, &never).is_err());
+    assert!(propose(&d, &process(), &catalog(), 0.01, &never).is_err());
     let mut d = dataset();
     let s = d
         .samples
@@ -416,5 +416,72 @@ fn rejects_mismatched_process_outlier_missing_data_and_extrapolation() {
         .unwrap();
     s.upper_mm = None;
     assert!(d.to_json().is_err());
-    assert!(propose(&dataset(), &process(), 0.01, &|| true).is_err());
+    assert!(propose(&dataset(), &process(), &catalog(), 0.01, &|| true).is_err());
+}
+
+#[test]
+fn scenario_difference_preserves_sign_and_scope() {
+    let before = report(&catalog(), &[part()], &basis(), &never).unwrap();
+    let mut p = part();
+    p.yield_fraction = exact(1.0);
+    let after = report(&catalog(), &[p], &basis(), &never).unwrap();
+    let delta = compare_reports(&before, &after).unwrap();
+    near(delta.purchased_kg.unwrap().nominal, -0.05);
+    near(delta.waste_kg.unwrap().nominal, -0.05);
+    near(delta.total_cost.unwrap().nominal, -100.0);
+    near(delta.total_kg_co2e.unwrap().nominal, -0.175);
+    near(delta.energy_kwh.unwrap().nominal, 0.0);
+    let mut unknown = after.clone();
+    unknown.totals.total_kg_co2e = None;
+    assert!(
+        compare_reports(&before, &unknown)
+            .unwrap()
+            .total_kg_co2e
+            .is_none()
+    );
+    let mut wrong_scope = after;
+    wrong_scope.lines[0].input.environment.boundary = "different scope".into();
+    assert!(compare_reports(&before, &wrong_scope).is_err());
+}
+
+#[test]
+fn approval_requires_known_material_unchanged_proposal_and_measured_domain() {
+    let d = dataset();
+    let c = catalog();
+    let empty = Catalog {
+        schema: 1,
+        materials: vec![],
+    };
+    assert!(propose(&d, &process(), &empty, 0.001, &never).is_err());
+    let p = propose(&d, &process(), &c, 0.001, &never).unwrap();
+    assert!(approve_calibration(&d, &c, &p, 0.001, false, &never).is_err());
+    let mut forged = p.clone();
+    forged.axis_scale[0].coefficient = 1.0;
+    assert!(approve_calibration(&d, &c, &forged, 0.001, true, &never).is_err());
+    let approved = approve_calibration(&d, &c, &p, 0.001, true, &never).unwrap();
+    let upper = approved
+        .command_dimension(&process(), Feature::HoleX, 20.0)
+        .unwrap();
+    let first = approved
+        .command_dimension(&process(), Feature::FirstLayerHoleX, 20.0)
+        .unwrap();
+    near(upper * 0.98 - 0.196, 20.0);
+    near(first * 0.98 - 0.196 - 0.196, 20.0);
+    assert!(
+        approved
+            .command_dimension(&process(), Feature::FirstLayerHoleY, 20.0)
+            .is_err()
+    );
+    assert!(
+        approved
+            .command_dimension(&process(), Feature::OuterX, 40.0)
+            .is_err()
+    );
+    let mut other = process();
+    other.settings_revision = "settings-2".into();
+    assert!(
+        approved
+            .command_dimension(&other, Feature::OuterX, 20.0)
+            .is_err()
+    );
 }
