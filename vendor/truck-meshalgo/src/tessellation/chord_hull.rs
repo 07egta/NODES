@@ -86,7 +86,8 @@ pub(super) fn polynomial(c: &BSplineCurve<Point3>, range: (f64, f64), tol: f64) 
     let ends = certified_chord(points.iter().copied().map(|p| (p, 1.0)), tol)?;
     // The old path exposes the evaluator's actual endpoint bits/values. Do
     // not substitute a hull endpoint if the evaluation disagrees.
-    (c.subs(range.0) == ends[0] && c.subs(range.1) == ends[1]).then_some(ends)
+    let actual = [c.subs(range.0), c.subs(range.1)];
+    (actual == ends).then_some(actual)
 }
 
 pub(super) fn rational(c: &NurbsCurve<Vector4>, range: (f64, f64), tol: f64) -> Option<[Point3; 2]> {
@@ -96,5 +97,6 @@ pub(super) fn rational(c: &NurbsCurve<Vector4>, range: (f64, f64), tol: f64) -> 
         points.iter().map(|h| (Point3::new(h.x / h.w, h.y / h.w, h.z / h.w), h.w)),
         tol,
     )?;
-    (c.subs(range.0) == ends[0] && c.subs(range.1) == ends[1]).then_some(ends)
+    let actual = [c.subs(range.0), c.subs(range.1)];
+    (actual == ends).then_some(actual)
 }

@@ -161,6 +161,7 @@ fn circle_divides_as_before() {
 // The legacy wrapper deliberately retains the default TrySubs hull method.
 // It has no counters, so the paired benchmark does not charge only the old
 // implementation for atomic instrumentation.
+#[derive(Clone, Copy)]
 struct SampledOnly<'a>(&'a Curve);
 
 impl ParametricCurve for SampledOnly<'_> {
@@ -211,10 +212,7 @@ fn rational_bezier(points: &[(Point3, f64)]) -> Curve {
     use truck_modeling::{BSplineCurve, KnotVec, NurbsCurve, Vector4};
     let mut knots = vec![0.0; points.len()];
     knots.extend(vec![1.0; points.len()]);
-    let controls = points
-        .iter()
-        .map(|(p, w)| Vector4::new(p.x * w, p.y * w, p.z * w, *w))
-        .collect();
+    let controls = points.iter().map(|(p, w)| Vector4::new(p.x * w, p.y * w, p.z * w, *w)).collect();
     Curve::NurbsCurve(NurbsCurve::new(BSplineCurve::new(KnotVec::from(knots), controls)))
 }
 
@@ -243,10 +241,7 @@ fn sampled_error(curve: &Curve, range: (f64, f64), points: &[Point3]) -> f64 {
     (0..=2048)
         .map(|i| {
             let p = curve.subs(range.0 + (range.1 - range.0) * f64::from(i) / 2048.0);
-            points
-                .windows(2)
-                .map(|w| point_segment_error(p, w[0], w[1]))
-                .fold(f64::INFINITY, f64::min)
+            points.windows(2).map(|w| point_segment_error(p, w[0], w[1])).fold(f64::INFINITY, f64::min)
         })
         .fold(0.0, f64::max)
 }
@@ -262,14 +257,7 @@ fn check_hull_saves_segments(curve: &Curve, tol: f64) {
     let after_error = sampled_error(curve, range, &after);
     assert!(before_error <= tol, "{before_error} > {tol}");
     assert!(after_error <= tol, "{after_error} > {tol}");
-    println!(
-        "segments {} -> {}, sampled error {:.9e} -> {:.9e}, tol {:.9e}",
-        before.len() - 1,
-        after.len() - 1,
-        before_error,
-        after_error,
-        tol
-    );
+    println!("segments {} -> {}, sampled error {:.9e} -> {:.9e}, tol {:.9e}", before.len() - 1, after.len() - 1, before_error, after_error, tol);
 }
 
 #[test]
@@ -281,11 +269,7 @@ fn chord_hull_nonuniform_polynomial_tiny_and_far_origin() {
 
 #[test]
 fn chord_hull_positive_rational_nonuniform_clock() {
-    let curve = rational_bezier(&[
-        (Point3::new(0.0, 0.0, 0.0), 1.0),
-        (Point3::new(0.01, 0.0001, 0.0), 8.0),
-        (Point3::new(10.0, 0.0, 0.0), 1.0),
-    ]);
+    let curve = rational_bezier(&[(Point3::new(0.0, 0.0, 0.0), 1.0), (Point3::new(0.01, 0.0001, 0.0), 8.0), (Point3::new(10.0, 0.0, 0.0), 1.0)]);
     check_hull_saves_segments(&curve, 0.001);
 }
 
@@ -339,17 +323,27 @@ fn chord_hull_paired_timing() {
     let d = Deflection::chord(0.1);
     let legacy = SampledOnly(&curve);
     let repetitions = 1000;
-    for _ in 0..7 {
+    let old = || {
         let start = Instant::now();
         for _ in 0..repetitions {
-            black_box(bounded_polyline(black_box(&legacy), range, d));
+            let _ = black_box(bounded_polyline(black_box(&legacy), range, d));
         }
-        let before = start.elapsed();
+        start.elapsed()
+    };
+    let new = || {
         let start = Instant::now();
         for _ in 0..repetitions {
-            black_box(bounded_polyline(black_box(&curve), range, d));
+            let _ = black_box(bounded_polyline(black_box(&curve), range, d));
         }
-        let after = start.elapsed();
+        start.elapsed()
+    };
+    for trial in 0..7 {
+        let (before, after) = if trial % 2 == 0 {
+            (old(), new())
+        } else {
+            let after = new();
+            (old(), after)
+        };
         println!("legacy {before:?}, hull {after:?} ({repetitions} iterations each)");
     }
 }
