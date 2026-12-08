@@ -41,9 +41,14 @@ pub fn create_set_outputs(tree: &Tree, stop: &dyn Fn() -> bool) -> Result<[Tree;
 /// Length and path arrays share order; the number of paths includes empty ones.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TreeStatisticsOutputs {
+    /// Paths in the source tree's deterministic branch order.
     pub paths: Vec<Path>,
+    /// Number of items in each path, aligned with `paths`.
     pub lengths: Vec<usize>,
-    pub count: usize,
+    /// Number of branches, including explicitly empty branches.
+    pub branch_count: usize,
+    /// Total number of items across all branches.
+    pub item_count: usize,
 }
 
 pub fn tree_statistics_outputs(
@@ -52,14 +57,24 @@ pub fn tree_statistics_outputs(
 ) -> Result<TreeStatisticsOutputs, String> {
     cancelled(stop)?;
     data_tree::validate_topology(tree)?;
-    let stats = data_tree::statistics(tree);
-    let count = stats.len();
-    let (paths, lengths) = stats.into_iter().unzip();
+    let branch_count = tree.branches.len();
+    let mut paths = Vec::with_capacity(branch_count);
+    let mut lengths = Vec::with_capacity(branch_count);
+    let mut item_count = 0usize;
+    for (path, items) in &tree.branches {
+        cancelled(stop)?;
+        item_count = item_count
+            .checked_add(items.len())
+            .ok_or_else(|| "要素数のオーバーフロー".to_string())?;
+        paths.push(path.clone());
+        lengths.push(items.len());
+    }
     cancelled(stop)?;
     Ok(TreeStatisticsOutputs {
         paths,
         lengths,
-        count,
+        branch_count,
+        item_count,
     })
 }
 

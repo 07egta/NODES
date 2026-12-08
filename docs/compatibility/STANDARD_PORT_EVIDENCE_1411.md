@@ -40,14 +40,24 @@ GH1 exact builds/GUIDs and unreviewed metadata remain null.
   values/cancellation fail the pair atomically. This is node-local, not
   native multi-port wiring. Main supports finite numbers and points.
   Existing membership comparison cap applies; no new hash/equality kernel.
-- Tree Statistics P/L/C: ordered typed Path metadata, integer lengths and
-  count from the existing topology API. No counterfeit runtime Path Value.
+- Tree Statistics P/L/C: ordered typed Path metadata, per-branch lengths and
+  branch count from existing topology. C is the number of paths/branches;
+  the local `branch_count` includes explicitly empty branches. `item_count`
+  is separately reported as the sum of all branch lengths, an additional
+  local diagnostic rather than a fourth GH1 port. No counterfeit runtime
+  Path Value.
+- Statistics reserves path/length capacity from branch count and collects
+  aligned outputs without an intermediate `(Path, length)` vector or payload
+  clones. The source Tree remains unchanged. Existing bounds stay in force:
+  at most 16,384 branches/items and path depth 32; invalid topology is rejected.
 - Explode Tree: borrow ordered branches with original path identity,
   including empty branches. No new dynamic port IDs or persisted connections.
 
 Fixtures independently assert sparse/mixed-depth paths, duplicates, type,
-empty/absent distinction, cancellation and malformed path rejection. They do
-not assert an exact GH runtime output path, tie order or missing-value policy.
+empty/absent distinction, branch/item counts at the existing capacity limits,
+maximum valid and rejected over-depth paths, mid-enumeration cancellation and
+malformed path rejection. They do not assert an exact GH runtime output path,
+tie order or missing-value policy.
 
 ## Ownership and verification
 
