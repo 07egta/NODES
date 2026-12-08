@@ -38,7 +38,11 @@ impl Scratch {
 
     fn app(&self, path: &Path, ctx: &egui::Context) -> NodesApp {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-        NodesApp::new(&cc, Some(path.to_path_buf()), Some(self.0.join("unused.png")))
+        NodesApp::new(
+            &cc,
+            Some(path.to_path_buf()),
+            Some(self.0.join("unused.png")),
+        )
     }
 }
 
@@ -148,14 +152,20 @@ fn write_permission_revoked_after_open_redirects_normal_save() {
     let ctx = egui::Context::default();
     let mut app = root.app(&source, &ctx);
     assert!(!app.source_read_only);
-    let _guard = RestorePermissions::readonly(&source);
+    let guard = RestorePermissions::readonly(&source);
     app.project.name = "Unsaved".into();
     app.dirty = true;
     assert!(!app.save(false));
-    assert!(app.source_read_only && app.dirty);
+    assert!(!app.source_read_only && app.dirty);
     assert_eq!(app.file_picker.as_ref().unwrap().task, FileTask::Save);
     assert_eq!(fs::read(&source).unwrap(), original);
     assert!(!root.0.join(".nodes-backups").exists());
+    // The user cancels the alternate destination and retries after the
+    // original writable file becomes available again.
+    app.file_picker = None;
+    drop(guard);
+    assert!(app.save(false));
+    assert_eq!(persistence::load(&source).unwrap().name, "Unsaved");
 }
 
 #[cfg(unix)]
@@ -230,4 +240,97 @@ fn external_windows_sharing_lock_allows_read_and_save_as_only() {
     assert!(!app.source_read_only);
     drop(exclusive);
     assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_dacl_readable_but_unwritable_source_and_denied_open() {
+    use std::process::Command;
+
+    // Scope the temporary ACL change to this test's own file and current SID.
+    struct Denial {
+        path: PathBuf,
+        principal: String,
+    }
+
+    impl Denial {
+        fn apply(path: &Path, access: &str) -> Self {
+            let identity = Command::new("whoami")
+                .args(["/user", "/fo", "csv", "/nh"])
+                .output()
+                .unwrap();
+            assert!(identity.status.success());
+            let identity = String::from_utf8_lossy(&identity.stdout);
+            let sid = identity
+                .trim()
+                .rsplit(',')
+                .next()
+                .unwrap()
+                .trim()
+                .trim_matches('"');
+            assert!(sid.starts_with("S-1-"));
+            let guard = Self {
+                path: path.to_path_buf(),
+                principal: format!("*{sid}"),
+            };
+            let output = Command::new("icacls")
+                .arg(path)
+                .arg("/deny")
+                .arg(format!("{}:({access})", guard.principal))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "cannot establish test ACL: {output:?}"
+            );
+            guard
+        }
+    }
+
+    impl Drop for Denial {
+        fn drop(&mut self) {
+            let _ = Command::new("icacls")
+                .arg(&self.path)
+                .arg("/remove:d")
+                .arg(&self.principal)
+                .output();
+        }
+    }
+
+    let root = Scratch::new();
+    let source = root.project("source.morph", "Original");
+    let unreadable = root.project("unreadable.morph", "Denied");
+    let original = fs::read(&source).unwrap();
+    let deny_write = Denial::apply(&source, "WD");
+    assert!(!fs::metadata(&source).unwrap().permissions().readonly());
+    assert_eq!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let ctx = egui::Context::default();
+    let mut app = root.app(&source, &ctx);
+    assert!(app.source_read_only);
+    assert_eq!(app.project.name, "Original");
+    assert!(!app.save(false));
+    assert!(!app.save_to(source.clone()));
+    let deny_read = Denial::apply(&unreadable, "RD");
+    assert_eq!(
+        fs::File::open(&unreadable).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    app.perform(PendingAction::Open(unreadable), &ctx);
+    assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+    assert!(app.source_read_only);
+    assert_eq!(app.project.name, "Original");
+    let copy = root.0.join("copy.morph");
+    assert!(app.save_to(copy.clone()));
+    assert_eq!(persistence::load(&copy).unwrap().name, "Original");
+    assert!(!app.source_read_only);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    drop(deny_read);
+    drop(deny_write);
 }
