@@ -10,6 +10,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+mod expression_cache;
+
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
 /// output insertion. Cluster internals are included; graph validation is excluded.
@@ -692,7 +694,7 @@ pub(crate) fn evaluate_node(
         );
     }
     let formula = if node.kind == NodeKind::Expression {
-        Some(crate::expr::CompiledExpr::compile(&node.script)?)
+        Some(expression_cache::compile_cached(&node.script)?)
     } else {
         None
     };
