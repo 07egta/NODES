@@ -8,9 +8,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
 fn geometry_value(g: CurveGeometry) -> Value {
-    Value::Curve(Arc::new(
-        kernel_bridge::curve_value(g, &|| false).unwrap(),
-    ))
+    Value::Curve(Arc::new(kernel_bridge::curve_value(g, &|| false).unwrap()))
 }
 
 fn line(length: f64) -> Value {
@@ -195,11 +193,8 @@ fn native_division_budget_invalid_inputs_and_cancellation() {
     }
     assert_eq!(marks(K::CurveDivide, &c, 512.).len(), 513);
     assert_eq!(marks(K::CurveDivideLength, &c, 1.).len(), 513);
+    assert!(curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(513.)], &|| false).is_err());
     assert!(
-        curve_nodes::run_item(K::CurveDivide, &[&c, &Value::Number(513.)], &|| false).is_err()
-    );
-    assert!(
-        curve_nodes::run_item(K::CurveDivideLength, &[&c, &Value::Number(0.5)], &|| false)
-            .is_err()
+        curve_nodes::run_item(K::CurveDivideLength, &[&c, &Value::Number(0.5)], &|| false).is_err()
     );
 }

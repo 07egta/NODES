@@ -710,6 +710,118 @@ fn fixed_length_interval_count(length: f64, step: f64) -> usize {
     count
 }
 
+// The legacy point lane and the grouped lanes share the same ordered inverse
+// arc-length queries. Do not infer a parameter by projecting a division point
+// back onto the curve: self-intersections can have multiple parameters.
+fn map_division_samples<T>(
+    g: &CurveGeometry,
+    k: NodeKind,
+    v: f64,
+    cancel: &dyn Fn() -> bool,
+    mut emit: impl FnMut(f64) -> R<T>,
+) -> R<Vec<T>> {
+    let tab = g.length_table(cancel)?;
+    let len = tab.total();
+    if len <= 0. {
+        return Err("長さゼロの曲線を分割できません。".into());
+    }
+    let count = if k == NodeKind::CurveDivide {
+        v as usize
+    } else {
+        fixed_length_interval_count(len, v)
+    };
+    if count == 0 || count > MAX_CURVE_DIVISIONS {
+        return Err("分割数を1〜512にしてください。".into());
+    }
+    let closed = g.closed()?;
+    let mut out = Vec::with_capacity(count + 1);
+    for i in 0..=count {
+        cancelled(cancel)?;
+        if closed && i == count {
+            break;
+        }
+        let s = if i == count {
+            len
+        } else if k == NodeKind::CurveDivide {
+            len * i as f64 / count as f64
+        } else {
+            (v * i as f64).min(len)
+        };
+        out.push(emit(tab.parameter(g, s, cancel)?)?);
+    }
+    Ok(out)
+}
+
+/// Node-local named output descriptors for grouped curve adapters.
+/// IDs 0–3 stay reserved for legacy/XYZ lanes. These are not graph declarations.
+pub fn grouped_curve_ports(k: NodeKind) -> Vec<crate::multi_port::OutputPort> {
+    use crate::multi_port::{OutputPort, PortId};
+    use DataType::{Number, Point};
+    let spec: &[(PortId, &'static str, DataType)] = match k {
+        NodeKind::CurveDivide | NodeKind::CurveDivideLength => &[
+            (4, "Points", Point),
+            (5, "Tangents", Point),
+            (6, "Parameters", Number),
+        ],
+        NodeKind::CurveTorsion => &[(4, "Point", Point), (5, "Torsion", Number)],
+        _ => &[],
+    };
+    spec.iter()
+        .map(|&(id, label, kind)| OutputPort { id, label, kind })
+        .collect()
+}
+
+/// Compute the named lanes for a single matched curve/number pair, in descriptor order.
+/// Division parameters are native coordinates on the active (possibly reversed) domain.
+/// Torsion input remains the existing normalized 0–1 parameter. Vectors use Point values.
+/// No partial lanes escape if evaluation or cancellation fails. Kinks/Plane/Data Tree
+/// routing are not introduced here; the grouped evaluator must consume these adapters.
+pub fn run_grouped_curve_item(
+    k: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> R<Vec<Vec<Value>>> {
+    cancelled(cancel)?;
+    if a.len() != 2 || grouped_curve_ports(k).is_empty() {
+        return Err("未対応の曲線ノード、または入力数が一致しません。".into());
+    }
+    let g = geometry(curve(a, 0)?)?;
+    let v = num(a, 1)?;
+    if k == NodeKind::CurveTorsion {
+        let point = g.point(v)?;
+        let torsion = g.torsion(v)?;
+        cancelled(cancel)?;
+        return Ok(vec![vec![Value::Point(point)], vec![Value::Number(torsion)]]);
+    }
+    if k == NodeKind::CurveDivide && v.fract() != 0. {
+        return Err("分割数には整数を指定してください。".into());
+    }
+    let [lo, hi] = g.domain();
+    let samples = map_division_samples(&g, k, v, cancel, |t| {
+        let native = if t == 0. {
+            lo
+        } else if t == 1. {
+            hi
+        } else {
+            (1. - t) * lo + t * hi
+        };
+        if !native.is_finite() {
+            return Err("曲線パラメータが有限値ではありません。".into());
+        }
+        Ok((g.point(t)?, g.tangent(t)?, native))
+    })?;
+    let mut points = Vec::with_capacity(samples.len());
+    let mut tangents = Vec::with_capacity(samples.len());
+    let mut parameters = Vec::with_capacity(samples.len());
+    for (p, t, u) in samples {
+        points.push(Value::Point(p));
+        tangents.push(Value::Point(t));
+        parameters.push(Value::Number(u));
+    }
+    cancelled(cancel)?;
+    Ok(vec![points, tangents, parameters])
+}
+
 pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     use NodeKind::*;
     cancelled(cancel)?;
@@ -823,37 +935,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 CurveDomain => return Ok(g.domain().into_iter().map(Value::Number).collect()),
                 CurveClosed => Value::Number(if g.closed()? { 1. } else { 0. }),
                 CurveDivide | CurveDivideLength => {
-                    let tab = g.length_table(cancel)?;
-                    let len = tab.total();
-                    if len <= 0. {
-                        return Err("長さゼロの曲線を分割できません。".into());
-                    }
-                    let v = num(a, 1)?;
-                    let count = if k == CurveDivide {
-                        v as usize
-                    } else {
-                        fixed_length_interval_count(len, v)
-                    };
-                    if count == 0 || count > MAX_CURVE_DIVISIONS {
-                        return Err("分割数を1〜512にしてください。".into());
-                    }
-                    let closed = g.closed()?;
-                    let mut out = Vec::with_capacity(count + 1);
-                    for i in 0..=count {
-                        cancelled(cancel)?;
-                        if closed && i == count {
-                            break;
-                        }
-                        let s = if i == count {
-                            len
-                        } else if k == CurveDivide {
-                            len * i as f64 / count as f64
-                        } else {
-                            (v * i as f64).min(len)
-                        };
-                        out.push(Value::Point(g.point(tab.parameter(&g, s, cancel)?)?));
-                    }
-                    return Ok(out);
+                    return map_division_samples(&g, k, num(a, 1)?, cancel, |t| {
+                        Ok(Value::Point(g.point(t)?))
+                    });
                 }
                 CurveSubcurve => preview(
                     g.subcurve(num(a, 1)?, num(a, 2)?)?,
