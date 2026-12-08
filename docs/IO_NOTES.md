@@ -195,3 +195,14 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - TRONXY Moore 1 の180×180×180 mmも[メーカー製品ページ](https://www.tronxy3d.com/products/tronxy-moore-1-mini-clay-3d-printer)と一致。Marlin汎用の値は例示値。
 - #657: 下穴寸法ノードの方式0は従来の切削タップ／明示指定径、方式1は [CNC Kitchen Dimensions & Design Guidelines](https://cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf#page=2) の標準長（M2×3、M2.5×4、M3×5.7、M4×8.1、M5×9.5、M6×12.7）に限定。止まり穴では L+1 mm を下限とする。短尺・VORON・他社品は方式0でメーカー指定径を入力。方式2は [OSG技術資料14-3 p.72](https://www.osg.co.jp/media_dl/technical/file/t_6.pdf#page=73) のインサートねじ用切削タップ適用ドリル径（熱圧入ではない）。方式2の穴深さは工具の食付き・インサート長・底部余裕を別途確認する。表値は樹脂造形後の精度、肉厚、強度を保証しない。独立期待値テストを追加したが実機確認はしていない。
 - 試験的Bambuアーカイブは空白のみ、許可されない制御文字、CR区切りのM600も拒否する。フィクスチャを追加。
+
+
+### 独立出力監査（2026-12-08、#209 / #649 / #650 / #656 / #660）
+
+- Bambu Lab [Fleet Hub HTTP API v1.0.0, 2026-05-20, pp. 28–29](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf#page=28) の掲載出力一覧には G-code、32文字MD5、model/project/slice設定、サムネイル、plate JSON等がある。XML例では論理フィラメントID、色、種類、used_m（m）、used_g（g）がある。ID 255 は未使用。論理IDと物理AMSスロットを同一視しない。例にはoutsideやpredictionがないため、全項目を必須仕様と推定しない。ただし既存のoutside=false必須の安全ゲートは維持する。
+- [Bambu Studio公開実装 bbs_3mf.cpp](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/Format/bbs_3mf.cpp) の prediction / weight / used_m / used_g と照合。[第三者の実出力観察（Studio 02.08.02.61、2026-10-18、macOS）](https://nozzlenotes.com/articles/software/bambu-studio-export-and-3mf) では、単体G-codeとZIP内のG-codeの一致、prediction=1735秒（28分55秒）、材料3.36m・10.18gが報告されている。バイナリ自体は取得しておらず独自の実ソフト検証ではない。
+- `bambu_sliced::validate_archive_with_estimates` は既存の8部品、ZIP CRC、MD5、機種、outside、M600ゲートを維持し、任意の予測秒・重量g、フィラメント単位のメタデータを返す。欠損はNone、負・非有限・壊れた数値は拒否。値はスライサー申告であり実測ではない。丸め・パージ・サポートを含む可能性があるため、NODESの経路分類と無条件に合算しない。新規fixtureのG-codeは実機用でない。
+- A1 miniの180×180×180 mm（両原点）、確認済みGenericMarlinのみのM600許可、5/10mm境界の0始まり層25/50を独立fixtureで検査する。BambuにM600を自動挿入しない。[Marlin M600](https://marlinfw.org/docs/gcode/M600.html) の有効化要件はファームウェア依存。
+- テストプリントの橋の公称外形と各軸超過、経路種別1つの場合の未使用分類ゼロと総時間・材料の0.1%一致を検査する。STL読戻し・全試験形状実測は未確認。色付き通常3MFのCore基材とStudioのフィラメント割当は別物。Studio/OrcaのGUI色表示とフィラメント割当、AMS、実機、温度塔印刷は未確認。出力は試験的で自動送信しない。
+- 既存PR #1156のCI run 47844280332で検出された `src/print_preparation.rs` の一箇所のrustfmt差分を適用。ローカルにRust toolchainがないため、新規fixtureを含むコンパイル・テスト結果は新しいSHAのCIで別途確認する。
+

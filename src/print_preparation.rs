@@ -530,7 +530,9 @@ pub fn reference_insert_hole(
         InsertReference::CncKitchenStandardBlind => {
             let minimum = length + 1.0;
             if depth < minimum {
-                return Err(format!("止まり穴には少なくとも {minimum:.1} mm の深さが必要です。"));
+                return Err(format!(
+                    "止まり穴には少なくとも {minimum:.1} mm の深さが必要です。"
+                ));
             }
             Ok([heat_diameter, depth])
         }
