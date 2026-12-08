@@ -222,6 +222,12 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
             read_point(bytes, base + 24)?,
             read_point(bytes, base + 36)?,
         ];
+        // Ignore a degenerate stored facet before it can choose welding
+        // representatives or turn into a visible face through earlier welds.
+        let [a, b, c] = corners;
+        if length(cross(sub(b, a), sub(c, a))) < MIN_CROSS {
+            continue;
+        }
         builder.triangle(corners)?;
     }
     builder.finish()
