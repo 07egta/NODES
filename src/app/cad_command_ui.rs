@@ -3,7 +3,7 @@
 use crate::viewport::{PreviewItem, Viewport};
 use eframe::egui;
 use nodes::cad_command::{
-    Arg, ArgType, CommandKind, CommandRunner, Invocation, Prepared, PreviewRequest,
+    Arg, ArgType, CommandKind, CommandRunner, Invocation, Prepared, PreviewRequest, Step,
 };
 use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId};
@@ -31,6 +31,7 @@ pub(super) struct CommandUi {
     open: bool,
     runner: CommandRunner,
     entry: String,
+    numeric_unit: NumericUnit,
     focus_entry: bool,
     ime_composing: bool,
     message: Option<String>,
@@ -38,6 +39,92 @@ pub(super) struct CommandUi {
     preview: Option<Arc<Vec<PreviewItem>>>,
     preview_presented: bool,
     viewport: Viewport,
+}
+
+// The existing numeric parser treats bare values as mm. These choices only
+// supply a suffix for bare numbers in the UI; explicitly typed suffixes win.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NumericUnit {
+    #[default]
+    Millimeter,
+    Centimeter,
+    Meter,
+    Inch,
+    Foot,
+}
+
+impl NumericUnit {
+    const ALL: [Self; 5] = [
+        Self::Millimeter,
+        Self::Centimeter,
+        Self::Meter,
+        Self::Inch,
+        Self::Foot,
+    ];
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Millimeter => "mm",
+            Self::Centimeter => "cm",
+            Self::Meter => "m",
+            Self::Inch => "in",
+            Self::Foot => "ft",
+        }
+    }
+}
+
+fn parse_panel_numeric(
+    step: Step,
+    input: &str,
+    unit: NumericUnit,
+    graph: &Graph,
+) -> Result<Arg, String> {
+    if input.trim().is_empty() {
+        return Err("必須入力です。数値の既定値はありません。".into());
+    }
+    if input.len() > 256 {
+        return Err("入力が長すぎます。".into());
+    }
+    let add_suffix = |part: &str| {
+        let part = part.trim();
+        if part.parse::<f64>().is_ok() {
+            format!("{part}{}", unit.suffix())
+        } else {
+            part.to_owned()
+        }
+    };
+    let normalized;
+    let text = if unit == NumericUnit::Millimeter {
+        input
+    } else {
+        normalized = match step.arg_type {
+            ArgType::Point if input.contains(',') => input
+                .split(',')
+                .map(add_suffix)
+                .collect::<Vec<_>>()
+                .join(","),
+            ArgType::Point => input
+                .split_whitespace()
+                .map(add_suffix)
+                .collect::<Vec<_>>()
+                .join(" "),
+            ArgType::Length | ArgType::BrepNode => add_suffix(input),
+        };
+        &normalized
+    };
+    let arg = Arg::parse_numeric(step.arg_type, text)?;
+    step.validate_arg(arg, graph)?;
+    Ok(arg)
+}
+
+/// Reopening a submitted numeric step uses canonical mm and shortest
+/// round-trippable float text, including signed zero and tiny coordinates.
+fn numeric_entry(arg: Arg) -> Option<String> {
+    match arg {
+        Arg::Point([x, y, z]) => Some(format!("{x:?}, {y:?}, {z:?}")),
+        Arg::Length(value) => Some(format!("{value:?}")),
+        Arg::BrepNode(_) => None,
+    }
 }
 
 enum Action {
@@ -147,6 +234,7 @@ impl CommandUi {
         self.runner.cancel();
         self.open = false;
         self.entry.clear();
+        self.numeric_unit = NumericUnit::default();
         self.focus_entry = false;
         self.ime_composing = false;
         self.message = None;
@@ -159,6 +247,16 @@ impl CommandUi {
             // Viewport caches also own the geometry; do not retain it after cancel.
             self.viewport = Viewport::default();
         }
+    }
+
+    fn rewind_input(&mut self) {
+        self.stop_job();
+        let previous = self.runner.back();
+        self.clear_preview();
+        self.entry = previous.and_then(numeric_entry).unwrap_or_default();
+        self.numeric_unit = NumericUnit::default();
+        self.focus_entry = self.runner.next_step().is_some();
+        self.message = None;
     }
 
     fn spawn(&mut self, request: PreviewRequest) -> Result<(), String> {
@@ -314,8 +412,10 @@ impl CommandUi {
                     ui.label(step.label);
                     if step.selection_requirement().is_some() {
                         ui.label("開始前に、3D またはノード画面で B-rep を1つ選択してください。");
-                        if selected_arg.is_none() {
-                            ui.label("有効な B-rep ノードが選択されていません。");
+                        if let Some(Arg::BrepNode(id)) = selected_arg {
+                            ui.label(format!("現在の選択: B-rep ノード #{id}"));
+                        } else {
+                            ui.label("必須: 有効な B-rep ノードが選択されていません。");
                         }
                         if ui
                             .add_enabled(
@@ -328,6 +428,14 @@ impl CommandUi {
                             action = Action::Submit(arg);
                         }
                     } else {
+                        ui.label("必須入力（数値の既定値なし）");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("入力単位（既定: mm）");
+                            for unit in NumericUnit::ALL {
+                                ui.selectable_value(&mut self.numeric_unit, unit, unit.suffix());
+                            }
+                        });
+                        ui.label("単位を直接入力した数値は、その単位を優先します。");
                         let hint = match step.arg_type {
                             ArgType::Point => "例: 1cm, 20mm, 0.03m",
                             _ => "例: 25 / 2.5cm / 1in",
@@ -347,9 +455,17 @@ impl CommandUi {
                         if composing && response.lost_focus() {
                             self.focus_entry = true;
                         }
+                        let parsed =
+                            parse_panel_numeric(step, &self.entry, self.numeric_unit, graph);
+                        if let Err(error) = &parsed {
+                            ui.label(error);
+                        }
                         let enter = response.lost_focus() && !composing && fresh_enter;
-                        if !composing && (ui.button("次へ").clicked() || enter) {
-                            action = match Arg::parse_numeric(step.arg_type, &self.entry) {
+                        let clicked = ui
+                            .add_enabled(!composing && parsed.is_ok(), egui::Button::new("次へ"))
+                            .clicked();
+                        if !composing && (clicked || enter) {
+                            action = match parsed {
                                 Ok(arg) => Action::Submit(arg),
                                 Err(error) => Action::Invalid(error),
                             };
@@ -558,10 +674,9 @@ impl CommandUi {
             Action::Submit(arg) => self.runner.submit(arg),
             Action::Invalid(error) => Err(error),
             Action::Back => {
-                self.stop_job();
-                let _ = self.runner.back();
-                self.clear_preview();
-                Ok(())
+                self.rewind_input();
+                ctx.request_repaint();
+                return None;
             }
             Action::Preview => {
                 if self.job.is_some() {
@@ -575,6 +690,7 @@ impl CommandUi {
                 Ok(id) => {
                     self.clear_preview();
                     self.entry.clear();
+                    self.numeric_unit = NumericUnit::default();
                     self.focus_entry = true;
                     self.message =
                         Some("確定しました。Enter で前回のコマンドを開始できます。".into());
@@ -586,6 +702,7 @@ impl CommandUi {
         match result {
             Ok(()) => {
                 self.entry.clear();
+                self.numeric_unit = NumericUnit::default();
                 self.focus_entry = self.runner.next_step().is_some();
                 self.message = None;
             }
@@ -719,9 +836,7 @@ mod tests {
         let invocation =
             Invocation::from_named_text(&format!("Move; source={first}; delta=1,0,0")).unwrap();
         let mut runner = CommandRunner::default();
-        assert!(
-            start_named(&mut runner, &invocation, &graph, 1, Some(second), [0.; 2]).is_err()
-        );
+        assert!(start_named(&mut runner, &invocation, &graph, 1, Some(second), [0.; 2]).is_err());
         assert!(runner.kind().is_none());
         assert!(start_named(&mut runner, &invocation, &graph, 1, Some(first), [0.; 2]).is_ok());
         assert!(runner.next_step().is_none());
@@ -778,6 +893,103 @@ mod tests {
         );
         let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]);
         assert!(!modal.is_open());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn panel_numeric_choices_use_existing_units_without_implicit_values() {
+        let graph = Graph::default();
+        let length = CommandKind::Box.steps()[1];
+        let point = CommandKind::Line.steps()[0];
+        assert_eq!(NumericUnit::default(), NumericUnit::Millimeter);
+        for (unit, expected) in [
+            (NumericUnit::Millimeter, 1.),
+            (NumericUnit::Centimeter, 10.),
+            (NumericUnit::Meter, 1000.),
+            (NumericUnit::Inch, 25.4),
+            (NumericUnit::Foot, 304.8),
+        ] {
+            assert_eq!(
+                parse_panel_numeric(length, "1", unit, &graph).unwrap(),
+                Arg::Length(expected)
+            );
+            assert!(parse_panel_numeric(length, "", unit, &graph).is_err());
+            assert_eq!(
+                parse_panel_numeric(length, "1mm", unit, &graph).unwrap(),
+                Arg::Length(1.)
+            );
+        }
+        assert_eq!(
+            parse_panel_numeric(point, "-2, 3mm, 1e-1", NumericUnit::Centimeter, &graph)
+                .unwrap(),
+            Arg::Point([-20., 3., 1.])
+        );
+        assert_eq!(
+            parse_panel_numeric(point, "1 2 3", NumericUnit::Centimeter, &graph).unwrap(),
+            Arg::Point([10., 20., 30.])
+        );
+        for input in [" ", "0", "-1", "NaN", "inf", "1e999", "100001mm", "x"] {
+            assert!(parse_panel_numeric(length, input, NumericUnit::default(), &graph).is_err());
+        }
+        for input in ["1,2", "1,,3", "1,2,3,4", "NaN,0,0", "100001,0,0"] {
+            assert!(parse_panel_numeric(point, input, NumericUnit::default(), &graph).is_err());
+        }
+        assert!(
+            parse_panel_numeric(length, &"1".repeat(257), NumericUnit::default(), &graph)
+                .is_err()
+        );
+        let shape = CommandKind::MoveBrep.steps()[0];
+        assert!(parse_panel_numeric(shape, "1", NumericUnit::default(), &graph).is_err());
+    }
+
+    #[test]
+    fn panel_rewind_preserves_submitted_value_and_cancel_preserves_graph() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Box, &graph, 1, [0.; 2])
+            .unwrap();
+        let point = Arg::Point([-0., 1e-200, -1.]);
+        modal.runner.submit(point).unwrap();
+        modal.runner.submit(Arg::Length(25.4)).unwrap();
+        modal.numeric_unit = NumericUnit::Inch;
+        modal.entry = "unsubmitted".into();
+        modal.rewind_input();
+        assert_eq!(modal.runner.args(), &[point]);
+        assert_eq!(modal.numeric_unit, NumericUnit::default());
+        assert_eq!(
+            parse_panel_numeric(
+                modal.runner.next_step().unwrap(),
+                &modal.entry,
+                modal.numeric_unit,
+                &graph
+            )
+            .unwrap(),
+            Arg::Length(25.4)
+        );
+        modal.rewind_input();
+        assert!(modal.runner.args().is_empty());
+        let Arg::Point(restored) = parse_panel_numeric(
+            modal.runner.next_step().unwrap(),
+            &modal.entry,
+            modal.numeric_unit,
+            &graph,
+        )
+        .unwrap()
+        else {
+            panic!("expected restored point");
+        };
+        assert_eq!(restored.map(f64::to_bits), [-0_f64, 1e-200, -1.].map(f64::to_bits));
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+        assert!(!modal.is_open());
+        assert!(modal.entry.is_empty());
+        assert_eq!(modal.numeric_unit, NumericUnit::default());
+        assert!(modal.runner.history().is_empty());
         assert_eq!(graph, before);
     }
 

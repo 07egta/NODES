@@ -180,10 +180,9 @@ fn named_options_are_order_independent_and_reject_invalid_requests_atomically() 
             assert!(!kind.option_keys()[..i].contains(key));
         }
     }
-    let invocation = Invocation::from_named_text(
-        "直方体; height=3cm; WIDTH=1cm; origin=0, 0, 0; depth=20mm",
-    )
-    .unwrap();
+    let invocation =
+        Invocation::from_named_text("直方体; height=3cm; WIDTH=1cm; origin=0, 0, 0; depth=20mm")
+            .unwrap();
     assert_eq!(invocation.command, "cad.box");
     assert_eq!(
         invocation.args,
@@ -216,9 +215,7 @@ fn named_options_are_order_independent_and_reject_invalid_requests_atomically() 
     );
     assert!(runner.kind().is_none());
     assert!(runner.history().is_empty());
-    runner
-        .start(CommandKind::Line, &graph, 1, [0.; 2])
-        .unwrap();
+    runner.start(CommandKind::Line, &graph, 1, [0.; 2]).unwrap();
     runner.submit(Arg::Point([0.; 3])).unwrap();
     assert!(
         runner
