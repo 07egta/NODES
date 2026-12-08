@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import statistics
 import subprocess
 import sys
@@ -29,8 +30,13 @@ def unique_keys(pairs):
     return result
 
 
+def reject_constant(value):
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
 def load(path):
-    return json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
+    return json.loads(path.read_bytes(), object_pairs_hook=unique_keys,
+                      parse_constant=reject_constant)
 
 
 def save(path, value):
@@ -206,6 +212,21 @@ def fixture_digest(root):
     return digest.hexdigest()
 
 
+def cargo_target(root):
+    raw = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=root, timeout=180)
+    path = Path(json.loads(raw)["target_directory"])
+    require(path.is_absolute(), "Cargo target directory must be absolute")
+    return path.resolve()
+
+
+def separate_targets(a, b):
+    a, b = a.resolve(), b.resolve()
+    require(not a.is_relative_to(b) and not b.is_relative_to(a),
+            "Cargo targets overlap; use independent target directories")
+
+
 def capture_engine(a, b, metadata, output):
     a, b, output = a.resolve(), b.resolve(), output.resolve()
     require(a != b, "need separate checkouts")
@@ -220,6 +241,21 @@ def capture_engine(a, b, metadata, output):
         require(nonempty(meta[key]), f"missing {key}")
     for key in ("cpu_model", "runner_class", "image", "configuration"):
         require(nonempty(meta["environment"].get(key)), f"missing environment {key}")
+    require(not os.environ.get("CARGO_TARGET_DIR"),
+            "existing comparator forbids shared CARGO_TARGET_DIR")
+    targets = [cargo_target(root) for root in (a, b)]
+    separate_targets(*targets)
+    versions = [subprocess.check_output(["cargo", "--version"], cwd=root, timeout=60)
+                .decode().strip() for root in (a, b)]
+    require(versions[0] == versions[1], "Cargo version mismatch")
+    meta["environment"]["cargo_version"] = versions[0]
+    # Record explicit timing-relevant overrides, not the entire environment.
+    keys = ("CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG",
+            "CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_OPT_LEVEL",
+            "CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+            "RAYON_NUM_THREADS", "RUSTUP_TOOLCHAIN")
+    meta["environment"]["build_overrides"] = json.dumps(
+        {key: os.environ[key] for key in keys if key in os.environ}, sort_keys=True)
     output.mkdir()  # fresh directory only; preserve failures and logs
     raw_path = output / "engine-perf.json"
     cmd = [sys.executable, str(a / "scripts/compare_engine_perf.py"),
@@ -228,7 +264,8 @@ def capture_engine(a, b, metadata, output):
         run = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT,
                              cwd=a, timeout=5400, check=False)
     save(output / "capture.json", {"command": cmd, "returncode": run.returncode,
-                                  "metadata": meta, "source_sha": sha_a})
+                                  "metadata": meta, "source_sha": sha_a,
+                                  "target_directories": [str(p) for p in targets]})
     # Exit 1/2 is expected for a noisy comparator, but must have complete evidence.
     require(run.returncode in (0, 1, 2) and raw_path.is_file(), "capture failed")
     require(all(git(root, "rev-parse", "HEAD").decode().strip() == sha_a
@@ -237,8 +274,11 @@ def capture_engine(a, b, metadata, output):
     raw = load(raw_path)
     require(raw["base_sha"] == sha_a and raw["candidate_sha"] == sha_a,
             "captured source mismatch")
-    save(output / "aa-block.json", engine_block(
-        raw, hashlib.sha256(raw_path.read_bytes()).hexdigest(), meta))
+    block = engine_block(raw, hashlib.sha256(raw_path.read_bytes()).hexdigest(), meta)
+    statuses = {m["status"] for m in raw["metrics"].values()}
+    expected_exit = 1 if "regression" in statuses else 2 if "inconclusive" in statuses else 0
+    require(run.returncode == expected_exit, "comparator exit code disagrees with raw metrics")
+    save(output / "aa-block.json", block)
 
 
 def main():

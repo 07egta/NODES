@@ -93,6 +93,16 @@ class NoiseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             noise.engine_block(invalid, "c" * 64, meta)
 
+    def test_target_directories_must_not_overlap(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            noise.separate_targets(root / "a", root / "b")
+            for a, b in ((root / "a", root / "a"),
+                         (root / "a", root / "a" / "nested"),
+                         (root / "a" / "nested", root / "a")):
+                with self.assertRaises(ValueError):
+                    noise.separate_targets(a, b)
+
     def test_file_no_overwrite_and_duplicate_keys(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "evidence.json"
@@ -101,6 +111,9 @@ class NoiseTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 noise.save(path, block(1))
             path.write_text('{"x":1,"x":2}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                noise.load(path)
+            path.write_text('{"x":NaN}', encoding="utf-8")
             with self.assertRaises(ValueError):
                 noise.load(path)
 
