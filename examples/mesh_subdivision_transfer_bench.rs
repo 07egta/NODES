@@ -123,9 +123,19 @@ fn sample(input: &Value, levels: u32, fanout: usize) -> (Duration, usize, (usize
 fn main() {
     const SAMPLES: usize = 11;
     println!("n,levels,fanout,vertices,triangles,digest,p50_ms,p95_ms,peak_delta_bytes");
-    for (n, levels, fanout) in [(32, 1, 1), (96, 1, 1), (192, 1, 1), (64, 2, 1), (350, 0, 8)] {
+    let cases = [
+        (32, 1, 1),
+        (96, 1, 1),
+        (192, 1, 1),
+        (64, 2, 1),
+        (350, 0, 8), // Retain eight outputs from the direct no-op boundary.
+    ];
+    for (n, levels, fanout) in cases {
         let input = grid(n);
         let (_, _, expected) = sample(&input, levels, fanout);
+        let refined = (n as usize) << levels;
+        assert_eq!(expected.0, (refined + 1) * (refined + 1));
+        assert_eq!(expected.1, 2 * refined * refined);
         let mut times = Vec::with_capacity(SAMPLES);
         let mut peaks = Vec::with_capacity(SAMPLES);
         for _ in 0..SAMPLES {
@@ -139,6 +149,8 @@ fn main() {
         let p95 = times[(SAMPLES * 95).div_ceil(100) - 1].as_secs_f64() * 1000.;
         let peak = peaks.into_iter().max().unwrap();
         let (vertices, triangles, hash) = expected;
-        println!("{n},{levels},{fanout},{vertices},{triangles},{hash:016x},{p50:.6},{p95:.6},{peak}");
+        println!(
+            "{n},{levels},{fanout},{vertices},{triangles},{hash:016x},{p50:.6},{p95:.6},{peak}"
+        );
     }
 }
