@@ -6,6 +6,7 @@ use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
 type R<T> = Result<T, String>;
+mod offset_validation;
 const C: InputSpec = g("curve", "曲線", DataType::Curve);
 const P: InputSpec = g("points", "点のリスト", DataType::Point);
 const A: InputSpec = g("a", "始点 A", DataType::Point);
@@ -372,7 +373,7 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveOffsetPreview => spec!(
             "XY 折れ線オフセット（近似）",
             "offset curve preview polyline",
-            "表示点列からXY平面でマイター結合を作る。一般NURBSの厳密Offsetではない。自己交差未検査。",
+            "表示点列からXY平面でマイター結合を作る近似。辺の消失・反転や自己接触を拒否する。一般NURBSの厳密Offsetではない。",
             Curve,
             [C, n("distance", "左向き距離", 2., -10000., 10000., 0.1)]
         ),
@@ -650,11 +651,16 @@ fn line_plane(c: &Curve, origin: Point3, normal: Point3, tol: f64) -> R<Vec<Valu
 }
 fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     let p = &c.points;
+    if !d.is_finite() || p.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("オフセット入力が有限ではありません。".into());
+    }
     if p.len() < 2 || c.closed && p.len() < 3 || p.iter().any(|q| (q[2] - p[0][2]).abs() > 1e-8) {
         return Err("XYに平行な平面内の折れ線だけに対応しています。".into());
     }
     let normal = |a: Point3, b: Point3| -> R<Point3> {
-        let u = cg::unit(cg::sub(b, a))?;
+        // The preview contract is XY, even for points within the existing Z tolerance.
+        let delta = cg::sub(b, a);
+        let u = cg::unit([delta[0], delta[1], 0.])?;
         Ok([-u[1], u[0], 0.])
     };
     let n = p.len();
@@ -674,7 +680,14 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
             }
             cg::scale(cg::add(a, b), d / den)
         };
-        out.push(cg::add(p[i], shift));
+        let point = cg::add(p[i], shift);
+        if point.iter().any(|v| !v.is_finite()) {
+            return Err("オフセット結果が有限ではありません。".into());
+        }
+        out.push(point);
+    }
+    if d != 0. {
+        offset_validation::validate(p, &out, c.closed, cancel)?;
     }
     // Intentionally no smooth geometry: the result is the offset of the sampled polyline,
     // not an exact offset of its source NURBS. The viewer marks the result as a polyline.
