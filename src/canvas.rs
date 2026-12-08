@@ -1260,6 +1260,29 @@ impl GraphCanvas {
                 out.group = true;
                 ui.close();
             }
+            if has_selection {
+                if ui.button("選択ノードを折りたたむ").clicked() {
+                    p.set_node_folds(&self.selected, true);
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+                if ui.button("選択ノードを展開").clicked() {
+                    p.set_node_folds(&self.selected, false);
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+            }
+            if ui
+                .add_enabled(
+                    !p.folded_nodes.is_empty(),
+                    egui::Button::new("すべてのノードを展開"),
+                )
+                .clicked()
+            {
+                p.folded_nodes.clear();
+                ui.ctx().request_repaint();
+                ui.close();
+            }
             if ui.button("ノード辞典  F1").clicked() {
                 out.help_index = true;
                 ui.close();
@@ -1352,9 +1375,16 @@ impl GraphCanvas {
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
                 ) {
                     let src = &p.graph.nodes[source_index];
-                    let a = display_output(src, rect, p.pan, p.zoom, p.folded_nodes.contains(from));
-                    let b =
-                        display_input(n, index, rect, p.pan, p.zoom, p.folded_nodes.contains(&n.id));
+                    let a =
+                        display_output(src, rect, p.pan, p.zoom, p.folded_nodes.contains(from));
+                    let b = display_input(
+                        n,
+                        index,
+                        rect,
+                        p.pan,
+                        p.zoom,
+                        p.folded_nodes.contains(&n.id),
+                    );
                     let bounds = wire_bounds(a, b);
                     if !bounds.intersects(rect) {
                         continue;
@@ -2684,7 +2714,8 @@ impl GraphCanvas {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
                 continue;
             };
-            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect, &p.folded_nodes)
+            let Some(gr) =
+                group_rect(p, &self.node_indices, &group.nodes, rect, &p.folded_nodes)
             else {
                 continue;
             };

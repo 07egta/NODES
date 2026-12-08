@@ -1,6 +1,8 @@
 //! Independent root-canvas display-state and large-graph operation regressions.
 use super::*;
 use nodes::{
+    engine::Evaluator,
+    model::Value,
     multi_port::PortProject,
     persistence::{decode_project, encode_normal_copy},
 };
@@ -35,6 +37,10 @@ fn grid(count: usize) -> Project {
 #[test]
 fn fold_state_old_files_and_tagged_roundtrip() {
     let mut project = grid(4);
+    project.graph.nodes[0].params.insert("value".into(), 2.);
+    for node in &mut project.graph.nodes[1..] {
+        node.params.insert("b".into(), 3.);
+    }
     let legacy = encode_normal_copy(&project).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
     assert!(json.get("folded_nodes").is_none());
@@ -45,8 +51,14 @@ fn fold_state_old_files_and_tagged_roundtrip() {
     let bytes = encode_normal_copy(&project).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["folded_nodes"], serde_json::json!([1, 2]));
-    assert_eq!(decode_project(&bytes).unwrap(), project);
+    let loaded = decode_project(&bytes).unwrap();
+    assert_eq!(loaded, project);
     assert_eq!(project.graph, graph);
+    for graph in [&graph, &loaded.graph] {
+        let evaluation = Evaluator::default().evaluate(graph, &|| false);
+        let values = &evaluation.outputs[&3].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(values.as_slice(), &[Value::Number(11.)]);
+    }
     let tagged = PortProject::from_legacy(project.clone()).unwrap();
     let tagged = PortProject::decode(&tagged.encode().unwrap()).unwrap();
     assert_eq!(tagged.to_legacy().unwrap(), project);
@@ -61,8 +73,13 @@ fn fold_state_stale_ids_and_explicit_pruning() {
     let relay = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
     assert!(!project.toggle_node_fold(relay));
     assert!(!project.toggle_node_fold(99));
+    let selection = BTreeSet::from([1, 2, relay, 99]);
+    assert!(project.set_node_folds(&selection, true));
+    assert!(!project.set_node_folds(&selection, true));
+    assert_eq!(project.folded_nodes, BTreeSet::from([1, 2]));
+    assert!(project.set_node_folds(&BTreeSet::from([1]), false));
+    assert_eq!(project.folded_nodes, BTreeSet::from([2]));
     assert!(project.toggle_node_fold(1));
-    assert!(project.toggle_node_fold(2));
     let before = project.clone();
     project.graph.remove(1);
     project.prune_folded_nodes();
@@ -82,13 +99,9 @@ fn fold_state_stale_ids_and_explicit_pruning() {
 #[test]
 fn fold_state_10000_node_layout_is_repeatable_and_graph_only_positions_change() {
     let mut project = grid(10_000);
-    project.folded_nodes = project
-        .graph
-        .nodes
-        .iter()
-        .filter(|node| node.id % 3 == 1)
-        .map(|node| node.id)
-        .collect();
+    let selected = (0..10_000).filter(|id| id % 3 == 1).collect();
+    assert!(project.set_node_folds(&selected, true));
+    assert_eq!(project.folded_nodes, selected);
     let original = project.clone();
     assert!(project.validate().is_ok());
     let mut canvas = GraphCanvas::default();
@@ -195,4 +208,79 @@ fn fold_state_large_canvas_restored_socket_and_shift_selection() {
     canvas.restore_graph(&project.graph);
     frame(&ctx, &mut canvas, &mut project, egui::Modifiers::NONE, vec![]);
     assert_eq!(project.folded_nodes, BTreeSet::from([1]));
+    // Reuse the canvas with the same IDs in another document: no session leak.
+    project = grid(1_000);
+    canvas.restore_graph(&project.graph);
+    frame(&ctx, &mut canvas, &mut project, egui::Modifiers::NONE, vec![]);
+    assert!(project.folded_nodes.is_empty());
+}
+
+#[test]
+fn fold_state_layout_removes_inverted_one_to_one_crossings() {
+    const ROWS: usize = 512;
+    let mut project = grid(ROWS * 2);
+    let number = project.graph.nodes[0].clone();
+    let add = project.graph.nodes[1].clone();
+    for (i, node) in project.graph.nodes.iter_mut().enumerate() {
+        if i < ROWS {
+            *node = number.clone();
+            node.position = [60., i as f32 * 200.];
+        } else {
+            let row = i - ROWS;
+            *node = add.clone();
+            node.inputs.insert("a".into(), row as NodeId);
+            node.position = [360., (ROWS - 1 - row) as f32 * 200.];
+        }
+        node.id = i as NodeId;
+    }
+    let selected: BTreeSet<_> = (ROWS as NodeId..(ROWS * 2) as NodeId).collect();
+    assert!(project.set_node_folds(&selected, true));
+    assert!(project.validate().is_ok());
+    let count_crossings = |project: &Project| {
+        // In a two-column one-to-one graph, each inversion of endpoint row
+        // order is exactly one crossing of the straight monotone wiring.
+        let mut count = 0;
+        for (i, left) in project.graph.nodes[ROWS..].iter().enumerate() {
+            for right in &project.graph.nodes[ROWS + i + 1..] {
+                if left.position[1] > right.position[1] {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    assert_eq!(count_crossings(&project), ROWS * (ROWS - 1) / 2);
+    GraphCanvas::default().auto_arrange(&mut project);
+    assert_eq!(count_crossings(&project), 0);
+    for (row, node) in project.graph.nodes[ROWS..].iter().enumerate() {
+        assert_eq!(node.inputs["a"], row as NodeId);
+    }
+}
+
+#[test]
+#[ignore = "manual layout and fold metadata CPU benchmark; no performance threshold"]
+fn fold_state_benchmark_large_graph() {
+    use std::{hint::black_box, time::Instant};
+    for count in [1_000, 10_000] {
+        let expanded = grid(count);
+        let mut folded = expanded.clone();
+        let selected: BTreeSet<_> = folded.graph.nodes.iter().map(|node| node.id).collect();
+        folded.set_node_folds(&selected, true);
+        for (label, fixture) in [("expanded", expanded), ("folded", folded)] {
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                let mut project = fixture.clone();
+                let mut canvas = GraphCanvas::default();
+                let start = Instant::now();
+                canvas.auto_arrange(black_box(&mut project));
+                samples.push(start.elapsed());
+                black_box(&project);
+            }
+            samples.sort_unstable();
+            println!(
+                "{label}: {count} nodes, layout p50={:?}, p95={:?}",
+                samples[9], samples[18]
+            );
+        }
+    }
 }

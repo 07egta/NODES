@@ -81,6 +81,26 @@ impl Project {
         true
     }
 
+    /// Set compact state for a selection as one view edit. Ignore missing IDs
+    /// and reroutes; do not change selection, edges or node parameters.
+    pub fn set_node_folds(&mut self, ids: &BTreeSet<NodeId>, folded: bool) -> bool {
+        let before = self.folded_nodes.len();
+        if !folded {
+            self.folded_nodes.retain(|id| !ids.contains(id));
+            return self.folded_nodes.len() != before;
+        }
+        if before.saturating_add(ids.len()) > crate::model::MAX_NODES {
+            self.prune_folded_nodes();
+        }
+        let mut changed = self.folded_nodes.len() != before;
+        for node in &self.graph.nodes {
+            if node.kind != crate::model::NodeKind::Reroute && ids.contains(&node.id) {
+                changed |= self.folded_nodes.insert(node.id);
+            }
+        }
+        changed
+    }
+
     /// Drop stale view state after explicit deletion; undo retains its own snapshot.
     pub fn prune_folded_nodes(&mut self) {
         if self.folded_nodes.is_empty() {
