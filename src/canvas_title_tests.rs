@@ -50,7 +50,12 @@ fn title_uses_font_width_and_reserves_controls_at_each_zoom() {
                 let output = render(&ctx, &mut canvas, &mut project, time, vec![]);
                 let node = project.graph.node(id).unwrap();
                 assert_eq!(node.name, name);
-                let pos = to_screen(node.position, canvas.last_rect.unwrap(), project.pan, zoom);
+                let pos = to_screen(
+                    node.position,
+                    canvas.last_rect.unwrap(),
+                    project.pan,
+                    zoom,
+                );
                 let display = name.replace(['\r', '\n'], " ");
                 let (clip, galley) = output
                     .shapes
@@ -120,14 +125,14 @@ fn hovering_an_elided_header_paints_the_complete_unelided_name() {
         project.pan,
         project.zoom,
     ) + egui::vec2(70., 19.);
-    render(
+    let _ = render(
         &ctx,
         &mut canvas,
         &mut project,
         0.2,
         vec![egui::Event::PointerMoved(pointer)],
     );
-    render(&ctx, &mut canvas, &mut project, 0.4, vec![]);
+    let _ = render(&ctx, &mut canvas, &mut project, 0.4, vec![]);
     let hovered = render(&ctx, &mut canvas, &mut project, 0.6, vec![]);
     assert!(hovered.shapes.iter().any(|s| has_full_name(&s.shape, name)));
     assert_eq!(project.graph.node(id).unwrap().name, name);

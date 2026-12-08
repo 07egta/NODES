@@ -269,13 +269,7 @@ fn node_title_rect(pos: Pos2, zoom: f32) -> Rect {
     )
 }
 
-fn paint_node_title(
-    painter: &egui::Painter,
-    pos: Pos2,
-    zoom: f32,
-    name: &str,
-    color: Color32,
-) {
+fn paint_node_title(painter: &egui::Painter, pos: Pos2, zoom: f32, name: &str, color: Color32) {
     let title = node_title_rect(pos, zoom);
     let mut job = egui::text::LayoutJob::simple(
         name.replace(['\r', '\n'], " "),
