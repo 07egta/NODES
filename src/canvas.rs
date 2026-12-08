@@ -1,5 +1,5 @@
-use crate::data_view;
 use crate::canvas_menu_placement;
+use crate::data_view;
 use crate::melt;
 use crate::theme;
 use crate::ui_polish;
