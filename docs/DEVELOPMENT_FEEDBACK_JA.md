@@ -1230,5 +1230,5 @@
 
 ### 2026-12-09 05:54 JST: 数学PRの修正候補を検証に回す
 
-- [#1905](https://github.com/07egta/NODES/pull/1905) に黄金比と累積積の極小値の丸めを直す候補を追加。通常の積計算はそのまま、極小になったときだけ丸め前の情報を保持し、丸めを判定できない場合は整数で再計算する。符号付きゼロと最初に通常範囲へ戻る境界の回帰テストを追加した。[新しいCI](https://github.com/07egta/NODES/actions/runs/48158843506) が始まり、自動マージ停止は維持。独立したCモデルの23,853条件は有理数と一致したが、Rustの結果は未確認。
-- [#515](https://github.com/07egta/NODES/pull/515) はIGESの回帰を含むLinux全対象テストが合格。[#619](https://github.com/07egta/NODES/pull/619) はWindowsの全対象テスト中。どちらも未マージ。
+- [#1905](https://github.com/07egta/NODES/pull/1905) に黄金比と累積積の極小値の丸めを直す候補を追加。通常の積計算はそのまま、極小になったときだけ丸め前の情報を保持し、丸めを判定できない場合は整数で再計算する。符号付きゼロと最初に通常範囲へ戻る境界の回帰テストを追加した。[最初のCI](https://github.com/07egta/NODES/actions/runs/48158843506) の整形指摘2か所を直して[再検証中](https://github.com/07egta/NODES/actions/runs/48159231222)。自動マージ停止は維持。独立したCモデルの23,853条件は有理数と一致したが、Rustの結果は未確認。
+- [#515](https://github.com/07egta/NODES/pull/515) はIGESの回帰を含むLinux全対象テスト2,223件が合格。配布ビルドも成功し、Windowsの確認を開始。[#619](https://github.com/07egta/NODES/pull/619) はWindowsの全対象テスト中。どちらも未マージ。
