@@ -1263,3 +1263,8 @@
 
 - [#585](https://github.com/07egta/NODES/pull/585) の競合を解消。メッシュ面のごく浅い傾きを0°や180°に丸めてしまうケースを、現行 main の配布CLIで保存・再読込後も再現。#619の回帰テストを残したまま傾きの修正とテストを更新し、[現行 main とのCI](https://github.com/07egta/NODES/actions/runs/48171880771)を開始。未マージ。
 - [#595](https://github.com/07egta/NODES/pull/595) は[現行 main とのCI](https://github.com/07egta/NODES/actions/runs/48166305434)のLinuxで全対象2,226件が成功。改行別の形状一致と行番号の回帰も通過。Windowsは実行中。
+
+### 2026-12-09 07:13（日本時間）
+
+- [#1905](https://github.com/07egta/NODES/pull/1905) の旧mainベースの[Linux配布CLI](https://github.com/07egta/NODES/actions/runs/48162767742/artifacts/16220514619)で20作品を保存・再読込。入力値が両版で一致する条件で、累積積の560出力が候補版ではすべて期待ビットと一致。現行mainで同じ確認を行うと203出力に差があった。旧mainベースのWindows全対象テストも通過したが、配布ビルドと現行mainの再検証が残るためマージ保留を維持。
+- [#515](https://github.com/07egta/NODES/pull/515) の[現行mainとの候補](https://github.com/07egta/NODES/actions/runs/48164864837)はWindows全対象テストも通過。配布ビルド・展開後の確認は未完了で、未マージ。
