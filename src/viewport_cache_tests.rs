@@ -563,6 +563,123 @@ fn box_selection_applies_contains_add_subtract_and_stale_gate() {
     );
 }
 
+fn display_label_pos(frame: &egui::FullOutput, label: &str) -> egui::Pos2 {
+    frame
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            if let egui::Shape::Text(text) = &shape.shape
+                && text.galley.job.text == label
+            {
+                let pos = text.pos + text.galley.size() * 0.5;
+                return shape.clip_rect.contains(pos).then_some(pos);
+            }
+            None
+        })
+        .unwrap_or_else(|| panic!("missing visible display label: {label}"))
+}
+
+fn click_display_choice(test: &mut PreviewTest, label: &str) {
+    let frame = test.frame(vec![]);
+    let pos = display_label_pos(&frame, label);
+    assert!(!test.app.viewport.test_viewport_rect().unwrap().contains(pos));
+    test.frame(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        test.frame(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+}
+
+#[test]
+fn preview_display_controls_preserve_selection_and_scene() {
+    for (count, accurate_depth) in [(0, true), (1, false), (2, true)] {
+        let mut test = PreviewTest::new(16);
+        test.app.show_inspector = false;
+        test.app.viewport.accurate_depth = accurate_depth;
+        let selection = match count {
+            0 => BTreeSet::new(),
+            1 => BTreeSet::from([test.output]),
+            _ => BTreeSet::from([test.subdivide, test.output]),
+        };
+        test.app.canvas.selected = selection.clone();
+        let filter = if count == 0 { 0 } else { 1 };
+        test.app.preview_mode = filter;
+        test.frame(vec![]);
+        let initial = test.frame(vec![]);
+        display_label_pos(&initial, "現在：シェード");
+        let before = test.app.viewport.test_cache_state();
+        let mesh = test.mesh();
+        let revision = test.app.revision;
+        let result_revision = test.app.result_revision;
+        let serial = test.app.evaluation_serial;
+        assert!(before.has_bounds && before.triangles > 0);
+
+        for (label, wireframe, current) in [
+            ("ワイヤー", true, "現在：ワイヤー"),
+            ("シェード", false, "現在：シェード"),
+            ("シェード", false, "現在：シェード"),
+        ] {
+            click_display_choice(&mut test, label);
+            let frame = test.frame(vec![]);
+            display_label_pos(&frame, current);
+            assert_eq!(test.app.viewport.wireframe, wireframe);
+            assert_eq!(test.app.viewport.accurate_depth, accurate_depth);
+            assert_eq!(test.app.preview_mode, filter);
+            assert_eq!(test.app.canvas.selected, selection);
+            assert_eq!(test.app.revision, revision);
+            assert_eq!(test.app.result_revision, result_revision);
+            assert_eq!(test.app.evaluation_serial, serial);
+            assert!(!test.app.pending_compute);
+            assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+            let after = test.app.viewport.test_cache_state();
+            assert_eq!(after.work, before.work);
+            assert_eq!(after.triangles, before.triangles);
+            assert_eq!(after.selected_triangles, before.selected_triangles);
+            assert_eq!(after.camera, before.camera);
+            assert!(test.app.viewport.test_pick_point().is_some());
+        }
+    }
+}
+
+#[test]
+fn preview_display_controls_follow_existing_command_during_pending_evaluation() {
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.preview_mode = 1;
+    test.app.canvas.select_only(test.output);
+    test.frame(vec![]);
+    test.begin_unrelated_edit();
+    test.frame(vec![]);
+    let selection = test.app.canvas.selected.clone();
+    let before = test.app.viewport.test_cache_state();
+    let revision = test.app.revision;
+    let result_revision = test.app.result_revision;
+    test.app
+        .execute_command(CommandAction::ToggleWireframe, &test.context);
+    let frame = test.frame(vec![]);
+    display_label_pos(&frame, "現在：ワイヤー");
+    assert!(test.app.viewport.wireframe);
+
+    click_display_choice(&mut test, "シェード");
+    let frame = test.frame(vec![]);
+    display_label_pos(&frame, "現在：シェード");
+    assert!(!test.app.viewport.wireframe);
+    assert!(test.app.stale());
+    assert_eq!(test.app.canvas.selected, selection);
+    assert_eq!(test.app.revision, revision);
+    assert_eq!(test.app.result_revision, result_revision);
+    assert!(!test.app.pending_compute);
+    let after = test.app.viewport.test_cache_state();
+    assert_eq!(after.work, before.work);
+    assert_eq!(after.triangles, before.triangles);
+    assert_eq!(after.selected_triangles, before.selected_triangles);
+    assert_eq!(after.camera, before.camera);
+}
+
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "manual measurement of actual app/viewport pending and completion frames"]

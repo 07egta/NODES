@@ -3325,6 +3325,17 @@ impl NodesApp {
                                 self.fit_preview();
                             }
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.selectable_value(&mut self.viewport.wireframe, false, "シェード")
+                                .on_hover_text("面をシェーディング表示します");
+                            ui.selectable_value(&mut self.viewport.wireframe, true, "ワイヤー")
+                                .on_hover_text("従来の半透明面とメッシュの辺を表示します");
+                            ui.label(theme::small(if self.viewport.wireframe {
+                                "現在：ワイヤー"
+                            } else {
+                                "現在：シェード"
+                            }));
+                        });
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
