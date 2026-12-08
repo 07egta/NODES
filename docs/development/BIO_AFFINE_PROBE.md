@@ -27,3 +27,9 @@ cargo run --release --manifest-path tools/gpu-compute/Cargo.toml --example bio_a
 32²/64²/128²、16×16×8 の固定生成 fixture。各 8 steps、3 repeats、seed 0。CPU f64 参照時間、候補全経路（近傍 gather、CPU oracle、GPU dispatch/readback、軌道比較を含む）、dispatch/readback、engine validation、最大絶対誤差、GPU 成功回数、論理 buffer bytes、初期化と adapter 情報を別記。CPU-only の時間はハードウェア測定ではない。3 repeat は最初の試行も含む。速度改善を断定しない。固定条件の cross-adapter 結果比較と実機 Intel Arc の試験が必要。
 
 単体 fixture は境界の小格子・退化軸、解析的 diffusion impulse、時間刻み拒否、seed 再現、64-step の f64/f32 軌道、blinker、3D 近傍、trail の保存/蒸発/吸収境界、リソース上限とキャンセル。独立 CI は exact head を checkout して Windows/Linux の CPU fixture・既存 WGSL validation・Clippy・CPU 計測を試行。root Check も別に必要。standalone crate の lockfile は今回追加しない。ローカル Rust/実 GPU がないため Rust/Naga 実行は CI の結果で判断する。
+
+## 独立数値モデルの照合（Rust/実GPUの実行結果ではない）
+
+JavaScript の独立実装で、packed-f32 入力 + f64 dot + f32 出力のモデル、および各演算を f32 に丸めるモデルを比較。Gray-Scott 44/44 条件（9×7×1、5×4×3、seed 0/1/42、3境界、64 step、および4サイズ8 step）で許容誤差内、最大絶対誤差 2.3027618153426133e-6、最大許容誤差比 0.05862004810903217。trail 6/6 条件、最大絶対誤差 2.3566651297102226e-8。周期/reflect の総量 2.414157904492688（解析値 2.4141579044926877）、外部ゼロ 1.1328812402746793。CA 873 のセル近傍数で不一致 0。WGSL dot の実際の FMA、ドライバ、Rust のビルドおよび実時間の証明ではない。
+
+局所反応除去項に対する Euler 非負係数条件 dt*(degree*Da+feed+B²) <= 1 を参照/候補それぞれに適用し、拡散条件だけが通る高濃度 fixture を拒否する。保守的 positivity guard であり全域の収束証明ではない。比較中のキャンセル、CA 不正状態の拒否、seed 0/1/42 の反復と数値 bit fingerprint を追加。fingerprint は再現性比較用で暗号学的・プラットフォーム横断の同一性保証ではない。

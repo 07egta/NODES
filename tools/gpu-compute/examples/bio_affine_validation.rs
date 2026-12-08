@@ -107,7 +107,7 @@ fn random(seed: &mut u64) -> u64 {
 fn seeded(grid: Grid, mut seed: u64) -> Vec<[f64; 2]> {
     (0..grid.len)
         .map(|_| {
-            if random(&mut seed) % 8 == 0 {
+            if random(&mut seed).is_multiple_of(8) {
                 [0.5, 0.25]
             } else {
                 [1.0, 0.0]
@@ -126,6 +126,15 @@ struct Metrics {
     batches: usize,
     verified: usize,
     logical_gpu_bytes: u64,
+    reference_hash: u64,
+    candidate_hash: u64,
+}
+
+// Reproducibility fingerprint, not cryptographic or cross-adapter identity.
+fn fingerprint(bits: impl Iterator<Item = u64>) -> u64 {
+    bits.fold(0xcbf29ce484222325_u64, |hash, value| {
+        (hash ^ value).wrapping_mul(0x100000001b3)
+    })
 }
 
 fn compare(a: f64, b: f64, tol: Tolerance, metrics: &mut Metrics) -> Fallible<()> {
@@ -219,11 +228,15 @@ fn gray_cpu(
     let degree = grid.degree() as f64;
     let mut next = Vec::with_capacity(grid.len);
     for (j, &[a, b]) in state.iter().enumerate() {
-        if j % 256 == 0 {
+        if j.is_multiple_of(256) {
             check(cancel)?;
         }
         let la = grid.axial_sum(j, boundary, |k| state[k][0]) - degree * a;
         let lb = grid.axial_sum(j, boundary, |k| state[k][1]) - degree * b;
+        // Sufficient local positivity guard, not global nonlinear stability.
+        if cfg.dt * (degree * cfg.da + cfg.feed + b * b) > 1.0 {
+            return Err("reaction step too large for current concentration".into());
+        }
         let uvv = a * b * b;
         let value = [
             a + cfg.dt * (cfg.da * la - uvv + cfg.feed * (1.0 - a)),
@@ -251,8 +264,11 @@ fn gray_candidate(
     let mut a = Vec::with_capacity(grid.len);
     let mut b = Vec::with_capacity(grid.len);
     for (j, &[u, v]) in state.iter().enumerate() {
-        if j % 256 == 0 {
+        if j.is_multiple_of(256) {
             check(cancel)?;
+        }
+        if cfg.dt * (degree * cfg.da + cfg.feed + v * v) > 1.0 {
+            return Err("candidate reaction step too large".into());
         }
         let uvv = (u * v * v) as f32;
         a.push([u as f32, grid.axial_sum(j, boundary, |k| state[k][0]) as f32, uvv, 0.0]);
@@ -298,11 +314,18 @@ fn run_gray(
         metrics.reference_wall += start.elapsed();
         let start = Instant::now();
         candidate = gray_candidate(grid, &candidate, GRAY, boundary, &mut gpu, &mut metrics, cancel)?;
-        for (actual, expected) in candidate.iter().flatten().zip(reference.iter().flatten()) {
-            compare(*actual, *expected, TOL, &mut metrics)?;
+        for (j, (actual, expected)) in candidate.iter().zip(&reference).enumerate() {
+            if j.is_multiple_of(256) {
+                check(cancel)?;
+            }
+            for (&a, &b) in actual.iter().zip(expected) {
+                compare(a, b, TOL, &mut metrics)?;
+            }
         }
         metrics.candidate_wall += start.elapsed();
     }
+    metrics.reference_hash = fingerprint(reference.iter().flatten().map(|v| v.to_bits()));
+    metrics.candidate_hash = fingerprint(candidate.iter().flatten().map(|v| v.to_bits()));
     check(cancel)?;
     Ok((reference, metrics))
 }
@@ -338,9 +361,13 @@ fn ca_rule(alive: u8, count: u8, degree: usize) -> u8 {
 }
 
 fn ca_cpu(grid: Grid, cells: &[u8], boundary: Boundary, cancel: &AtomicBool) -> Fallible<Vec<u8>> {
+    check(cancel)?;
+    if cells.len() != grid.len || cells.iter().any(|&v| v > 1) {
+        return Err("invalid CA state".into());
+    }
     let mut next = Vec::with_capacity(grid.len);
     for (j, &alive) in cells.iter().enumerate() {
-        if j % 256 == 0 {
+        if j.is_multiple_of(256) {
             check(cancel)?;
         }
         let count = counts(grid, cells, j, boundary).iter().sum();
@@ -361,7 +388,7 @@ fn run_ca(
     check(cancel)?;
     grid.budget(steps)?;
     let mut cells: Vec<u8> = (0..grid.len)
-        .map(|_| u8::from(random(&mut seed) % 4 == 0))
+        .map(|_| u8::from(random(&mut seed).is_multiple_of(4)))
         .collect();
     let mut metrics = Metrics::default();
     for _ in 0..steps {
@@ -371,7 +398,7 @@ fn run_ca(
         let start = Instant::now();
         let mut input = Vec::with_capacity(grid.len);
         for j in 0..grid.len {
-            if j % 256 == 0 {
+            if j.is_multiple_of(256) {
                 check(cancel)?;
             }
             let [a, b, c] = counts(grid, &cells, j, boundary).map(f32::from);
@@ -379,15 +406,20 @@ fn run_ca(
         }
         let actual = affine(&input, [1.0, 1.0, 1.0, 0.0], EXACT, &mut gpu, &mut metrics, cancel)?;
         for (j, &count) in actual.iter().enumerate() {
+            if j.is_multiple_of(256) {
+                check(cancel)?;
+            }
             let direct: u8 = counts(grid, &cells, j, boundary).iter().sum();
             compare(count, f64::from(direct), EXACT, &mut metrics)?;
-            if ca_rule(cells[j], direct, grid.degree()) != expected[j] {
+            if ca_rule(cells[j], count as u8, grid.degree()) != expected[j] {
                 return Err("CA rule mismatch".into());
             }
         }
         cells = expected;
         metrics.candidate_wall += start.elapsed();
     }
+    metrics.reference_hash = fingerprint(cells.iter().map(|&v| u64::from(v)));
+    metrics.candidate_hash = metrics.reference_hash; // exact per-cell check
     check(cancel)?;
     Ok((cells, metrics))
 }
@@ -415,7 +447,7 @@ fn run_trail(
         let start = Instant::now();
         let mut next = Vec::with_capacity(grid.len);
         for (j, &value) in reference.iter().enumerate() {
-            if j % 256 == 0 {
+            if j.is_multiple_of(256) {
                 check(cancel)?;
             }
             let sum = grid.axial_sum(j, boundary, |k| reference[k]);
@@ -426,7 +458,7 @@ fn run_trail(
         let start = Instant::now();
         let mut input = Vec::with_capacity(grid.len);
         for (j, &value) in candidate.iter().enumerate() {
-            if j % 256 == 0 {
+            if j.is_multiple_of(256) {
                 check(cancel)?;
             }
             input.push([
@@ -444,18 +476,23 @@ fn run_trail(
             &mut metrics,
             cancel,
         )?;
-        for (&actual, &expected) in candidate.iter().zip(&reference) {
+        for (j, (&actual, &expected)) in candidate.iter().zip(&reference).enumerate() {
+            if j.is_multiple_of(256) {
+                check(cancel)?;
+            }
             compare(actual, expected, TOL, &mut metrics)?;
         }
         metrics.candidate_wall += start.elapsed();
     }
+    metrics.reference_hash = fingerprint(reference.iter().map(|v| v.to_bits()));
+    metrics.candidate_hash = fingerprint(candidate.iter().map(|v| v.to_bits()));
     check(cancel)?;
     Ok((reference, metrics))
 }
 
 fn print_metrics(model: &str, grid: Grid, boundary: Boundary, repeat: usize, m: &Metrics) {
     println!(
-        "model={model} dims={:?} boundary={boundary:?} repeat={repeat} seed=0 steps=8 cells={} reference_ms={:.6} candidate_ms={:.6} dispatch_readback_ms={:.6} engine_validation_ms={:.6} trajectory_max_abs={:.9} batches={} gpu_verified={} logical_gpu_buffer_bytes={}",
+        "model={model} dims={:?} boundary={boundary:?} repeat={repeat} seed=0 steps=8 cells={} reference_ms={:.6} candidate_ms={:.6} dispatch_readback_ms={:.6} engine_validation_ms={:.6} trajectory_max_abs={:.9} batches={} gpu_verified={} logical_gpu_buffer_bytes={} reference_hash={:016x} candidate_hash={:016x}",
         grid.dims,
         grid.len,
         m.reference_wall.as_secs_f64() * 1000.0,
@@ -466,6 +503,8 @@ fn print_metrics(model: &str, grid: Grid, boundary: Boundary, repeat: usize, m: 
         m.batches,
         m.verified,
         m.logical_gpu_bytes,
+        m.reference_hash,
+        m.candidate_hash,
     );
 }
 
@@ -540,6 +579,10 @@ mod tests {
         assert!((expected.iter().map(|p| p[0]).sum::<f64>() - 1.0).abs() < 1e-12);
         let unstable = Gray { da: 1.0, dt: 1.0, ..cfg };
         assert!(gray_cpu(grid, &state, unstable, Boundary::FixedZero, &cancel).is_err());
+        state[4] = [1.0, 2.0];
+        let stiff = Gray { dt: 1.0, ..cfg };
+        assert!(stiff.validate(grid).is_ok());
+        assert!(gray_cpu(grid, &state, stiff, Boundary::FixedZero, &cancel).is_err());
     }
 
     #[test]
@@ -549,11 +592,15 @@ mod tests {
             let grid = Grid::new(dims).unwrap();
             assert_ne!(seeded(grid, 0), seeded(grid, 1));
             for boundary in [Boundary::Periodic, Boundary::Reflect, Boundary::FixedZero] {
-                let (a, m) = run_gray(grid, boundary, 64, 0, None, &cancel).unwrap();
-                let (b, _) = run_gray(grid, boundary, 64, 0, None, &cancel).unwrap();
-                assert_eq!(a, b);
-                assert_eq!(m.batches, 128);
-                assert_eq!(m.verified, 0);
+                for seed in [0, 1, 42] {
+                    let (a, m) = run_gray(grid, boundary, 64, seed, None, &cancel).unwrap();
+                    let (b, replay) = run_gray(grid, boundary, 64, seed, None, &cancel).unwrap();
+                    assert_eq!(a, b);
+                    assert_eq!(m.reference_hash, replay.reference_hash);
+                    assert_eq!(m.candidate_hash, replay.candidate_hash);
+                    assert_eq!(m.batches, 128);
+                    assert_eq!(m.verified, 0);
+                }
             }
         }
     }
@@ -574,11 +621,16 @@ mod tests {
         assert_eq!(counts(grid, &all, 13, Boundary::FixedZero), [9, 8, 9]);
         assert_eq!(counts(grid, &all, 0, Boundary::FixedZero).iter().sum::<u8>(), 7);
         assert_eq!(counts(grid, &all, 0, Boundary::Periodic).iter().sum::<u8>(), 26);
-        for boundary in [Boundary::Periodic, Boundary::Reflect, Boundary::FixedZero] {
-            let (a, m) = run_ca(grid, boundary, 16, 0, None, &cancel).unwrap();
-            let (b, _) = run_ca(grid, boundary, 16, 0, None, &cancel).unwrap();
-            assert_eq!(a, b);
-            assert_eq!(m.max_error, 0.0);
+        for dims in [[5, 5, 1], [3, 3, 3]] {
+            let grid = Grid::new(dims).unwrap();
+            for boundary in [Boundary::Periodic, Boundary::Reflect, Boundary::FixedZero] {
+                let (a, m) = run_ca(grid, boundary, 16, 0, None, &cancel).unwrap();
+                let (b, replay) = run_ca(grid, boundary, 16, 0, None, &cancel).unwrap();
+                assert_eq!(a, b);
+                assert_eq!(m.max_error, 0.0);
+                assert_eq!(m.candidate_hash, replay.candidate_hash);
+                assert_eq!(m.candidate_hash, m.reference_hash);
+            }
         }
     }
 
@@ -588,9 +640,10 @@ mod tests {
         let grid = Grid::new([7, 5, 3]).unwrap();
         let expected = (0..32).fold(0.0, |mass, _| 0.9 * mass + 0.25);
         for boundary in [Boundary::Periodic, Boundary::Reflect, Boundary::FixedZero] {
-            let (a, _) = run_trail(grid, boundary, 32, 0, None, &cancel).unwrap();
-            let (b, _) = run_trail(grid, boundary, 32, 0, None, &cancel).unwrap();
+            let (a, m) = run_trail(grid, boundary, 32, 0, None, &cancel).unwrap();
+            let (b, replay) = run_trail(grid, boundary, 32, 0, None, &cancel).unwrap();
             assert_eq!(a, b);
+            assert_eq!(m.candidate_hash, replay.candidate_hash);
             let mass = a.iter().sum::<f64>();
             if matches!(boundary, Boundary::FixedZero) {
                 assert!(mass < expected);
