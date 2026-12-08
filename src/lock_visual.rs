@@ -141,8 +141,8 @@ mod tests {
         let (graph, _, [a, b, _]) = fixture();
         for mode in [Mode::Dark, Mode::Light, Mode::Melt, Mode::Oled, Mode::HighContrast] {
             theme::set_mode(mode);
-            let ctx = egui::Context::default();
             let paint_for = |id| {
+                let ctx = egui::Context::default();
                 let output = ctx.run(egui::RawInput::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         if graph.node(id).unwrap().baked.is_some() {
@@ -160,8 +160,8 @@ mod tests {
             let unfixed = paint_for(a);
             let fixed = paint_for(b);
             assert!(fixed > unfixed, "no visible lock indicator for {mode:?}");
-            assert_eq!(graph.node(a).unwrap().baked.is_some(), false);
-            assert_eq!(graph.node(b).unwrap().baked.is_some(), true);
+            assert!(!graph.node(a).unwrap().baked.is_some());
+            assert!(graph.node(b).unwrap().baked.is_some());
         }
         theme::set_mode(Mode::Melt);
     }
