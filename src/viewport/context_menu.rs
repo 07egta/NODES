@@ -75,8 +75,7 @@ mod tests {
         for expected in ViewportContextAction::ALL {
             let ctx = egui::Context::default();
             let mut buttons = BTreeMap::new();
-            let mut received = None;
-            let mut frame = |events: Vec<egui::Event>| {
+            let frame = |events: Vec<egui::Event>| {
                 let mut rects = BTreeMap::new();
                 let mut action = None;
                 let _ = ctx.run(
@@ -106,8 +105,7 @@ mod tests {
                 frame(vec![egui::Event::PointerMoved(pos), pointer(pos, true)]);
             assert_eq!(pressed, None, "press must not execute {expected:?}");
             let (_, released) = frame(vec![pointer(pos, false)]);
-            received = released;
-            assert_eq!(received, Some(expected));
+            assert_eq!(released, Some(expected));
         }
     }
 
