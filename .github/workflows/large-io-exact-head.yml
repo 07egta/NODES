@@ -1,0 +1,84 @@
+name: Large I/O exact head
+on:
+  pull_request:
+    paths:
+      - 'src/persistence/streaming.rs'
+      - 'src/persistence.rs'
+      - 'src/point_cloud.rs'
+      - 'tests/streaming_large_io.rs'
+      - '.github/workflows/large-io-exact-head.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: large-io-head-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  streaming:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD > large-io-environment.txt
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Record environment
+        run: |
+          rustc --version --verbose >> large-io-environment.txt
+          cargo --version >> large-io-environment.txt
+          uname -a >> large-io-environment.txt
+          if [ "$RUNNER_OS" = Linux ]; then
+            lscpu >> large-io-environment.txt
+          else
+            powershell.exe -NoProfile -Command "Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List" >> large-io-environment.txt
+          fi
+      - name: Focused regression tests
+        run: |
+          set -o pipefail
+          cargo test --locked --test streaming_large_io -- --nocapture 2>&1 | tee large-io-regression.txt
+      - name: Release benchmark
+        run: |
+          set -o pipefail
+          cargo test --release --locked --test streaming_large_io -- --ignored --exact benchmark_large_io --nocapture 2>&1 | tee large-io-release.txt
+      - name: Upload exact head evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: large-io-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            large-io-environment.txt
+            large-io-regression.txt
+            large-io-release.txt
+          if-no-files-found: warn
+          retention-days: 14
