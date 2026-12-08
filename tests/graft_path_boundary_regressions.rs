@@ -66,12 +66,15 @@ fn prefix_collisions_do_not_drop_or_reorder_items() {
         (vec![2], vec![]),
     ]);
     let output = graft(&original).unwrap();
-    assert_eq!(output.branches, BTreeMap::from([
+    assert_eq!(
+        output.branches,
+        BTreeMap::from([
         (vec![1, 0], vec![Value::Number(8.)]),
         (vec![1, 1], vec![Value::Number(9.)]),
         (vec![1, 1, 0], vec![Value::Number(10.)]),
         (vec![2], vec![]),
-    ]));
+        ])
+    );
 }
 
 #[test]
@@ -88,13 +91,25 @@ fn maximal_item_list_is_bounded_and_retains_every_value() {
 
 #[test]
 fn graft_keeps_negative_zero_and_heterogeneous_payloads() {
-    let original = tree([(vec![4], vec![
-        Value::Number(-0.),
-        Value::Number(0.),
-        Value::Point([1., 2., 3.]),
-    ])]);
+    let original = tree([(
+        vec![4],
+        vec![
+            Value::Number(-0.),
+            Value::Number(0.),
+            Value::Point([1., 2., 3.]),
+        ],
+    )]);
     let out = graft(&original).unwrap();
-    assert_eq!(out.branches[&vec![4, 0]][0].number().unwrap().to_bits(), (-0.0f64).to_bits());
-    assert_eq!(out.branches[&vec![4, 1]][0].number().unwrap().to_bits(), 0.0f64.to_bits());
-    assert_eq!(out.branches[&vec![4, 2]], vec![Value::Point([1., 2., 3.])]);
+    assert_eq!(
+        out.branches[&vec![4, 0]][0].number().unwrap().to_bits(),
+        (-0.0f64).to_bits()
+    );
+    assert_eq!(
+        out.branches[&vec![4, 1]][0].number().unwrap().to_bits(),
+        0.0f64.to_bits()
+    );
+    assert_eq!(
+        out.branches[&vec![4, 2]],
+        vec![Value::Point([1., 2., 3.])]
+    );
 }
