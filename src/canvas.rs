@@ -6,6 +6,8 @@ use eframe::egui::epaint::{RectShape, TessellationOptions, Tessellator};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use nodes::{
     annotations::{self, GROUP_COLORS, MAX_GROUP_NAME_BYTES, MAX_NOTE_BYTES},
+    cad_parameter_reference::{is_cad_input, set_cad_input},
+    cad_scene::ObjectId,
     engine::Evaluation,
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
     persistence::Project,
@@ -1260,6 +1262,7 @@ impl GraphCanvas {
         let mut to_disconnect = None;
         let mut to_disconnect_wire: Option<(NodeId, String)> = None;
         let mut to_disconnect_all = None;
+        let mut to_reference: Option<(NodeId, &'static str, ObjectId)> = None;
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
@@ -1913,7 +1916,11 @@ impl GraphCanvas {
                         ip,
                         egui::vec2((22. * p.zoom).max(12.), (24. * p.zoom).max(12.)),
                     ),
-                    Id::new(("in", n.id, spec.key)),
+                    if is_cad_input(spec.kind) {
+                        Id::new(("in", n.id, spec.key, self.wire_menu_epoch))
+                    } else {
+                        Id::new(("in", n.id, spec.key))
+                    },
                     Sense::click_and_drag(),
                 );
                 if !over_map
@@ -1932,6 +1939,45 @@ impl GraphCanvas {
                     // Right-click menu, like Grasshopper's parameter menu.
                     let mut cut = false;
                     pr.context_menu(|ui| {
+                        if is_cad_input(spec.kind) && n.baked.is_none() && !n.off {
+                            ui.menu_button("CAD オブジェクトを参照…", |ui| {
+                                ui.label(format!("要求型: {}", spec.kind.label()));
+                                if linked {
+                                    ui.label("入力の配線を置き換えます（元ノードは保持）。");
+                                }
+                                ui.label("形状は明示更新の参照スナップショットです。");
+                                if p.cad_scene.objects().is_empty() {
+                                    ui.label("作品に CAD オブジェクトがありません。");
+                                }
+                                let height = ui.spacing().interact_size.y;
+                                egui::ScrollArea::vertical()
+                                    .max_height(260.)
+                                    .show_rows(ui, height, p.cad_scene.objects().len(), |ui, rows| {
+                                        for object in &p.cad_scene.objects()[rows] {
+                                            let id = object.id();
+                                            let name = &object.metadata().name;
+                                            let name = if name.is_empty() {
+                                                "無名"
+                                            } else {
+                                                name.as_str()
+                                            };
+                                            let label = format!(
+                                                "#{} · {}",
+                                                id.0,
+                                                ui_polish::one_line(name, 32)
+                                            );
+                                            if ui.button(label).clicked() {
+                                                to_reference = Some((n.id, spec.key, id));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                if ui.button("選択を取り消す").clicked() {
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
+                        }
                         cut = port_menu(ui, &mut p.graph.nodes[*node_index], spec.key, linked);
                     });
                     if cut {
@@ -2475,6 +2521,17 @@ impl GraphCanvas {
         }
         if !seen_keyboard_popup {
             self.close_coordinate_keyboard_popup(ui.ctx());
+        }
+        if let Some((node, key, object)) = to_reference {
+            match set_cad_input(p, node, key, Some(object), &|| false) {
+                Ok(Some(_)) => {
+                    self.connecting = None;
+                    self.wire_drag = false;
+                    ui.ctx().request_repaint();
+                }
+                Ok(None) => {}
+                Err(error) => out.error = Some(error),
+            }
         }
         out
     }
