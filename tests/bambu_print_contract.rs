@@ -145,3 +145,129 @@ fn coupons_match_nominal_envelope_and_single_path_totals() {
     assert!(b.print[1].seconds > 0.0);
     assert!(b.print[1].filament_mm > 0.0);
 }
+
+/// Read the writer's stored local ZIP entries without using the NODES ZIP reader.
+fn stored_model(bytes: &[u8]) -> &str {
+    let mut offset = 0;
+    while bytes.get(offset..offset + 4) == Some(b"PK\x03\x04".as_slice()) {
+        let h = &bytes[offset..offset + 30];
+        assert_eq!(u16::from_le_bytes(h[8..10].try_into().unwrap()), 0);
+        let size = u32::from_le_bytes(h[18..22].try_into().unwrap()) as usize;
+        let name_len = u16::from_le_bytes(h[26..28].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(h[28..30].try_into().unwrap()) as usize;
+        let name = &bytes[offset + 30..offset + 30 + name_len];
+        let data = offset + 30 + name_len + extra_len;
+        if name == b"3D/3dmodel.model" {
+            return std::str::from_utf8(&bytes[data..data + size]).unwrap();
+        }
+        offset = data + size;
+    }
+    panic!("3MF model part missing");
+}
+
+#[test]
+fn colored_core_3mf_keeps_object_material_references() {
+    let stop = || false;
+    let a = print_preparation::bridge(10.0, 2.0, 5.0, 8.0, &stop).unwrap();
+    let mut b = a.clone();
+    for p in &mut b.vertices {
+        p[0] += 30.0;
+    }
+    let archive = nodes::stl_export::encode_3mf_colored(&[a, b]).unwrap();
+    let xml = stored_model(&archive);
+    assert!(xml.contains(r#"unit="millimeter""#));
+    assert!(xml.contains(r#"<basematerials id="3">"#));
+    assert!(xml.contains(r##"name="NODES_1" displaycolor="#E64B35""##));
+    assert!(xml.contains(r##"name="NODES_2" displaycolor="#4DBBD5""##));
+    assert!(xml.contains(r#"id="1" name="NODES_1" type="model" pid="3" pindex="0""#));
+    assert!(xml.contains(r#"id="2" name="NODES_2" type="model" pid="3" pindex="1""#));
+    assert!(xml.contains(r#"<item objectid="1"/>"#));
+    assert!(xml.contains(r#"<item objectid="2"/>"#));
+    // A colored geometry file is not a sliced printer archive.
+    assert!(validate_archive_with_estimates(&archive, "fixture-only", &stop).is_err());
+}
+
+fn assert_closed_binary_stl(bytes: &[u8], expected: [f64; 3]) {
+    use std::collections::BTreeMap;
+    type Point = [u32; 3];
+    type Edge = (Point, Point);
+    let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+    assert!(count > 0);
+    assert_eq!(bytes.len(), 84 + 50 * count);
+    let mut edges = BTreeMap::<Edge, (u32, i32)>::new();
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for facet in bytes[84..].chunks_exact(50) {
+        let points: [Point; 3] = std::array::from_fn(|i| {
+            std::array::from_fn(|axis| {
+                let off = 12 + 12 * i + 4 * axis;
+                let value = f32::from_le_bytes(facet[off..off + 4].try_into().unwrap());
+                assert!(value.is_finite());
+                lo[axis] = lo[axis].min(f64::from(value));
+                hi[axis] = hi[axis].max(f64::from(value));
+                // Both signs of zero are the same geometric point.
+                if value == 0.0 { 0 } else { value.to_bits() }
+            })
+        });
+        for i in 0..3 {
+            let (a, b) = (points[i], points[(i + 1) % 3]);
+            assert_ne!(a, b);
+            let (edge, direction) = if a < b { ((a, b), 1) } else { ((b, a), -1) };
+            let entry = edges.entry(edge).or_default();
+            entry.0 += 1;
+            entry.1 += direction;
+        }
+    }
+    for (count, direction) in edges.values() {
+        assert_eq!((*count, *direction), (2, 0));
+    }
+    for axis in 0..3 {
+        assert!((hi[axis] - lo[axis] - expected[axis]).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn all_five_coupon_types_export_closed_binary_stl() {
+    use nodes::stl_export::{OutputFormat, write_bodies};
+    use std::path::PathBuf;
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = std::env::temp_dir().join(format!(
+        "nodes-bambu-coupon-contract-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let _cleanup = Cleanup(directory.clone());
+    let stop = || false;
+    let specimens = [
+        (
+            print_preparation::bridge(10.0, 2.0, 5.0, 8.0, &stop).unwrap(),
+            [14.0, 8.0, 7.0],
+        ),
+        (
+            print_preparation::stepped_tower(12.0, 10.0, 5.0, 1.0, 4, &stop).unwrap(),
+            [12.0, 10.0, 20.0],
+        ),
+        (
+            print_preparation::wall_coupon(0.4, 0.2, 3.0, 10.0, 4, &stop).unwrap(),
+            [1.0, 10.0, 12.0],
+        ),
+        (
+            print_preparation::overhang(45.0, 5.0, 2.0, 10.0, &stop).unwrap(),
+            [7.0, 10.0, 5.0],
+        ),
+        (
+            print_preparation::hole_coupon(10.0, 0.2, 20.0, 4.0, &stop).unwrap(),
+            [20.0, 20.0, 4.0],
+        ),
+    ];
+    for (index, (mesh, expected)) in specimens.into_iter().enumerate() {
+        let path = directory.join(format!("coupon-{index}.stl"));
+        write_bodies(OutputFormat::StlBinary, &path, &[mesh], false).unwrap();
+        assert_closed_binary_stl(&std::fs::read(path).unwrap(), expected);
+    }
+}
