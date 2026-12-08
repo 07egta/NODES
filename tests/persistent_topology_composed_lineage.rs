@@ -3,7 +3,9 @@
 
 use serde_json::Value;
 use solidcraft_geom::{Plane, Vec3};
-use solidcraft_kernel::persistent_topology::{Entity, Reference, Resolution, SnapshotId, TrackedBody};
+use solidcraft_kernel::persistent_topology::{
+    Entity, Reference, Resolution, SnapshotId, TrackedBody,
+};
 use solidcraft_kernel::{
     Body, BoolOp, KernelError, Result, SplitTool, boolean, box_solid, split_faces_with_map,
 };
@@ -84,7 +86,10 @@ fn merged_then_split_face_keeps_both_old_names_non_actionable() -> Result<()> {
     expected.sort_unstable();
     assert_ne!(expected[0], expected[1]);
     for name in [top_name, full_name] {
-        assert_eq!(next.resolve(name), Resolution::Ambiguous(expected.clone()));
+        assert_eq!(
+            next.resolve(name),
+            Resolution::Ambiguous(expected.clone())
+        );
         refused(&next, name);
     }
     assert_eq!(next.resolve(shared_name), Resolution::Deleted);
@@ -97,10 +102,8 @@ fn merged_then_split_face_keeps_both_old_names_non_actionable() -> Result<()> {
     assert_ne!(fresh, top_name);
     assert_ne!(fresh, full_name);
     let next = reload(&next)?;
-    assert_eq!(
-        next.resolve_for_edit(next.snapshot(), fresh)?,
-        expected[0]
-    );
+    let resolved = next.resolve_for_edit(next.snapshot(), fresh)?;
+    assert_eq!(resolved, expected[0]);
     for name in [top_name, full_name, shared_name] {
         refused(&next, name);
     }
@@ -135,12 +138,11 @@ fn failed_and_stale_edits_do_not_change_names_or_call_stale_operations() -> Resu
 
     // A legacy index must be tied to the actual restored native allocation,
     // not merely to identical coordinates and a matching revision number.
-    assert!(restored.migrate_legacy(START, tracked.body(), face).is_err());
+    let wrong_snapshot = restored.migrate_legacy(START, tracked.body(), face);
+    assert!(wrong_snapshot.is_err());
     let restored_body = restored.body().clone();
-    assert_eq!(
-        restored.migrate_legacy(START, &restored_body, face)?,
-        name
-    );
+    let migrated = restored.migrate_legacy(START, &restored_body, face)?;
+    assert_eq!(migrated, name);
     let foreign = SnapshotId {
         object: START.object + 1,
         revision: START.revision,
@@ -192,7 +194,8 @@ fn malformed_reference_records_are_rejected_without_retargeting() -> Result<()> 
         .as_array_mut()
         .ok_or_else(|| invalid("missing mutable records"))?
         .push(duplicate);
-    assert!(TrackedBody::load(&serde_json::to_vec(&corrupt).map_err(json_error)?).is_err());
+    let duplicate_bytes = serde_json::to_vec(&corrupt).map_err(json_error)?;
+    assert!(TrackedBody::load(&duplicate_bytes).is_err());
 
     let restored = TrackedBody::load(&valid)?;
     assert_eq!(restored.resolve(name), Resolution::Resolved(face));
