@@ -325,6 +325,46 @@ pub fn prusament_pla() -> Material {
     }
 }
 
+/// Manufacturer typical data for standard Prusament PETG, not modified grades.
+pub fn prusament_petg() -> Material {
+    let source = |conditions: &str| Source {
+        citation: "https://prusament.com/wp-content/uploads/2022/10/PETG_Prusament_TDS_2021_10_EN.pdf".into(),
+        version: "TDS 1.1 (2022-02-16)".into(),
+        conditions: conditions.into(),
+        kind: SourceKind::ManufacturerTypical,
+    };
+    let printed = |direction: &str, nominal, bounds| Sourced {
+        value: Estimate {
+            nominal,
+            bounds: Some(bounds),
+        },
+        source: source(&format!(
+            "ISO 527-1; {direction}; MK3, 0.20 mm, 100% rectilinear, 250 C nozzle, 80 C bed; TDS pp.2-3"
+        )),
+    };
+    Material {
+        id: "prusament-petg".into(),
+        revision: "tds-1.1-2022-02-16".into(),
+        name: "Prusament PETG".into(),
+        built_in: true,
+        density_kg_m3: Some(Sourced {
+            value: Estimate {
+                nominal: 1270.0,
+                bounds: None,
+            },
+            source: source("ISO 1183, TDS p.2; uncertainty not published"),
+        }),
+        tensile_modulus_pa: [
+            Some(printed("horizontal", 1.5e9, [1.4e9, 1.6e9])),
+            Some(printed("vertical xz", 1.6e9, [1.5e9, 1.7e9])),
+        ],
+        poisson: None,
+        conductivity_w_m_k: None,
+        specific_heat_j_kg_k: None,
+        price_per_kg: None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     pub schema: u32,
