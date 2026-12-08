@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod project_properties;
 
 struct ComputeRequest {
     revision: u64,
@@ -307,6 +308,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    project_properties: Option<project_properties::ProjectProperties>,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -493,6 +495,7 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            project_properties: None,
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -856,6 +859,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.project_properties = None;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2073,6 +2077,10 @@ impl NodesApp {
                             }
                             if ui.button("名前を付けて保存").clicked() {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui.button("作品プロパティ").clicked() {
+                                self.open_project_properties();
                                 ui.close();
                             }
                             ui.separator();
@@ -3408,6 +3416,7 @@ impl NodesApp {
     }
     fn coordinate_popup_allowed(&self) -> bool {
         self.confirm_action.is_none()
+            && self.project_properties.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && self.file_picker.is_none()
@@ -4280,6 +4289,39 @@ impl NodesApp {
             None => {}
         }
     }
+    fn open_project_properties(&mut self) {
+        self.find_open = false;
+        self.palette_open = false;
+        self.command_palette.close();
+        self.project_properties = Some(project_properties::ProjectProperties::new(&self.project));
+    }
+
+    fn project_properties_dialog(&mut self, ctx: &egui::Context) {
+        // Higher-priority document actions cannot apply a draft to another project.
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+        {
+            self.project_properties = None;
+            return;
+        }
+        let Some(properties) = &mut self.project_properties else {
+            return;
+        };
+        match properties.show(ctx, &self.project, self.file_path.as_deref(), self.dirty) {
+            Some(project_properties::Decision::Apply(name)) => {
+                // Set dirty before native drops/close; EditTracker records the
+                // single rename for Undo/Redo without recomputing geometry.
+                self.dirty |= self.project.name != name;
+                self.project.name = name;
+                self.project_properties = None;
+            }
+            Some(project_properties::Decision::Cancel) => self.project_properties = None,
+            None => {}
+        }
+    }
+
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm_action.clone() else {
             return;
@@ -4356,6 +4398,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
+                    self.project_properties = None;
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
@@ -4469,8 +4512,9 @@ impl NodesApp {
 impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
-        self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+        self.canvas.allow_keyboard_zoom_once(
+            !ctx.wants_keyboard_input() && self.project_properties.is_none(),
+        );
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4482,6 +4526,7 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && self.project_properties.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
@@ -4517,6 +4562,7 @@ impl eframe::App for NodesApp {
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
         if self.confirm_action.is_some()
+            || self.project_properties.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
@@ -4575,6 +4621,7 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        self.project_properties_dialog(ctx);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4593,7 +4640,12 @@ impl eframe::App for NodesApp {
         // replacement can change it. The OS order of a mixed drop should not
         // decide which project receives the geometry or discard the new node.
         let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+        let mut drops = ctx.input(|i| i.raw.dropped_files.clone());
+        if self.project_properties.is_some() && !drops.is_empty() {
+            self.notify("作品プロパティを閉じてからファイルを開いてください。", true);
+            drops.clear();
+        }
+        for dropped in drops {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // The drop itself carries no position; the last pointer position is used.
@@ -4642,6 +4694,7 @@ impl eframe::App for NodesApp {
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
+                && self.project_properties.is_none()
                 && self.confirm_action.is_none()
                 && self.file_picker.is_none()
         });
@@ -4692,10 +4745,16 @@ impl eframe::App for NodesApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            if self.dirty {
+            if self.project_properties.is_some() {
+                // The draft is not a project edit until Apply. Let the user
+                // explicitly apply or cancel it before leaving the app.
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_action = Some(PendingAction::Exit);
+            } else {
+                self.apply_departing_gcode_drafts(ctx);
+                if self.dirty {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.confirm_action = Some(PendingAction::Exit);
+                }
             }
         }
         self.save_recovery();
