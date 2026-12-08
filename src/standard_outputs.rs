@@ -198,7 +198,17 @@ fn curve_evaluation(
     let [point, derivative] = current.as_slice() else {
         return Err("曲線の微分結果が不足しています。".into());
     };
-    let tangent = unit(*derivative)?;
+    // Normalize the direction rather than its physical speed. Even finite
+    // derivative components can have an overflowing or subnormal length.
+    let unit_tangent = |d: Point3| {
+        let scale = d.iter().map(|x| x.abs()).fold(0_f64, f64::max);
+        if scale > 0. && scale.is_finite() {
+            unit(d.map(|x| x / scale))
+        } else {
+            unit(d)
+        }
+    };
+    let tangent = unit_tangent(*derivative)?;
     let endpoint = parameter == start || parameter == end;
     let angle = if endpoint && !geometry.closed()? {
         0.
@@ -214,7 +224,7 @@ fn curve_evaluation(
         let [_, derivative] = other.as_slice() else {
             return Err("曲線の微分結果が不足しています。".into());
         };
-        let other = unit(*derivative)?;
+        let other = unit_tangent(*derivative)?;
         norm(cross(tangent, other)).atan2(dot(tangent, other))
     };
     Ok(single([
