@@ -484,7 +484,9 @@ fn duplicate_retains_exact_shape_metadata_and_placement_without_links() {
 fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     let mut p = project();
     let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
-    p.graph.bake_node(upstream, &Tree::single(mesh(0.))).unwrap();
+    p.graph
+        .bake_node(upstream, &Tree::single(mesh(0.)))
+        .unwrap();
     let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
     p.graph.connect(upstream, source, "value").unwrap();
     let id = p
