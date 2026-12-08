@@ -1,3 +1,4 @@
+use crate::canvas_touch::TouchGate;
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -70,6 +71,7 @@ pub struct GraphCanvas {
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
+    touch_gate: TouchGate,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -573,6 +575,7 @@ impl GraphCanvas {
         self.wire_drag = false;
         self.box_start = None;
         self.box_base.clear();
+        self.touch_gate = TouchGate::default();
         self.editing_note = None;
         self.note_focus = false;
         self.fit_selection_requested = false;
@@ -955,6 +958,21 @@ impl GraphCanvas {
                 || p.graph.node(source).is_none_or(|n| n.off))
         {
             self.close_coordinate_keyboard_popup(ui.ctx());
+        }
+        // A cancelled or multi-contact touch must not leak a synthetic click.
+        // Single-contact pen/touch remains handled by existing egui widgets.
+        let touch_blocked = ui.input(|input| {
+            self.touch_gate
+                .observe(&input.raw.events, input.raw.focused, input.pointer.any_down())
+        });
+        if touch_blocked {
+            self.connecting = None;
+            self.dragging = None;
+            self.wire_drag = false;
+            self.box_start = None;
+            self.box_base.clear();
+            // Disable before allocating the canvas response and its children.
+            ui.disable();
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
