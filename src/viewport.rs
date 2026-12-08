@@ -447,6 +447,7 @@ struct PickPoint {
 
 struct Projection {
     hash: u64,
+    reduced_shading: bool,
     /// `true` when the solid surfaces are in `image`, not in `under`.
     raster: bool,
     rect: Rect,
@@ -864,11 +865,7 @@ impl Viewport {
         });
         let active = !self.scene.triangles.is_empty()
             && (editing || response.dragged() || self.auto_rotate || items.is_none());
-        if self.frame_budget.update(now, active) {
-            // Shading only: retain the geometry hash used by press/box selection.
-            // The identical owner buffer and hit geometry are rebuilt below.
-            self.projected = None;
-        }
+        self.frame_budget.update(now, active);
         if let Some(delay) = self.frame_budget.recovery_delay(now, active) {
             ui.ctx().request_repaint_after(delay);
         }
@@ -876,7 +873,13 @@ impl Viewport {
         let camera = self.camera(rect);
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
-        if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+        // Do not throw away an already complete full-quality projection just
+        // to downgrade its shading. Apply reduced shading to the next rebuild.
+        // Once idle, a reduced cached projection is rebuilt once at full quality.
+        // The geometry hash used by press/box selection never depends on shading.
+        if self.projected.as_ref().is_none_or(|p| {
+            p.hash != projection_hash || (p.reduced_shading && !self.frame_budget.reduced())
+        }) {
             let started = std::time::Instant::now();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
             if let Some(image) = projection.image.take() {
@@ -988,7 +991,12 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
-        if self.frame_budget.reduced() && !self.scene.triangles.is_empty() {
+        if self
+            .projected
+            .as_ref()
+            .is_some_and(|projection| projection.reduced_shading)
+            && !self.scene.triangles.is_empty()
+        {
             painter.text(
                 rect.right_top() + Vec2::new(-14.0, 12.0),
                 Align2::RIGHT_TOP,
@@ -1968,6 +1976,7 @@ impl Viewport {
         }
         Projection {
             hash,
+            reduced_shading,
             raster: raster_on,
             rect,
             raster_size,

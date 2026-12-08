@@ -115,6 +115,7 @@ fn interactive_preview_restores_without_new_geometry_or_input() {
     };
     frame(&mut viewport, 1.0, false);
     assert!(viewport.frame_budget.reduced());
+    assert!(viewport.projected.as_ref().unwrap().reduced_shading);
     let generation = viewport.generation;
     viewport.auto_rotate = false;
     frame(&mut viewport, 1.05, true);
@@ -124,6 +125,7 @@ fn interactive_preview_restores_without_new_geometry_or_input() {
     assert!(viewport.frame_budget.recovery_delay(1.1, false).is_some());
     frame(&mut viewport, 1.25, false);
     assert!(!viewport.frame_budget.reduced());
+    assert!(!viewport.projected.as_ref().unwrap().reduced_shading);
     assert_eq!(viewport.generation, generation);
 }
 
@@ -179,4 +181,32 @@ fn benchmark_adaptive_shading_projection() {
             q(99)
         );
     }
+}
+
+#[test]
+fn interactive_budget_keeps_an_unchanged_full_projection() {
+    let mut viewport = fixture();
+    viewport.first_fit = false;
+    let context = egui::Context::default();
+    let frame = |viewport: &mut Viewport, time, pending| {
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 300.))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let items = if pending { None } else { Some(&[][..]) };
+                    viewport.show_snapshot(ui, items, true, false);
+                });
+            },
+        );
+    };
+    frame(&mut viewport, 1.0, false);
+    assert!(!viewport.projected.as_ref().unwrap().reduced_shading);
+    viewport.frame_budget.observe_full(Duration::from_millis(30));
+    frame(&mut viewport, 1.05, true);
+    assert!(viewport.frame_budget.reduced());
+    assert!(!viewport.projected.as_ref().unwrap().reduced_shading);
 }

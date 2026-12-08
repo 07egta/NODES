@@ -179,7 +179,14 @@ fn report(count: usize, mode: &str, samples: &mut [FrameSample]) {
 #[test]
 #[ignore = "manual paired release canvas benchmark"]
 fn benchmark_canvas_frame_budget_100_1000_10000() {
+    let requested = std::env::var("NODES_CANVAS_BENCH_COUNT")
+        .ok()
+        .map(|value| value.parse::<usize>().expect("invalid benchmark count"));
+    assert!(requested.is_none_or(|count| [100, 1_000, 10_000].contains(&count)));
     for count in [100, 1_000, 10_000] {
+        if requested.is_some_and(|wanted| wanted != count) {
+            continue;
+        }
         let mut test = Fixture::new(count);
         for _ in 0..10 {
             test.frame(vec![]);
