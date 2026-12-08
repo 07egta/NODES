@@ -1148,5 +1148,5 @@
 
 ### 2026-12-09 03:13 JST: B-rep移植APIとブーリアン候補を検証
 
-- [#916のCheck](https://github.com/07egta/NODES/actions/runs/48085602792)で、現行mainとの合成コミット `d9bb6c3725cbb35c27abe34e678e6b0c090762f1` はLinux 2,222件、Windows 2,218件合格（失敗0件、無視27件）。[WindowsのZIP](https://github.com/07egta/NODES/actions/runs/48085602792/artifacts/16195939130)に含まれる1,033ファイルをハッシュで照合し、CIの展開後CLIも通った。既存の3DM取込テストは合格したが、新しい変換APIのカーネル専用6件は通常ジョブの実行ログにない。専用テストの結果を確認するまでmainへは入れていない。
+- [#916のCheck](https://github.com/07egta/NODES/actions/runs/48085602792)で、現行mainとの合成コミット `d9bb6c3725cbb35c27abe34e678e6b0c090762f1` はLinux 2,222件、Windows 2,218件合格（失敗0件、無視27件）。[WindowsのZIP](https://github.com/07egta/NODES/actions/runs/48085602792/artifacts/16195939130)に含まれる1,033ファイルをハッシュで照合し、CIの展開後CLIも通った。既存の3DM取込テストは合格したが、新しい変換APIのカーネル専用6件は通常ジョブの実行ログにない。GitHub上で03:11 JSTに `8afcd9fab05a724004c516ae4b878f4e8c43515e` としてmainへ統合されたことを確認。変換APIの専用テストと統合後CIは未確認。
 - [#986のCheck](https://github.com/07egta/NODES/actions/runs/48060774674)で、現行mainとの合成コミット `b37eacc344ae0e9ec91cac2fc0322f46d795343a` はLinux 2,222件、Windows 2,218件合格（失敗0件、無視27件）。[候補のLinux配布物](https://github.com/07egta/NODES/actions/runs/48060774674/artifacts/16176724413)とmainで、内部の穴・貫通穴・半分重なる切削・接触のみ・離れた切削を各2か所で比較。10条件とも保存／再読込後の体積、閉じた位相、STLのバイト列が一致した。アプリでの処理速度や、各ケースが高速化処理を通ったことは未計測。ドラフトのまま、mainには未反映。
