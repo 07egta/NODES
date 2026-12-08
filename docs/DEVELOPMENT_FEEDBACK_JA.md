@@ -1278,3 +1278,9 @@
 
 - [#595](https://github.com/07egta/NODES/pull/595) は[旧mainの候補CI](https://github.com/07egta/NODES/actions/runs/48166305434)でLinux 2,226件・Windows 2,222件が合格。Windows配布ZIPの1,033ファイルと展開後CLIまで確認した。同じ修正を現行 `0026bde` に合わせ、[新しい候補CI](https://github.com/07egta/NODES/actions/runs/48177289689)を開始。未マージ。
 - NURBSの [Draft #1288](https://github.com/07egta/NODES/pull/1288) は[旧mainとの候補CI](https://github.com/07egta/NODES/actions/runs/48163099725) で両OSに合格。Windowsの曲線連続性テスト21件、配布ZIPと展開後CLIも確認。Draftは維持し、別々の曲線が許容差付近にあるときの判定は引き続き検証する。
+
+### 2026-12-09 07:44 JST — 長い配線のエラー原因表示を現 main に追従（#524）
+
+- 既存 Ready PR [#524](https://github.com/07egta/NODES/pull/524) の `src/melt.rs` の競合を解消。256 段の上限を作品内のノード数で制限する追跡に替え、深い経路だけ ID を索引化。現 main の名前付き無線接続で実際の原因をたどる処理を残し、260 段を越える配線・壊れた循環・無線接続経由の復旧テストを追加。
+- 現 main `0026bdeb`、PR 先端 `b2667121`、GitHub 署名候補 `2d073880`、候補ツリー `2654bab1`。差分は `src/melt.rs` のみ。旧両 OS 合格とは別に [現候補 Check 48179229599](https://github.com/07egta/NODES/actions/runs/48179229599) を開始。未マージ。
+- 走査の独立モデル 6,080 ケースで参照実装と一致。旧 main `f57f983` の配布 CLI でも 31〜513 段の正常・エラー計 32 回で評価器の原因は正しかった。いずれも新しい GUI の動作確認ではない。Linux・Windows の新候補 CI を待つ。
