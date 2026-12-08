@@ -2233,11 +2233,21 @@ impl NodesApp {
                                 self.diagnostics_window.open = true;
                                 ui.close();
                             }
-                            if ui.button("選択にズーム  Shift+F").clicked() {
+                            if ui
+                                .add_enabled(
+                                    !self.canvas.selected.is_empty(),
+                                    egui::Button::new("選択にズーム  Shift+F"),
+                                )
+                                .clicked()
+                            {
                                 self.canvas.fit_selection_requested = true;
                                 ui.close();
                             }
-                            if ui.button("全体表示  F").clicked() {
+                            if ui.button("キャンバス全体を表示  Home").clicked() {
+                                self.canvas.fit_requested = true;
+                                ui.close();
+                            }
+                            if ui.button("形とキャンバスの全体表示  F").clicked() {
                                 self.canvas.fit_requested = true;
                                 self.fit_preview();
                                 ui.close();
@@ -3492,13 +3502,16 @@ impl NodesApp {
                             }
                             if ui
                                 .small_button("全体")
-                                .on_hover_text("すべてのノードを画面に収める · F")
+                                .on_hover_text("すべてのノードを画面に収める · Home")
                                 .clicked()
                             {
                                 self.canvas.fit_requested = true;
                             }
                             if ui
-                                .small_button("選択")
+                                .add_enabled(
+                                    !self.canvas.selected.is_empty(),
+                                    egui::Button::new("選択").small(),
+                                )
                                 .on_hover_text("選んだノードにズーム · Shift+F")
                                 .clicked()
                             {
@@ -3579,7 +3592,13 @@ impl NodesApp {
                                     ui.close();
                                 }
                             });
-                            ui.label(theme::small(format!("{:.0}%", self.project.zoom * 100.)));
+                            let percent = self.project.zoom * 100.;
+                            let zoom_label = if percent < 1. {
+                                format!("{percent:.4}%")
+                            } else {
+                                format!("{percent:.0}%")
+                            };
+                            ui.label(theme::small(zoom_label));
                         });
                     });
                 let stale = self.stale();
