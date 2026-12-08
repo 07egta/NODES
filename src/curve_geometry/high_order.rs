@@ -89,6 +89,53 @@ fn local_value(
     finite_h(net[q])
 }
 
+// Pick a numerically useful local origin for highly unequal active weights.
+// Use the existing de Boor recurrence on four independent weight contributions
+// at a time; this does not alter knot selection, interpolation or basis math.
+fn jet_anchor(controls: &[Homogeneous], knots: &[f64], first: usize, t: f64) -> R<usize> {
+    let (min_weight, max_weight) = controls.iter().fold(
+        (f64::INFINITY, 0.0_f64),
+        |(lo, hi), h| (lo.min(h[3]), hi.max(h[3])),
+    );
+    // Retain the original inexpensive origin for well-scaled weights.
+    if max_weight <= 1024. * min_weight {
+        return Ok(0);
+    }
+    let p = controls.len() - 1;
+    let mut best = -1.;
+    let mut anchor = 0;
+    for start in (0..controls.len()).step_by(4) {
+        let mut contributions: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
+        let count = (controls.len() - start).min(4);
+        for (offset, h) in controls[start..start + count].iter().enumerate() {
+            contributions[start + offset][offset] = h[3];
+        }
+        let values = local_value(contributions, knots, first, p, 0, t)?;
+        for (offset, &value) in values.iter().take(count).enumerate() {
+            if value > best {
+                best = value;
+                anchor = start + offset;
+            }
+        }
+    }
+    Ok(anchor)
+}
+
+fn centered_net(controls: &[Homogeneous], anchor: usize) -> R<(Point3, LocalNet)> {
+    let h = controls[anchor];
+    let origin = checked([h[0] / h[3], h[1] / h[3], h[2] / h[3]])?;
+    let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
+    for (slot, h) in net.iter_mut().zip(controls) {
+        *slot = finite_h([
+            (-origin[0]).mul_add(h[3], h[0]),
+            (-origin[1]).mul_add(h[3], h[1]),
+            (-origin[2]).mul_add(h[3], h[2]),
+            h[3],
+        ])?;
+    }
+    Ok((origin, net))
+}
+
 impl NurbsCurve {
     /// Returns C, C', ..., C^(order) in the native knot parameter.
     /// The result evaluates the mathematical NURBS using binary64 arithmetic;
@@ -111,24 +158,20 @@ impl NurbsCurve {
             return Err("NURBS の有効ノット区間がありません。".into());
         }
 
-        // Center the homogeneous spatial components before differentiating.
-        // This reduces cancellation caused by a large common translation.
-        let anchor = self.h[first];
-        let origin = checked([
-            anchor[0] / anchor[3],
-            anchor[1] / anchor[3],
-            anchor[2] / anchor[3],
-        ])?;
-        let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
-        for (j, slot) in net.iter_mut().take(p + 1).enumerate() {
-            let h = self.h[first + j];
-            *slot = finite_h([
-                (-origin[0]).mul_add(h[3], h[0]),
-                (-origin[1]).mul_add(h[3], h[1]),
-                (-origin[2]).mul_add(h[3], h[2]),
-                h[3],
-            ])?;
-        }
+        // Center on the dominant active rational contribution when weights
+        // differ greatly. In particular, a tiny derivative next to a heavily
+        // weighted end no longer subtracts two almost equal order-one terms.
+        let controls = &self.h[first..=s];
+        let anchor = jet_anchor(controls, k, first, t)?;
+        let (origin, mut net) = centered_net(controls, anchor).or_else(|err| {
+            if anchor == 0 {
+                Err(err)
+            } else {
+                // A different origin may exceed the representable spatial
+                // range; retain the old origin in that case.
+                centered_net(controls, 0)
+            }
+        })?;
 
         let mut hjet = [[0.; 4]; ROWS];
         hjet[0] = local_value(net, k, first, p, 0, t)?;
@@ -161,9 +204,21 @@ impl NurbsCurve {
         for r in 0..=order {
             let mut c = [hjet[r][0], hjet[r][1], hjet[r][2]];
             for (j, h) in hjet.iter().enumerate().take(r + 1).skip(1) {
-                let coeff = BINOMIAL[r][j] * h[3];
+                let binomial = BINOMIAL[r][j];
+                let coeff = binomial * h[3];
                 for (axis, x) in c.iter_mut().enumerate() {
-                    *x = (-coeff).mul_add(result[r - j][axis], *x);
+                    let previous = result[r - j][axis];
+                    if previous == 0. || h[3] == 0. {
+                        continue;
+                    }
+                    *x = if coeff.is_finite() {
+                        (-coeff).mul_add(previous, *x)
+                    } else {
+                        // W^(j) can be finite while binomial * W^(j)
+                        // overflows. Multiply the smaller spatial term first
+                        // instead of creating infinity (or infinity * zero).
+                        (-h[3]).mul_add(binomial * previous, *x)
+                    };
                 }
             }
             result[r] = checked(c.map(|x| x / w))?;
@@ -357,6 +412,109 @@ mod tests {
             }
         }
         assert!(d[5].iter().all(|x| x.is_finite()));
+    }
+
+    fn relative(actual: f64, expected: f64, tol: f64) {
+        assert!(
+            actual.is_finite() && (actual - expected).abs() <= tol * expected.abs(),
+            "{actual:e} != {expected:e}"
+        );
+    }
+
+    #[test]
+    fn extreme_weight_linear_jet_matches_closed_form_at_both_ends() {
+        let eps = 1e-12_f64;
+        for weights in [[eps, 1.], [1., eps]] {
+            let curve = NurbsCurve::new(
+                1,
+                vec![[0.; 3], [1., 0., 0.]],
+                weights.to_vec(),
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap();
+            for t in [0., eps, 0.25, 0.5, 1. - eps, 1.] {
+                let w = (1. - t) * weights[0] + t * weights[1];
+                let dw = weights[1] - weights[0];
+                let jet = curve.derivative_jet(t, 5, KnotSide::Right).unwrap();
+                near(jet[0][0], t * weights[1] / w, 2e-15);
+                let mut expected = weights[0] * weights[1] / (w * w);
+                for (order, row) in jet.iter().enumerate().skip(1) {
+                    if order > 1 {
+                        expected *= -(order as f64) * dw / w;
+                    }
+                    relative(row[0], expected, 2e-11);
+                    assert_eq!([row[1], row[2]], [0., 0.]);
+                }
+            }
+        }
+    }
+
+    fn weighted_kink(eps: f64) -> NurbsCurve {
+        NurbsCurve::new(
+            2,
+            vec![
+                [0.; 3],
+                [0.5, 0., 0.],
+                [1., 0., 0.],
+                [2., 0., 0.],
+                [3., 0., 0.],
+            ],
+            vec![eps, eps, 1., eps, eps],
+            vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn extreme_weight_repeated_knot_keeps_one_sided_jets() {
+        let eps = 1e-12;
+        let curve = weighted_kink(eps);
+        let left = curve.derivative_jet(0.5, 2, KnotSide::Left).unwrap();
+        let right = curve.derivative_jet(0.5, 2, KnotSide::Right).unwrap();
+        assert_eq!(left[0], [1., 0., 0.]);
+        assert_eq!(right[0], left[0]);
+        relative(left[1][0], 2. * eps, 2e-11);
+        relative(right[1][0], 4. * eps, 2e-11);
+        relative(left[2][0], -16. * eps * (1. - eps), 2e-11);
+        relative(right[2][0], 32. * eps * (1. - eps), 2e-11);
+    }
+
+    #[test]
+    fn weighted_kink_jets_agree_with_point_differences_inside_spans() {
+        let curve = weighted_kink(1e-4);
+        let h = 1e-5;
+        // Never cross the repeated knot with a centered finite difference.
+        for t in [0.2, 0.49, 0.51, 0.8] {
+            let lo = curve.point(t - h).unwrap()[0];
+            let mid = curve.point(t).unwrap()[0];
+            let hi = curve.point(t + h).unwrap()[0];
+            let jet = curve.derivative_jet(t, 2, KnotSide::Right).unwrap();
+            near(jet[0][0], mid, 2e-15);
+            near(jet[1][0], (hi - lo) / (2. * h), 1e-7);
+            near(jet[2][0], ((hi - mid) - (mid - lo)) / (h * h), 1e-5);
+        }
+    }
+
+    #[test]
+    fn finite_rational_jet_survives_overflowing_binomial_coefficient() {
+        let span = 3e-309;
+        // W' = -0.5 / span is finite, but 2 * W' is not.
+        // Test both an identically zero curve and a nonzero tiny coordinate.
+        for delta in [0., 1e-310] {
+            let curve = NurbsCurve::new(
+                1,
+                vec![[0.; 3], [delta, 0., 0.]],
+                vec![1., 0.5],
+                vec![0., 0., span, span],
+            )
+            .unwrap();
+            let jet = curve.derivative_jet(0., 2, KnotSide::Right).unwrap();
+            let first = (0.5 * delta) / span;
+            let second = first / span;
+            relative(jet[1][0], first, 2e-12);
+            relative(jet[2][0], second, 2e-12);
+            assert_eq!([jet[2][1], jet[2][2]], [0., 0.]);
+        }
     }
 
     #[test]
