@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_selection_layout.rs"]
+mod selection_layout;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -37,6 +40,8 @@ pub(crate) struct CoordinateIntent {
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
+    /// Session-only exclusions for layout commands, not general node locks.
+    layout_locked: BTreeSet<NodeId>,
     /// How faint wires that do not touch the selection are drawn (display only).
     pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
@@ -579,6 +584,7 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+        self.layout_locked.clear();
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {

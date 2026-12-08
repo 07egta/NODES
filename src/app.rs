@@ -3505,61 +3505,7 @@ impl NodesApp {
                                 self.canvas.fit_selection_requested = true;
                             }
                             ui.menu_button("整列ほか", |ui| {
-                                if ui.button("全体を自動整列").clicked() {
-                                    self.canvas.auto_arrange(&mut self.project);
-                                    ui.close();
-                                }
-                                ui.separator();
-                                let n = self.canvas.selected.len();
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 0);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：上端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 1);
-                                    ui.close();
-                                }
-                                for (label, axis, edge) in [
-                                    ("選択：右端を揃える", 0, 2),
-                                    ("選択：左右の中央を揃える", 0, 1),
-                                    ("選択：下端を揃える", 1, 2),
-                                    ("選択：上下の中央を揃える", 1, 1),
-                                ] {
-                                    if ui.add_enabled(n >= 2, egui::Button::new(label)).clicked() {
-                                        self.canvas.align_selected_edge(
-                                            &mut self.project,
-                                            axis,
-                                            edge,
-                                        );
-                                        ui.close();
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：横方向の均等間隔"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.canvas.distribute_selected(&mut self.project, 0);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：縦方向の均等間隔"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.canvas.distribute_selected(&mut self.project, 1);
-                                    ui.close();
-                                }
+                                self.canvas.selection_layout_menu(ui, &mut self.project);
                                 ui.separator();
                                 let mut minimap = !self.canvas.hide_minimap;
                                 if ui
