@@ -144,3 +144,113 @@ fn canvas_operation_revalidates_deleted_and_disabled_targets() {
     assert!(canvas.commit_cad_input(&mut p, action).is_err());
     assert_eq!(p, before);
 }
+
+fn open_object_list(
+    ctx: &egui::Context,
+    canvas: &mut GraphCanvas,
+    p: &mut Project,
+    target: NodeId,
+) -> egui::FullOutput {
+    let port = input_pos(
+        p.graph.node(target).unwrap(),
+        0,
+        canvas.last_rect.unwrap(),
+        p.pan,
+        p.zoom,
+    );
+    let painted = click(ctx, canvas, p, port, egui::PointerButton::Secondary);
+    let entry = find_text(&painted, "CAD オブジェクトを参照…").expect("CAD picker entry");
+    // The real egui submenu can open by hover or click.
+    for _ in 0..12 {
+        let painted = frame(ctx, canvas, p, vec![egui::Event::PointerMoved(entry)]);
+        if find_text(&painted, "選択を取り消す").is_some() {
+            return painted;
+        }
+    }
+    let painted = click(ctx, canvas, p, entry, egui::PointerButton::Primary);
+    assert!(find_text(&painted, "選択を取り消す").is_some());
+    painted
+}
+
+fn choice_label(object: ObjectId) -> String {
+    format!("#{} · test point", object.0)
+}
+
+#[test]
+fn real_picker_confirmation_and_cancellation_are_atomic() {
+    let (ctx, mut canvas, mut p, target, _) = fixture();
+    let before = p.clone();
+    let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
+    let cancel = find_text(&painted, "選択を取り消す").unwrap();
+    click(&ctx, &mut canvas, &mut p, cancel, egui::PointerButton::Primary);
+    assert_eq!(p, before);
+
+    let (ctx, mut canvas, mut p, target, object) = fixture();
+    let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
+    let choice = find_text(&painted, &choice_label(object)).unwrap();
+    click(&ctx, &mut canvas, &mut p, choice, egui::PointerButton::Primary);
+    let node = p.graph.node(target).unwrap();
+    assert_eq!(node.kind, NodeKind::ParamPoint);
+    let source = node.inputs["point"];
+    assert_eq!(p.cad_scene.references().len(), 1);
+    assert_eq!(p.cad_scene.references()[0].object, object);
+    assert_eq!(p.cad_scene.references()[0].node, source);
+    let evaluation = nodes::engine::Evaluator::default().evaluate(&p.graph, &|| false);
+    assert_eq!(
+        evaluation.outputs[&target],
+        Ok(nodes::model::Tree::single(Value::Point([2., 3., 4.])))
+    );
+}
+
+#[test]
+fn deleted_object_during_press_cannot_select_the_replacement_row() {
+    let (ctx, mut canvas, mut p, target, first) = fixture();
+    let second = p
+        .cad_insert(
+            &Value::Point([9., 8., 7.]),
+            CadMetadata {
+                name: "test point".into(),
+                ..Default::default()
+            },
+            &|| false,
+        )
+        .unwrap();
+    let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
+    let choice = find_text(&painted, &choice_label(first)).unwrap();
+    frame(&ctx, &mut canvas, &mut p, vec![egui::Event::PointerMoved(choice)]);
+    let pointer = |pressed| egui::Event::PointerButton {
+        pos: choice,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&ctx, &mut canvas, &mut p, vec![pointer(true)]);
+    assert!(p.cad_scene.references().is_empty());
+
+    p.cad_remove(first).unwrap();
+    let before = p.clone();
+    let shifted = frame(&ctx, &mut canvas, &mut p, vec![]);
+    assert!(find_text(&shifted, &choice_label(first)).is_none());
+    let replacement = find_text(&shifted, &choice_label(second)).expect("replacement row");
+    assert!((replacement.y - choice.y).abs() < 3.);
+    frame(&ctx, &mut canvas, &mut p, vec![pointer(false)]);
+    assert_eq!(p, before);
+}
+
+#[test]
+fn replacing_document_dismisses_real_picker_even_if_node_and_object_ids_repeat() {
+    let (ctx, mut canvas, mut p, target, object) = fixture();
+    let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
+    let stale = find_text(&painted, &choice_label(object)).unwrap();
+    let (_, _, replacement, new_target, new_object) = fixture();
+    assert_eq!(new_target, target);
+    assert_eq!(new_object, object);
+    p = replacement;
+    p.name = "replacement document".into();
+    canvas.restore_graph(&p.graph);
+    let before = p.clone();
+    let restored = frame(&ctx, &mut canvas, &mut p, vec![]);
+    assert!(find_text(&restored, "選択を取り消す").is_none());
+    click(&ctx, &mut canvas, &mut p, stale, egui::PointerButton::Primary);
+    assert_eq!(p, before);
+}

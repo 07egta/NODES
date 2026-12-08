@@ -1987,7 +1987,13 @@ impl GraphCanvas {
                                                 id.0,
                                                 ui_polish::one_line(name, 32)
                                             );
-                                            if ui.button(label).clicked() {
+                                            // The row index can change between pointer press
+                                            // and release. Key each choice by the object itself.
+                                            let choice = ui.push_id(
+                                                ("cad_reference_choice", id.0),
+                                                |ui| ui.button(label),
+                                            );
+                                            if choice.inner.clicked() {
                                                 to_reference = Some(CadInputIntent {
                                                     target: n.id,
                                                     key: spec.key,
