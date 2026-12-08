@@ -5,19 +5,28 @@ use nodes::forms_primitives::{torus_cage, tube_cage};
 use nodes::kernel_bridge as kb;
 use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
 use nodes::persistence::{Project, decode_project};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
 
 fn closed_genus_one<'a>(vertices: usize, faces: impl Iterator<Item = &'a [u32]>) {
     let mut edges = BTreeMap::<(u32, u32), (usize, i32)>::new();
     let mut neighbors = vec![Vec::new(); vertices];
+    let mut links = vec![Vec::new(); vertices];
     let mut face_count = 0;
     for face in faces {
         face_count += 1;
         assert!(face.len() >= 3);
         assert_eq!(face.iter().collect::<BTreeSet<_>>().len(), face.len());
+        for (i, &v) in face.iter().enumerate() {
+            assert!((v as usize) < vertices);
+            let prev = face[(i + face.len() - 1) % face.len()];
+            let next = face[(i + 1) % face.len()];
+            links[v as usize].push((prev, next));
+        }
         for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
             assert!((a as usize) < vertices && (b as usize) < vertices);
             let edge = edges.entry((a.min(b), a.max(b))).or_default();
@@ -39,6 +48,23 @@ fn closed_genus_one<'a>(vertices: usize, faces: impl Iterator<Item = &'a [u32]>)
         stack.extend(neighbors[v].iter().copied());
     }
     assert!(seen.into_iter().all(|v| v));
+
+    // Each vertex link must be one cycle, not two closed sheets meeting at a point.
+    for arcs in links {
+        assert!(!arcs.is_empty());
+        let mut successors = BTreeMap::new();
+        for (a, b) in arcs {
+            assert!(successors.insert(a, b).is_none());
+        }
+        let first = *successors.keys().next().unwrap();
+        let mut v = first;
+        let mut visited = BTreeSet::new();
+        while visited.insert(v) {
+            v = successors[&v];
+        }
+        assert_eq!(v, first);
+        assert_eq!(visited.len(), successors.len());
+    }
 }
 
 fn signed_volume(mesh: &Mesh) -> f64 {
@@ -69,7 +95,8 @@ fn max_residual(mesh: &Mesh) -> f64 {
 fn periodic_torus_control_and_preview_are_distinct_geometries() {
     let exact_volume = 2. * PI * PI * 30. * 8. * 8.;
     let mut previous_error = f64::INFINITY;
-    for (segments, expected_max) in [(8, 4.389_981_866_818_85), (16, 1.146_611_147_120_751_2)] {
+    let cases = [(8, 4.389_981_866_818_85), (16, 1.146_611_147_120_751_2)];
+    for (segments, expected_max) in cases {
         let start = Instant::now();
         let cage = torus_cage(30., 8., segments, segments, &|| false).unwrap();
         assert_eq!(cage.vertices().len(), segments * segments);
@@ -218,14 +245,43 @@ fn invalid_dimensions_resolution_and_cancellation_fail_closed() {
         assert!(torus_cage(30., 8., 8, count, &|| false).is_err());
         assert!(tube_cage(12., 8., 20., count, false, &|| false).is_err());
     }
-    assert_eq!(
-        torus_cage(30., 8., 8, 8, &|| true).unwrap_err(),
-        kb::STOPPED
+    let error = torus_cage(30., 8., 8, 8, &|| true).unwrap_err();
+    assert_eq!(error, kb::STOPPED);
+    let error = tube_cage(12., 8., 20., 8, true, &|| true).unwrap_err();
+    assert_eq!(error, kb::STOPPED);
+
+    let calls = Cell::new(0);
+    let stop = || {
+        let count = calls.get() + 1;
+        calls.set(count);
+        count >= 3
+    };
+    let error = torus_cage(30., 8., 8, 12, &stop).unwrap_err();
+    assert_eq!(error, kb::STOPPED);
+    assert_eq!(calls.get(), 3);
+}
+
+#[test]
+fn unequal_periodic_dimensions_preserve_both_seams() {
+    let (u, v) = (5, 9);
+    let cage = torus_cage(30., 8., u, v, &|| false).unwrap();
+    assert_eq!(cage.vertices().len(), u * v);
+    assert_eq!(cage.faces().len(), u * v);
+    let last_u = (u - 1) as u32;
+    let last_v = ((v - 1) * u) as u32;
+    let u_seam = vec![last_u, 0, u as u32, 2 * u as u32 - 1];
+    let v_seam = vec![last_v, last_v + 1, 1, 0];
+    let both_seams = vec![last_v + last_u, last_v, 0, last_u];
+    assert_eq!(cage.faces()[u - 1], u_seam);
+    assert_eq!(cage.faces()[(v - 1) * u], v_seam);
+    assert_eq!(cage.faces()[u * v - 1], both_seams);
+    closed_genus_one(cage.vertices().len(), cage.faces().iter().map(Vec::as_slice));
+    let mesh = cage.preview();
+    closed_genus_one(
+        mesh.vertices.len(),
+        mesh.triangles.iter().map(|t| t.as_slice()),
     );
-    assert_eq!(
-        tube_cage(12., 8., 20., 8, true, &|| true).unwrap_err(),
-        kb::STOPPED
-    );
+    assert!(signed_volume(mesh) > 0.);
 }
 
 #[test]

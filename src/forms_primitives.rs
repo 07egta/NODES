@@ -54,12 +54,9 @@ fn periodic_profile_cage(
             vertices.push([radius * cos, radius * sin, z]);
             let a = index(row, col);
             let b = index(row, next_col);
-            faces.push(vec![
-                a,
-                b,
-                index(next_row, next_col),
-                index(next_row, col),
-            ]);
+            let c = index(next_row, next_col);
+            let d = index(next_row, col);
+            faces.push(vec![a, b, c, d]);
             if sharp_rings {
                 creases.insert((a.min(b), a.max(b)));
             }
