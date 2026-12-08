@@ -36,8 +36,8 @@ Usage:
   nodes-cli diff-content BEFORE.morph AFTER.morph
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
-  nodes-cli cad-preview PROJECT.morph REQUEST.json
-  nodes-cli cad-apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli cad-preview PROJECT.morph REQUEST.json|REQUEST.cadcmd
+  nodes-cli cad-apply PROJECT.morph REQUEST.json|REQUEST.cadcmd OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
@@ -532,8 +532,19 @@ fn cad_command(
         }
     }
     let mut project = load_project(input)?;
-    let invocation: Invocation = serde_json::from_slice(&read_request_bytes(request)?)
-        .map_err(|error| problem("invalid_request", error.to_string()))?;
+    let bytes = read_request_bytes(request)?;
+    let invocation: Invocation = if request
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cadcmd"))
+    {
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| problem("invalid_request", error.to_string()))?;
+        Invocation::from_named_text(text).map_err(|error| problem("invalid_request", error))?
+    } else {
+        serde_json::from_slice(&bytes)
+            .map_err(|error| problem("invalid_request", error.to_string()))?
+    };
     let start = Instant::now();
     let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
     let mut runner = invocation

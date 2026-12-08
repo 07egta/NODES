@@ -2,7 +2,9 @@
 //! edit tracker records the single confirmed graph change; previews run off-thread.
 use crate::viewport::{PreviewItem, Viewport};
 use eframe::egui;
-use nodes::cad_command::{Arg, ArgType, CommandKind, CommandRunner, Prepared, PreviewRequest};
+use nodes::cad_command::{
+    Arg, ArgType, CommandKind, CommandRunner, Invocation, Prepared, PreviewRequest,
+};
 use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId};
 use std::sync::{
@@ -41,6 +43,7 @@ pub(super) struct CommandUi {
 enum Action {
     None,
     Start(CommandKind),
+    StartNamed(Invocation),
     Repeat,
     Submit(Arg),
     Invalid(String),
@@ -90,6 +93,28 @@ fn unavailable_reason(
     } else {
         Some("有効な B-rep ノードを1つ選択してください。")
     }
+}
+
+/// Text requests must not silently target a different object than the GUI
+/// preselection. The headless host instead uses the explicit numeric ID.
+fn start_named(
+    runner: &mut CommandRunner,
+    invocation: &Invocation,
+    graph: &Graph,
+    revision: u64,
+    selected: Option<NodeId>,
+    at: [f32; 2],
+) -> Result<(), String> {
+    let kind = CommandKind::from_name(&invocation.command).ok_or("未知のコマンドです。")?;
+    if let Some(reason) = unavailable_reason(kind, graph, selected) {
+        return Err(reason.into());
+    }
+    if kind == CommandKind::MoveBrep
+        && invocation.args.first() != selected.map(Arg::BrepNode).as_ref()
+    {
+        return Err("source と現在の選択が一致しません。".into());
+    }
+    runner.start_with_args(kind, &invocation.args, graph, revision, at)
 }
 
 impl CommandUi {
@@ -348,10 +373,7 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(
-                            self.job.is_none(),
-                            egui::Button::new("プレビュー (Enter)"),
-                        )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -375,7 +397,7 @@ impl CommandUi {
                     egui::TextEdit::singleline(&mut self.entry)
                         .hint_text("Line / Box / Move / 直線 / 移動")
                         .desired_width(280.)
-                        .char_limit(128),
+                        .char_limit(1024),
                 );
                 if self.focus_entry {
                     response.request_focus();
@@ -388,6 +410,11 @@ impl CommandUi {
                 if !composing && (ui.button("実行").clicked() || enter) {
                     action = if self.entry.trim().is_empty() && self.runner.last().is_some() {
                         Action::Repeat
+                    } else if self.entry.contains(';') {
+                        match Invocation::from_named_text(&self.entry) {
+                            Ok(invocation) => Action::StartNamed(invocation),
+                            Err(error) => Action::Invalid(error),
+                        }
                     } else {
                         match CommandKind::from_name(&self.entry) {
                             Some(kind) => Action::Start(kind),
@@ -395,8 +422,18 @@ impl CommandUi {
                         }
                     };
                 }
-                let candidates = CommandKind::search(&self.entry);
-                if candidates.is_empty() {
+                // A named request is never replaced by a bare command click.
+                // Show the exact registry keys as guidance while typing it.
+                ui.label("一括指定: Box; origin=0,0,0; width=10; depth=20; height=30");
+                let candidates = if let Some((name, _)) = self.entry.split_once(';') {
+                    if let Some(kind) = CommandKind::from_name(name) {
+                        ui.label(format!("必須: {}", kind.option_keys().join(", ")));
+                    }
+                    Vec::new()
+                } else {
+                    CommandKind::search(&self.entry)
+                };
+                if candidates.is_empty() && !self.entry.contains(';') {
                     ui.label("該当するコマンドがありません。");
                 }
                 for kind in candidates {
@@ -458,7 +495,12 @@ impl CommandUi {
         } else if composing
             && matches!(
                 modal.inner,
-                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+                Action::Start(_)
+                    | Action::StartNamed(_)
+                    | Action::Repeat
+                    | Action::Submit(_)
+                    | Action::Preview
+                    | Action::Confirm
             )
         {
             Action::None
@@ -498,6 +540,9 @@ impl CommandUi {
                 } else {
                     self.runner.start(kind, graph, revision, at)
                 }
+            }
+            Action::StartNamed(invocation) => {
+                start_named(&mut self.runner, &invocation, graph, revision, selected, at)
             }
             Action::Repeat => {
                 if let Some(reason) = self
@@ -662,6 +707,26 @@ mod tests {
         assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_none());
         graph.node_mut(brep).unwrap().off = true;
         assert!(unavailable_reason(CommandKind::MoveBrep, &graph, Some(brep)).is_some());
+    }
+
+    #[test]
+    fn named_move_cannot_override_gui_preselection() {
+        use nodes::model::NodeKind;
+
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        let invocation =
+            Invocation::from_named_text(&format!("Move; source={first}; delta=1,0,0")).unwrap();
+        let mut runner = CommandRunner::default();
+        assert!(
+            start_named(&mut runner, &invocation, &graph, 1, Some(second), [0.; 2]).is_err()
+        );
+        assert!(runner.kind().is_none());
+        assert!(start_named(&mut runner, &invocation, &graph, 1, Some(first), [0.; 2]).is_ok());
+        assert!(runner.next_step().is_none());
+        runner.cancel();
+        assert!(runner.history().is_empty());
     }
 
     #[test]
