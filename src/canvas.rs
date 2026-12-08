@@ -324,23 +324,25 @@ fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
     })
 }
 
+// Measure from the actual painted card, not a separately transformed world
+// endpoint. In particular, cancellation against a large pan must not shift the
+// anchor off the card edge. Additional output rows need a correspondingly
+// taller card; the ordinary canvas currently displays only the bottom row.
+fn output_row_anchor(card: Rect, zoom: f32, row_from_bottom: usize) -> Pos2 {
+    egui::pos2(
+        card.right(),
+        card.bottom() - (13. + ROW * row_from_bottom as f32) * zoom,
+    )
+}
+
 // Reserve the bottom row for the output so the port cannot overlap an input
 // slider or direct-entry field. Use the same anchor for wires and hit testing.
 fn output_pos(n: &Node, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
+    let card = Rect::from_min_size(to_screen(n.position, rect, pan, zoom), node_size(n) * zoom);
     if n.kind == NodeKind::Reroute {
-        return to_screen(
-            [n.position[0] + DOT_W, n.position[1] + DOT_H / 2.],
-            rect,
-            pan,
-            zoom,
-        );
+        return egui::pos2(card.right(), card.center().y);
     }
-    to_screen(
-        [n.position[0] + WIDTH, n.position[1] + height(n) - 13.],
-        rect,
-        pan,
-        zoom,
-    )
+    output_row_anchor(card, zoom, 0)
 }
 fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Pos2 {
     if n.kind == NodeKind::Reroute {
@@ -2313,7 +2315,14 @@ impl GraphCanvas {
         if let (Some(id), Some(pointer)) = (self.connecting, pointer)
             && let Some(index) = self.node_indices.get(id)
         {
-            let n = &p.graph.nodes[index];
+            // Cards and committed wires were painted from the pre-drag frame.
+            // A header drag or snap can already have updated the live graph.
+            // Prefer the same snapshot as the visible marker for this preview.
+            // An off-screen source has no painted marker; use its live node.
+            let n = cards
+                .iter()
+                .find(|(_, node, _)| node.id == id)
+                .map_or(&p.graph.nodes[index], |(_, node, _)| node);
             let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
             let end = target.map_or(pointer, |target| target.position);
             let color = target.map_or_else(theme::teal, |target| {
@@ -3291,6 +3300,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_wire_anchor_tests.rs"]
+mod wire_anchor_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
