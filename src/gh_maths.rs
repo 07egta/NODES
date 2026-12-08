@@ -692,7 +692,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let s = checked_sine_for_reciprocal(v, "余接は sin が 0 になる角では未定義です。")?;
             number(v.cos() / s)
         }
-        K::MathGoldenRatio => number(x()? * (1. + 5f64.sqrt()) / 2.),
+        // Form φ first so a subnormal result rounds only once.
+        K::MathGoldenRatio => number(x()? * ((1. + 5f64.sqrt()) * 0.5)),
         K::MathEpsilon => number(x()? * f64::EPSILON),
         K::MathNaturalE => number(x()? * E),
         K::MathRightTriangle => {
