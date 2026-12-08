@@ -48,14 +48,18 @@ pub(super) struct SidebarWidths {
     last_workspace_bounds: Option<SidebarBounds>,
     library_visible_last_frame: bool,
     workspace_visible_last_frame: bool,
+    library_restore_pending: bool,
+    workspace_restore_pending: bool,
 }
 
 impl SidebarWidths {
     pub(super) fn hidden(&mut self, name: &'static str) {
         if name == "library" {
             self.library_visible_last_frame = false;
+            self.library_restore_pending = true;
         } else {
             self.workspace_visible_last_frame = false;
+            self.workspace_restore_pending = true;
         }
     }
 
@@ -65,17 +69,19 @@ impl SidebarWidths {
         name: &'static str,
         bounds: SidebarBounds,
     ) {
-        let (stored, previous_bounds, was_visible) = if name == "library" {
+        let (stored, previous_bounds, was_visible, restore_pending) = if name == "library" {
             (
                 &mut self.library,
                 &mut self.last_library_bounds,
                 &mut self.library_visible_last_frame,
+                &mut self.library_restore_pending,
             )
         } else {
             (
                 &mut self.workspace,
                 &mut self.last_workspace_bounds,
                 &mut self.workspace_visible_last_frame,
+                &mut self.workspace_restore_pending,
             )
         };
         let id = egui::Id::new(name);
@@ -92,6 +98,7 @@ impl SidebarWidths {
                 && observed >= old.min
                 && observed <= old.max
                 && !stored.is_some_and(|saved| saved > old.max)
+                && !*restore_pending
             {
                 *stored = Some(observed);
             }
@@ -107,6 +114,9 @@ impl SidebarWidths {
                     state.rect.min.x = state.rect.max.x - preference;
                 }
                 ctx.data_mut(|data| data.insert_persisted(id, state));
+                *restore_pending = false;
+            } else if !stored.is_some_and(|saved| saved > bounds.max) {
+                *restore_pending = false;
             }
         }
         *previous_bounds = Some(bounds);
