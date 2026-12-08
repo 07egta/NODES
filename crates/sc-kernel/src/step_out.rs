@@ -1999,11 +1999,22 @@ fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
                         mt::Curve::Line(_) => true,
                         mt::Curve::BSplineCurve(curve) => {
                             let (t0, t1) = curve.range_tuple();
-                            straight_along((0..=8).map(|i| from_p3(curve.subs(t0 + (t1 - t0) * i as f64 / 8.0))), from, direction, length, tol)
+                            spline_endpoints_match(from_p3(curve.subs(t0)), from_p3(curve.subs(t1)), from, to, tol)
+                                && straight_control_hull(curve.control_points().iter().map(|p| Some(from_p3(*p))), from, direction, length, tol)
                         }
                         mt::Curve::NurbsCurve(curve) => {
                             let (t0, t1) = curve.range_tuple();
-                            straight_along((0..=8).map(|i| from_p3(curve.subs(t0 + (t1 - t0) * i as f64 / 8.0))), from, direction, length, tol)
+                            spline_endpoints_match(from_p3(curve.subs(t0)), from_p3(curve.subs(t1)), from, to, tol)
+                                && straight_control_hull(
+                                    curve
+                                        .control_points()
+                                        .iter()
+                                        .map(|p| (p.w.is_finite() && p.w > 0.0).then(|| Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
+                                    from,
+                                    direction,
+                                    length,
+                                    tol,
+                                )
                         }
                         _ => false,
                     };
@@ -2112,12 +2123,32 @@ fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &
     Ok(number)
 }
 
-fn straight_along(points: impl Iterator<Item = Vec3>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
-    points.into_iter().all(|point| {
+fn spline_endpoints_match(a: Vec3, b: Vec3, start: Vec3, end: Vec3, tol: f64) -> bool {
+    (a.dist(start) <= tol && b.dist(end) <= tol) || (a.dist(end) <= tol && b.dist(start) <= tol)
+}
+
+/// A spline with positive weights stays in the convex hull of its Euclidean poles.
+/// Certify the entire control hull instead of sampling a few points that can miss a short span.
+fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
+    let mut increasing = true;
+    let mut decreasing = true;
+    for point in points {
+        let Some(point) = point else { return false };
         let delta = point - start;
         let along = delta.dot(direction);
-        along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol
-    })
+        if !(along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol) {
+            return false;
+        }
+        // A series of individually small steps can still retrace more than the
+        // tolerance. Compare against the full prefix, in both orientations.
+        increasing &= max_along <= along + tol;
+        decreasing &= along <= min_along + tol;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
+    }
+    min_along.is_finite() && (increasing || decreasing)
 }
 
 fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {

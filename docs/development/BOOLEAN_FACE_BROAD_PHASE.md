@@ -1,6 +1,7 @@
 # B-rep Boolean face broad phase (NODES-only change)
 
-Refs #259, #407; base main f19b5ba7308be052fc06a8657c065667c6e0b027. No dependency on pending PRs.
+Refs #259, #407; initial base main f19b5ba7308be052fc06a8657c065667c6e0b027.
+Updated against task-start main b6e148016e1a7a6c5827b76f21647addb8bc2685. No dependency on pending PRs.
 The existing truck-shapeops loops store visits every face pair, clones the analytic surfaces and polygon
 meshes, and calls intersection_curves. That function first calls truck-meshalgo's extract_interference;
 its triangle broad phase already rejects strictly separated triangle AABBs. A box enclosing all positions
@@ -11,9 +12,12 @@ projection, trim, face splitting, classification, history, shell folding, or top
 In particular, a shell-pair with no intersecting faces still goes through the existing classification;
 containment, inward shells, and disconnected solids must not be returned as empty by broad-phase logic.
 
-The index is local to each loops-store invocation. Finite coordinates only, inclusive boundaries,
-no tolerance changes, no point sampling beyond the existing polygon positions, fallback on missing,
-empty or nonfinite meshes and small inputs (<=64 pairs). Use longest box axis, median split, leaf size 8;
+The index is local to each loops-store invocation. Finite input coordinates only, inclusive boundaries.
+The query-side bounds are expanded by the existing Boolean tol with one outward representable step
+for positive tol. The indexed side stays finite and unchanged. This retains exact touching and
+near-contact candidates (even though the current triangle broad phase uses strict separation),
+without changing the downstream tolerance or making contact a new interference result.
+Invalid tolerance, missing, empty or nonfinite meshes and small inputs (<=64 pairs) use exhaustive calls. Use longest box axis, median split, leaf size 8;
 keep original face order and per-row scratch so no quadratic candidate list is retained.
 Dense cases may not prune anything. Mesh cloning and indexing can add cost; threshold is provisional.
 No changes to dependencies or public APIs. The vendored Apache-2.0 source is retained.
@@ -52,3 +56,14 @@ checkout, run the identical command several times (warm up and report median and
 volumes and face counts as well as elapsed time, and record the two tested SHAs and CPU. Candidate
 selection timings measure the broad phase including tree construction; the brute AABB timing is
 not the old intersection kernel runtime. Preserve the baseline fixture failure if an operation fails.
+
+## 2026-12-08 follow-up
+
+- Historical Check 47782397148 / Linux job 146504279662 stopped at rustfmt; Windows was skipped.
+  Applied all 14 reported formatting hunks; new changes still need CI verification.
+- Added ordered boundary-gap, reversed operands, shell-level early-out, invalid tolerance,
+  ULP and extreme finite-coordinate regression cases. Zero-padding tests preserve the original exact oracle.
+- Existing main loops_store/mod.rs blob 3d3ef3753caa36ed53f58462e0e3a29e9c54f7ad is identical
+  to the initial base; other four PR paths were absent from task-start main.
+- No actual Rust timing or full Boolean execution is available locally. The candidate-count
+  estimates above are for the zero-padding model, not end-to-end runtime.

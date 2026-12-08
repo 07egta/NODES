@@ -593,9 +593,12 @@ where
     let store0_len = geom_loops_store0.len();
     let store1_len = geom_loops_store1.len();
     // NODES: a face box encloses every triangle used by extract_interference.
-    // Keep the legacy path for small inputs or incomplete/unbounded meshes.
+    // Keep near-contact candidates within tol and the legacy path for small or incomplete meshes.
     let mut candidates = if broad_phase::worth_indexing(store0_len, store1_len)
-        && poly_shell0.len() == store0_len && poly_shell1.len() == store1_len
+        && poly_shell0.len() == store0_len
+        && poly_shell1.len() == store1_len
+        && tol.is_finite()
+        && tol >= 0.0
     {
         let bounds = |shell: &Shell<Point3, PolylineCurve, Option<PolygonMesh>>| {
             shell.face_iter().map(|face| {
@@ -604,7 +607,7 @@ where
                 ))
             }).collect()
         };
-        broad_phase::CandidateRows::new(bounds(poly_shell0), bounds(poly_shell1))
+        broad_phase::CandidateRows::new(bounds(poly_shell0), bounds(poly_shell1), tol)
     } else {
         broad_phase::CandidateRows::all(store1_len)
     };

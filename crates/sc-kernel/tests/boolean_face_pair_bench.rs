@@ -19,13 +19,9 @@ fn repeated_through_holes() {
         let mut part = cuboid(Point3::new(0.0, 0.0, 0.0), Vector3::new(width, 3.0, 1.0));
         let start = Instant::now();
         for i in 0..n {
-            let mut tool = cuboid(
-                Point3::new(i as f64 * 4.0 + 1.0, 1.0, -1.0),
-                Vector3::new(1.0, 1.0, 3.0),
-            );
+            let mut tool = cuboid(Point3::new(i as f64 * 4.0 + 1.0, 1.0, -1.0), Vector3::new(1.0, 1.0, 3.0));
             tool.not();
-            part = truck_shapeops::and(&part, &tool, 0.05)
-                .unwrap_or_else(|| panic!("cut {i}/{n} failed"));
+            part = truck_shapeops::and(&part, &tool, 0.05).unwrap_or_else(|| panic!("cut {i}/{n} failed"));
         }
         let elapsed = start.elapsed();
         let mesh = part.triangulation(0.05).to_polygon();

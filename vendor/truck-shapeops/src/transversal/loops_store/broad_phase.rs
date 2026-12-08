@@ -1,8 +1,9 @@
 //! NODES: conservative face-level broad phase for the existing triangle-based seed search.
 //! No surface evaluation or geometry approximation is added here. A face box encloses
 //! all its polygon positions, hence also every triangle used by extract_interference.
-//! Only strict separation is rejected: touching/zero-thickness boxes stay candidates.
-//! The downstream triangle search already rejects strictly separated triangle boxes.
+//! Only separation beyond the existing Boolean tolerance is rejected. Touching,
+//! zero-thickness and near-contact boxes stay candidates; the downstream triangle
+//! search remains authoritative and is not modified.
 
 const LEAF_SIZE: usize = 8;
 const SMALL_PAIR_LIMIT: usize = 64;
@@ -34,11 +35,17 @@ impl Bounds {
         Some(bounds)
     }
 
-    fn union(self, other: Self) -> Self {
-        Self {
-            min: std::array::from_fn(|i| self.min[i].min(other.min[i])),
-            max: std::array::from_fn(|i| self.max[i].max(other.max[i])),
+    // Round outward so a gap at the tolerance boundary cannot be lost to rounding.
+    // Only query bounds are padded; the finite indexed boxes are left unchanged.
+    fn padded(self, tol: f64) -> Self {
+        if tol == 0.0 {
+            return self;
         }
+        Self { min: self.min.map(|v| (v - tol).next_down()), max: self.max.map(|v| (v + tol).next_up()) }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self { min: std::array::from_fn(|i| self.min[i].min(other.min[i])), max: std::array::from_fn(|i| self.max[i].max(other.max[i])) }
     }
 
     fn overlaps(self, other: Self) -> bool {
@@ -100,9 +107,7 @@ impl Index {
         if order.len() > LEAF_SIZE {
             let axis = bounds.axis();
             let mid = order.len() / 2;
-            order.select_nth_unstable_by(mid, |a, b| {
-                boxes[*a].center(axis).total_cmp(&boxes[*b].center(axis)).then_with(|| a.cmp(b))
-            });
+            order.select_nth_unstable_by(mid, |a, b| boxes[*a].center(axis).total_cmp(&boxes[*b].center(axis)).then_with(|| a.cmp(b)));
             let (left, right) = order.split_at_mut(mid);
             let l = Self::build(boxes, left, start, nodes);
             let r = Self::build(boxes, right, start + mid, nodes);
@@ -122,9 +127,7 @@ impl Index {
             self.query(l, bounds, out);
             self.query(r, bounds, out);
         } else {
-            out.extend(self.order[node.start..node.end].iter().copied().filter(|&id| {
-                bounds.overlaps(self.boxes[id])
-            }));
+            out.extend(self.order[node.start..node.end].iter().copied().filter(|&id| bounds.overlaps(self.boxes[id])));
         }
     }
 }
@@ -143,32 +146,23 @@ pub(super) struct CandidateRows {
 
 impl CandidateRows {
     pub(super) fn all(right: usize) -> Self {
-        Self {
-            all: (0..right).collect(),
-            left: Vec::new(),
-            index: None,
-            disjoint: false,
-            scratch: Vec::new(),
-        }
+        Self { all: (0..right).collect(), left: Vec::new(), index: None, disjoint: false, scratch: Vec::new() }
     }
 
-    pub(super) fn new(left: Vec<Option<Bounds>>, right: Vec<Option<Bounds>>) -> Self {
+    pub(super) fn new(left: Vec<Option<Bounds>>, right: Vec<Option<Bounds>>, tol: f64) -> Self {
         let mut rows = Self::all(right.len());
-        if !worth_indexing(left.len(), right.len()) {
+        if !worth_indexing(left.len(), right.len()) || !tol.is_finite() || tol < 0.0 {
             return rows;
         }
         // A missing, empty or non-finite mesh must not hide a legacy error or
         // change the behavior of malformed input. Fall back for the whole pair.
-        let (Some(left), Some(right)) = (
-            left.into_iter().collect::<Option<Vec<_>>>(),
-            right.into_iter().collect::<Option<Vec<_>>>(),
-        ) else {
+        let (Some(mut left), Some(right)) = (left.into_iter().collect::<Option<Vec<_>>>(), right.into_iter().collect::<Option<Vec<_>>>()) else {
             return rows;
         };
-        if let (Some(a), Some(b)) = (
-            left.iter().copied().reduce(Bounds::union),
-            right.iter().copied().reduce(Bounds::union),
-        ) {
+        for bounds in &mut left {
+            *bounds = bounds.padded(tol);
+        }
+        if let (Some(a), Some(b)) = (left.iter().copied().reduce(Bounds::union), right.iter().copied().reduce(Bounds::union)) {
             if !a.overlaps(b) {
                 rows.disjoint = true;
             } else {
