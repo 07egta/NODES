@@ -1,0 +1,54 @@
+//! Independent public-kernel regression for #259 and #407.
+//! A shallow conical cap must never be relabelled as a Plane during whole-revolve healing.
+use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+use solidcraft_kernel::{Body, measure_volume, revolve_whole};
+use std::f64::consts::TAU;
+
+fn ring(scale: f64, rise: f64) -> Body {
+    let region = Region2 {
+        outer: Loop2::polygon(&[
+            Vec2::new(100.0 * scale, 0.0),
+            Vec2::new(200.0 * scale, 0.0),
+            Vec2::new(200.0 * scale, 50.0 * scale + rise),
+            Vec2::new(100.0 * scale, 50.0 * scale),
+        ]),
+        holes: vec![],
+    };
+    revolve_whole(&Plane::XZ, &[region], Vec2::ZERO, Vec2::Y, TAU)
+        .expect("native ring")
+        .pop()
+        .expect("one ring")
+}
+
+#[test]
+fn shallow_revolution_is_not_promoted_to_exact_plane() {
+    for scale in [1.0, 10.0] {
+        let rise = scale * 2e-5;
+        let curved = ring(scale, rise);
+        let flat = ring(scale, 0.0);
+        // Native plane type, not a sampled normal or the display mesh.
+        let has_top_plane = |body: &Body| {
+            (0..body.face_count())
+                .filter_map(|i| body.planar_face(i))
+                .any(|plane| plane.origin.z > 25.0 * scale)
+        };
+        assert!(has_top_plane(&flat), "truly planar annulus at scale {scale}");
+        assert!(
+            !has_top_plane(&curved),
+            "nonzero conical rise at scale {scale} was flattened"
+        );
+        // Integral of 2*pi*r*(h + rise*(r-r0)/(r1-r0)) dr.
+        let r0 = 100.0 * scale;
+        let r1 = 200.0 * scale;
+        let h = 50.0 * scale;
+        let want = TAU
+            * (h * (r1 * r1 - r0 * r0) / 2.0
+                + rise / (r1 - r0)
+                    * ((r1.powi(3) - r0.powi(3)) / 3.0 - r0 * (r1 * r1 - r0 * r0) / 2.0));
+        let volume = measure_volume(&curved).expect("enclosed volume");
+        // This is a legacy numerical volume check, not an exactness certificate.
+        assert!((volume - want).abs() < 1e-3 * want, "{volume} vs {want}");
+        // A full ring is closed and genus one; native topology, not the preview mesh.
+        assert_eq!(curved.shell_count(), 1);
+    }
+}

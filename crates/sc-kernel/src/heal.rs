@@ -407,8 +407,85 @@ fn exact_edges(shell: &mt::Shell, tol: f64, trace: &mut Trace) -> Option<mt::She
     Some(faces.into())
 }
 
-/// Faces whose surface is flat but not a plane (a revolved line square to the axis, a swept
-/// line) get a real plane, so they merge with their coplanar neighbours and blend like planes.
+/// Model tolerance is not a proof of planarity: a small but intentional bulge or taper must
+/// not disappear during a repair. Use a local, floating-point roundoff allowance only.
+fn point_on_plane(p: Vec3, origin: Vec3, normal: Vec3) -> bool {
+    let d = p - origin;
+    let scale = d.x.abs().max(d.y.abs()).max(d.z.abs());
+    let residual = d.dot(normal).abs();
+    d.is_finite() && scale.is_finite() && residual.is_finite() && residual <= 128.0 * f64::EPSILON * scale
+}
+
+/// Positive homogeneous weights make the rational surface a convex combination of its
+/// Euclidean control points. Unknown, zero or negative weights are not certified here.
+fn rational_point(p: mt::Vector4) -> Option<Vec3> {
+    if !p.w.is_finite() || p.w <= 0.0 {
+        return None;
+    }
+    let p = Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w);
+    p.is_finite().then_some(p)
+}
+
+/// Read at most this many control points, without making a second copy of the net.
+const MAX_PLANAR_CONTROL_POINTS: usize = 65_536;
+
+fn controls_on_plane(points: impl IntoIterator<Item = Option<Vec3>>, origin: Vec3, normal: Vec3) -> bool {
+    let mut count = 0;
+    for p in points {
+        count += 1;
+        if count > MAX_PLANAR_CONTROL_POINTS || !p.is_some_and(|p| point_on_plane(p, origin, normal)) {
+            return false;
+        }
+    }
+    count > 0
+}
+
+/// A revolution is planar only when the whole profile lies at a single axial height.
+/// Inspect its native control points, not samples of the generated face.
+fn profile_at_constant_height(curve: &mt::Curve, axis: Vec3) -> bool {
+    match curve {
+        mt::Curve::Line(line) => {
+            let a = from_p3(line.0);
+            a.is_finite() && point_on_plane(from_p3(line.1), a, axis)
+        }
+        mt::Curve::BSplineCurve(c) => c.control_points().first().is_some_and(|p| {
+            controls_on_plane(c.control_points().iter().copied().map(from_p3).map(Some), from_p3(*p), axis)
+        }),
+        mt::Curve::NurbsCurve(c) => c.control_points().first().copied().and_then(rational_point).is_some_and(|p| {
+            controls_on_plane(c.control_points().iter().copied().map(rational_point), p, axis)
+        }),
+        mt::Curve::IntersectionCurve(_) => false,
+    }
+}
+
+/// The complete native support must be planar, to roundoff, before replacing it.
+/// This deliberately declines some trimmed subsets of nonplanar supports. A fit
+/// or a finite sampling grid cannot establish planarity between its samples.
+fn planar_support(surface: &mt::Surface, origin: Vec3, normal: Vec3) -> bool {
+    match surface {
+        mt::Surface::Plane(_) => true,
+        mt::Surface::BSplineSurface(s) => {
+            controls_on_plane(s.control_points().iter().flatten().copied().map(from_p3).map(Some), origin, normal)
+        }
+        mt::Surface::NurbsSurface(s) => controls_on_plane(s.control_points().iter().flatten().copied().map(rational_point), origin, normal),
+        mt::Surface::RevolutedCurve(s) => {
+            let m = s.transform();
+            // Affine placements preserve a plane; refuse projective or nonfinite placements.
+            if m.x.w != 0.0 || m.y.w != 0.0 || m.z.w != 0.0 || m.w.w != 1.0 {
+                return false;
+            }
+            if ![m.x, m.y, m.z, m.w].iter().all(|p| [p.x, p.y, p.z, p.w].iter().all(|v| v.is_finite())) {
+                return false;
+            }
+            let a = s.entity().axis();
+            Vec3::new(a.x, a.y, a.z).normalized().is_some_and(|axis| profile_at_constant_height(s.entity().entity_curve(), axis))
+        }
+    }
+}
+
+/// Faces with a planar native support but not a Plane representation get a real plane,
+/// so they merge with their coplanar neighbours and blend like planes. A near-flat
+/// freeform or tapered face retains its original surface.
 pub(crate) fn planar_surfaces(shell: &mt::Shell, tol: f64) -> Option<mt::Shell> {
     use mt::{BoundedCurve, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
     let mut changed = false;
@@ -454,7 +531,7 @@ pub(crate) fn planar_surfaces(shell: &mt::Shell, tol: f64) -> Option<mt::Shell> 
             continue;
         };
         let o = from_p3(surf.subs(um, vm));
-        if pts.iter().any(|p| (*p - o).dot(n).abs() > tol) {
+        if !o.is_finite() || !n.is_finite() || !planar_support(&surf, o, n) || pts.iter().any(|p| !p.is_finite() || (*p - o).dot(n).abs() > tol) {
             faces.push(f.clone());
             continue;
         }
@@ -699,6 +776,55 @@ mod tests {
         let healed = heal(strip_prism(3), 3.0);
         let shell = healed.boundaries().first().expect("a shell").clone();
         assert_eq!(counts(&shell), (6, 12, 8));
+    }
+
+    /// Quadratic tensor patch: B_1^2(1/2) B_1^2(1/2) = 1/4. Its four
+    /// edges are exactly flat, but the interior is intentionally bowed.
+    #[test]
+    fn planar_support_preserves_small_polynomial_and_rational_bulges() {
+        use mt::ParametricSurface;
+        let knots = || (vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0].into(), vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0].into());
+        for scale in [1e-6, 1.0, 1e6] {
+            for bump in [0.0, scale * 5e-8] {
+                let poles: Vec<Vec<_>> = (0..3)
+                    .map(|i| {
+                        (0..3)
+                            .map(|j| mt::Point3::new(i as f64 * scale / 2.0, j as f64 * scale / 2.0, if i == 1 && j == 1 { bump } else { 0.0 }))
+                            .collect()
+                    })
+                    .collect();
+                let poly = mt::Surface::BSplineSurface(mt::BSplineSurface::try_new(knots(), poles.clone()).unwrap());
+                let homogeneous: Vec<Vec<_>> = poles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        row.iter()
+                            .enumerate()
+                            .map(|(j, p)| {
+                                let w = if i == 1 && j == 1 { 2.0 } else { 1.0 };
+                                mt::Vector4::new(p.x * w, p.y * w, p.z * w, w)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let rational = mt::Surface::NurbsSurface(mt::NurbsSurface::new(mt::BSplineSurface::try_new(knots(), homogeneous).unwrap()));
+                assert!((poly.subs(0.5, 0.5).z - bump / 4.0).abs() <= scale * 1e-14);
+                assert!((rational.subs(0.5, 0.5).z - bump * 0.4).abs() <= scale * 1e-14);
+                assert_eq!(planar_support(&poly, Vec3::ZERO, Vec3::Z), bump == 0.0);
+                assert_eq!(planar_support(&rational, Vec3::ZERO, Vec3::Z), bump == 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn planar_support_refuses_nonfinite_and_unproved_control_points() {
+        assert!(point_on_plane(Vec3::new(1e9 + 1.0, 2.0, 3.0), Vec3::new(1e9, 0.0, 3.0), Vec3::Z));
+        assert!(!point_on_plane(Vec3::new(1e9 + 1.0, 2.0, 3.0 + 1e-8), Vec3::new(1e9, 0.0, 3.0), Vec3::Z));
+        assert!(rational_point(mt::Vector4::new(1.0, 2.0, 3.0, 0.0)).is_none());
+        assert!(rational_point(mt::Vector4::new(1.0, 2.0, 3.0, -1.0)).is_none());
+        assert!(rational_point(mt::Vector4::new(f64::NAN, 2.0, 3.0, 1.0)).is_none());
+        assert!(!controls_on_plane(std::iter::empty(), Vec3::ZERO, Vec3::Z));
+        assert!(!controls_on_plane(std::iter::repeat_n(Some(Vec3::ZERO), MAX_PLANAR_CONTROL_POINTS + 1), Vec3::ZERO, Vec3::Z));
     }
 
     #[test]
