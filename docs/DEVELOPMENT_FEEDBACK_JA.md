@@ -1253,3 +1253,8 @@
 
 - [#595](https://github.com/07egta/NODES/pull/595) の競合を修正。ASCII STL の CR・LF・CRLF を扱う処理と回帰テストを現行 main に合わせた。OBJ の読み込みは変更していない。独立したレコード分割の比較 29,524 件が一致し、同じ四面体を読み込む条件 11 件と不正入力 2 件も確認。[現行 main との候補CI](https://github.com/07egta/NODES/actions/runs/48166305434) は実行中、未マージ。
 - [#1905](https://github.com/07egta/NODES/pull/1905) の丸め誤差修正は、[旧 main との候補](https://github.com/07egta/NODES/actions/runs/48162767742) で Linux の全対象テストが成功。Windows と現行 main の検証が残っているため、マージ保留は維持。
+
+### 2026-12-09 06:44（日本時間）
+
+- [#1905](https://github.com/07egta/NODES/pull/1905) の[旧 main ベースのLinux配布物](https://github.com/07egta/NODES/actions/runs/48162767742/artifacts/16220514619)を検証。全対象テスト2,246件が成功、失敗0件。CLIで3作品を保存・再読込し、黄金比や累積積を含む77個の数値が期待値とビット単位で一致した。Windowsと現行 main の再検証を行うため、マージ保留は維持。
+- [#515](https://github.com/07egta/NODES/pull/515) の[現行 main との候補](https://github.com/07egta/NODES/actions/runs/48164864837)はLinuxの全対象テストに合格。配布ビルドとWindows検証はまだ完了していない。
