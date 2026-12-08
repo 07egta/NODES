@@ -165,4 +165,5 @@ fn set_algebra_results_respect_the_existing_output_budget() {
     assert!(super::run(K::SetDifference, &a, &[], 2, &|| false).is_err());
     let b = numbers(&[4.0, 5.0, 6.0]);
     assert!(super::run(K::SetSymmetricDifference, &a, &b, 5, &|| false).is_err());
+    assert!(super::run(K::SetIsSubset, &a, &[], 0, &|| false).is_err());
 }
