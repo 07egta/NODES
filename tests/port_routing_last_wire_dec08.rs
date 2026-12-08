@@ -1,13 +1,10 @@
-//! Exact endpoint routing through last-wire removal and reattachment.
-//! Exercise the existing tagged adapter, not a second/native evaluator.
+//! Regression for the historical high-NodeId sequential adapter fallback.
+//! Adding/removing requested endpoints shifts transient IDs in this mode.
+//! Ordinary stable-ID fanout and last-wire tests are owned by other fixtures.
 
-use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
+use nodes::model::{Graph, NodeKind, Tree, Value};
 use nodes::multi_port::{PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT};
 use nodes::persistence::Project;
-
-fn endpoint(node: NodeId, port: u32) -> PortRef {
-    PortRef { node, port }
-}
 
 fn check(
     evaluator: &mut PortEvaluator,
@@ -16,177 +13,123 @@ fn check(
     expected: &[(PortRef, f64)],
     absent: &[PortRef],
 ) {
-    // Check the incremental path and a fresh reference against literal values,
-    // not merely against each other (both could otherwise misroute equally).
-    let mut fresh = PortEvaluator::default();
-    for engine in [evaluator, &mut fresh] {
-        let result = engine.evaluate_safe(doc, requested, &|| false).unwrap();
-        assert!(!result.cancelled);
-        for &(port, number) in expected {
-            assert_eq!(
-                result.outputs.get(&port),
-                Some(&Ok(Tree::single(Value::Number(number)))),
-                "wrong value or tree at {port:?}"
-            );
-            assert!(result.timings.contains_key(&port));
-        }
-        for port in absent {
-            assert!(!result.outputs.contains_key(port), "stale output {port:?}");
-            assert!(!result.timings.contains_key(port), "stale timing {port:?}");
-        }
+    let warm = evaluator.evaluate_safe(doc, requested, &|| false).unwrap();
+    let cold = PortEvaluator::default()
+        .evaluate_safe(doc, requested, &|| false)
+        .unwrap();
+    assert!(!warm.cancelled && !cold.cancelled);
+    assert_eq!(warm.outputs, cold.outputs);
+    for &(port, number) in expected {
+        assert_eq!(
+            warm.outputs[&port].as_ref().unwrap(),
+            &Tree::single(Value::Number(number)),
+            "wrong value or tree at {port:?}"
+        );
+        assert!(warm.timings.contains_key(&port));
+    }
+    for port in absent {
+        assert!(!warm.outputs.contains_key(port), "stale output {port:?}");
+        assert!(!warm.timings.contains_key(port), "stale timing {port:?}");
     }
 }
 
-fn routing_lifecycle(first_id: Option<NodeId>) {
+#[test]
+fn sequential_adapter_ids_can_be_reused_without_cross_port_cache_aliases() {
     let mut graph = Graph::default();
-    if let Some(id) = first_id {
-        graph.next_id = id;
-    }
-    let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
-    let other = graph.add(NodeKind::Point, [0., 0.]).unwrap();
-    for (id, values) in [(point, [3., 17., 29.]), (other, [71., -11., 43.])] {
+    // The existing lowering deliberately falls back to sequential transient
+    // IDs when historical authored IDs exceed its stable runtime namespace.
+    graph.next_id = (1_u64 << 63) + 1;
+    let p = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    let q = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+    for (id, values) in [(p, [3., 17., 29.]), (q, [71., -11., 43.])] {
+        let node = graph.node_mut(id).unwrap();
         for (key, value) in ["x", "y", "z"].into_iter().zip(values) {
-            graph.node_mut(id).unwrap().params.insert(key.into(), value);
+            node.params.insert(key.into(), value);
         }
     }
     let left = graph.add(NodeKind::Subtract, [0., 0.]).unwrap();
     let right = graph.add(NodeKind::Subtract, [0., 0.]).unwrap();
-    let cross = graph.add(NodeKind::Subtract, [0., 0.]).unwrap();
-    graph
-        .node_mut(left)
-        .unwrap()
-        .params
-        .insert("a".into(), 101.);
-
-    let x = endpoint(point, X_PORT);
-    let y = endpoint(point, Y_PORT);
-    let z = endpoint(point, Z_PORT);
-    let other_x = endpoint(other, X_PORT);
-    let other_y = endpoint(other, Y_PORT);
-    let other_z = endpoint(other, Z_PORT);
+    let [x, y, z] = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: p, port });
+    let [qx, qy, qz] = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: q, port });
     let l = PortRef::primary(left);
     let r = PortRef::primary(right);
-    let c = PortRef::primary(cross);
-    let mut doc = PortProject::from_legacy(Project::new("endpoint lifecycle", graph)).unwrap();
-
-    // Noncommutative consumers detect a/b swaps; two producers with the same
-    // numeric PortId detect accidental lookup by port alone.
+    let mut doc = PortProject::from_legacy(Project::new("high ID routes", graph)).unwrap();
     for (source, target, key) in [
-        (x, left, "a"),
-        (y, left, "b"),
-        (y, right, "a"),
-        (x, right, "b"),
-        (other_x, cross, "a"),
-        (x, cross, "b"),
+        (z, left, "a"),
+        (qx, left, "b"),
+        (qx, right, "a"),
+        (z, right, "b"),
     ] {
         doc.connect(source, target, key).unwrap();
     }
+
     let mut evaluator = PortEvaluator::default();
-    let initial = [
-        (x, 3.),
-        (y, 17.),
-        (other_x, 71.),
-        (l, -14.),
-        (r, 14.),
-        (c, 68.),
-    ];
-    let unused = [z, other_y, other_z];
-    check(&mut evaluator, &doc, &[], &initial, &unused);
-    // Delete just one of three X branches. The other two must still resolve X.
-    let changed = doc.replace_input_wire(Some(x), None, left, "a").unwrap();
+    let base = [(z, 29.), (qx, 71.), (l, -42.), (r, 42.)];
+    let unused = [x, y, qy, qz];
+    check(&mut evaluator, &doc, &[], &base, &unused);
+    let wires = doc.wires.clone();
+
+    // Needed ports are sorted by full PortRef. Inserting X before Z shifts
+    // both connected adapters; substituting Y reuses X's transient slot.
+    // Releasing all requests shifts Z and Q.X back into earlier slots.
+    for (request, value, absent) in [(x, 3., y), (y, 17., x), (x, 3., y)] {
+        let expected = [(request, value), base[0], base[1], base[2], base[3]];
+        check(
+            &mut evaluator,
+            &doc,
+            &[request, request],
+            &expected,
+            &[absent, qy, qz],
+        );
+    }
+    check(&mut evaluator, &doc, &[], &base, &unused);
+    assert_eq!(doc.wires, wires);
+
+    // Replace the last Z wire without dropping its sibling early. The same
+    // sequential IDs now describe X and Q.X rather than Z and Q.X.
+    let changed = doc
+        .replace_input_wire(Some(z), Some(x), left, "a")
+        .unwrap();
     assert!(changed);
     check(
         &mut evaluator,
         &doc,
         &[],
-        &[
-            (x, 3.),
-            (y, 17.),
-            (other_x, 71.),
-            (l, 84.),
-            (r, 14.),
-            (c, 68.),
-        ],
-        &[z, other_y, other_z],
+        &[(x, 3.), (z, 29.), (qx, 71.), (l, -68.), (r, 42.)],
+        &[y, qy, qz],
     );
-    let changed = doc.replace_input_wire(Some(x), Some(y), right, "b").unwrap();
+    let changed = doc
+        .replace_input_wire(Some(z), Some(x), right, "b")
+        .unwrap();
     assert!(changed);
-    let changed = doc.replace_input_wire(Some(x), Some(y), cross, "b").unwrap();
-    assert!(changed);
+    let changed = [(x, 3.), (qx, 71.), (l, -68.), (r, 68.)];
+    check(&mut evaluator, &doc, &[], &changed, &[y, z, qy, qz]);
 
-    // X is no longer connected. Its old cache entry must not appear as a
-    // published output. A different producer's X remains connected.
-    let detached = [(y, 17.), (other_x, 71.), (l, 84.), (r, 0.), (c, 54.)];
-    let wires = doc.wires.clone();
-    let disconnected = [x, z, other_y, other_z];
-    check(&mut evaluator, &doc, &[], &detached, &disconnected);
-    check(
-        &mut evaluator,
-        &doc,
-        &[z, x, z],
-        &[
-            (x, 3.),
-            (y, 17.),
-            (z, 29.),
-            (other_x, 71.),
-            (l, 84.),
-            (r, 0.),
-            (c, 54.),
-        ],
-        &[other_y, other_z],
-    );
-    check(&mut evaluator, &doc, &[], &detached, &disconnected);
-    assert_eq!(doc.wires, wires);
-
-    // Edit the disconnected producer, inspect it, then reconnect it. A
-    // previously cached X must never be substituted for the new value.
+    // While Z is disconnected, edit it, inspect it, release, and reconnect.
+    // A cached value of 29 must not be returned in the reused slot.
     doc.project
         .graph
-        .node_mut(point)
+        .node_mut(p)
         .unwrap()
         .params
-        .insert("x".into(), 41.);
+        .insert("z".into(), 47.);
     check(
         &mut evaluator,
         &doc,
-        &[x],
-        &[
-            (x, 41.),
-            (y, 17.),
-            (other_x, 71.),
-            (l, 84.),
-            (r, 0.),
-            (c, 54.),
-        ],
-        &[z, other_y, other_z],
+        &[z],
+        &[(x, 3.), (z, 47.), (qx, 71.), (l, -68.), (r, 68.)],
+        &[y, qy, qz],
     );
-    assert_eq!(doc.wires, wires);
-    let changed = doc.replace_input_wire(None, Some(x), left, "a").unwrap();
-    assert!(changed);
+    check(&mut evaluator, &doc, &[], &changed, &[y, z, qy, qz]);
+    let restored = doc
+        .replace_input_wire(Some(x), Some(z), right, "b")
+        .unwrap();
+    assert!(restored);
     check(
         &mut evaluator,
         &doc,
         &[],
-        &[
-            (x, 41.),
-            (y, 17.),
-            (other_x, 71.),
-            (l, 24.),
-            (r, 0.),
-            (c, 54.),
-        ],
-        &[z, other_y, other_z],
+        &[(x, 3.), (z, 47.), (qx, 71.), (l, -68.), (r, 24.)],
+        &[y, qy, qz],
     );
-}
-
-#[test]
-fn last_wire_lifecycle_with_stable_runtime_ids() {
-    routing_lifecycle(None);
-}
-
-#[test]
-fn last_wire_lifecycle_with_sequential_runtime_ids() {
-    // Existing documented fallback for historical high authored IDs. Adding
-    // and removing requested axes changes the transient sequential ID layout.
-    routing_lifecycle(Some((1_u64 << 63) + 1));
 }
