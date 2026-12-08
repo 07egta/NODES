@@ -85,6 +85,7 @@ impl StudyWindow {
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.label("候補は同じグラフの編集可能な数値差分のみ。評価結果は記録時のものです。");
+                ui.label("サムネイル: 個別に正規化したXY点サンプル。縮尺・形状精度は保証しません。");
                 self.gallery(ui, project, evaluation, selected);
                 ui.separator();
                 self.timeline(ui, project, selected);
@@ -112,7 +113,7 @@ impl StudyWindow {
                 ui.heading("候補と時間軸の保存");
                 if let Some(path) = path {
                     let sidecar = path.with_extension("nodesstudy.json");
-                    if sidecar != path {
+                    if sidecar.as_path() != path {
                         ui.label("作品とは別の .nodesstudy.json に保存します。");
                         ui.label("候補には作品の全スナップショットが含まれます。共有には注意してください。");
                         ui.horizontal(|ui| {
@@ -132,7 +133,8 @@ impl StudyWindow {
                                         self.study = study;
                                         self.frame = 0;
                                         self.comparison = None;
-                                        self.status = "読込完了（評価値は保存時の記録、未再検証）".into();
+                                        self.status =
+                                            "読込完了（評価値は保存時の記録、未再検証）".into();
                                     }
                                     Err(error) => self.status = error,
                                 }
@@ -217,10 +219,11 @@ impl StudyWindow {
                                 }
                             ));
                             ui.label(format!(
-                                "エラー {} / 未評価 {} / 制約値 {}",
+                                "エラー {} / 未評価 {} / 制約値 {} / XY元 {:?}",
                                 c.failed_nodes,
                                 c.missing_nodes,
-                                metric(c.constraint_value)
+                                metric(c.constraint_value),
+                                c.preview_node
                             ));
                             ui.horizontal(|ui| {
                                 if ui.button("数値を採用").clicked() {
@@ -375,10 +378,15 @@ fn details(candidate: &Candidate) -> String {
         let _ = writeln!(text, "#{id} {key} = {value}");
     }
     text.push_str("seed（未接続の登録値、先頭16件）\n");
-    for node in project.graph.nodes.iter().filter(|n| !n.inputs.contains_key("seed")).take(128) {
-        if let Some(seed) = node.params.get("seed") {
-            let _ = writeln!(text, "#{} = {seed}", node.id);
-        }
+    for (id, seed) in project
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| !n.inputs.contains_key("seed"))
+        .filter_map(|n| n.params.get("seed").map(|seed| (n.id, seed)))
+        .take(16)
+    {
+        let _ = writeln!(text, "#{id} = {seed}");
     }
     text
 }

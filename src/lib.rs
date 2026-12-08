@@ -11,6 +11,7 @@ pub mod compute_wgpu;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
+pub mod design_study;
 pub mod diagnostics;
 pub mod engine;
 pub mod export_3dm;

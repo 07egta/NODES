@@ -64,10 +64,17 @@ fn check_value(spec: InputSpec, value: f64) -> Result<(), String> {
 fn parameter_candidate(live: &Graph, captured: &Graph) -> Result<Graph, String> {
     live.validate()?;
     captured.validate()?;
+    if live.nodes.len() != captured.nodes.len() {
+        return Err("別の設計グラフです".into());
+    }
     let mut result = live.clone();
-    for target in &captured.nodes {
-        let current = live.node(target.id).ok_or("別の設計グラフです")?;
-        if current.kind != target.kind {
+    for ((updated, current), target) in result
+        .nodes
+        .iter_mut()
+        .zip(&live.nodes)
+        .zip(&captured.nodes)
+    {
+        if current.id != target.id || current.kind != target.kind {
             return Err("ノードの種類が変わりました".into());
         }
         for (key, &value) in &target.params {
@@ -75,11 +82,7 @@ fn parameter_candidate(live: &Graph, captured: &Graph) -> Result<Graph, String> 
                 continue;
             }
             check_value(editable_input(live, target.id, key)?, value)?;
-            result
-                .node_mut(target.id)
-                .ok_or("対象ノードがありません")?
-                .params
-                .insert(key.clone(), value);
+            updated.params.insert(key.clone(), value);
         }
     }
     if &result != captured || !persistence::same_parameter_bits(&result, captured) {
@@ -153,6 +156,7 @@ pub struct Candidate {
     pub constraint_value: Option<f64>,
     pub failed_nodes: usize,
     pub missing_nodes: usize,
+    pub preview_node: Option<NodeId>,
     pub preview: Vec<[f64; 2]>,
 }
 
@@ -262,6 +266,7 @@ impl Gallery {
                 .and_then(|(id, _)| output_scalar(evaluation, id)),
             failed_nodes,
             missing_nodes,
+            preview_node,
             preview,
         });
         Ok(())
@@ -304,7 +309,11 @@ impl Gallery {
             };
             match (value(a), value(b)) {
                 (Some(x), Some(y)) => {
-                    if descending { y.total_cmp(&x) } else { x.total_cmp(&y) }
+                    if descending {
+                        y.total_cmp(&x)
+                    } else {
+                        x.total_cmp(&y)
+                    }
                 }
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -326,6 +335,7 @@ impl Gallery {
         for c in &self.candidates {
             if c.preview.len() > MAX_PREVIEW_POINTS
                 || c.preview.iter().flatten().any(|v| !v.is_finite())
+                || (c.preview_node.is_none() && !c.preview.is_empty())
                 || c.objective.is_some_and(|v| !v.is_finite())
                 || c.constraint_value.is_some_and(|v| !v.is_finite())
                 || (self.metrics.objective.is_none() && c.objective.is_some())
@@ -339,6 +349,7 @@ impl Gallery {
                 || [
                     self.metrics.objective,
                     self.metrics.constraint.map(|(id, _)| id),
+                    c.preview_node,
                 ]
                 .into_iter()
                 .flatten()
@@ -385,7 +396,10 @@ impl Track {
             return self.keys[0].value;
         }
         let left = self.keys[upper - 1];
-        if left.frame == frame || upper == self.keys.len() || self.interpolation == Interpolation::Hold {
+        if left.frame == frame
+            || upper == self.keys.len()
+            || self.interpolation == Interpolation::Hold
+        {
             return left.value;
         }
         let right = self.keys[upper];
@@ -463,7 +477,11 @@ impl Timeline {
     ) -> Result<(), String> {
         self.frame_seconds(frame)?;
         let mut candidate = self.clone();
-        if let Some(track) = candidate.tracks.iter_mut().find(|t| t.node == node && t.key == key) {
+        if let Some(track) = candidate
+            .tracks
+            .iter_mut()
+            .find(|t| t.node == node && t.key == key)
+        {
             track.interpolation = interpolation;
             match track.keys.binary_search_by_key(&frame, |k| k.frame) {
                 Ok(i) => track.keys[i].value = value,
@@ -483,8 +501,13 @@ impl Timeline {
     }
 
     pub fn snapshot(&self, frame: u32) -> Result<Project, String> {
+        let base = self.validate()?;
+        self.materialize(&base, frame)
+    }
+
+    fn materialize(&self, source: &Project, frame: u32) -> Result<Project, String> {
         self.frame_seconds(frame)?;
-        let mut base = self.validate()?;
+        let mut base = source.clone();
         for track in &self.tracks {
             let value = track.sample(frame);
             check_value(editable_input(&base.graph, track.node, &track.key)?, value)?;
@@ -501,8 +524,24 @@ impl Timeline {
     /// Explicit adoption only. Scrubbing and offline frames never alter the
     /// original project or add undo entries. The native editor owns Undo.
     pub fn adopt(&self, frame: u32, project: &mut Project) -> Result<(), String> {
-        let frame = self.snapshot(frame)?;
-        project.graph = parameter_candidate(&project.graph, &frame.graph)?;
+        let snapshot = self.snapshot(frame)?;
+        let mut candidate = project.graph.clone();
+        for track in &self.tracks {
+            let value = track.sample(frame);
+            check_value(editable_input(&project.graph, track.node, &track.key)?, value)?;
+            candidate
+                .node_mut(track.node)
+                .ok_or("対象ノードがありません")?
+                .params
+                .insert(track.key.clone(), value);
+        }
+        if candidate != snapshot.graph
+            || !persistence::same_parameter_bits(&candidate, &snapshot.graph)
+        {
+            return Err("基準作品から時間軸以外の変更があります。採用できません".into());
+        }
+        candidate.validate()?;
+        project.graph = candidate;
         Ok(())
     }
 
@@ -513,12 +552,12 @@ impl Timeline {
         cancel: &(dyn Fn() -> bool + Sync),
         mut visitor: impl FnMut(u32, &Project, &Evaluation) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.validate()?;
+        let base = self.validate()?;
         for frame in 0..=self.end {
             if cancel() {
                 return Err("フレーム評価を中止しました".into());
             }
-            let project = self.snapshot(frame)?;
+            let project = self.materialize(&base, frame)?;
             let evaluation = crate::graph_api::evaluate(&project.graph, cancel)?;
             if evaluation.cancelled || cancel() {
                 return Err("フレーム評価を中止しました".into());
@@ -640,7 +679,7 @@ pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbe
     }
     for node in &nodes {
         for spec in node.kind.spec().inputs {
-            if let Some(source) = node.inputs.get(spec.key).filter(|id| ids.contains(id)) {
+            if let Some(source) = node.inputs.get(spec.key).filter(|&&id| ids.contains(&id)) {
                 let _ = writeln!(text, "  n{} --> n{}", source, node.id);
             }
         }
@@ -657,19 +696,26 @@ pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbe
             let _ = writeln!(text, "\n演算式（要素単位）: {expression}");
         }
         for port in spec.inputs {
-            let unit = if node.kind == NodeKind::Timer && matches!(port.key, "elapsed" | "interval") {
-                "秒"
-            } else {
-                "不明 / 未登録"
+            let unit = match (node.kind, port.key) {
+                (NodeKind::Timer, "elapsed" | "interval") => "秒",
+                (NodeKind::Point, "x" | "y" | "z") => "mm",
+                _ => "不明 / 未登録",
             };
             let _ = write!(text, "\n- {} ({:?}; 単位: {unit})", port.key, port.kind);
             if let Some(source) = node.inputs.get(port.key) {
                 let _ = write!(text, " ← #{source}");
-            } else if numbers && let Some(value) = node.params.get(port.key).copied().or(port.default) {
+            } else if numbers
+                && let Some(value) = node.params.get(port.key).copied().or(port.default)
+            {
                 let _ = write!(text, " = {value}");
             }
         }
-        let _ = writeln!(text, "\n\n出力型: {:?} / 単位: 不明・未登録", spec.output);
+        let unit = match node.kind {
+            NodeKind::Timer => "回",
+            NodeKind::Point => "mm",
+            _ => "不明・未登録",
+        };
+        let _ = writeln!(text, "\n\n出力型: {:?} / 単位: {unit}", spec.output);
         if node.off {
             text.push_str("状態: 無効\n");
         }
@@ -698,7 +744,10 @@ pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbe
 /// Safe standalone HTML text export. Mermaid source is deliberately inert
 /// here (no CDN, scripts, external rendering, or network).
 pub fn report_html(markdown: &str) -> String {
-    let escaped = markdown.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let escaped = markdown
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     format!(
         "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>NODES 設計グラフ解説</title>\
          <body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{escaped}</pre></body></html>"
