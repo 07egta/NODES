@@ -516,14 +516,17 @@ impl Inspector {
                     .as_ref()
                     .is_some_and(|job| job.requested.contains(&endpoint))
                 {
+                    ui.label(format!("登録型: {}", row.declared_kind.label()));
                     ui.label("計算中");
                     return;
                 }
                 let Some(result) = self.published.get(&endpoint) else {
+                    ui.label(format!("登録型: {}", row.declared_kind.label()));
                     ui.label("未計算");
                     return;
                 };
                 ui.label(result.metadata(row.declared_kind));
+                ui.label("時間は観測 API の処理・取得時間です。共有演算の合計時間ではありません。");
                 ui.label(&result.headline);
                 if let Some(detail) = &result.detail {
                     let count = detail.branches.len();
@@ -533,11 +536,26 @@ impl Inspector {
                     }
                     branch = branch.min(count - 1);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(branch > 0, egui::Button::new("前の枝")).clicked() {
+                        if ui
+                            .add_enabled(branch > 0, egui::Button::new("前の枝"))
+                            .clicked()
+                        {
                             branch -= 1;
                             page = 0;
                         }
-                        ui.label(format!("枝 {} / {}", branch + 1, count));
+                        let mut number = branch + 1;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut number)
+                                    .range(1..=count)
+                                    .prefix("枝 ")
+                                    .suffix(format!(" / {count}")),
+                            )
+                            .changed()
+                        {
+                            branch = number - 1;
+                            page = 0;
+                        }
                         if ui
                             .add_enabled(branch + 1 < count, egui::Button::new("次の枝"))
                             .clicked()
@@ -551,10 +569,24 @@ impl Inspector {
                     let pages = values.len().div_ceil(DETAIL_PAGE).max(1);
                     page = page.min(pages - 1);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(page > 0, egui::Button::new("前の値")).clicked() {
+                        if ui
+                            .add_enabled(page > 0, egui::Button::new("前の値"))
+                            .clicked()
+                        {
                             page -= 1;
                         }
-                        ui.label(format!("値のページ {} / {}", page + 1, pages));
+                        let mut number = page + 1;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut number)
+                                    .range(1..=pages)
+                                    .prefix("値のページ ")
+                                    .suffix(format!(" / {pages}")),
+                            )
+                            .changed()
+                        {
+                            page = number - 1;
+                        }
                         if ui
                             .add_enabled(page + 1 < pages, egui::Button::new("次の値"))
                             .clicked()
@@ -917,7 +949,22 @@ impl eframe::App for Inspector {
                             }
                             let _ = heading.on_hover_text(
                                 self.published.get(&row.endpoint).map_or_else(
-                                    || format!("登録型: {}", row.declared_kind.label()),
+                                    || {
+                                        let state = if self
+                                            .job
+                                            .as_ref()
+                                            .is_some_and(|job| job.requested.contains(&row.endpoint))
+                                        {
+                                            "計算中"
+                                        } else {
+                                            "未計算"
+                                        };
+                                        format!(
+                                            "登録型: {} · 状態: {}",
+                                            row.declared_kind.label(),
+                                            state
+                                        )
+                                    },
                                     |result| result.metadata(row.declared_kind),
                                 ),
                             );
@@ -1857,10 +1904,16 @@ mod inspector_tests {
             assert_eq!(observed.kinds, vec![DataType::Number]);
             assert!(observed.timing.is_some());
             assert_eq!(observed.headline, "3 枝 · 2 個");
-            let branches = &observed.detail.unwrap().branches;
-            assert_eq!(branches[0], ("{2;3}".into(), vec![expected[0].into()]));
-            assert_eq!(branches[1], ("{5}".into(), Vec::<String>::new()));
-            assert_eq!(branches[2], ("{9}".into(), vec![expected[1].into()]));
+            let detail = observed.detail.unwrap();
+            assert_eq!(
+                detail.branches[0],
+                (String::from("{2;3}"), vec![String::from(expected[0])])
+            );
+            assert_eq!(detail.branches[1], (String::from("{5}"), Vec::<String>::new()));
+            assert_eq!(
+                detail.branches[2],
+                (String::from("{9}"), vec![String::from(expected[1])])
+            );
         }
         let absent = summarize_port(evaluation.outputs.get(&y), None, &mut remaining);
         assert_eq!(absent.state, OutputState::Missing);
@@ -1872,7 +1925,10 @@ mod inspector_tests {
     fn detail_budget_paginates_ten_thousand_values_and_keeps_empty_branches() {
         let tree = Ok(Tree {
             branches: BTreeMap::from([
-                (vec![1, 4], (0..10_000).map(|n| Value::Number(f64::from(n))).collect()),
+                (
+                    vec![1, 4],
+                    (0..10_000).map(|n| Value::Number(f64::from(n))).collect(),
+                ),
                 (vec![9], vec![]),
             ]),
         });
@@ -1885,7 +1941,7 @@ mod inspector_tests {
         let values = &detail.branches[0].1;
         assert_eq!(detail_range(values.len(), 199), 9950..10_000);
         assert_eq!(values[9999], "9999");
-        assert_eq!(detail.branches[1], ("{9}".into(), Vec::<String>::new()));
+        assert_eq!(detail.branches[1], (String::from("{9}"), Vec::<String>::new()));
         assert!(summarize_port(Some(&tree), None, &mut remaining).detail.is_some());
         assert!(summarize_port(Some(&tree), None, &mut remaining).detail.is_some());
         let omitted = summarize_port(Some(&tree), None, &mut remaining);
@@ -1893,6 +1949,82 @@ mod inspector_tests {
         assert_eq!(omitted.headline, first.headline);
         assert_eq!(omitted.state, OutputState::Ready);
         assert_eq!(detail_range(0, usize::MAX), 0..0);
+    }
+
+    #[test]
+    fn repeated_publication_caps_details_and_preserves_other_endpoint_summaries() {
+        let tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![0], vec![Value::Number(7.); 10_000])]),
+        });
+        let endpoints = [1, 2, 3, 4].map(|node| PortRef { node, port: 1 });
+        let mut inspector = Inspector::new(Err("fixture".into()));
+        for endpoint in endpoints {
+            let (tx, result) = mpsc::sync_channel(1);
+            let mut remaining = DETAIL_CELLS;
+            let preview = summarize_port(Some(&tree), None, &mut remaining);
+            inspector.job = Some(Job {
+                requested: vec![endpoint],
+                cancel: Arc::new(AtomicBool::new(false)),
+                result,
+            });
+            tx.send(Ok(BTreeMap::from([(endpoint, preview)]))).unwrap();
+            inspector.poll_job();
+            assert!(detail_cost(&inspector.published) <= DETAIL_CELLS);
+            assert!(inspector.published[&endpoint].detail.is_some());
+        }
+        assert_eq!(inspector.published.len(), 4);
+        assert_eq!(
+            inspector
+                .published
+                .values()
+                .filter(|preview| preview.detail.is_some())
+                .count(),
+            3
+        );
+        for preview in inspector.published.values() {
+            assert_eq!(preview.headline, "1 枝 · 10000 個");
+            assert_eq!(preview.kinds, vec![DataType::Number]);
+        }
+    }
+
+    #[test]
+    fn detail_window_keeps_endpoint_identity_and_does_not_start_a_job() {
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("detail", graph)).unwrap();
+        let before = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let x = PortRef { node, port: 1 };
+        let z = PortRef { node, port: 3 };
+        let ok = Ok(Tree::single(Value::Number(2.)));
+        let err = Err("fixture Z failure".into());
+        let mut remaining = DETAIL_CELLS;
+        view.published
+            .insert(x, summarize_port(Some(&ok), None, &mut remaining));
+        view.published
+            .insert(z, summarize_port(Some(&err), None, &mut remaining));
+        view.open_detail(z);
+        let ctx = egui::Context::default();
+        let render = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 720.),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(render(), |ctx| view.show_detail(ctx));
+        let frame = ctx.run(render(), |ctx| view.show_detail(ctx));
+        let heading = format!("出力 Z [3] · #{node}");
+        assert!(frame.shapes.iter().any(|s| find(&s.shape, &heading).is_some()));
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, "エラー: fixture Z failure").is_some())
+        );
+        assert_eq!(view.detail_endpoint, Some(z));
+        assert!(view.job.is_none());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), before);
     }
 
     #[test]
