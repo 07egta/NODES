@@ -1,7 +1,6 @@
 //! Read-only evidence adapter for an external AI host. No graph edits or LLM calls.
 use nodes::diagnostics::{
-    InputCheck, InputIssue, InputState, NodeFailure, SourceResult, diagnose,
-    inspect_failure_inputs,
+    InputCheck, InputIssue, InputState, NodeFailure, SourceResult, diagnose, inspect_failure_inputs,
 };
 use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId, NodeKind};
@@ -215,7 +214,7 @@ fn wire_json((source, target, port): Wire<'_>) -> Value {
         "source_node_id": source.to_string(),
         "target_node_id": target.to_string(),
         "port": port,
-        "kind": if port.is_some() {"wire"} else {"remote_dependency"}
+        "kind": if port.is_some() { "wire" } else { "remote_dependency" }
     })
 }
 
@@ -287,7 +286,7 @@ fn structural_report(message: &str, graph: Option<&Graph>) -> Value {
     };
     let truncated = edges.len() > MAX_CYCLE_EDGES;
     let evidence = json!({
-        "kind": if cycle {"cycle_reported"} else {"project_rejected"},
+        "kind": if cycle { "cycle_reported" } else { "project_rejected" },
         "message": message,
         "basis": "existing_project_or_graph_validation",
         "cycle_edges": &edges[..edges.len().min(MAX_CYCLE_EDGES)],
@@ -344,6 +343,10 @@ fn run(path: &Path) -> Value {
                 serde_json::from_slice::<Project>(&bytes)
                     .ok()
                     .filter(|p| p.schema_version == SCHEMA_VERSION)
+                    .and_then(|mut p| {
+                        nodes::compatibility::normalize_legacy_inputs(&mut p.graph).ok()?;
+                        Some(p)
+                    })
             } else {
                 None
             };
@@ -375,8 +378,8 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             };
             match serde_json::from_str::<Value>(raw) {
-                Ok(proposal) => Some(proposal),
-                Err(_) => {
+                Ok(proposal) if proposal.is_object() => Some(proposal),
+                _ => {
                     eprintln!("proposal must be a JSON object");
                     return ExitCode::from(2);
                 }

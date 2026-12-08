@@ -27,8 +27,8 @@ binary explicitly. No integration with pending AI PRs is assumed.
   bytes only if the original graph validator independently confirms the cycle.
   At most one cycle is shown, with 64 edges maximum; a truncated witness or
   unrelated validation error cannot authorize a targeted suggestion. The raw
-  graph is never evaluated. If legacy normalization changes the raw topology,
-  the witness may be unavailable; no IDs are fabricated.
+  graph is never evaluated. Existing legacy input normalization is reused;
+  if normalization or confirmation fails, no witness or IDs are fabricated.
 - At most 32 root and 32 blocked entries are exposed; counts/truncation are
   explicit. A cancelled/incomplete evaluation never yields node proposals.
   Evaluation has a cooperative 30-second budget, not a hard wall-time limit.
@@ -54,9 +54,12 @@ contain a cycle witness; exit 1 remains mandatory.
 
 `cargo test --locked --test ai_diagnostic_evidence` exercises real evaluator
 fixtures, a raw invalid cycle, negative proposal controls, unaffected valid
-graphs and file-byte preservation. Existing Check workflow runs formatting,
-Clippy and all targets, including this auto-discovered binary and test.
-The develop branch also matches the existing Check push trigger for exact SHA.
+graphs, transformed-input stale proposal rejection and file-byte preservation.
+Existing Check workflow runs formatting, Clippy and all targets, including
+this auto-discovered binary and test. The develop branch matches its push
+trigger, but a PR run may cancel the push run in the shared concurrency group.
+A separate AI diagnostic evidence workflow checks out the exact PR head SHA,
+runs the fixture, and performs formatting and targeted Clippy checks.
 
 Reviewed #945 (planning), #1126 (workflow/CLI), #1138 (read adapter),
 #1110 (guarded graph API), #1210 (core cycle diagnostics): no shared file

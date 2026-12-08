@@ -1,4 +1,5 @@
 //! Independent end-to-end fixtures using the native evaluator, not a model mock.
+use nodes::data_tree::PORT_PREFIX;
 use nodes::model::{Graph, NodeId, NodeKind};
 use nodes::persistence::Project;
 use serde_json::{Value, json};
@@ -38,7 +39,11 @@ impl Fixture {
             command.arg("--check-proposal").arg(proposal.to_string());
         }
         let output = command.output().unwrap();
-        assert_eq!(fs::read(&self.0).unwrap(), before, "adapter wrote the project");
+        assert_eq!(
+            fs::read(&self.0).unwrap(),
+            before,
+            "adapter wrote the project"
+        );
         let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
             panic!("invalid report: {error}; stderr={:?}", output.stderr)
         });
@@ -117,7 +122,10 @@ fn actual_failures_show_node_port_source_and_operation_evidence() {
     assert!(evidence["message"].as_str().unwrap().contains("ゼロ"));
     assert_eq!(report["blocked_count"], 1);
     assert_eq!(report["blocked"][0]["node_id"], blocked.to_string());
-    assert_eq!(report["blocked"][0]["upstream_root_ids"], json!([divide.to_string()]));
+    assert_eq!(
+        report["blocked"][0]["upstream_root_ids"],
+        json!([divide.to_string()])
+    );
 
     let proposals = report["proposals"].as_array().unwrap();
     let good = proposals
@@ -126,7 +134,10 @@ fn actual_failures_show_node_port_source_and_operation_evidence() {
         .unwrap();
     let (output, checked) = fixture.run(Some(good));
     assert!(output.status.success());
-    assert_eq!(checked["proposal_check"], json!({"accepted": true, "applied": false}));
+    assert_eq!(
+        checked["proposal_check"],
+        json!({"accepted": true, "applied": false})
+    );
 
     // Negative controls: correct-looking action, wrong node/port/actual type,
     // arbitrary replacement, or an unauthorized operation.
@@ -140,12 +151,25 @@ fn actual_failures_show_node_port_source_and_operation_evidence() {
     invented_value["replacement"] = json!(42);
     let mut unauthorized = good.clone();
     unauthorized["action"] = json!("delete_node");
-    for bad in [wrong_node, wrong_port, wrong_type, invented_value, unauthorized] {
+    for bad in [
+        wrong_node,
+        wrong_port,
+        wrong_type,
+        invented_value,
+        unauthorized,
+    ] {
         let (output, checked) = fixture.run(Some(&bad));
         assert!(!output.status.success());
-        assert_eq!(checked["proposal_check"], json!({"accepted": false, "applied": false}));
+        assert_eq!(
+            checked["proposal_check"],
+            json!({"accepted": false, "applied": false})
+        );
     }
-    assert!(!proposals.iter().any(|p| p["evidence"]["node_id"] == blocked.to_string()));
+    assert!(
+        !proposals
+            .iter()
+            .any(|p| p["evidence"]["node_id"] == blocked.to_string())
+    );
 }
 
 #[test]
@@ -173,6 +197,8 @@ fn cycle_witness_excludes_downstream_and_rejects_invented_edges() {
         "source_node_id": a.to_string(), "target_node_id": b.to_string(),
         "port": "b", "kind": "wire"
     })));
+    let (_, checked) = fixture.run(Some(&report["proposals"][0]));
+    assert_eq!(checked["proposal_check"]["accepted"], true);
     let mut invented = report["proposals"][0].clone();
     invented["evidence"]["cycle_edges"][0]["source_node_id"] = json!(downstream.to_string());
     let (_, checked) = fixture.run(Some(&invented));
@@ -197,4 +223,45 @@ fn valid_graph_and_unrelated_structural_rejection_have_no_repair_candidates() {
     assert_eq!(report["graph_evidence"]["kind"], "project_rejected");
     assert_eq!(report["graph_evidence"]["cycle_edges"], json!([]));
     assert_eq!(report["proposals"], json!([]));
+}
+
+#[test]
+fn transformed_input_cannot_reuse_an_old_type_mismatch_proposal() {
+    let mut graph = Graph::default();
+    let number = add(&mut graph, NodeKind::Number);
+    let relay = add(&mut graph, NodeKind::Reroute);
+    let extrude = add(&mut graph, NodeKind::Extrude);
+    graph.connect(number, relay, "value").unwrap();
+    graph.connect(relay, extrude, "curve").unwrap();
+
+    let fixture = Fixture::new(graph.clone());
+    let (_, original) = fixture.run(None);
+    let proposal = original["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["action"] == "review_connection_type")
+        .unwrap();
+
+    // The native diagnostic input API intentionally does not infer types
+    // from a pre-transform snapshot. A stale observation must not pass.
+    graph
+        .node_mut(extrude)
+        .unwrap()
+        .params
+        .insert(format!("{PORT_PREFIX}curve"), 2.);
+    let fixture = Fixture::new(graph);
+    let (output, checked) = fixture.run(Some(proposal));
+    assert!(!output.status.success());
+    assert_eq!(checked["status"], "evaluation_failed");
+    assert_eq!(checked["proposal_check"]["accepted"], false);
+    let evidence = observation(root(&checked, extrude), "not_checked");
+    assert_eq!(evidence["port"], "curve");
+    assert!(
+        checked["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["action"] != "review_connection_type")
+    );
 }
