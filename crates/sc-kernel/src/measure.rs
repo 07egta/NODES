@@ -675,11 +675,13 @@ mod tests {
             let (_, v6, moment) = compound_moments(faces.iter(), &[6, 6], &origins).unwrap();
             let center = moment / v6;
             let (old_v6, old_center) = legacy_compound(&faces, &origins, global);
-            println!("orientation {sign}: legacy center error {}, local-shell center error {}", (old_center - expected).len(), (center - expected).len());
+            let old_error = (old_center - expected).len();
+            let error = (center - expected).len();
+            println!("orientation {sign}: legacy center error {old_error}, local-shell center error {error}");
             assert_eq!(v6 / 6.0, sign * (1.0 + weight));
             assert_eq!(v6, old_v6);
-            assert!((old_center - expected).len() > 1e-6);
-            assert!((center - expected).len() < 1e-9);
+            assert!(old_error > 1e-6);
+            assert!(error < 1e-9);
         }
     }
 
