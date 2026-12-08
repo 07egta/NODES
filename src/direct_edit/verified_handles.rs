@@ -83,7 +83,7 @@ pub fn prepare_point_drag(
     graph: &Graph,
     request: PointDragRequest,
     evaluator: &mut Evaluator,
-    stop: Stop,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> R<Option<PointDragPreview>> {
     kb::stopped(stop)?;
     if !request

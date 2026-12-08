@@ -1,10 +1,8 @@
 use nodes::curve_geometry::{CurveGeometry, NurbsCurve};
-use nodes::direct_edit::{
-    PointDragRequest, Stamp, prepare_point_drag, prepare_profile_extrusion,
-};
+use nodes::direct_edit::{PointDragRequest, Stamp, prepare_point_drag, prepare_profile_extrusion};
 use nodes::engine::Evaluator;
 use nodes::kernel_bridge as kb;
-use nodes::model::{Graph, NodeId, NodeKind, Value};
+use nodes::model::{Curve, Graph, NodeId, NodeKind, Value};
 use nodes::persistence::{History, Project, decode_project, encode_normal_copy};
 use std::sync::Arc;
 
@@ -210,7 +208,7 @@ fn rectangle(closed: bool) -> Value {
 fn profile_extrusion_preserves_source_and_has_analytic_volume() {
     let source = rectangle(true);
     let before = source.clone();
-    for height in [4., -4.] {
+    for height in [4.0_f64, -4.] {
         let preview = prepare_profile_extrusion(STAMP, &source, height, &never).unwrap();
         assert_eq!(preview.source(), &before);
         let Value::Brep(body) = preview.result() else {
@@ -221,6 +219,12 @@ fn profile_extrusion_preserves_source_and_has_analytic_volume() {
         assert_eq!(body.face_count(), 6);
         let volume = solidcraft_kernel::measure_volume(body.body()).unwrap().abs();
         assert!((volume - 24.).abs() < 1e-6, "{volume}");
+        let (min_z, max_z) = body.preview().vertices.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(lo, hi), point| (lo.min(point[2]), hi.max(point[2])),
+        );
+        assert!((min_z - height.min(0.)).abs() < 1e-6);
+        assert!((max_z - height.max(0.)).abs() < 1e-6);
         let result = preview.accept(STAMP, &never).unwrap();
         assert!(matches!(result, Value::Brep(_)));
         assert_eq!(source, before);
@@ -235,9 +239,7 @@ fn invalid_extrusion_and_stale_or_cancelled_accept_leave_profile_intact() {
         assert!(prepare_profile_extrusion(STAMP, &source, height, &never).is_err());
     }
     assert!(prepare_profile_extrusion(STAMP, &rectangle(false), 4., &never).is_err());
-    assert!(
-        prepare_profile_extrusion(STAMP, &Value::Point([0.; 3]), 4., &never).is_err()
-    );
+    assert!(prepare_profile_extrusion(STAMP, &Value::Point([0.; 3]), 4., &never).is_err());
     assert!(prepare_profile_extrusion(STAMP, &source, 4., &|| true).is_err());
     let preview = prepare_profile_extrusion(STAMP, &source, 4., &never).unwrap();
     let stale = Stamp {
@@ -248,4 +250,37 @@ fn invalid_extrusion_and_stale_or_cancelled_accept_leave_profile_intact() {
     let preview = prepare_profile_extrusion(STAMP, &source, 4., &never).unwrap();
     assert!(preview.accept(STAMP, &|| true).is_err());
     assert_eq!(source, before);
+}
+
+#[test]
+fn computed_changed_axis_and_nonplanar_or_sampled_profiles_are_refused() {
+    let mut graph = Graph::default();
+    let sum = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+    let point = graph.add(NodeKind::Point, [100., 0.]).unwrap();
+    graph.connect(sum, point, "x").unwrap();
+    let original = graph.clone();
+    let request = PointDragRequest {
+        target: point,
+        observed: [10., 0., 0.],
+        requested: [11., 0., 0.],
+    };
+    let mut evaluator = Evaluator::default();
+    assert!(prepare_point_drag(STAMP, &graph, request, &mut evaluator, &never).is_err());
+    assert_eq!(graph, original);
+
+    let points = vec![[0., 0., 0.], [3., 0., 0.], [3., 2., 1.], [0., 2., 0.]];
+    let nurbs = NurbsCurve::polyline(points, true).unwrap();
+    let nonplanar = Value::Curve(Arc::new(
+        kb::curve_value(CurveGeometry::nurbs(nurbs), &never).unwrap(),
+    ));
+    let legacy = Value::Curve(Arc::new(Curve {
+        points: vec![[0., 0., 0.], [3., 0., 0.], [3., 2., 0.], [0., 2., 0.]],
+        closed: true,
+        geometry: None,
+    }));
+    for source in [nonplanar, legacy] {
+        let before = source.clone();
+        assert!(prepare_profile_extrusion(STAMP, &source, 4., &never).is_err());
+        assert_eq!(source, before);
+    }
 }

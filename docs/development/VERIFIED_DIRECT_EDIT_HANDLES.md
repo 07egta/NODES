@@ -13,7 +13,7 @@ Refs #1065 and #263, partial. #666 already has a separate implementation in #117
 
 `cargo test --locked --test direct_edit_verified_handles`
 
-Seven integration test functions: local + upstream point coordinates and exact expected graph, real history + project reload, stale/nonfinite/out-of-range, shared Number refusal + untouched-axis isolation, multiple-item refusal, no-op/cancel/stale stamp and graph mutation, signed rectangular extrusion (3 x 2 x 4 = 24 mm³, six native faces) and invalid/cancelled/stale extrusion. The assertions are expected results, not executed measurements.
+Eight integration test functions: local + upstream point coordinates and exact expected graph, real history + project reload, stale/nonfinite/out-of-range, shared Number refusal + untouched-axis isolation, multiple-item refusal, no-op/cancel/stale stamp and graph mutation, signed rectangular extrusion (3 x 2 x 4 = 24 mm³, six native faces, signed preview Z extents), invalid/cancelled/stale extrusion, computed changed-axis and nonplanar/legacy sampled profile refusal. The assertions are expected results, not executed measurements.
 
 ## Existing draft ownership and unresolved integration
 
@@ -25,4 +25,4 @@ Seven integration test functions: local + upstream point coordinates and exact e
 | #1173 | Local deformation, constant/linear/smooth radial/directional falloff | actual graph/GUI/CI acceptance; not duplicated |
 | #1134 | independent CAD objects and Bake | new-object insertion and metadata integration |
 
-At audit, Check runs 47715834779, 47843348585, 47823656045 and 47844662053 failed at formatting, Windows skipped. This child applies the single logged formatting hunk from the pinned #1137 head only. Other owners' branches are untouched. Local Cargo/rustc/rustfmt unavailable, direct clone DNS failed; exact child-head CI must be inspected before any merge. The parent is behind main; this stack is intentionally based on its pinned head, not a claim of mergeability with latest main.
+At audit, Check runs 47715834779, 47843348585, 47823656045 and 47844662053 failed at formatting, Windows skipped. This child applies the single logged formatting hunk from the pinned #1137 head only. The child also uses the evaluator's required Sync cancellation signature. Other owners' branches are untouched. Local Cargo/rustc/rustfmt unavailable, direct clone DNS failed; exact child-head CI must be inspected before any merge. The parent is behind main; this stack is intentionally based on its pinned head, not a claim of mergeability with latest main.
