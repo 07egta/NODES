@@ -41,25 +41,15 @@ fn fixture_window(
 }
 
 #[test]
-fn moving_panel_recovers_after_viewport_shrinks_and_preserves_tab() {
+fn panel_preserves_tab_after_viewport_shrinks() {
     for &(width, height) in CASES {
         let ctx = egui::Context::default();
         let mut open = true;
         let mut tab = 1;
-        // A window moved on a large/secondary display must not disappear forever
-        // when the available viewport becomes smaller.
+        // A window shown on a large display must remain available after a resize.
         ctx.run(screen(2400., 1400.), |ctx| {
             fixture_window(ctx, &mut open, &mut tab);
         });
-        ctx.memory_mut(|m| {
-            let id = egui::Id::new("panel_layout_fixture");
-            if let Some(mut area) = m.area_rect(id) {
-                area.min += egui::vec2(1900., 1000.);
-                // Persist the hostile position through egui's own area API below.
-                let _ = area;
-            }
-        });
-        // Ensure the panel survives the smaller viewport without resetting its tab.
         let mut rect = None;
         ctx.run(screen(width, height), |ctx| {
             rect = fixture_window(ctx, &mut open, &mut tab);
