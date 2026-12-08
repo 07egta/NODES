@@ -146,7 +146,7 @@ fn rejected_connections_preserve_in_place_and_separate_destinations() {
     let existing = temp.path("previous.morph");
     let absent = temp.path("not-created.morph");
     let before = fs::read(&source).unwrap();
-    let sentinel = b"previous destination bytes";
+    let sentinel: &[u8] = b"previous destination bytes";
     fs::write(&existing, sentinel).unwrap();
 
     let cases = [
