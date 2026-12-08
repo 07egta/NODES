@@ -165,10 +165,12 @@ fn portable_path(value: &str) -> bool {
             }
             let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
             !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !["COM", "LPT"].iter().any(|prefix| {
-                    stem.strip_prefix(prefix)
-                        .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
-                })
+                && !stem
+                    .strip_prefix("COM")
+                    .or_else(|| stem.strip_prefix("LPT"))
+                    .is_some_and(|n| {
+                        n.chars().count() == 1 && "123456789¹²³".contains(n)
+                    })
         })
 }
 
@@ -190,7 +192,10 @@ impl Context {
                 .node_versions
                 .iter()
                 .any(|n| !token(&n.node) || !token(&n.version))
-            || self.node_versions.windows(2).any(|w| w[0].node >= w[1].node)
+            || self
+                .node_versions
+                .windows(2)
+                .any(|w| w[0].node >= w[1].node)
             || self.worker_count == Some(0)
         {
             return Err("計算条件またはノード版一覧が正しくありません。".into());
@@ -251,6 +256,9 @@ impl DependencyLock {
         for (i, entry) in self.dependencies.iter().enumerate() {
             let mut seen = BTreeSet::new();
             for id in &entry.spec.depends_on {
+                if !token(id) {
+                    return Err("依存先IDが正しくありません。".into());
+                }
                 let Some(&j) = ids.get(id.as_str()) else {
                     return Err(format!("未登録の依存ID: {id}"));
                 };
@@ -463,6 +471,8 @@ impl DependencyLock {
         if !report.is_empty() {
             return Err(format!("依存ロックの保存を拒否しました: {report:?}"));
         }
+        // Do not overwrite a corrupt, unknown-format or unrelated sidecar.
+        Self::load_optional(project)?;
         let location = Location::new(project)?;
         persistence::save_bytes_atomic(&location.root.join(location.sidecar), &bytes)
     }
@@ -474,7 +484,8 @@ fn check_kind(kind: &DependencyKind, bytes: &[u8]) -> Result<(), Problem> {
             package_id,
             version,
         } => {
-            let package = node_package::Package::decode(bytes).map_err(|_| Problem::InvalidPackage)?;
+            let package =
+                node_package::Package::decode(bytes).map_err(|_| Problem::InvalidPackage)?;
             let info = package.info();
             if &info.manifest.id != package_id || &info.manifest.version != version {
                 return Err(Problem::PackageIdentityChanged);
@@ -519,16 +530,26 @@ impl Location {
     }
 
     fn project(&self, budget: &mut usize) -> Result<Snapshot, Problem> {
-        read_snapshot(&self.root, &self.project, persistence::MAX_PROJECT_BYTES, budget)
+        let requested = self.root.join(&self.project);
+        // A project symlink could alias the sidecar destination; refuse it.
+        if !fs::symlink_metadata(requested).map_err(io_problem)?.is_file() {
+            return Err(Problem::NotRegular);
+        }
+        read_snapshot(
+            &self.root,
+            &self.project,
+            persistence::MAX_PROJECT_BYTES,
+            budget,
+        )
     }
 
     fn dependency(&self, spec: &DependencySpec, budget: &mut usize) -> Result<Snapshot, Problem> {
         let path = Path::new(&spec.path);
         // The lock itself must never become a data dependency.
-        if path == self.sidecar {
+        if path == self.sidecar.as_path() {
             return Err(Problem::DuplicateFile);
         }
-        let limit = match spec.kind {
+        let limit = match &spec.kind {
             DependencyKind::Package { .. } => node_package::MAX_PACKAGE_BYTES,
             DependencyKind::Project => persistence::MAX_PROJECT_BYTES,
             _ => MAX_FILE_BYTES,
@@ -582,7 +603,7 @@ fn read_snapshot(
     let mut bytes = Vec::new();
     let mut reader = file.take((limit + 1) as u64);
     let result = reader.read_to_end(&mut bytes);
-    *budget = budget.saturating_sub(bytes.len());
+    *budget = (*budget).saturating_sub(bytes.len());
     result.map_err(io_problem)?;
     if bytes.len() > limit {
         return Err(Problem::SizeLimit);

@@ -19,10 +19,7 @@ impl Fixture {
         let parent = std::env::temp_dir();
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(
-                "nodes-lock-{}-{sequence}",
-                std::process::id()
-            ));
+            let path = parent.join(format!("nodes-lock-{}-{sequence}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -222,7 +219,11 @@ fn context_and_project_changes_are_distinct_and_future_format_is_rejected() {
     document.name = "different".into();
     persistence::save(&project, &document).unwrap();
     let report = lock.verify(&project, &actual).unwrap();
-    for problem in [Problem::SeedChanged, Problem::UnitChanged, Problem::NodeVersionsChanged] {
+    for problem in [
+        Problem::SeedChanged,
+        Problem::UnitChanged,
+        Problem::NodeVersionsChanged,
+    ] {
         assert!(report.contains(&Diagnostic {
             subject: Subject::Context,
             problem,
@@ -310,4 +311,49 @@ fn symlink_escape_and_alias_are_not_accepted() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn oversized_inputs_and_invalid_sidecars_fail_without_replacing_files() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let large = fixture.0.join("large.dat");
+    let file = fs::File::create(&large).unwrap();
+    file.set_len(nodes::dependency_lock::MAX_FILE_BYTES as u64 + 1)
+        .unwrap();
+    drop(file);
+    let error = DependencyLock::capture(
+        &project,
+        context(),
+        vec![spec("large", "large.dat", &[])],
+    )
+    .unwrap_err();
+    assert!(error.contains("SizeLimit"));
+    let lock = DependencyLock::capture(&project, context(), vec![]).unwrap();
+    let sidecar = fixture.0.join("作品.morph.nodeslock");
+    fs::write(&sidecar, b"not a valid lock").unwrap();
+    assert!(DependencyLock::load_optional(&project).is_err());
+    assert!(lock.save_for_project(&project, &context()).is_err());
+    assert_eq!(fs::read(&sidecar).unwrap(), b"not a valid lock");
+}
+
+#[test]
+fn same_package_version_cannot_pin_two_distinct_byte_sequences() {
+    let fixture = Fixture::new();
+    let project = fixture.project();
+    let a = fixture.0.join("a.nodespkg");
+    let b = fixture.0.join("b.nodespkg");
+    write_package(&a, "1.2.3");
+    let mut bytes = fs::read(&a).unwrap();
+    bytes.push(b' ');
+    fs::write(&b, bytes).unwrap();
+    let kind = DependencyKind::Package {
+        package_id: "studio.number".into(),
+        version: "1.2.3".into(),
+    };
+    let mut first = spec("first", "a.nodespkg", &[]);
+    first.kind = kind.clone();
+    let mut second = spec("second", "b.nodespkg", &[]);
+    second.kind = kind;
+    assert!(DependencyLock::capture(&project, context(), vec![first, second]).is_err());
 }

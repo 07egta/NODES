@@ -15,7 +15,8 @@ to the evaluator are not implemented.
 - `save_for_project` uses the existing atomic auxiliary-file writer for
   `作品.morph.nodeslock`. The v1 .morph codec and project bytes are not changed.
 - `load_optional`: missing lock is None (unlocked legacy project, not verified).
-  Corrupt/unknown lock schemas are errors, not a silent fallback.
+  Corrupt/unknown lock schemas are errors, not a silent fallback; explicit
+  publishing also refuses to overwrite an unrecognized existing sidecar.
 - `verify(project, actual_context)`: inspect every declared dependency, reporting
   changed bytes, missing files, path escape, alias, size limit, invalid package,
   exact package version mismatch, project or execution-context mismatch.
@@ -34,7 +35,7 @@ absolute paths, parent traversal, device paths, case-insensitive duplicate
 spellings and canonical paths outside the root are rejected. Diagnostics do
 not include absolute paths or file contents. IDs and node-version labels are
 caller-supplied metadata; do not put secrets in them. Same canonical file under
-multiple IDs is refused; hard-link aliases and OS-specific Unicode identity
+multiple IDs is refused; project symlinks are refused; hard-link aliases and OS-specific Unicode identity
 are not comprehensively detected. This is not an adversarial filesystem sandbox:
 concurrent rename/symlink races and same-size in-place edits during a read may
 evade metadata checks. Verification is a snapshot, not a reservation; consumers
@@ -63,7 +64,8 @@ package. No signature or publisher authenticity claim.
 `cargo test --locked --lib dependency_lock::tests` cover relocation with Japanese
 paths, missing and same-size changed data, atomic relink refusal, legacy load,
 exact SHA-256 oracle, cycle/diamond/self-reference, package version changes,
-context and project changes, unsupported lock format and Unix symlink aliases.
+context and project changes, unsupported lock format, oversized inputs,
+invalid-sidecar preservation, conflicting package bytes and Unix symlink aliases.
 The normal Check workflow runs formatting, locked check, strict Clippy and all
 targets on Linux and then tests/build on Windows. This environment lacks local
 Rust tools and direct Git DNS, so tests are authored but not locally executed.
