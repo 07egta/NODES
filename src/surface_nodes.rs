@@ -6,6 +6,8 @@ use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
+pub mod brep_edges;
+
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
     K::NurbsPanel,
