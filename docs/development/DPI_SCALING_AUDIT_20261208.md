@@ -4,7 +4,7 @@ Base: `54b8034b38e25038460ccc14e0ae30952ddf6565`. The native Rust eframe/egui st
 
 ## Automated fixture (not hardware certification)
 
-`src/dpi_audit_tests.rs` checks logical and physical pixel relationships at 100%, 125%, 150%, 200% with user zoom 0.85, 1.00, 1.35. It creates an egui context with real NODES theme text, a Japanese label, an ordinary button and dialog; checks drawn shapes, control bounds and that OS DPI and zoom multiply **once**. Run `cargo test --bin nodes dpi_audit_tests --locked` (bin target name should be checked against Cargo.toml), plus `cargo fmt --all -- --check` and `cargo clippy --all-targets -- -D warnings`.
+`src/dpi_audit_tests.rs` checks logical and physical pixel relationships at 100%, 125%, 150%, 200% with user zoom 0.85, 1.00, 1.35. It creates an egui context with real NODES theme text, a Japanese label, an ordinary button and dialog; checks drawn shapes, control bounds and that OS DPI and zoom multiply **once**. Run `cargo test --bin NODES dpi_audit_tests --locked` (bin target name should be checked against Cargo.toml), plus `cargo fmt --all -- --check` and `cargo clippy --all-targets -- -D warnings`.
 
 This fixture is **headless**. It cannot prove native Windows font rasterization, actual taskbar placement, icon sharpness, OS scale notifications, or no pixel clipping in the entire application. Existing Windows CI is the source of automated status; do not claim pass until the workflow for the exact PR head SHA finishes.
 
