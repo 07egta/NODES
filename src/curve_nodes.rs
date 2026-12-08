@@ -870,7 +870,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
         CurveExtremes => {
             let raw_mode = num(a, 3)?;
-            if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0. ..=3.).contains(&raw_mode) {
+            if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0.0..=3.0).contains(&raw_mode) {
                 return Err("Extremes: modeは0〜3の整数です。".into());
             }
             // Origin shifts all projected heights equally; it cannot change the extrema.
