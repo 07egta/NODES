@@ -1,3 +1,5 @@
+mod node_default_name;
+
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
@@ -3266,6 +3268,7 @@ impl NodesApp {
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
+                node_default_name::show(ui, &mut self.project.graph, id);
                 ui.horizontal(|ui| {
                     if ui.button("複製").clicked() {
                         self.duplicate_selected();
