@@ -11,6 +11,81 @@ const CHAIN: usize = 2_000;
 /// Far above any normal value; only a real regression (e.g. quadratic time) reaches it.
 const LIMIT_MS: f64 = 20_000.;
 
+/// Reusable, baseline-compatible fan-out receipt. Counts only the unique live
+/// vertex/index Vec capacities in the completed evaluation, not process RSS.
+#[test]
+fn mesh_merge_transfer_profile() {
+    use nodes::model::{Mesh, Value};
+    use std::collections::BTreeSet;
+    use std::mem::size_of;
+    use std::sync::Arc;
+
+    fn mesh_of(ev: &Evaluation, id: NodeId) -> &Arc<Mesh> {
+        match &ev.outputs[&id].as_ref().unwrap().branches[&vec![0]][0] {
+            Value::Mesh(mesh) => mesh,
+            _ => panic!("expected mesh"),
+        }
+    }
+
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Plane, [0., 0.]).unwrap();
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("divisions".into(), 128.);
+    let mut merges = Vec::new();
+    for _ in 0..12 {
+        let id = graph.add(NodeKind::Merge, [200., 0.]).unwrap();
+        graph.connect(source, id, "geometry").unwrap();
+        merges.push(id);
+    }
+
+    for workers in [1, 8] {
+        let mut times = Vec::new();
+        let mut merge_times = Vec::new();
+        let mut peak_retained_bytes = 0usize;
+        let mut unique_count = 0usize;
+        for _ in 0..7 {
+            let mut evaluator = Evaluator::default();
+            evaluator.set_max_threads(workers);
+            let ev = evaluator.evaluate(&graph, &|| false);
+            assert!(!ev.cancelled);
+            assert_eq!(ev.computed, 13);
+            let original = mesh_of(&ev, source);
+            assert_eq!(original.vertices.len(), 16_641);
+            assert_eq!(original.triangles.len(), 32_768);
+            let mut seen = BTreeSet::new();
+            let mut retained_bytes = 0;
+            for id in std::iter::once(source).chain(merges.iter().copied()) {
+                let mesh = mesh_of(&ev, id);
+                assert_eq!(mesh.as_ref(), original.as_ref());
+                if seen.insert(Arc::as_ptr(mesh)) {
+                    retained_bytes += mesh.vertices.capacity() * size_of::<[f64; 3]>()
+                        + mesh.triangles.capacity() * size_of::<[u32; 3]>();
+                }
+            }
+            peak_retained_bytes = peak_retained_bytes.max(retained_bytes);
+            unique_count = seen.len();
+            times.push(ev.elapsed_ms);
+            merge_times.push(
+                merges
+                    .iter()
+                    .map(|id| ev.node_timings[id].elapsed_ms)
+                    .sum::<f64>(),
+            );
+        }
+        times.sort_by(f64::total_cmp);
+        merge_times.sort_by(f64::total_cmp);
+        println!(
+            "mesh_merge_transfer workers={workers} samples=7 unique_meshes={unique_count} \
+             peak_retained_geometry_bytes={peak_retained_bytes} median_eval_ms={:.3} \
+             median_sum_merge_node_ms={:.3}",
+            times[3], merge_times[3]
+        );
+    }
+}
+
 fn chain(count: usize) -> Graph {
     let mut graph = Graph::default();
     graph.add(NodeKind::Number, [0., 0.]).unwrap();

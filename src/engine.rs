@@ -789,7 +789,7 @@ pub(crate) fn evaluate_node(
                 return Ok(Vec::new());
             }
             let values = if node.kind == NodeKind::Merge {
-                vec![Value::Mesh(Arc::new(merge_meshes(lists[0], cancel)?))]
+                vec![Value::Mesh(merge_meshes(lists[0], cancel)?)]
             } else if node.kind == NodeKind::Loft {
                 let cap = lists
                     .get(1)
@@ -2211,27 +2211,53 @@ pub(crate) fn orient_outward(m: &mut Mesh) {
         }
     }
 }
-fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
-    let mut m = Mesh::default();
+fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
+    // A singleton branch has no index offset and needs no new geometry.
+    // checked_tree still validates every output, including this shared one.
+    if let [value] = values {
+        cancelled(cancel)?;
+        let Value::Mesh(part) = value else {
+            return Err("メッシュだけを接続してください。".into());
+        };
+        checked_size(part.vertices.len(), part.triangles.len())?;
+        return Ok(Arc::clone(part));
+    }
+
+    // Validate the cumulative size before allocating. Each output buffer is
+    // reserved once, rather than repeatedly growing and copying its prefix.
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
     for value in values {
         cancelled(cancel)?;
         let Value::Mesh(part) = value else {
             return Err("メッシュだけを接続してください。".into());
         };
-        checked_size(
-            m.vertices.len().saturating_add(part.vertices.len()),
-            m.triangles.len().saturating_add(part.triangles.len()),
-        )?;
+        vertices = vertices.saturating_add(part.vertices.len());
+        triangles = triangles.saturating_add(part.triangles.len());
+        checked_size(vertices, triangles)?;
+    }
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
+    };
+    for value in values {
+        cancelled(cancel)?;
+        let Value::Mesh(part) = value else {
+            return Err("メッシュだけを接続してください。".into());
+        };
         let offset = m.vertices.len() as u32;
-        m.vertices.extend(&part.vertices);
+        m.vertices.extend_from_slice(&part.vertices);
         m.triangles.extend(
             part.triangles
                 .iter()
                 .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
         );
     }
-    Ok(m)
+    Ok(Arc::new(m))
 }
+
+#[cfg(test)]
+mod merge_transfer_tests;
 
 // Ear clipping supports concave profiles; a fan would incorrectly fill star-shaped cutouts.
 fn triangulate_polygon(
