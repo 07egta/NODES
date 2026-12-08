@@ -838,10 +838,16 @@ impl NodesApp {
         let new = match action {
             PendingAction::New => Some((Project::new("新しい作品", Graph::default()), None)),
             PendingAction::Template(index) => Some((templates::create(index), None)),
-            PendingAction::Open(path) => match persistence::load(&path) {
-                Ok(p) => Some((p, Some(path))),
-                Err(e) => {
-                    self.notify(e, true);
+            PendingAction::Open(path) => match cold_open::load(path) {
+                Ok((project, path)) => Some((project, Some(path))),
+                Err(failure) => {
+                    // An existing picker remains intact. Show a short notice
+                    // until the persistent failure dialog can be displayed.
+                    if self.file_picker.is_some() {
+                        self.notify(failure.summary(), true);
+                    }
+                    self.external_open_failure = Some(failure);
+                    ctx.request_repaint();
                     None
                 }
             },
@@ -852,6 +858,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            self.external_open_failure = None;
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
@@ -4611,6 +4618,9 @@ impl eframe::App for NodesApp {
                 break;
             }
             self.request(PendingAction::Open(path), ctx);
+            if self.external_open_failure.is_some() {
+                break;
+            }
         }
         self.file_dialog(ctx);
         let allowed = self.coordinate_popup_allowed()

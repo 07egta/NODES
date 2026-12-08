@@ -1,13 +1,74 @@
 //! A cold-open failure must not disappear while an Explorer launch is still loading.
 use eframe::egui;
 use nodes::persistence::{self, Project};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub(super) struct Failure {
     basename: String,
     reason: String,
+    kind: FailureKind,
     details_open: std::cell::Cell<bool>,
+}
+
+/// Presentation-only categorization of the existing loader's string errors.
+/// An ambiguous or unknown diagnostic stays generic; no second parser is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    InvalidProject,
+    UnsupportedVersion,
+    UnsupportedFormat,
+    Access,
+    TooLarge,
+    Other,
+}
+
+impl FailureKind {
+    fn classify(path: &Path, reason: &str) -> Self {
+        if reason.starts_with("この作品は形式 v") {
+            Self::UnsupportedVersion
+        } else if reason.starts_with("作品を開けませんでした:")
+            || reason.starts_with("作品を読み込めませんでした:")
+            || reason.starts_with("作品には通常のファイルを指定してください")
+        {
+            Self::Access
+        } else if reason.starts_with("作品ファイルが大きすぎます") {
+            Self::TooLarge
+        } else if reason.starts_with("作品の内容を読み取れませんでした") {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("morph"))
+            {
+                Self::InvalidProject
+            } else {
+                Self::UnsupportedFormat
+            }
+        } else {
+            Self::Other
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::InvalidProject => "作品の内容が壊れているか、正しい形式ではありません。",
+            Self::UnsupportedVersion => "この作品のバージョンには対応していません。",
+            Self::UnsupportedFormat => "NODESの作品形式ではない可能性があります。",
+            Self::Access => "ファイルを読み取れませんでした。",
+            Self::TooLarge => "作品ファイルが大きすぎます。",
+            Self::Other => "作品の内容を読み込めませんでした。",
+        }
+    }
+
+    fn advice(self) -> &'static str {
+        match self {
+            Self::InvalidProject => "元のファイルを残し、正常なコピーを開いてください。",
+            Self::UnsupportedVersion => "作成時と同じか、対応するNODESで開いてください。",
+            Self::UnsupportedFormat => ".morph の作品ファイルを選んでください。",
+            Self::Access => "保存場所とアクセス権限を確認してください。",
+            Self::TooLarge => "容量の小さい作品を開いてください。",
+            Self::Other => "形式を確認し、必要なら技術詳細を確認してください。",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +86,7 @@ pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf), Failure> {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "ファイル名不明".into()),
+            kind: FailureKind::classify(&path, &reason),
             reason,
             details_open: std::cell::Cell::new(false),
         }),
@@ -39,11 +101,26 @@ fn redact_details(input: &str) -> String {
     fn sensitive_piece(piece: &str) -> bool {
         let lower = piece.to_ascii_lowercase();
         const KEYS: &[&str] = &[
-            "token", "password", "passwd", "secret", "api_key", "apikey",
-            "authorization", "bearer", "cookie", "credential", "private_key",
-            "access_key", "session", "home=", "user=", "username=",
+            "token",
+            "password",
+            "passwd",
+            "secret",
+            "api_key",
+            "apikey",
+            "authorization",
+            "bearer",
+            "cookie",
+            "credential",
+            "private_key",
+            "access_key",
+            "session",
+            "home=",
+            "user=",
+            "username=",
         ];
-        if piece == "[非表示]" { return false; }
+        if piece == "[非表示]" {
+            return false;
+        }
         KEYS.iter().any(|key| lower.contains(key))
             || lower.contains("://")
             || lower.contains('@')
@@ -69,9 +146,18 @@ fn redact_details(input: &str) -> String {
 }
 
 impl Failure {
+    pub(super) fn summary(&self) -> &'static str {
+        self.kind.summary()
+    }
+
     fn copy_text(&self) -> String {
-        format!("指定された作品を開けませんでした\n{}\n{}",
-            redact_details(&self.basename), redact_details(&self.reason))
+        format!(
+            "指定された作品を開けませんでした\n{}\n{}\n{}\n{}",
+            redact_details(&self.basename),
+            self.summary(),
+            self.kind.advice(),
+            redact_details(&self.reason)
+        )
     }
 
     pub(super) fn show(&self, ctx: &egui::Context) -> Option<Action> {
@@ -79,18 +165,29 @@ impl Failure {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 440.0));
             ui.heading("指定された作品を開けませんでした");
             ui.label(egui::RichText::new(redact_details(&self.basename)).strong());
-            ui.label("読み込みに失敗しました。形式とファイルの状態を確認してください。");
+            ui.label(self.summary());
+            ui.label(self.kind.advice());
+            ui.label("読み込み失敗による作品の置き換えは行っていません。");
             ui.label("元のファイルは変更していません。");
             ui.add_space(6.0);
             let expanded = self.details_open.get();
-            if ui.button(if expanded { "技術詳細を閉じる" } else { "技術詳細を表示" }).clicked() {
+            if ui
+                .button(if expanded {
+                    "技術詳細を閉じる"
+                } else {
+                    "技術詳細を表示"
+                })
+                .clicked()
+            {
                 self.details_open.set(!expanded);
             }
             if expanded {
                 let details = redact_details(&self.reason);
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(details).wrap());
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(details).wrap());
+                    });
             }
             ui.add_space(8.0);
             let mut action = None;
@@ -224,6 +321,111 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 
+    #[test]
+    fn real_error_fixtures_get_distinct_guidance_without_writing() {
+        let folder = Temp::new();
+        for (filename, bytes, kind) in [
+            (
+                "破損.MORPH",
+                &include_bytes!("../../tests/fixtures/project_open_errors/truncated.morph")[..],
+                FailureKind::InvalidProject,
+            ),
+            (
+                "未来.morph",
+                &include_bytes!("../../tests/fixtures/project_open_errors/future.morph")[..],
+                FailureKind::UnsupportedVersion,
+            ),
+            (
+                "他形式.txt",
+                &include_bytes!("../../tests/fixtures/project_open_errors/foreign.txt")[..],
+                FailureKind::UnsupportedFormat,
+            ),
+        ] {
+            let path = folder.0.join(filename);
+            fs::write(&path, bytes).unwrap();
+            let source_reason = persistence::load(&path).unwrap_err();
+            let failure = load(path.clone()).unwrap_err();
+            assert_eq!(failure.kind, kind);
+            assert_eq!(failure.reason, source_reason);
+            assert_eq!(failure.summary(), kind.summary());
+            assert_ne!(failure.summary(), failure.reason);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+
+        let missing = folder.0.join("存在しない.txt");
+        assert_eq!(load(missing).unwrap_err().kind, FailureKind::Access);
+
+        // A valid project under a nonstandard extension still opens exactly as
+        // before. The filename hint never changes acceptance by the loader.
+        let path = folder.0.join("正常.txt");
+        let project = Project::new("正常", nodes::model::Graph::default());
+        persistence::save(&path, &project).unwrap();
+        assert_eq!(load(path).unwrap().0, project);
+    }
+
+    #[test]
+    fn failed_replacement_preserves_dirty_project_path_history_and_selection() {
+        use super::super::{NodesApp, PendingAction};
+        use nodes::model::{Graph, NodeKind};
+
+        let folder = Temp::new();
+        let current = folder.0.join("現在.morph");
+        let original = Project::new("現在", Graph::default());
+        persistence::save(&current, &original).unwrap();
+        let current_bytes = fs::read(&current).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(folder.0.join("unused.png")));
+        app.history.checkpoint(&app.project);
+        let id = app.project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        app.project.name = "未保存の編集".into();
+        app.canvas.select_only(id);
+        app.dirty = true;
+        let edited = app.project.clone();
+        let selected = app.canvas.selected.clone();
+        let revision = app.revision;
+
+        for (filename, bytes) in [
+            (
+                "破損.morph",
+                &include_bytes!("../../tests/fixtures/project_open_errors/truncated.morph")[..],
+            ),
+            (
+                "未来.morph",
+                &include_bytes!("../../tests/fixtures/project_open_errors/future.morph")[..],
+            ),
+            (
+                "他形式.txt",
+                &include_bytes!("../../tests/fixtures/project_open_errors/foreign.txt")[..],
+            ),
+        ] {
+            let path = folder.0.join(filename);
+            fs::write(&path, bytes).unwrap();
+            // Exercise the same perform boundary as "保存せず進む", after
+            // the user has confirmed departure from the dirty document.
+            app.perform(PendingAction::Open(path.clone()), &ctx);
+            assert!(app.external_open_failure.is_some());
+            assert_eq!(app.project, edited);
+            assert_eq!(app.file_path.as_ref(), Some(&current));
+            assert_eq!(app.canvas.selected, selected);
+            assert_eq!(app.revision, revision);
+            assert!(app.dirty && app.history.can_undo());
+            assert!(!app.replaced_document_this_frame);
+            assert_eq!(fs::read(&current).unwrap(), current_bytes);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+
+        let next = folder.0.join("次.morph");
+        persistence::save(&next, &Project::new("次", Graph::default())).unwrap();
+        app.perform(PendingAction::Open(next.clone()), &ctx);
+        assert!(app.external_open_failure.is_none());
+        assert_eq!(app.file_path.as_ref(), Some(&next));
+        assert_eq!(app.project.name, "次");
+        assert!(!app.dirty);
+        assert_eq!(fs::read(current).unwrap(), current_bytes);
+    }
+
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
         match shape {
             egui::Shape::Text(printed) if printed.galley.job.text == text => {
@@ -234,7 +436,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn display_fixture_redacts_paths_credentials_and_long_details() {
         let failure = Failure {
@@ -243,24 +444,57 @@ mod tests {
                 "読み込み失敗 token=SECRET password=PASS C:\\Users\\name\\private.morph https://example.test/path foo@example.test {}",
                 "非常に長い診断内容".repeat(300)
             ),
+            kind: FailureKind::Other,
             details_open: std::cell::Cell::new(false),
         };
         let copied = failure.copy_text();
-        for secret in ["SECRET", "PASS", "example.test", "private.morph", "foo@example.test"] {
+        for secret in [
+            "SECRET",
+            "PASS",
+            "example.test",
+            "private.morph",
+            "foo@example.test",
+        ] {
             assert!(!copied.contains(secret), "{secret} leaked");
         }
         assert!(copied.contains("[非表示]"));
         let ctx = egui::Context::default();
-        let paint = |time| ctx.run(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 320.))),
-            time: Some(time), ..Default::default()
-        }, |ctx| { failure.show(ctx); });
+        let paint = |time| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480., 320.),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| {
+                    failure.show(ctx);
+                },
+            )
+        };
         let compact = paint(0.);
-        assert!(compact.shapes.iter().any(|s| label(&s.shape, "技術詳細を表示").is_some()));
-        assert!(!compact.shapes.iter().any(|s| label(&s.shape, "読み込み失敗").is_some()));
+        assert!(
+            compact
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "技術詳細を表示").is_some())
+        );
+        assert!(
+            !compact
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "読み込み失敗").is_some())
+        );
         failure.details_open.set(true);
         let expanded = paint(1.);
-        assert!(expanded.shapes.iter().any(|s| label(&s.shape, "技術詳細を閉じる").is_some()));
+        assert!(
+            expanded
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "技術詳細を閉じる").is_some())
+        );
     }
 
     #[test]
@@ -278,6 +512,7 @@ mod tests {
         let failure = Failure {
             basename: "作品.MORPH".into(),
             reason: "読み込めない形式です".into(),
+            kind: FailureKind::Other,
             details_open: std::cell::Cell::new(false),
         };
         for (button, expected) in [
@@ -311,7 +546,7 @@ mod tests {
                     .find_map(|shape| label(&shape.shape, text))
             };
             assert!(find(&failure.basename).is_some());
-            assert!(find("読み込みに失敗しました。形式とファイルの状態を確認してください。").is_some());
+            assert!(find(failure.summary()).is_some());
             let pos = find(button).unwrap();
             let click = |pressed| egui::Event::PointerButton {
                 pos,
