@@ -90,12 +90,7 @@ fn local_value(
 }
 
 impl NurbsCurve {
-    /// Returns C, C', ..., C^(order) in the native knot parameter.
-    /// The result evaluates the mathematical NURBS using binary64 arithmetic;
-    /// it is not an interval-certified enclosure or a mesh approximation.
-    /// Derivatives above the polynomial degree can be nonzero for rational curves.
-    pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
-        validate_order(order)?;
+    fn jet_span(&self, t: f64, side: KnotSide) -> R<usize> {
         let [a, b] = self.domain();
         check_t(t, a, b)?;
         let p = self.degree;
@@ -106,10 +101,22 @@ impl NurbsCurve {
         } else {
             span(p, n, k, t)
         };
-        let first = s - p;
         if k[s] >= k[s + 1] {
             return Err("NURBS の有効ノット区間がありません。".into());
         }
+        Ok(s)
+    }
+
+    /// Returns C, C', ..., C^(order) in the native knot parameter.
+    /// The result evaluates the mathematical NURBS using binary64 arithmetic;
+    /// it is not an interval-certified enclosure or a mesh approximation.
+    /// Derivatives above the polynomial degree can be nonzero for rational curves.
+    pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
+        validate_order(order)?;
+        let s = self.jet_span(t, side)?;
+        let p = self.degree;
+        let k = &self.knots;
+        let first = s - p;
 
         // Center the homogeneous spatial components before differentiating.
         // This reduces cancellation caused by a large common translation.
@@ -173,7 +180,178 @@ impl NurbsCurve {
     }
 }
 
+fn traversal_knot_side(t: f64, du: f64, side: KnotSide) -> KnotSide {
+    let side = if t == 0. {
+        KnotSide::Right
+    } else if t == 1. {
+        KnotSide::Left
+    } else {
+        side
+    };
+    if du < 0. { side.reversed() } else { side }
+}
+
+enum HomogeneousSupport {
+    Constant,
+    Line { a: Homogeneous, b: Homogeneous, axis: usize, chord: std::cmp::Ordering },
+    Other,
+}
+
+fn homogeneous_line(controls: &[Homogeneous]) -> HomogeneousSupport {
+    use crate::robust_geometry::{orient2d, orient3d};
+    use std::cmp::Ordering::Equal;
+
+    let Some((&a, rest)) = controls.split_first() else {
+        return HomogeneousSupport::Other;
+    };
+    if !controls.iter().all(|h| h[3] > 0. && h.iter().all(|v| v.is_finite())) {
+        return HomogeneousSupport::Other;
+    }
+    let pivot = rest.iter().find_map(|&b| {
+        (0..3).find_map(|axis| {
+            orient2d([0.; 2], [a[axis], a[3]], [b[axis], b[3]])
+                .filter(|sign| sign.sign != Equal)
+                .map(|sign| (b, axis, sign.sign.reverse()))
+        })
+    });
+    let Some((b, axis, chord)) = pivot else {
+        return HomogeneousSupport::Constant;
+    };
+    let collinear = rest.iter().all(|&h| {
+        if h == a || h == b {
+            return true;
+        }
+        (0..3).filter(|&j| j != axis).all(|j| {
+            if a[j] == 0. && b[j] == 0. && h[j] == 0. {
+                return true;
+            }
+            let row = |p: Homogeneous| [p[axis], p[3], p[j]];
+            orient3d([0.; 3], row(a), row(b), row(h)).is_some_and(|sign| sign.sign == Equal)
+        })
+    });
+    if collinear {
+        HomogeneousSupport::Line { a, b, axis, chord }
+    } else {
+        HomogeneousSupport::Other
+    }
+}
+
 impl CurveGeometry {
+    /// Whether the left curve's end and the right curve's start are the
+    /// same *continuous* interior location of the same stored NURBS.
+    /// Independent save/reopen decoding may allocate separate Arc bases.
+    pub(crate) fn same_continuous_nurbs_join(&self, other: &Self) -> bool {
+        let seam = self.interval[1];
+        if seam != other.interval[0] {
+            return false;
+        }
+        let (Basis::Nurbs(a), Basis::Nurbs(b)) = (self.basis.as_ref(), other.basis.as_ref()) else {
+            return false;
+        };
+        // This is deliberately not inferred from nearby sampled points.
+        if !std::ptr::eq(a, b) && a != b {
+            return false;
+        }
+        let [start, end] = a.domain();
+        if !(start < seam && seam < end) {
+            return false;
+        }
+        // Full-order interior multiplicity can describe a jump; never
+        // collapse its left and right limiting positions to one value.
+        let below = a.knots.partition_point(|&k| k < seam);
+        let through = a.knots.partition_point(|&k| k <= seam);
+        through - below <= a.degree
+    }
+
+    /// Certify both a straight active span and nonzero inward speed at a
+    /// saturated endpoint, selected linear or quadratic span, or cubic Bézier span.
+    /// A proved stationary point is rejected even if its rounded jet moves.
+    pub(crate) fn certified_regular_linear_direction(
+        &self,
+        t: f64,
+        side: KnotSide,
+    ) -> R<Option<Point3>> {
+        use crate::robust_geometry::{
+            cubic_projective_tangent_sign, orient2d, projective_chord_direction,
+            quadratic_projective_tangent_sign, represented_affine_is_exact,
+        };
+        use std::cmp::Ordering::Equal;
+
+        let Basis::Nurbs(curve) = self.basis.as_ref() else {
+            return Ok(None);
+        };
+        let p = curve.degree;
+        if p == 0 {
+            return Ok(None);
+        }
+        let u = self.native(t)?;
+        let [a, b] = self.interval;
+        if !represented_affine_is_exact(a, b, t, u) {
+            // The represented u may be a stationary point that the exact
+            // traversal parameter does not reach. Preserve the legacy jet.
+            return Ok(None);
+        }
+        let du = b - a;
+        let side = traversal_knot_side(t, du, side);
+        let s = curve.jet_span(u, side)?;
+        let k = &curve.knots;
+        let endpoint = if k[s] == u && k[s - p + 1..=s].iter().all(|&x| x == u) {
+            Some((curve.h[s - p], curve.h[s - p + 1]))
+        } else if k[s + 1] == u && k[s + 1..=s + p].iter().all(|&x| x == u) {
+            Some((curve.h[s - 1], curve.h[s]))
+        } else {
+            None
+        };
+        let motionless = "連続性を判定できません（接線の速さが 0）。";
+        let directed = |a: Homogeneous, b: Homogeneous, reverse: bool| -> R<Option<Point3>> {
+            let heading = projective_chord_direction(a, b)
+                .ok_or("連続性の向きを確定できません。")?;
+            Ok(Some(if reverse != (du < 0.) { scale(heading, -1.) } else { heading }))
+        };
+        let active = &curve.h[s - p..=s];
+        if let Some((a, b)) = endpoint {
+            if !(a[3] > 0. && b[3] > 0.) || a.iter().chain(&b).any(|x| !x.is_finite()) {
+                return Ok(None);
+            }
+            let distinct = (0..3).any(|i| {
+                orient2d([0.; 2], [a[i], a[3]], [b[i], b[3]]).is_some_and(|sign| sign.sign != Equal)
+            });
+            if !distinct {
+                return Err(motionless.into());
+            }
+            return match homogeneous_line(active) {
+                HomogeneousSupport::Line { .. } => directed(a, b, false),
+                _ => Ok(None),
+            };
+        }
+        let cubic_bezier = p == 3
+            && k[s - 2..=s].iter().all(|&x| x == k[s])
+            && k[s + 1..=s + 3].iter().all(|&x| x == k[s + 1]);
+        if p > 2 && !cubic_bezier {
+            return Ok(None);
+        }
+        let (a, b, axis, chord) = match homogeneous_line(active) {
+            HomogeneousSupport::Constant => return Err(motionless.into()),
+            HomogeneousSupport::Line { a, b, axis, chord } => (a, b, axis, chord),
+            HomogeneousSupport::Other => return Ok(None),
+        };
+        if p == 1 {
+            return directed(a, b, false);
+        }
+        let pole = |i: usize| [active[i][axis], active[i][3]];
+        let sign = if cubic_bezier {
+            cubic_projective_tangent_sign(std::array::from_fn(pole), k[s], k[s + 1], u)
+        } else {
+            let knot_window = [k[s - 1], k[s], k[s + 1], k[s + 2]];
+            quadratic_projective_tangent_sign(std::array::from_fn(pole), knot_window, u)
+        }
+        .ok_or("接線の向きを数値精度内で確定できません。")?;
+        if sign == Equal {
+            return Err(motionless.into());
+        }
+        directed(a, b, sign != chord)
+    }
+
     /// Analytic curve derivatives in normalized traversal parameter [0, 1].
     /// Left and right refer to traversal, so reversed curves exchange sides.
     /// At a trimmed endpoint, use the inward limit of the trimmed interval.
@@ -183,14 +361,7 @@ impl CurveGeometry {
         let du = self.interval[1] - self.interval[0];
         match self.basis.as_ref() {
             Basis::Nurbs(curve) => {
-                let side = if t == 0. {
-                    KnotSide::Right
-                } else if t == 1. {
-                    KnotSide::Left
-                } else {
-                    side
-                };
-                let side = if du < 0. { side.reversed() } else { side };
+                let side = traversal_knot_side(t, du, side);
                 let mut jet = curve.derivative_jet(u, order, side)?;
                 for (k, d) in jet.iter_mut().enumerate().skip(1) {
                     for _ in 0..k {

@@ -775,7 +775,16 @@ fn continuity_arc_jet(
     t: f64,
     order: usize,
     side: crate::curve_geometry::KnotSide,
+    line_direction: Option<P3>,
 ) -> R<Vec<P3>> {
+    if let Some(direction) = line_direction {
+        // Evaluate the point on the same side but do not obtain tangent
+        // direction by subtracting nearly coincident rounded derivatives.
+        let mut jet = vec![[0.; 3]; order + 1];
+        jet[0] = g.derivative_jet(t, 0, side)?[0];
+        jet[1] = scale(direction, 1. / continuity_norm(direction));
+        return Ok(jet);
+    }
     let mut jet = g.derivative_jet(t, order, side)?;
     let speed = continuity_norm(jet[1]);
     if !(speed > 0. && speed.is_finite()) {
@@ -800,7 +809,10 @@ fn continuity_arc_jet(
             let ddds = 3. * dot(a, b) + dot(tangent, c) - 3. * ds * dds;
             let inv4 = -15. * ds * ds * ds + 10. * ds * dds - ddds;
             jet[4] = add(
-                add(sub(c, scale(b, 6. * ds)), scale(a, 15. * ds * ds - 4. * dds)),
+                add(
+                    sub(c, scale(b, 6. * ds)),
+                    scale(a, 15. * ds * ds - 4. * dds),
+                ),
                 scale(tangent, inv4),
             );
         }
@@ -831,9 +843,17 @@ pub fn continuity(a: &Curve, b: &Curve) -> R<[f64; 4]> {
     use crate::curve_geometry::KnotSide;
 
     let (ga, gb) = (geometry(a)?, geometry(b)?);
-    let ja = continuity_arc_jet(&ga, 1., 2, KnotSide::Left)?;
-    let jb = continuity_arc_jet(&gb, 0., 2, KnotSide::Right)?;
-    let gap = continuity_norm(sub(ja[0], jb[0]));
+    let line_a = ga.certified_regular_linear_direction(1., KnotSide::Left)?;
+    let line_b = gb.certified_regular_linear_direction(0., KnotSide::Right)?;
+    let ja = continuity_arc_jet(&ga, 1., 2, KnotSide::Left, line_a)?;
+    let jb = continuity_arc_jet(&gb, 0., 2, KnotSide::Right, line_b)?;
+    let gap = if line_a.is_some() && line_b.is_some() && ga.same_continuous_nurbs_join(&gb) {
+        // One mathematical point, even when separately recentered
+        // one-sided jets round its position differently.
+        0.
+    } else {
+        continuity_norm(sub(ja[0], jb[0]))
+    };
     let angle = continuity_norm(cross(ja[1], jb[1]))
         .atan2(dot(ja[1], jb[1]))
         .to_degrees();
@@ -851,11 +871,14 @@ pub fn continuity(a: &Curve, b: &Curve) -> R<[f64; 4]> {
     } else {
         2.
     };
-    if level == 2. {
+    if level == 2. && line_a.is_some() && line_b.is_some() {
+        // Both inward regular lines have zero higher arc-length derivatives.
+        level = 4.;
+    } else if level == 2. {
         // Do not require a fourth derivative merely to prove a third-order break.
         for order in 3..=4 {
-            let ja = continuity_arc_jet(&ga, 1., order, KnotSide::Left)?;
-            let jb = continuity_arc_jet(&gb, 0., order, KnotSide::Right)?;
+            let ja = continuity_arc_jet(&ga, 1., order, KnotSide::Left, line_a)?;
+            let jb = continuity_arc_jet(&gb, 0., order, KnotSide::Right, line_b)?;
             if !continuity_residual(ja[order], jb[order])?.1 {
                 break;
             }
