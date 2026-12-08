@@ -53,7 +53,7 @@ def check_sources(sources: dict[str, str]) -> list[str]:
         if len(placeholders) != expected_count:
             problems.append(f"placeholder mismatch: {file_name}: {placeholders}")
 
-    # Ensure this audit doesn't promote English-only visual terminology.
+    # Ensure legacy UI-only labels do not reappear. Existing identifiers and\n    # search aliases must remain untouched.\n    # Ensure this audit doesn't promote English-only visual terminology.
     for legacy in ('"ワイヤー表示を切り替える"', '"格子に吸着を切り替える"'):
         if legacy in palette:
             problems.append(f"legacy inconsistent label: {legacy}")
