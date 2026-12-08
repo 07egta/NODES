@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_workspace;
 mod cold_open;
+mod new_project;
 
 struct ComputeRequest {
     revision: u64,
@@ -114,6 +115,7 @@ impl Drop for Worker {
 #[derive(Clone)]
 enum PendingAction {
     New,
+    NewInWorkspace(WorkspaceMode),
     Template(usize),
     Open(PathBuf),
     Exit,
@@ -357,6 +359,7 @@ pub struct NodesApp {
     find_focus: bool,
     find_ime: bool,
     template_open: bool,
+    new_project_open: bool,
     help_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
@@ -549,6 +552,7 @@ impl NodesApp {
             find_ime: false,
             palette_position: [0., 0.],
             template_open: false,
+            new_project_open: false,
             help_open: false,
             gcode: GcodeDialog::default(),
             gcode_node: None,
@@ -861,6 +865,7 @@ impl NodesApp {
     }
 
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        self.new_project_open = false;
         self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
@@ -869,8 +874,14 @@ impl NodesApp {
         }
     }
     fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
+        let start_mode = match &action {
+            PendingAction::NewInWorkspace(mode) => Some(*mode),
+            _ => None,
+        };
         let new = match action {
-            PendingAction::New => Some((Project::new("新しい作品", Graph::default()), None)),
+            PendingAction::New | PendingAction::NewInWorkspace(_) => {
+                Some((Project::new("新しい作品", Graph::default()), None))
+            }
             PendingAction::Template(index) => Some((templates::create(index), None)),
             PendingAction::Open(path) => match persistence::load(&path) {
                 Ok(p) => Some((p, Some(path))),
@@ -922,6 +933,10 @@ impl NodesApp {
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
+            }
+            if let Some(mode) = start_mode {
+                self.focus_mode = false;
+                self.switch_workspace(mode);
             }
         }
     }
@@ -2139,8 +2154,8 @@ impl NodesApp {
                         );
                         ui.separator();
                         ui.menu_button("ファイル", |ui| {
-                            if ui.button("新規作品").clicked() {
-                                self.request(PendingAction::New, ctx);
+                            if ui.button("新規作品…").clicked() {
+                                self.open_new_project_dialog();
                                 ui.close();
                             }
                             if ui.button("開く  Ctrl+O").clicked() {
@@ -2687,8 +2702,8 @@ impl NodesApp {
                     if ui.button("作品例").clicked() {
                         self.template_open = true;
                     }
-                    if ui.small_button("新規作品").clicked() {
-                        self.request(PendingAction::New, ctx);
+                    if ui.small_button("新規作品…").clicked() {
+                        self.open_new_project_dialog();
                     }
                 });
                 if let Some(kind) = favorite {
@@ -3503,6 +3518,7 @@ impl NodesApp {
 
     fn coordinate_popup_allowed(&self) -> bool {
         !self.workspace_mode.is_cad()
+            && !self.new_project_open
             && self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
@@ -3994,7 +4010,7 @@ impl NodesApp {
     fn execute_palette_command(&mut self, command: ui_polish::PaletteCommand, ctx: &egui::Context) {
         use ui_polish::PaletteCommand::*;
         match command {
-            New => self.request(PendingAction::New, ctx),
+            New => self.open_new_project_dialog(),
             Open => self.open_dialog(ctx),
             Save => {
                 self.save(false);
@@ -4132,7 +4148,7 @@ impl NodesApp {
             return;
         }
         match action {
-            NewProject => self.request(PendingAction::New, ctx),
+            NewProject => self.open_new_project_dialog(),
             OpenProject => self.open_dialog(ctx),
             SaveProject => {
                 self.save(false);
@@ -4600,6 +4616,7 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && !self.new_project_open
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
@@ -4640,10 +4657,13 @@ impl eframe::App for NodesApp {
             }
             self.center_panel(ctx)
         };
-        self.palette(ctx);
+        if !self.new_project_open {
+            self.palette(ctx);
+        }
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
         if self.confirm_action.is_some()
+            || self.new_project_open
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
@@ -4656,7 +4676,9 @@ impl eframe::App for NodesApp {
                 self.execute_command(action, ctx);
             }
         }
-        self.find_window(ctx);
+        if !self.new_project_open {
+            self.find_window(ctx);
+        }
         self.persist_shelf_lists();
         if self.screenshot.is_none()
             && let Err(e) = self.shelf.persist_usage()
@@ -4666,7 +4688,7 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match if self.workspace_mode.is_cad() {
+        match if self.workspace_mode.is_cad() || self.new_project_open {
             None
         } else {
             self.tutorial.show(ctx, &self.project.graph)
@@ -4708,6 +4730,7 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        self.new_project_dialog(ctx);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4779,6 +4802,7 @@ impl eframe::App for NodesApp {
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
+                && !self.new_project_open
                 && self.confirm_action.is_none()
                 && self.file_picker.is_none()
         });
