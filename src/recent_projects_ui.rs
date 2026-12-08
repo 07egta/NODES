@@ -23,7 +23,9 @@ fn key(path: &Path) -> String {
     // Windows paths are case-insensitive and accept either separator.
     let mut text = path.to_string_lossy().replace('\\', "/");
     // Clean redundant separators/./ lexically in the identity, even on Linux CI.
-    while text.contains("//") { text = text.replace("//", "/"); }
+    while text.contains("//") {
+        text = text.replace("//", "/");
+    }
     text = text.replace("/./", "/");
     if cfg!(windows) || (text.len() > 1 && text.as_bytes()[1] == b':') {
         text.to_lowercase()
