@@ -440,10 +440,13 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     ui.add_space(6.);
     ui.label(RichText::new("基本操作").strong());
     ui.label(theme::small(basic_steps(kind)));
+    ui.label(theme::small(
+        "以下は登録済みの入出力仕様です。ノードの計算成功や他製品との互換性を保証するものではありません。",
+    ));
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
     if spec.inputs.is_empty() {
-        ui.label(theme::small("入力はありません。"));
+        ui.label(theme::small("登録上の入力ポートはありません。ノード固有の設定が必要な場合があります。"));
     } else {
         egui::Grid::new(("help_inputs", spec.label))
             .num_columns(4)
