@@ -1,3 +1,5 @@
+mod cad_layer_menu;
+
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
@@ -2134,6 +2136,10 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
+                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                                self.notify(error, true);
+                            }
+                            ui.separator();
                             ui.label("操作モード");
                             for mode in WorkspaceMode::ALL {
                                 if ui
