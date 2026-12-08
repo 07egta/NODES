@@ -233,7 +233,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
-            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を、曲線に沿った順で返します。曲線を点列にして求めます。",
+            "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
             "curve plane intersection crossing 交点 平面",
             Point,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
@@ -950,6 +950,43 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// Discrete contacts along a sampled path. Crossing a segment interior or visiting
+/// an on-plane vertex are distinct cases; the latter must not depend on which
+/// half-space the neighboring segments occupy.
+fn plane_contact_points(path: &[P], closed: bool, axis: usize, position: f64) -> Vec<P> {
+    // dense_path represents a closed path by appending its starting point.
+    let looped = closed && path.len() > 1 && path.first() == path.last();
+    let count = path.len() - usize::from(looped);
+    let mut out = Vec::new();
+    for k in 0..count {
+        let p = path[k];
+        let next = path.get(k + 1);
+        if p[axis] == position {
+            let prev = if k > 0 {
+                path.get(k - 1)
+            } else if looped {
+                path.get(count - 1)
+            } else {
+                None
+            };
+            // Don't emit samples inside a coincident interval. Its endpoints
+            // are reported only where the sampled curve enters or leaves it.
+            if prev.into_iter().chain(next).any(|q| q[axis] != position) {
+                out.push(p);
+            }
+        } else if let Some(&q) = next
+            && ((p[axis] < position && q[axis] > position)
+                || (p[axis] > position && q[axis] < position))
+        {
+            let t = (position - p[axis]) / (q[axis] - p[axis]);
+            let mut hit = lerp(p, q, t.clamp(0., 1.));
+            hit[axis] = position;
+            out.push(hit);
+        }
+    }
+    out
+}
+
 fn axis_of(a: &[&Value], k: usize) -> R<usize> {
     let v = num(a, k)?;
     if v == 0. || v == 1. || v == 2. {
@@ -1479,10 +1516,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            plane_hits(&path, axis, num(a, 2)?)
+            let c = curve_at(a, 0)?;
+            let path = dense_path(c, stop)?;
+            plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
-                .map(|(p, _)| point_value(p))
+                .map(point_value)
                 .collect()
         }
         K::CurveSplitByPlane => {
