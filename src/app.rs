@@ -4677,7 +4677,9 @@ impl eframe::App for NodesApp {
             &mut self.history,
         );
         self.dirty |= edited;
-        if edited && self.edits.previous.graph != self.project.graph {
+        if edited {
+            // The edit tracker has already compared the current document. Rebuild
+            // the edge counter here, never in statusbar() or a repaint callback.
             self.status_edges = statusbar_metrics::count_connections(&self.project.graph);
         }
         if recalculate {
