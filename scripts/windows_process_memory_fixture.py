@@ -138,7 +138,10 @@ def run_fixture(executable, report):
         report["observed_process_commit_limit_bytes"] = observed.ProcessMemoryLimit
         with tempfile.TemporaryDirectory(prefix="nodes-memory-limit-") as directory:
             gate = Path(directory) / "job-assigned"
-            env = dict(os.environ, NODES_MEMORY_FIXTURE_GATE=str(gate))
+            local_app_data = Path(directory) / "local-app-data"
+            local_app_data.mkdir()
+            env = dict(os.environ, NODES_MEMORY_FIXTURE_GATE=str(gate),
+                       LOCALAPPDATA=str(local_app_data))
             process = subprocess.Popen(
                 [str(executable), "--exact", TEST, "--ignored", "--nocapture",
                  "--test-threads=1"],
