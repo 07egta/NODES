@@ -1118,3 +1118,9 @@
 - [#1100](https://github.com/07egta/NODES/pull/1100) の旧ベース合成コミット `f20f16d344a4412e75f1b242d7733aa4072d8ef3` は、[公式 Check](https://github.com/07egta/NODES/actions/runs/48039152288) で Linux 2,223 件、Windows 2,219 件が合格（両方とも失敗0件、無視27件）。GHX移行レポートの対象7テストは両OSで合格。
 - [同じコミットのLinux配布物](https://github.com/07egta/NODES/actions/runs/48039152288/artifacts/16163766455)のSHA-256とビルド情報を照合し、CLIで別途7件を確認。2本のサンプルで配線順と変換後の値を保存・再読込まで確認。未知の部品と解決できない配線は実行せずにレポートへ残り、不正XMLでは既存のレポートを上書きしない。
 - 現行mainは `b6e148016e1a7a6c5827b76f21647addb8bc2685`。この組み合わせの必須CIは未確認で、#1100は未マージ。次は最新mainとの合成候補を両OSで検証する。バイナリ形式の .gh と一般的なGrasshopper互換、Windows実機のGUIは未検証。
+
+### 2026-12-09 01:55 JST: Windows Serverの通常起動を確認
+
+- [#1906の専用CI](https://github.com/07egta/NODES/actions/runs/48087610167)で、PR HEAD `320de44244897e82162c530f99818e2b7e7065f7` の通常GUIをデバッグビルド。Windows Server 2022で設定フォルダーがない場合と空の場合の2条件を試した。
+- [生ログ付き成果物](https://github.com/07egta/NODES/actions/runs/48087610167/artifacts/16189578977)のSHA-256と対象SHAを照合。両条件で `egui_glow requires opengl 2.0+` が記録され、ウィンドウ表示前に終了コード1で停止。設定ファイルは作られず、正常終了は確認できなかった。
+- 主開発ブランチ `b6e148016e1a7a6c5827b76f21647addb8bc2685` の配布ZIPに対するWindows 11実機試験とは別。ソフトウェア描画指定も未試験。次回はOpenGL 2.0以上が利用できる隔離Windows環境で、同一ソース・通常起動・ウィンドウ表示と終了を確認する。今回はマージなし。
