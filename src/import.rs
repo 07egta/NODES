@@ -269,7 +269,14 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
         match (state, words.next()) {
             (_, None) => {}
             (State::Outside, Some("solid")) => state = State::Solid,
-            (State::Solid, Some("endsolid")) => state = State::Outside,
+            (State::Solid, Some("endsolid")) => {
+                // Each ASCII solid is a distinct input part. Keep its
+                // vertices and faces, but never weld the next solid to it.
+                // Dropping the table avoids retaining a large first solid's
+                // allocation over many later small solids.
+                builder.index = HashMap::new();
+                state = State::Outside;
+            }
             (State::Solid, Some("facet")) => {
                 if words.next() != Some("normal") {
                     return Err(malformed());
