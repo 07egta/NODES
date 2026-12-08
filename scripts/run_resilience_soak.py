@@ -261,7 +261,7 @@ def supervise(args) -> int:
     env["NODES_SOAK_SEED"] = str(args.seed)
     env["NODES_SOAK_PRESSURE_BYTES"] = str(args.pressure_mib * 1024 * 1024)
     env["NODES_SOAK_WORKDIR"] = str(state / "workspace")
-    env["NODES_SOAK_IDLE_MS"] = "250"
+    env["NODES_SOAK_IDLE_MS"] = "1000"
     env["NODES_SOAK_GPU"] = "1" if args.gpu else "0"
 
     started_utc = datetime.now(timezone.utc).isoformat()
