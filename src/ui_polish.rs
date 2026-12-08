@@ -560,6 +560,7 @@ pub enum PaletteCommand {
     Open,
     Save,
     SaveAs,
+    SaveCopy,
     Export,
     Help,
     Tutorial,
@@ -570,11 +571,12 @@ pub enum PaletteCommand {
 }
 
 impl PaletteCommand {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::New,
         Self::Open,
         Self::Save,
         Self::SaveAs,
+        Self::SaveCopy,
         Self::Export,
         Self::Help,
         Self::Tutorial,
@@ -590,6 +592,7 @@ impl PaletteCommand {
             Self::Open => "作品を開く",
             Self::Save => "保存",
             Self::SaveAs => "名前を付けて保存",
+            Self::SaveCopy => "作品コピーを保存",
             Self::Export => "STL / OBJ 書き出し",
             Self::Help => "選択ノードのヘルプ",
             Self::Tutorial => "初心者実習",
@@ -606,6 +609,7 @@ impl PaletteCommand {
             Self::Open => "open 読み込み ひらく",
             Self::Save => "save ほぞん",
             Self::SaveAs => "saveas 別名保存",
+            Self::SaveCopy => "save copy savecopy コピー保存",
             Self::Export => "export stl obj 3mf ply 保存 書き出し",
             Self::Help => "help dictionary f1 辞典 へるぷ",
             Self::Tutorial => "tutorial learn 練習 初心者 チュートリアル",
@@ -1472,6 +1476,9 @@ mod tests {
         for (query, expected) in [
             ("> 保存", Save),
             (">save", Save),
+            (">名前を付けて保存", SaveAs),
+            (">コピー保存", SaveCopy),
+            (">save copy", SaveCopy),
             ("＞ ＳＴＬ", Export),
             (">初心者", Tutorial),
             (">help", Help),
