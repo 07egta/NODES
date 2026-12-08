@@ -60,6 +60,36 @@ struct Seed {
     distance: f64,
 }
 
+// Trial steps are always clipped to the same native knot cell and accepted
+// only if the existing geometric objective improves.
+fn try_delta(
+    surface: &NurbsSurface,
+    start: Seed,
+    seed: &mut Seed,
+    target: Point3,
+    delta: [f64; 2],
+) -> R<()> {
+    if delta.iter().all(|x| x.is_finite()) {
+        let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
+        for i in 0..6 {
+            let factor = 0.5_f64.powi(i);
+            let uv = std::array::from_fn(|j| {
+                (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
+            });
+            if uv == start.uv {
+                continue;
+            }
+            let sample = start.cell.sample(surface, uv)?;
+            if better(sample.point, seed.sample.point, target) {
+                seed.uv = uv;
+                seed.sample = sample;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn improve(
     surface: &NurbsSurface,
     mut seed: Seed,
@@ -70,26 +100,52 @@ fn improve(
     for _ in 0..MAX_ITERATIONS {
         check_cancel(stop)?;
         let start = seed;
+        // A zero geometric residual cannot be improved, even at a pole or
+        // on a periodic seam. Do not change the selected UV representative.
+        if start.sample.point == target {
+            break;
+        }
         let residual = sub(start.sample.point, target);
         let lu = length(start.sample.du);
         let lv = length(start.sample.dv);
-        // Normalize the Jacobian columns before solving the two-variable
-        // Gauss-Newton step. Singular or ill-conditioned cases use a pattern search.
+        let mut singular = true;
         if lu > 0. && lv > 0. && lu.is_finite() && lv.is_finite() {
             let a = start.sample.du.map(|x| x / lu);
             let b = start.sample.dv.map(|x| x / lv);
             let correlation = dot(a, b);
             let det = (-correlation).mul_add(correlation, 1.);
-            if det > 1e-12 {
-                let x = -dot(a, residual);
-                let y = -dot(b, residual);
-                let delta = [
+            let x = -dot(a, residual);
+            let y = -dot(b, residual);
+            singular = det <= 1e-12;
+            let delta = if !singular {
+                // Preserve the established well-conditioned solve.
+                Some([
                     (-correlation).mul_add(y, x) / det / lu,
                     (-correlation).mul_add(x, y) / det / lv,
-                ];
-                // A blocked outward step at an active edge must not set the
-                // scale of the step along that edge, especially for distant
-                // targets and cells whose tangent lengths differ greatly.
+                ])
+            } else {
+                // Normal equations square the condition number, and 1-c²
+                // can round to zero even for two independent columns.
+                // Reorthogonalize the second column and solve the triangular
+                // system instead. Truly rank-deficient cases fall back below.
+                let q: Point3 =
+                    std::array::from_fn(|i| (-correlation).mul_add(a[i], b[i]));
+                let correction = dot(a, q);
+                let q: Point3 =
+                    std::array::from_fn(|i| (-correction).mul_add(a[i], q[i]));
+                let sine = length(q);
+                if sine > 32. * f64::EPSILON && sine.is_finite() {
+                    let direction = q.map(|v| v / sine);
+                    let along_b = -dot(direction, residual) / sine;
+                    let along_a = (-(correlation + correction)).mul_add(along_b, x);
+                    Some([along_a / lu, along_b / lv])
+                } else {
+                    None
+                }
+            };
+            if let Some(delta) = delta {
+                // Do not scale a tangential correction by a blocked outward
+                // step at a cell edge.
                 let outward = |t, d| (t == 0. && d < 0.) || (t == 1. && d > 0.);
                 let delta = match (
                     outward(start.uv[0], delta[0]),
@@ -100,35 +156,36 @@ fn improve(
                     (false, true) => [x / lu, 0.],
                     (false, false) => delta,
                 };
-                if delta.iter().all(|x| x.is_finite()) {
-                    let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
-                    for i in 0..6 {
-                        let factor = 0.5_f64.powi(i);
-                        let uv = std::array::from_fn(|j| {
-                            (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
-                        });
-                        if uv == start.uv {
-                            continue;
-                        }
-                        let sample = start.cell.sample(surface, uv)?;
-                        if better(sample.point, seed.sample.point, target) {
-                            seed.uv = uv;
-                            seed.sample = sample;
-                            break;
-                        }
-                    }
+                try_delta(surface, start, &mut seed, target, delta)?;
+            }
+        }
+        // At a collapsed edge or rank-one tangent, a useful single-column
+        // correction can still exist. Compare both feasible axis trials
+        // from the same initial sample; retain the better geometric point.
+        if singular && seed.uv == start.uv {
+            for (axis, tangent, len) in [(0, start.sample.du, lu), (1, start.sample.dv, lv)] {
+                if len > 0. && len.is_finite() {
+                    let direction = tangent.map(|v| v / len);
+                    let mut delta = [0.; 2];
+                    delta[axis] = -dot(direction, residual) / len;
+                    try_delta(surface, start, &mut seed, target, delta)?;
                 }
             }
         }
-        // Probe axial and diagonal neighbors when Newton stalls, and handle
-        // constrained minima on boundaries, corners and singular parameterizations.
+        // Retain the bounded pattern search for curved, singular and
+        // constrained minima, but do not evaluate duplicate clipped probes.
         if seed.uv == start.uv {
-            for du in [-radius, 0., radius] {
-                for dv in [-radius, 0., radius] {
-                    let uv = [
-                        (start.uv[0] + du).clamp(0., 1.),
-                        (start.uv[1] + dv).clamp(0., 1.),
-                    ];
+            let us = [-radius, 0., radius].map(|d| (start.uv[0] + d).clamp(0., 1.));
+            let vs = [-radius, 0., radius].map(|d| (start.uv[1] + d).clamp(0., 1.));
+            for (i, &u) in us.iter().enumerate() {
+                if us[..i].contains(&u) {
+                    continue;
+                }
+                for (j, &v) in vs.iter().enumerate() {
+                    if vs[..j].contains(&v) {
+                        continue;
+                    }
+                    let uv = [u, v];
                     if uv == start.uv {
                         continue;
                     }
@@ -234,6 +291,158 @@ impl Surface {
             let [lo, hi] = domain[i];
             ((native[i] - lo) / (hi - lo)).clamp(0., 1.)
         })))
+    }
+}
+
+#[cfg(test)]
+mod rank_refinement_tests {
+    use super::*;
+    use std::cell::Cell as Counter;
+    use std::time::Instant;
+
+    fn sliver() -> NurbsSurface {
+        // S(u,v)=(u+2v, 5e-7*v, 0). Both columns are nonzero, but
+        // the normal-equation determinant falls below its old cutoff.
+        NurbsSurface::bilinear(
+            [0., 0., 0.],
+            [2., 5e-7, 0.],
+            [1., 0., 0.],
+            [3., 5e-7, 0.],
+        )
+        .unwrap()
+    }
+
+    fn collapsed_edge() -> NurbsSurface {
+        // S(u,v)=(u,u*v,0); all v at u=0 map to the same vertex.
+        NurbsSurface::bilinear([0.; 3], [0.; 3], [1., 0., 0.], [1., 1., 0.]).unwrap()
+    }
+
+    fn high_curvature() -> NurbsSurface {
+        // Independent polynomial oracle S(u,v)=(u,v,10*u²).
+        NurbsSurface::new(
+            3,
+            2,
+            2,
+            1,
+            vec![0., 0., 0., 1., 1., 1.],
+            vec![0., 0., 1., 1.],
+            vec![
+                [0., 0., 0.],
+                [0., 1., 0.],
+                [0.5, 0., 0.],
+                [0.5, 1., 0.],
+                [1., 0., 10.],
+                [1., 1., 10.],
+            ],
+            vec![1.; 6],
+        )
+        .unwrap()
+    }
+
+    fn solve(surface: &NurbsSurface, target: Point3) -> (Seed, usize) {
+        let calls = Counter::new(0);
+        let result = project_nurbs(surface, target, &|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap();
+        (result, calls.get())
+    }
+
+    #[test]
+    fn narrow_skew_patch_recovers_interior_and_edges() {
+        let surface = sliver();
+        for (u, v) in [(0.78, 0.13), (0.37, 0.), (0.72, 1.)] {
+            let query = [u + 2. * v, 5e-7 * v, 0.];
+            let (result, _) = solve(&surface, query);
+            assert!(
+                length(sub(result.sample.point, query)) < 1e-10,
+                "{:?} != {query:?}",
+                result.sample.point
+            );
+            let uv = result.cell.native(result.uv);
+            assert!((uv[0] - u).abs() < 1e-5, "{uv:?}");
+            assert!((uv[1] - v).abs() < 1e-5, "{uv:?}");
+        }
+    }
+
+    #[test]
+    fn rank_one_edge_and_collapsed_vertex() {
+        let surface = collapsed_edge();
+        for (query, expected) in [
+            ([0.371, 0.27083, 0.], [0.371, 0.27083, 0.]),
+            ([-1., 0., 0.], [0.; 3]),
+            ([0.371, -1., 0.], [0.371, 0., 0.]),
+        ] {
+            let (result, _) = solve(&surface, query);
+            assert!(length(sub(result.sample.point, expected)) < 1e-7);
+        }
+    }
+
+    #[test]
+    fn closed_nurbs_seam_and_curvature() {
+        let cylinder = NurbsSurface::vase(2., 2., 2., 4.).unwrap();
+        for theta in [-1e-4_f64, 1e-4] {
+            let query = [3. * theta.cos(), 3. * theta.sin(), 1.23];
+            let expected = [2. * theta.cos(), 2. * theta.sin(), 1.23];
+            let (result, _) = solve(&cylinder, query);
+            assert!(length(sub(result.sample.point, expected)) < 2e-6);
+        }
+        let surface = high_curvature();
+        let u = 0.237;
+        let query = [u, 0.681, 10. * u * u];
+        let (result, _) = solve(&surface, query);
+        assert!(length(sub(result.sample.point, query)) < 1e-7);
+    }
+
+    #[test]
+    #[ignore = "informational native timing; run on identical release builds"]
+    fn rank_refinement_benchmark() {
+        let cases = [
+            ("sliver", sliver(), [1.04, 6.5e-8, 0.], 0.),
+            ("collapsed", collapsed_edge(), [0.371, 0.27083, 0.], 0.),
+            (
+                "curvature",
+                high_curvature(),
+                [0.237, 0.681, 10. * 0.237 * 0.237],
+                0.,
+            ),
+            (
+                "regular",
+                NurbsSurface::bilinear(
+                    [0., 0., 0.],
+                    [0., 1., 0.],
+                    [1., 0., 0.],
+                    [1., 1., 0.],
+                )
+                .unwrap(),
+                [0.237, 0.681, 1.],
+                1.,
+            ),
+        ];
+        for (label, surface, query, expected) in cases {
+            let (result, checkpoints) = solve(&surface, query);
+            let error = (length(sub(result.sample.point, query)) - expected).abs();
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let start = Instant::now();
+                for _ in 0..100 {
+                    std::hint::black_box(solve(
+                        std::hint::black_box(&surface),
+                        std::hint::black_box(query),
+                    ));
+                }
+                times.push(start.elapsed().as_secs_f64() * 10.);
+            }
+            times.sort_by(f64::total_cmp);
+            // One checkpoint per nonzero cell, per start, and per local
+            // iteration. This fixture has one cell and three starts.
+            let iterations = checkpoints.saturating_sub(4);
+            eprintln!(
+                "{label}: distance_error={error:e}, iterations={iterations}, median_ms={:.6}",
+                times[2]
+            );
+        }
     }
 }
 
