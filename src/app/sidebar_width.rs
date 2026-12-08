@@ -179,7 +179,7 @@ mod tests {
             };
             let panel_id = format!("fixture-panel-{index}");
             let mut got = 0.0;
-            ctx.run(
+            let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
