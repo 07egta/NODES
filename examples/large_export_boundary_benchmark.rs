@@ -18,10 +18,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-export-boundary-{}-{now}",
-            std::process::id()
-        ));
+        let name = format!("nodes-export-boundary-{}-{now}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         fs::create_dir(&path)?;
         Ok(Self(path))
     }
@@ -225,7 +223,7 @@ fn run_case(format_name: &str, side: u32, mode: &str) -> BenchResult<serde_json:
 fn main() -> BenchResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [format, side, mode] = args.as_slice() else {
-        return Err("usage: large_export_boundary_benchmark <stl|obj|ply> <even-side> <combined|split>".into());
+        return Err("expected: <stl|obj|ply> <even-side> <combined|split>".into());
     };
     println!("{}", run_case(format, side.parse()?, mode)?);
     Ok(())
