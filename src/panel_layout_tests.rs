@@ -90,3 +90,20 @@ fn close_reopen_and_tab_switch_are_view_state_only() {
     });
     assert_eq!(tab, 1);
 }
+
+#[test]
+fn moved_window_remains_reachable_after_screen_change() {
+    let ctx = egui::Context::default();
+    let mut open = true;
+    let mut tab = 0;
+    // The viewport can shrink to any of the supported fixture sizes. The
+    // existing egui window must remain live, rather than losing its open state.
+    for &(width, height) in CASES {
+        let mut rect = None;
+        ctx.run(screen(width, height), |ctx| {
+            rect = fixture_window(ctx, &mut open, &mut tab);
+        });
+        assert!(rect.is_some());
+        assert!(open);
+    }
+}
