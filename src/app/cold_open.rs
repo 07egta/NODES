@@ -43,6 +43,7 @@ fn redact_details(input: &str) -> String {
             "authorization", "bearer", "cookie", "credential", "private_key",
             "access_key", "session", "home=", "user=", "username=",
         ];
+        if piece == "[非表示]" { return false; }
         KEYS.iter().any(|key| lower.contains(key))
             || lower.contains("://")
             || lower.contains('@')
