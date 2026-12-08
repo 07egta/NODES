@@ -1,7 +1,9 @@
 //! Context-menu presentation constraints only. The existing egui Popup and
 //! Area implement the actual screen-edge flip/clamp; this module limits
 //! unusually wide text and validates their coordinate contracts.
-use eframe::egui::{self, Align2, Rect, RectAlign, Vec2};
+use eframe::egui::{self, Rect};
+#[cfg(test)]
+use eframe::egui::{RectAlign, Vec2};
 
 /// Keep a long (possibly Japanese) menu label from demanding more width
 /// than this viewport can display. Values are egui logical points, not pixels.
@@ -35,7 +37,7 @@ fn expected_popup_rect(viewport: Rect, anchor: Rect, size: Vec2, preferred: Rect
     )
     .expect("placement always has a preferred candidate");
     let proposed = fit.align_rect(&anchor, size, 0.0);
-    // The Area constraint aligns the popup to the content rect.
+    // egui Area clamps the position after alignment, using the same viewport.
     Rect::from_min_size(
         egui::pos2(
             proposed.min.x.clamp(viewport.min.x, viewport.max.x - size.x),
