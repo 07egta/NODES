@@ -5,6 +5,8 @@ use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, Point3};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
+pub mod line_plane_event;
+
 type R<T> = Result<T, String>;
 const C: InputSpec = g("curve", "曲線", DataType::Curve);
 const P: InputSpec = g("points", "点のリスト", DataType::Point);
