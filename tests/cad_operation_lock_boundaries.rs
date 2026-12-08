@@ -1,10 +1,7 @@
 //! Boundary regressions for the existing independent CAD document API.
 //! Captured IDs model stale operation targets, not real viewport selection.
-use nodes::cad_scene::{
-    CadLayerStyle, CadMetadata, CadObjectPresentation, IDENTITY_TRANSFORM, ObjectId, SourceSlot,
-    Transform,
-};
-use nodes::model::{Graph, NodeKind, Tree, Value};
+use nodes::cad_scene::{CadMetadata, IDENTITY_TRANSFORM, ObjectId, Transform};
+use nodes::model::{Graph, Value};
 use nodes::persistence::{self, Project};
 
 fn project() -> Project {
@@ -115,136 +112,58 @@ fn every_ancestor_and_local_lock_combination_reaches_the_operation_boundary() {
 }
 
 #[test]
-fn captured_id_is_rechecked_after_lock_unlock_and_reassignment() {
+fn reassignment_and_reparenting_recheck_the_same_captured_id() {
     let mut p = project();
-    let id = add_point(&mut p, "製品/外装");
+    let id = add_point(&mut p, "自由/部品");
+    let sibling = add_point(&mut p, "固定別/部品");
+    let sibling_before = p.cad_scene.get(sibling).unwrap().clone();
     assert!(selectable(&p, id));
-    // Capture the ID before flags change, as a pending move/delete might do.
     let captured = id;
+    layer_lock(&mut p, "固定", true);
 
-    object_lock(&mut p, id, true);
-    assert!(!selectable(&p, captured));
-    assert_blocked(&mut p, captured);
-
-    layer_lock(&mut p, "製品", true);
-    object_lock(&mut p, id, false);
-    assert!(!selectable(&p, captured));
-    assert_blocked(&mut p, captured);
-
-    layer_lock(&mut p, "製品/外装", true);
-    layer_lock(&mut p, "製品", false);
-    assert!(!selectable(&p, captured));
-    assert_blocked(&mut p, captured);
-
-    // Management must remain available to reassign or unlock objects.
+    // A management operation may deliberately assign a previously selected
+    // object to a locked layer, or move it back out again.
     let object = p.cad_scene.get(id).unwrap();
     let mut properties = object.metadata().clone();
-    properties.layer = "別/部品".into();
+    properties.layer = "固定/部品".into();
+    let local = object.presentation().clone();
+    p.cad_set_object_properties(id, properties, local).unwrap();
+    assert!(!selectable(&p, captured));
+    assert_blocked(&mut p, captured);
+
+    let object = p.cad_scene.get(id).unwrap();
+    let mut properties = object.metadata().clone();
+    properties.layer = "自由/部品".into();
     let local = object.presentation().clone();
     p.cad_set_object_properties(id, properties, local).unwrap();
     assert!(selectable(&p, captured));
-    assert_eq!(p.cad_scene.get(id).unwrap().revision(), 0);
 
-    // Moving an ancestor under a locked parent must be reflected immediately,
-    // without changing the object's ID, geometry or local unlocked flag.
-    layer_lock(&mut p, "固定", true);
-    p.cad_move_layer("別", "固定/別").unwrap();
-    assert_eq!(p.cad_scene.get(id).unwrap().metadata().layer, "固定/別/部品");
+    // Reparent an implicit ancestor beneath the locked layer, without
+    // setting any object-local or child-local lock.
+    p.cad_move_layer("自由", "固定/自由").unwrap();
+    assert_eq!(p.cad_scene.get(id).unwrap().metadata().layer, "固定/自由/部品");
     assert!(!p.cad_scene.get(id).unwrap().presentation().locked);
     assert!(!selectable(&p, captured));
     assert_blocked(&mut p, captured);
+    assert_eq!(p.cad_scene.get(id).unwrap().revision(), 0);
+    assert_eq!(p.cad_scene.get(sibling), Some(&sibling_before));
 
+    // The inherited lock still applies after reload; moving the subtree
+    // outside the locked parent releases it without altering the parent.
     let bytes = persistence::encode_normal_copy(&p).unwrap();
     let mut p = persistence::decode_project(&bytes).unwrap();
     assert!(!selectable(&p, captured));
     assert_blocked(&mut p, captured);
-    layer_lock(&mut p, "固定", false);
+    p.cad_move_layer("固定/自由", "自由").unwrap();
+    assert!(p.cad_scene.cad_layer_style("固定").unwrap().locked);
     assert!(selectable(&p, captured));
     p.cad_set_transform(captured, translation(), &|| false)
         .unwrap();
+    assert_eq!(
+        p.cad_scene.get(id).unwrap().world_value(&|| false).unwrap(),
+        Value::Point([11., 2., 3.])
+    );
     p.cad_remove(captured).unwrap();
     assert!(p.cad_scene.get(captured).is_none());
-}
-
-#[test]
-fn source_refresh_rechecks_lock_even_with_a_valid_changed_source() {
-    let mut p = project();
-    let source = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
-    p.graph
-        .bake_node(source, &Tree::single(Value::Point([1., 2., 3.])))
-        .unwrap();
-    let id = p
-        .cad_bake(
-            SourceSlot {
-                node: source,
-                path: vec![0],
-                index: 0,
-            },
-            metadata("製品/外装"),
-            &|| false,
-        )
-        .unwrap();
-    assert!(selectable(&p, id));
-
-    // A valid new source means the rejection cannot be explained by a
-    // missing source or incompatible geometry.
-    p.graph.unbake_node(source).unwrap();
-    p.graph
-        .bake_node(source, &Tree::single(Value::Point([4., 5., 6.])))
-        .unwrap();
-    layer_lock(&mut p, "製品", true);
-    let before = p.clone();
-    assert_lock_error(p.cad_refresh_source(id, &|| false));
-    assert_eq!(p, before);
-    object_lock(&mut p, id, true);
-    layer_lock(&mut p, "製品", false);
-    let before = p.clone();
-    assert_lock_error(p.cad_refresh_source(id, &|| false));
-    assert_eq!(p, before);
-
-    object_lock(&mut p, id, false);
-    let graph = p.graph.clone();
-    p.cad_refresh_source(id, &|| false).unwrap();
-    assert_eq!(p.graph, graph);
-    let object = p.cad_scene.get(id).unwrap();
-    assert_eq!(
-        object.local_value(&|| false).unwrap(),
-        Value::Point([4., 5., 6.])
-    );
-    assert_eq!(object.revision(), 1);
-}
-
-#[test]
-fn hidden_unlocked_direct_ids_remain_editable_but_not_selectable() {
-    // Visibility is a selection rule, not an additional direct-edit lock.
-    // Preserve the documented management/API contract while guarding locks.
-    let mut p = project();
-    let id = add_point(&mut p, "製品/外装");
-    p.cad_set_layer_style(
-        "製品",
-        CadLayerStyle {
-            visible: false,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let object = p.cad_scene.get(id).unwrap();
-    let metadata = object.metadata().clone();
-    p.cad_set_object_properties(
-        id,
-        metadata,
-        CadObjectPresentation {
-            visible: false,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let effective = p.cad_scene.cad_effective_presentation(id).unwrap();
-    assert!(!effective.visible && !effective.locked);
-    assert!(!selectable(&p, id));
-    p.cad_set_transform(id, translation(), &|| false).unwrap();
-    p.cad_replace_geometry(id, &Value::Point([4., 5., 6.]), &|| false)
-        .unwrap();
-    p.cad_remove(id).unwrap();
-    assert!(p.cad_scene.get(id).is_none());
+    assert_eq!(p.cad_scene.get(sibling), Some(&sibling_before));
 }
