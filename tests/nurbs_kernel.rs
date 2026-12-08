@@ -958,7 +958,10 @@ mod surface_uv_edit_tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) {
         for (a, b) in a.into_iter().zip(b) {
-            assert!((a - b).abs() <= 1e-9 * (1. + a.abs().max(b.abs())), "{a} != {b}");
+            assert!(
+                (a - b).abs() <= 1e-9 * (1. + a.abs().max(b.abs())),
+                "{a} != {b}"
+            );
         }
     }
 
@@ -966,9 +969,7 @@ mod surface_uv_edit_tests {
         // Unequal dimensions, repeated end knots and a nonuniform internal
         // U knot. Rational weights ensure a mistaken control-only flip fails.
         let points = (0..4)
-            .flat_map(|i| {
-                (0..3).map(move |j| [i as f64 * 3., j as f64 * 2., (i * j) as f64 * 0.2])
-            })
+            .flat_map(|i| (0..3).map(move |j| [i as f64 * 3., j as f64 * 2., (i * j) as f64 * 0.2]))
             .collect();
         let weights = (0..12).map(|i| 1. + (i % 5) as f64 * 0.15).collect();
         Surface::nurbs(
@@ -988,7 +989,10 @@ mod surface_uv_edit_tests {
 
     #[test]
     fn surface_reverse_uv_preserves_points_tangents_and_orientation() {
-        for original in [value(Surface::plane(20., 12.).unwrap()), value(rational_surface())] {
+        for original in [
+            value(Surface::plane(20., 12.).unwrap()),
+            value(rational_surface()),
+        ] {
             let s = original.geometry();
             for (ru, rv) in [(false, false), (true, false), (false, true), (true, true)] {
                 let edited = edit(
@@ -1094,7 +1098,9 @@ mod surface_uv_edit_tests {
         }
         assert!(edit(NodeKind::SurfaceReverseUv, &original, &[1.]).is_err());
         let wrong = Value::Number(3.);
-        assert!(nodes::surface_nodes::run(NodeKind::SurfaceReparameterize, &[&wrong], &go).is_err());
+        assert!(
+            nodes::surface_nodes::run(NodeKind::SurfaceReparameterize, &[&wrong], &go).is_err()
+        );
         let surface = Value::Surface(original);
         assert!(
             nodes::surface_nodes::run(NodeKind::SurfaceReparameterize, &[&surface], &|| true)
