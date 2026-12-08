@@ -304,7 +304,11 @@ impl PortGraph {
 
     /// Resolve a receiving input to its existing canonical key and declared
     /// type. The identity is (node ID, spec.key), never the display label.
-    pub fn input_spec(&self, to: NodeId, input: &str) -> Result<&'static InputSpec, PortGraphError> {
+    pub fn input_spec(
+        &self,
+        to: NodeId,
+        input: &str,
+    ) -> Result<&'static InputSpec, PortGraphError> {
         let node = self
             .metadata()
             .node(to)
