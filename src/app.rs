@@ -315,6 +315,8 @@ pub struct NodesApp {
     dirty: bool,
     /// Cached once per completed graph edit; status painting must never scan every node.
     status_edges: usize,
+    /// Number of diagnosed output errors from the last adopted evaluation.
+    status_errors: usize,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -503,6 +505,7 @@ impl NodesApp {
             after_save: None,
             dirty: false,
             status_edges,
+            status_errors: 0,
             search: String::new(),
             palette_query: String::new(),
             palette_ime: false,
@@ -626,6 +629,7 @@ impl NodesApp {
                             &result.evaluation,
                             primary_busy,
                         );
+                        self.status_errors = result.evaluation.outputs.values().filter(|r| r.is_err()).count();
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
@@ -884,6 +888,7 @@ impl NodesApp {
             self.viewport = Viewport::default();
             self.preview_revision = None;
             self.evaluation = None;
+            self.status_errors = 0;
             // The next queue_compute must publish the new revision even though
             // the old document may still have a snapshot in flight.
             self.in_flight = None;
@@ -2678,7 +2683,7 @@ impl NodesApp {
                         ui.label(theme::small(metrics.evaluation_label()))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
                     } else if let Some(e) = &self.evaluation {
-                        let errors = e.outputs.values().filter(|r| r.is_err()).count();
+                        let errors = self.status_errors;
                         if errors == 0 {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
                             ui.label(theme::small(metrics.evaluation_label()));
