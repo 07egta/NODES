@@ -6,7 +6,7 @@ Source baseline (main at task start): `54b8034b38e25038460ccc14e0ae30952ddf6565`
 
 - Native UI fixtures run the existing `egui::Context::run` + `eframe::Frame::_new_kittest` route. They paint the existing application (no replacement visual widget, no dependency on concurrent PRs).
 - Cases cover node canvas, legacy `PointComponent` multi-output presentation (existing point-coordinate breakout, **not** a claim that the experimental typed-port editor is integrated), panels, the shortcuts dialog/menu affordance, Dark and Light.
-- Matrix sizes: 960x640, 1280x800, 1440x900 logical points. DPI: 100%, 125%, 150%, 200%, using `ViewportInfo.native_pixels_per_point`; zoom stays 1.
+- Matrix sizes: 960x640, 1280x800, 1440x900 logical points. DPI: 100%, 125%, 150%, 200%, using `egui::Context::set_pixels_per_point`; zoom stays 1.
 - The app already bundles `assets/MorphletJP.ttf` and uses `theme::configure`, so the fixture uses the same bundled font rather than an OS font. Run the baseline in pinned Linux runner/toolchain and record OS/egui version.
 - The Rust tests assert painted primitives and expected native labels. **These are shape/text contract tests, not exact pixel image comparisons.** Do not label a successful Rust test as a successful screenshot diff.
 
