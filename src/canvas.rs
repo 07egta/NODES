@@ -12,6 +12,10 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_selection_layout.rs"]
+mod selection_layout;
+pub(crate) use selection_layout::SelectionLayout;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -37,6 +41,8 @@ pub(crate) struct CoordinateIntent {
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
+    /// Transient exclusions for explicit selection layout commands only.
+    layout_pins: BTreeSet<NodeId>,
     /// How faint wires that do not touch the selection are drawn (display only).
     pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
@@ -568,6 +574,8 @@ impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
         self.selected.retain(|id| graph.node(*id).is_some());
+        // A replacement snapshot can reuse node IDs. Do not transfer pins.
+        self.layout_pins.clear();
         self.connecting = None;
         self.dragging = None;
         self.wire_drag = false;

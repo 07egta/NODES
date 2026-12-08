@@ -1,7 +1,7 @@
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
-    canvas::{CoordinateIntent, GraphCanvas},
+    canvas::{CoordinateIntent, GraphCanvas, SelectionLayout},
     command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
     control_panel::ControlPanelWindow,
     data_view,
@@ -3505,59 +3505,72 @@ impl NodesApp {
                                 self.canvas.fit_selection_requested = true;
                             }
                             ui.menu_button("整列ほか", |ui| {
-                                if ui.button("全体を自動整列").clicked() {
+                                let pinned = self.canvas.layout_pinned_count(&self.project.graph);
+                                if ui
+                                    .add_enabled(pinned == 0, egui::Button::new("全体を自動整列"))
+                                    .on_hover_text("位置固定を解除すると全体を自動整列できます")
+                                    .clicked()
+                                {
                                     self.canvas.auto_arrange(&mut self.project);
                                     ui.close();
                                 }
                                 ui.separator();
-                                let n = self.canvas.selected.len();
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 0);
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(n >= 2, egui::Button::new("選択：上端を揃える"))
-                                    .clicked()
-                                {
-                                    self.canvas.align_selected(&mut self.project, 1);
-                                    ui.close();
-                                }
-                                for (label, axis, edge) in [
-                                    ("選択：右端を揃える", 0, 2),
-                                    ("選択：左右の中央を揃える", 0, 1),
-                                    ("選択：下端を揃える", 1, 2),
-                                    ("選択：上下の中央を揃える", 1, 1),
+                                let n = self.canvas.layout_movable_count(&self.project.graph);
+                                for (label, command, minimum) in [
+                                    ("選択：左端を揃える", SelectionLayout::Align(0, 0), 2),
+                                    ("選択：上端を揃える", SelectionLayout::Align(1, 0), 2),
+                                    ("選択：右端を揃える", SelectionLayout::Align(0, 2), 2),
+                                    (
+                                        "選択：左右の中央を揃える",
+                                        SelectionLayout::Align(0, 1),
+                                        2,
+                                    ),
+                                    ("選択：下端を揃える", SelectionLayout::Align(1, 2), 2),
+                                    (
+                                        "選択：上下の中央を揃える",
+                                        SelectionLayout::Align(1, 1),
+                                        2,
+                                    ),
+                                    (
+                                        "選択：横方向の均等間隔",
+                                        SelectionLayout::Distribute(0),
+                                        3,
+                                    ),
+                                    (
+                                        "選択：縦方向の均等間隔",
+                                        SelectionLayout::Distribute(1),
+                                        3,
+                                    ),
+                                    ("選択：格子状に配置", SelectionLayout::Grid, 2),
                                 ] {
-                                    if ui.add_enabled(n >= 2, egui::Button::new(label)).clicked() {
-                                        self.canvas.align_selected_edge(
-                                            &mut self.project,
-                                            axis,
-                                            edge,
-                                        );
+                                    let clicked = ui
+                                        .add_enabled(n >= minimum, egui::Button::new(label))
+                                        .clicked();
+                                    if clicked {
+                                        let fits = self
+                                            .canvas
+                                            .run_selection_layout(&mut self.project, command);
+                                        if !fits {
+                                            self.notify("配置できる座標範囲を超えています", true);
+                                        }
                                         ui.close();
                                     }
                                 }
+                                ui.separator();
+                                ui.label(theme::small(format!("整列・配置の位置固定: {pinned}")));
                                 if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：横方向の均等間隔"),
-                                    )
+                                    .add_enabled(n > 0, egui::Button::new("選択を位置固定"))
+                                    .on_hover_text("整列・配置のみ対象外。ドラッグ可。Undo/Redo・作品切替で解除")
                                     .clicked()
                                 {
-                                    self.canvas.distribute_selected(&mut self.project, 0);
+                                    self.canvas.pin_layout_selection(&self.project.graph);
                                     ui.close();
                                 }
                                 if ui
-                                    .add_enabled(
-                                        n >= 3,
-                                        egui::Button::new("選択：縦方向の均等間隔"),
-                                    )
+                                    .add_enabled(pinned > 0, egui::Button::new("位置固定をすべて解除"))
                                     .clicked()
                                 {
-                                    self.canvas.distribute_selected(&mut self.project, 1);
+                                    self.canvas.clear_layout_pins();
                                     ui.close();
                                 }
                                 ui.separator();
