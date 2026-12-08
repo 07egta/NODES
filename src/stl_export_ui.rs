@@ -164,6 +164,13 @@ impl StlExportUi {
         self.status = None;
     }
 
+    /// Enter the existing mesh settings from the general format chooser.
+    /// Keep the writer, source mode, preparation and overwrite flow unchanged.
+    pub fn open_format(&mut self, format: OutputFormat) {
+        self.options.format = format;
+        self.open_dialog();
+    }
+
     /// Open the existing export dialog for the beginner exercise, without writing a file.
     pub fn open_tutorial_stl(&mut self) {
         self.mode = SourceMode::Output;
@@ -969,6 +976,20 @@ mod tests {
             revision: 3,
             base_name: "test".into(),
             start_dir: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn chooser_selects_the_existing_mesh_format_without_starting_a_write() {
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        for format in OutputFormat::ALL {
+            dialog.open_format(format);
+            assert!(dialog.is_open());
+            assert_eq!(dialog.options.format, format);
+            assert!(dialog.pending_export.is_none());
+            assert!(dialog.split_overwrite.is_none());
+            assert!(dialog.last_files.is_empty());
         }
     }
 
