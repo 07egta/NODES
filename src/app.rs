@@ -6560,6 +6560,10 @@ mod numeric_editor_tests;
 mod viewport_cache_tests;
 
 #[cfg(test)]
+#[path = "app_first_launch_tests.rs"]
+mod first_launch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
