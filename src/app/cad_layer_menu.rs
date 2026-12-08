@@ -1,6 +1,11 @@
 //! Ordinary display menu for the persistent CAD scene's metadata.
 //! It does not claim to render the independent scene before integration.
 use eframe::egui;
+use std::collections::BTreeSet;
+use nodes::cad_scene::ObjectId;
+
+#[path = "cad_selection_properties.rs"]
+mod cad_selection_properties;
 use nodes::cad_scene::{CadLayerStyle, CadLineType};
 use nodes::persistence::Project;
 
@@ -120,7 +125,11 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
     });
 }
 
-pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    selection: &mut BTreeSet<ObjectId>,
+) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
         ui.label("独立CAD用。ビューポートの描画連携は未実装。");
@@ -156,6 +165,8 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                     }
                 });
         });
+        cad_selection_properties::show(ui, project, selection);
+        ui.separator();
         let ids: Vec<_> = project
             .cad_scene
             .objects()
