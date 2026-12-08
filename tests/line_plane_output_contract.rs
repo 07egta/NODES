@@ -11,9 +11,7 @@ const Y: [f64; 3] = [0., 1., 0.];
 const TOL: f64 = 1e-10;
 
 fn hit(a: [f64; 3], b: [f64; 3]) -> LinePlaneEvent {
-    intersect_line_plane(a, b, O, X, Y, TOL)
-        .unwrap()
-        .unwrap()
+    intersect_line_plane(a, b, O, X, Y, TOL).unwrap().unwrap()
 }
 
 fn close(actual: f64, expected: f64) {
