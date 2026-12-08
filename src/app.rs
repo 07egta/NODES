@@ -3333,14 +3333,13 @@ impl NodesApp {
                             {
                                 self.viewport.wireframe = !self.viewport.wireframe;
                             }
-                            ui.label(theme::small(if self.viewport.wireframe {
+                            let current = if self.viewport.wireframe {
                                 "現在: ワイヤー（面＋辺）"
                             } else {
                                 "現在: シェーディング"
-                            }))
-                            .on_hover_text(
-                                "ワイヤーは半透明面とメッシュ辺の表示です。純粋な線のみの表示ではありません",
-                            );
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses

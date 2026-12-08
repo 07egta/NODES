@@ -628,9 +628,7 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
                     let pos = text.visual_bounding_rect().center();
                     clip.contains(pos).then_some(pos)
                 }
-                egui::Shape::Vec(shapes) => {
-                    shapes.iter().find_map(|shape| find(shape, clip, caption))
-                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, caption)),
                 _ => None,
             }
         }
@@ -696,8 +694,8 @@ fn viewport_display_mode_header_and_command_preserve_selection() {
         let undo = test.app.history.can_undo();
         let depth = test.app.viewport.accurate_depth;
 
-        for (wireframe, via_command) in [(true, false), (false, false), (true, true), (false, true)]
-        {
+        let transitions = [(true, false), (false, false), (true, true), (false, true)];
+        for (wireframe, via_command) in transitions {
             let frame = if via_command {
                 test.app
                     .execute_command(CommandAction::ToggleWireframe, &test.context);
