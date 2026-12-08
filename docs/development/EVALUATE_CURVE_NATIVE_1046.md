@@ -27,6 +27,9 @@ that every native domain is 0–1. This is public documentation, not a GH execut
   zero angle at an open endpoint, and both directed tangents at a closed seam.
   These are explicit NODES policies, not verified GH runtime edge conventions.
   Reject nonfinite/out-of-domain parameters, do not extrapolate or wrap.
+  [ETH Zurich's GH teaching material](https://gramaziokohler.arch.ethz.ch/teaching-materials/03_grasshopper/4_nurbs/)
+  documents a Grasshopper out-of-domain warning; its exact output values are
+  unverified here. Strict rejection is a NODES policy, not certified GH parity.
 - Stationary/undefined tangent returns the existing atomic grouped error,
   never an invented vector or angle. Per-output error publication and ordinary
   graph routing remain #1042/#1043 integration work. No native Vector claim.
@@ -35,12 +38,14 @@ that every native domain is 0–1. This is public documentation, not a GH execut
 
 ## Independent expectations
 
-Five integration tests in `tests/evaluate_curve_native_1046.rs`: quadratic
+Seven integration tests in `tests/evaluate_curve_native_1046.rs`: quadratic
 Bezier analytical position and unit derivative on [2,6], explicit normalization
 and actual unit-domain remapping; reversed trimmed parabola; nonuniform exact
 knot and inward trim endpoint directions; periodic quadratic B-spline midpoint
 and tangent identities including both seam endpoints; invalid input, cancellation
-and stationary tangent. Existing #1119 tests cover open and closed polygon
+and stationary tangent; an independently calculated nonuniform rational line
+with native, normalized and reversed traversal; a constant curve and a
+stationary endpoint (including reversed traversal). Existing #1119 tests cover open and closed polygon
 angles, empty branches, and Shortest/Longest/Cross lane matching.
 
 ```sh
@@ -54,3 +59,10 @@ cargo test --test standard_outputs_1046 --locked
 Local Rust toolchain and direct checkout are unavailable. Require exact-head
 Check, including formatting, strict Clippy and native tests, before merge.
 No Rhino/Grasshopper execution or production graph integration is claimed.
+
+## CI follow-up
+
+Check run 47939148355 stopped at rustfmt for the previous head
+`ec6d7d8bfb483e4d8eed34d0d69f48b68bb51cf6`. Applied the reported two
+formatting corrections in the scoped files; the other two formatting fixes
+are already in the parent #1119. The new exact-head CI must still complete.

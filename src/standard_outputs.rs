@@ -176,7 +176,9 @@ fn curve_evaluation(
             };
             let mut result = curve.derivative_jet(t, 1, side)?;
             if start > end {
-                let derivative = result.get_mut(1).ok_or("曲線の微分結果が不足しています。")?;
+                let derivative = result
+                    .get_mut(1)
+                    .ok_or("曲線の微分結果が不足しています。")?;
                 *derivative = derivative.map(|x| -x);
             }
             return Ok(result);

@@ -18,11 +18,7 @@ fn curve(geometry: CurveGeometry) -> Tree {
 
 fn parameters(values: &[f64]) -> Tree {
     Tree {
-        branches: [(
-            vec![0],
-            values.iter().copied().map(Value::Number).collect(),
-        )]
-        .into(),
+        branches: [(vec![0], values.iter().copied().map(Value::Number).collect())].into(),
     }
 }
 
@@ -273,4 +269,76 @@ fn invalid_parameters_and_stationary_tangents_are_explicit_errors() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn rational_line_parameter_is_not_arc_length_fraction() {
+    // Weights 1:3 give x(s)=12s/(1+2s), not 4s. The derivative
+    // dx/ds=12/(1+2s)^2 is strictly positive throughout the interval.
+    let geometry = CurveGeometry::nurbs(
+        NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [4., 0., 0.]],
+            vec![1., 3.],
+            vec![-2., -2., 6., 6.],
+        )
+        .unwrap(),
+    );
+    let native = evaluate(
+        geometry.clone(),
+        &[-2., 0., 2., 4., 6.],
+        CurveParameterSpace::Native,
+    );
+    let normalized = evaluate(
+        geometry.clone(),
+        &[0., 0.25, 0.5, 0.75, 1.],
+        CurveParameterSpace::Normalized,
+    );
+    let reversed = evaluate(
+        geometry.reversed(),
+        &[6., 4., 2., 0., -2.],
+        CurveParameterSpace::Native,
+    );
+    for (i, x) in [0., 2., 3., 3.6, 4.].into_iter().enumerate() {
+        sample(&native, i, [x, 0., 0.], [1., 0., 0.], 0.);
+        sample(&normalized, i, [x, 0., 0.], [1., 0., 0.], 0.);
+        sample(&reversed, 4 - i, [x, 0., 0.], [-1., 0., 0.], 0.);
+    }
+}
+
+#[test]
+fn constant_curve_and_stationary_endpoint_do_not_fabricate_tangents() {
+    let constant = CurveGeometry::nurbs(
+        NurbsCurve::bezier(vec![[2., 3., 4.], [2., 3., 4.]]).unwrap(),
+    );
+    for t in [0., 0.5, 1.] {
+        assert!(
+            solve_evaluate_curve(
+                &[curve(constant.clone()), parameters(&[t])],
+                MatchMode::Longest,
+                CurveParameterSpace::Native,
+                &|| false,
+            )
+            .is_err()
+        );
+    }
+    // x=s^2: the initial derivative is exactly zero, although the
+    // interior and terminal tangents are well defined.
+    let stationary = CurveGeometry::nurbs(
+        NurbsCurve::bezier(vec![[0., 0., 0.], [0., 0., 0.], [1., 0., 0.]]).unwrap(),
+    );
+    for (geometry, t) in [(stationary.clone(), 0.), (stationary.reversed(), 0.)] {
+        assert!(
+            solve_evaluate_curve(
+                &[curve(geometry), parameters(&[t])],
+                MatchMode::Longest,
+                CurveParameterSpace::Native,
+                &|| false,
+            )
+            .is_err()
+        );
+    }
+    let valid = evaluate(stationary, &[0.5, 1.], CurveParameterSpace::Native);
+    sample(&valid, 0, [0.25, 0., 0.], [1., 0., 0.], 0.);
+    sample(&valid, 1, [1., 0., 0.], [1., 0., 0.], 0.);
 }
