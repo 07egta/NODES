@@ -4,8 +4,10 @@ set -euo pipefail
 sanitizer="${1:-}"
 target="${TARGET:-x86_64-unknown-linux-gnu}"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-evidence_dir="${SANITIZER_EVIDENCE_DIR:-sanitizer-evidence}"
+cxx="${CXX:-clang++}"
+evidence_dir="${SANITIZER_EVIDENCE_DIR:-$root/sanitizer-evidence}"
 mkdir -p "$evidence_dir"
+cd "$root"
 
 case "$sanitizer" in
   address)
@@ -36,15 +38,16 @@ mkdir -p "$out"
 rustc \
   -Zsanitizer="$sanitizer" \
   -Zexternal-clangrt \
+  -Cdebuginfo=2 \
   -Cforce-frame-pointers=yes \
-  -Clinker=clang++ \
+  -Clinker="$cxx" \
   -Clink-arg="-fsanitize=$sanitizer" \
   --target "$target" \
   --edition=2024 \
   "$root/tests/sanitizer_probes/$rust_fixture" \
   -o "$out/rust-probe"
 
-clang++ \
+"$cxx" \
   -std=c++20 \
   -O1 \
   -g \
@@ -58,8 +61,9 @@ clang++ \
 rustc \
   -Zsanitizer="$sanitizer" \
   -Zexternal-clangrt \
+  -Cdebuginfo=2 \
   -Cforce-frame-pointers=yes \
-  -Clinker=clang++ \
+  -Clinker="$cxx" \
   -Clink-arg="-fsanitize=$sanitizer" \
   -Clink-arg=-pthread \
   -Clink-arg="$out/native_probe.o" \
