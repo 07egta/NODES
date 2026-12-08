@@ -259,6 +259,44 @@ fn node_size(node: &Node) -> Vec2 {
     }
 }
 
+/// Title-only bounds in screen points. Keep the category dot on the left and
+/// reserve the selected help button and preview button even when unselected,
+/// so selecting a node does not change its visible title.
+fn node_title_rect(pos: Pos2, zoom: f32) -> Rect {
+    Rect::from_min_size(
+        pos + egui::vec2(31., 2.) * zoom,
+        egui::vec2(WIDTH - 31. - 49., 34.) * zoom,
+    )
+}
+
+fn paint_node_title(
+    painter: &egui::Painter,
+    pos: Pos2,
+    zoom: f32,
+    name: &str,
+    color: Color32,
+) {
+    let title = node_title_rect(pos, zoom);
+    let mut job = egui::text::LayoutJob::simple(
+        name.replace(['\r', '\n'], " "),
+        FontId::proportional(13.5 * zoom),
+        color,
+        title.width(),
+    );
+    // Measure the actual proportional/CJK glyphs, not Unicode character count.
+    // Allow long words to break and let egui reserve room for the ellipsis.
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = painter.layout_job(job);
+    let origin = egui::pos2(title.left(), title.center().y - galley.size().y / 2.);
+    painter.with_clip_rect(title).galley(origin, galley, color);
+}
+
+#[cfg(test)]
+#[path = "canvas_title_tests.rs"]
+mod title_tests;
+
 fn parameter_number(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1680,11 +1718,11 @@ impl GraphCanvas {
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
-                painter.with_clip_rect(nr).text(
-                    pos + egui::vec2(31., 19.) * p.zoom,
-                    Align2::LEFT_CENTER,
-                    ui_polish::one_line(&n.name, 10),
-                    FontId::proportional(13.5 * p.zoom),
+                paint_node_title(
+                    &painter,
+                    pos,
+                    p.zoom,
+                    &n.name,
                     if n.off { theme::muted() } else { theme::ink() },
                 );
             }
@@ -1738,12 +1776,14 @@ impl GraphCanvas {
             } else {
                 ""
             };
-            hr.clone().on_hover_text(format!(
-                "{}{} · {}{fixed_note}",
-                if type_hints { "ノード · " } else { "" },
-                n.name,
-                n.kind.spec().description
-            ));
+            hr.clone().on_hover_ui(|ui| {
+                if type_hints {
+                    ui.label("ノード");
+                }
+                // The stored full name is independent of the painted ellipsis.
+                ui.add(egui::Label::new(n.name.as_str()).wrap());
+                ui.label(format!("{}{fixed_note}", n.kind.spec().description));
+            });
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
