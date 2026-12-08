@@ -673,7 +673,7 @@ fn untouched_loaded_out_of_range_value_is_not_clamped_on_focus_loss() {
     for editor in [Editor::Inspector, Editor::CanvasNumber] {
         for enter in [false, true] {
             let context = egui::Context::default();
-            let original = 1500.123_456_789_f64;
+            let original = 1_500.123_456_789_f64;
             let mut value = original;
             focus(&context, editor, spec, &mut value);
             if enter {
