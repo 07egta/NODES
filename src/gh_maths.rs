@@ -750,9 +750,9 @@ fn scale_golden_ratio(x: f64) -> f64 {
         // A nonzero subnormal is n*2^-1074. Its magnitude after scaling
         // stays below 2^53 ticks, so this integer tick spacing also covers
         // any result in the first normal binade. sqrt(5*n*n) is irrational;
-        // adding one before dividing by two rounds the exact value once.
+        // the ceiling after integer division rounds the exact value once.
         let n = ticks as u128;
-        let rounded = (n + (5 * n * n).isqrt() + 1) / 2;
+        let rounded = (n + (5 * n * n).isqrt()).div_ceil(2);
         return f64::from_bits((bits & (1_u64 << 63)) | rounded as u64);
     }
     x * ((1. + 5_f64.sqrt()) * 0.5)
