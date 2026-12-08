@@ -4,7 +4,7 @@
 //! from the mathematics; no external code or published implementation was used.
 use crate::engine::{as_mesh, cancelled, finite_point, num};
 use crate::model::{DataType, MAX_TRIANGLES, MAX_VERTICES, Mesh, NodeKind, NodeSpec, Value, i, n};
-use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet};
+use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet, scalar_grid::ScalarGridAxes};
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 
@@ -232,6 +232,10 @@ pub(crate) fn polygonise(
     if size.iter().any(|s| !s.is_finite() || *s <= 0.) {
         return Err("範囲が無効です。".into());
     }
+    // Bound dimensions before clamp, multiplication or allocation.
+    if !(1..=MAX_RES).contains(&res) {
+        return Err(format!("分解能は 1 〜 {MAX_RES} にしてください。"));
+    }
     let largest = size[0].max(size[1]).max(size[2]);
     let target = largest / res as f64;
     let counts: [usize; 3] = size.map(|s| ((s / target).ceil() as usize).clamp(1, res));
@@ -243,11 +247,12 @@ pub(crate) fn polygonise(
         dims,
         values: Vec::with_capacity(dims[0] * dims[1] * dims[2]),
     };
+    let axes = ScalarGridAxes::new(&lattice)?;
     for l in 0..dims[2] {
         cancelled(cancel)?;
         for j in 0..dims[1] {
-            for ii in 0..dims[0] {
-                let g = field(lattice.point_at(ii, j, l));
+            for p in axes.row(j, l) {
+                let g = field(p);
                 if !g.is_finite() {
                     return Err("距離場の値が無効です。".into());
                 }
@@ -280,6 +285,38 @@ pub(crate) fn polygonise(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_scalar_grid_keeps_rectangular_order_and_bounds() {
+        let lo = [-7.5, 3., 11.];
+        let next = std::cell::Cell::new(0usize);
+        let mesh = polygonise(
+            lo,
+            [8., 4., 2.],
+            8,
+            |p| {
+                let id = next.get();
+                let expected = [
+                    lo[0] + (id % 10) as f64 - 0.5,
+                    lo[1] + ((id / 10) % 6) as f64 - 0.5,
+                    lo[2] + (id / 60) as f64 - 0.5,
+                ];
+                assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
+                next.set(id + 1);
+                1.
+            },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(next.get(), 10 * 6 * 4);
+        assert!(mesh.triangles.is_empty());
+
+        for res in [0, 65, usize::MAX] {
+            assert!(
+                polygonise(lo, [8., 4., 2.], res, |_| panic!("sampled"), &|| false).is_err()
+            );
+        }
+    }
 
     fn volume(m: &Mesh) -> f64 {
         m.triangles

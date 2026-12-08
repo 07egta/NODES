@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub(crate) mod scalar_grid;
+
 /// Longest curve the quadratic self-intersection check will examine.
 const MAX_OFFSET_POINTS: usize = 2_000;
 /// Copies made by 格子配列 for one item.
@@ -1602,26 +1604,9 @@ pub(crate) fn mesh_scalar_field(
         dims: [side; 3],
         values: vec![0.; 2 * plane],
     };
-    let fill = |grid: &mut Lattice, z: usize| -> Result<(), String> {
-        for y in 0..side {
-            cancelled(cancel)?;
-            for x in 0..side {
-                let p = grid.point_at(x, y, z);
-                let clip = p
-                    .into_iter()
-                    .map(|v| v.abs() - extent)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let f = field(p)?;
-                if !f.is_finite() || f.abs() > 1e100 {
-                    return Err("陰関数が有限の評価範囲を超えました。".into());
-                }
-                let v = f.max(clip);
-                let slot = grid.index(x, y, z) % grid.values.len();
-                // Consistent tie policy avoids an exactly zero endpoint.
-                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
-            }
-        }
-        Ok(())
+    let axes = scalar_grid::ScalarGridAxes::new(&lattice)?;
+    let fill = |grid: &mut Lattice, z: usize| {
+        scalar_grid::fill_clipped_plane(grid, &axes, z, extent, &field, cancel)
     };
     fill(&mut lattice, 0)?;
     let mut mesh = Mesh::default();
