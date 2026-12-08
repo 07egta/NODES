@@ -202,7 +202,13 @@ mod tests {
                     id: 1,
                     name: "U",
                     data: OutputData::Domain(BTreeMap::from([
-                        (vec![2, 4], vec![Interval { start: 9., end: -3. }]),
+                        (
+                            vec![2, 4],
+                            vec![Interval {
+                                start: 9.,
+                                end: -3.
+                            }]
+                        ),
                         (vec![8], vec![]),
                     ])),
                 },
@@ -216,6 +222,112 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn uv_domain_direction_matrix_on_sparse_tree() {
+        // Literal independent U/V expectations; all nine direction combinations.
+        let cases = [
+            ([2., 8., -9., -4.], [2., 8.], [-9., -4.]),
+            ([2., 8., -4., -9.], [2., 8.], [-4., -9.]),
+            ([2., 8., -9., -9.], [2., 8.], [-9., -9.]),
+            ([8., 2., -9., -4.], [8., 2.], [-9., -4.]),
+            ([8., 2., -4., -9.], [8., 2.], [-4., -9.]),
+            ([8., 2., -9., -9.], [8., 2.], [-9., -9.]),
+            ([2., 2., -9., -4.], [2., 2.], [-9., -4.]),
+            ([2., 2., -4., -9.], [2., 2.], [-4., -9.]),
+            ([2., 2., -9., -9.], [2., 2.], [-9., -9.]),
+        ];
+        let mut input = Tree::default();
+        let mut expected_u = IntervalTree::new();
+        let mut expected_v = IntervalTree::new();
+        for (i, (values, [u0, u1], [v0, v1])) in cases.into_iter().enumerate() {
+            let path = vec![3, 2 * i as u32 + 1];
+            input
+                .branches
+                .insert(path.clone(), values.into_iter().map(Value::Number).collect());
+            expected_u.insert(path.clone(), vec![Interval { start: u0, end: u1 }]);
+            expected_v.insert(path, vec![Interval { start: v0, end: v1 }]);
+        }
+        let empty_path = vec![7, 4, 2];
+        input.branches.insert(empty_path.clone(), vec![]);
+        expected_u.insert(empty_path.clone(), vec![]);
+        expected_v.insert(empty_path, vec![]);
+        assert_eq!(
+            deconstruct(Component::Domain2, &input, &|| false).unwrap(),
+            vec![
+                Output {
+                    id: 1,
+                    name: "U",
+                    data: OutputData::Domain(expected_u),
+                },
+                Output {
+                    id: 2,
+                    name: "V",
+                    data: OutputData::Domain(expected_v),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn uv_domain_preserves_endpoint_bits_and_empty_tree() {
+        let input = tree(&[(&[1], &[-0., 0., f64::MAX, -f64::MAX])]);
+        let outputs = deconstruct(Component::Domain2, &input, &|| false).unwrap();
+        for (output, expected) in outputs.iter().zip([[-0., 0.], [f64::MAX, -f64::MAX]]) {
+            let OutputData::Domain(branches) = &output.data else {
+                panic!("expected typed domain output");
+            };
+            let [interval] = branches[&vec![1]][..] else {
+                panic!("expected exactly one domain item");
+            };
+            assert_eq!(interval.start.to_bits(), expected[0].to_bits());
+            assert_eq!(interval.end.to_bits(), expected[1].to_bits());
+        }
+        let empty = deconstruct(Component::Domain2, &Tree::default(), &|| false).unwrap();
+        assert_eq!(
+            empty,
+            vec![
+                Output {
+                    id: 1,
+                    name: "U",
+                    data: OutputData::Domain(IntervalTree::new()),
+                },
+                Output {
+                    id: 2,
+                    name: "V",
+                    data: OutputData::Domain(IntervalTree::new()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn uv_domain_rejects_ambiguous_or_invalid_later_branch() {
+        // A preceding valid branch must not produce a partial successful result.
+        for bad in [
+            vec![Value::Number(1.); 2],
+            vec![Value::Number(1.); 8],
+            vec![
+                Value::Number(1.),
+                Value::Number(2.),
+                Value::Number(3.),
+                Value::Point([0.; 3]),
+            ],
+            vec![
+                Value::Number(f64::NAN),
+                Value::Number(2.),
+                Value::Number(3.),
+                Value::Number(4.),
+            ],
+        ] {
+            let mut input = tree(&[(&[0], &[1., 2., 3., 4.])]);
+            input.branches.insert(vec![5, 9], bad);
+            let error = deconstruct(Component::Domain2, &input, &|| false).unwrap_err();
+            assert!(error.contains("{5;9}"), "{error}");
+        }
+        let input = tree(&[(&[0], &[1., 2., 3., 4.])]);
+        assert!(deconstruct(Component::Domain2, &input, &|| true).is_err());
     }
 
     #[test]
@@ -249,9 +361,15 @@ mod tests {
             (Component::Domain, tree(&[(&[0], &[1.])])),
             (Component::Domain, tree(&[(&[0], &[1., 2., 3., 4.])])),
             (Component::Domain2, tree(&[(&[0], &[1., 2., 3.])])),
-            (Component::Domain2Num, tree(&[(&[0], &[1., 2., 3., 4., 5.])])),
+            (
+                Component::Domain2Num,
+                tree(&[(&[0], &[1., 2., 3., 4., 5.])]),
+            ),
             (Component::Domain, tree(&[(&[0], &[f64::NAN, 1.])])),
-            (Component::Domain2, tree(&[(&[0], &[1., 2., f64::INFINITY, 4.])])),
+            (
+                Component::Domain2,
+                tree(&[(&[0], &[1., 2., f64::INFINITY, 4.])]),
+            ),
         ] {
             assert!(deconstruct(component, &input, &|| false).is_err());
         }

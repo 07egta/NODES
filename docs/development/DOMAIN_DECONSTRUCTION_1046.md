@@ -15,3 +15,9 @@ Coordination: #1119 grouped output API does not cover domains; #1117 owns native
 ## Independent fixtures
 
 Five unit tests in `src/math_nodes/domain_deconstruct.rs`: directed S/E and sparse paths; typed U/V; four ordered numeric endpoints; empty/malformed/non-finite/wrong-type/path/cancellation cases; legacy selector parity with literal expectations, signed zero and extreme finite values. The input convention is a NODES transport choice, not a claim about GH item matching. Output IDs 1..N are local to these contracts, not registered native port IDs. No native graph, UI, save, Domain construction or other Maths changes. Full fmt/check/Clippy/tests require Check; the editing environment has no Rust toolchain.
+
+## Domain² U/V audit follow-up (2026-12-08)
+
+- Public GH1 [Deconstruct Domain²](https://grasshopperdocs.com/components/grasshoppermaths/deconstructDomain.html) exposes U and V as two Domain outputs, not four scalar endpoints. [RhinoCommon Interval](https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.interval/) distinguishes increasing, decreasing and singleton intervals.
+- Three additional node-local regression functions cover all nine independent combinations of increasing/decreasing/singleton U/V on asymmetric ranges and sparse paths, retained empty branches, empty tree, signed-zero endpoint bits, extreme finite values, and atomic rejection of an invalid later branch (wrong length, ambiguous multiple packed domains, wrong type, NaN), plus cancellation. No 1D implementation or common type changes in this follow-up.
+- This is derived from the published component signature and literal expected values, not a captured Rhino/GH execution. Multiple native domain items per branch, native port registration, graph routing and exact GH tree matching remain outside this staged contract. The original Check failed on formatting only; its three reported hunks were applied. Exact new-head CI is required.
