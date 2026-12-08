@@ -107,13 +107,191 @@ fn revision_from_args(args: &[String]) -> Result<Option<&str>, String> {
     Err("Usage: coverage_inventory [--source-revision <full-git-sha>]".into())
 }
 
+fn validate_port_contract(registry: &Value, contract: &Value) -> Result<(), String> {
+    let nodes = registry["nodes"].as_array().ok_or("missing registry")?;
+    let rows = contract["rows"].as_array().ok_or("missing reviewed rows")?;
+    let mut identities = std::collections::BTreeSet::new();
+    for row in rows {
+        let name = row["name"].as_str().ok_or("missing component name")?;
+        let category = row["category"].as_str().ok_or("missing category")?;
+        if !identities.insert((category, name)) {
+            return Err(format!("duplicate GH1 candidate: {category}/{name}"));
+        }
+        if row["external_reference_status"] != "PUBLIC_SPEC_ONLY"
+            || row["ordinary_gui_status"] != "NOT_VERIFIED"
+            || row["fixture_status"] != "NOT_RUN"
+        {
+            return Err(format!("unsubstantiated evidence claim: {name}"));
+        }
+        for direction in ["inputs", "outputs"] {
+            if row[direction].is_null() {
+                continue;
+            }
+            let ports = row[direction].as_array().ok_or("invalid port array")?;
+            for (index, port) in ports.iter().enumerate() {
+                if port["index"] != index || port["gh_type"].as_str().is_none() {
+                    return Err(format!("wrong port order or type: {name}/{direction}/{index}"));
+                }
+                if direction != "outputs" {
+                    continue;
+                }
+                let route = port["route"].as_str().ok_or("missing output route")?;
+                if matches!(route, "legacy_primary" | "experimental_endpoint") {
+                    let id = port["nodes_id"].as_str().ok_or("missing NODES ID")?;
+                    let node = nodes
+                        .iter()
+                        .find(|node| node["nodes_id"] == id)
+                        .ok_or_else(|| format!("missing mapped registration: {id}"))?;
+                    let expected_type = port["nodes_type"].as_str().ok_or("missing NODES type")?;
+                    if route == "legacy_primary" {
+                        if port["port_id"] != 0 || node["output"] != expected_type {
+                            return Err(format!("legacy primary changed: {name}/{index}"));
+                        }
+                    } else {
+                        let declared = node["experimental_outputs"]
+                            .as_array()
+                            .ok_or("missing experimental declaration")?;
+                        let id = port["port_id"].as_u64().ok_or("missing prototype port ID")?;
+                        if !declared
+                            .iter()
+                            .any(|p| p["id"] == id && p["kind"] == expected_type)
+                        {
+                            return Err(format!("experimental endpoint changed: {name}/{index}"));
+                        }
+                        // This focused overlay currently declares only Dispatch A/B.
+                        // Compare actual prototype label as well as stable ID/type.
+                        let nick = port["nickname"].as_str().ok_or("missing prototype label")?;
+                        if !declared
+                            .iter()
+                            .any(|p| p["id"] == id && p["label"] == nick)
+                        {
+                            return Err(format!("experimental endpoint order/name changed: {name}/{index}"));
+                        }
+                    }
+                } else if !matches!(route, "node_local" | "draft_only" | "blocked" | "missing")
+                    || !port["port_id"].is_null()
+                    || !port["nodes_id"].is_null()
+                {
+                    return Err(format!("non-native output claims a registered route: {name}/{index}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn standard_port_report(registry: Value) -> Result<Value, String> {
+    use std::collections::BTreeMap;
+    let curated: Value = serde_json::from_str(include_str!(
+        "../docs/compatibility/gh_catalog.json"
+    ))
+    .map_err(|e| e.to_string())?;
+    let official: Value = serde_json::from_str(include_str!(
+        "../docs/compatibility/gh2_official_inventory.json"
+    ))
+    .map_err(|e| e.to_string())?;
+    let reviewed: Value = serde_json::from_str(include_str!(
+        "../docs/compatibility/gh1_port_contracts_1411.json"
+    ))
+    .map_err(|e| e.to_string())?;
+    validate_port_contract(&registry, &reviewed)?;
+
+    // Match exact category and name only within GH1, never GH2.
+    let mut gh1 = BTreeMap::new();
+    for row in curated["components"].as_array().ok_or("missing GH1 candidates")? {
+        let key = (
+            row["category"].as_str().ok_or("missing GH1 category")?,
+            row["name"].as_str().ok_or("missing GH1 name")?,
+        );
+        if gh1.insert(key, json!({"curated_baseline": row, "reviewed_ports": null})).is_some() {
+            return Err("duplicate GH1 curated candidate".into());
+        }
+    }
+    for row in reviewed["rows"].as_array().ok_or("missing GH1 port rows")? {
+        let key = (
+            row["category"].as_str().ok_or("missing GH1 category")?,
+            row["name"].as_str().ok_or("missing GH1 name")?,
+        );
+        gh1.entry(key)
+            .and_modify(|entry| entry["reviewed_ports"] = row.clone())
+            .or_insert_with(|| json!({"curated_baseline": null, "reviewed_ports": row}));
+    }
+    let gh1_rows: Vec<_> = gh1.into_values().collect();
+
+    // GH2 joins only by exact public identifier, not by a similar GH1 name.
+    let mut gh2_by_id = BTreeMap::new();
+    let mut gh2_without_id = Vec::new();
+    for row in curated["gh2"]["components"].as_array().ok_or("missing GH2 candidates")? {
+        if let Some(guid) = row["component_guid"].as_str() {
+            let id = guid.replace('-', "").to_ascii_lowercase();
+            if gh2_by_id.insert(id, row).is_some() {
+                return Err("duplicate GH2 curated public ID".into());
+            }
+        } else {
+            gh2_without_id.push(row);
+        }
+    }
+    let entries = official["entries"].as_array().ok_or("missing GH2 official entries")?;
+    if official["inventory_count"] != entries.len() {
+        return Err("GH2 official inventory count mismatch".into());
+    }
+    let mut official_ids = std::collections::BTreeSet::new();
+    let mut gh2 = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let id = entry["public_id"].as_str().ok_or("missing GH2 public ID")?;
+        if !official_ids.insert(id) {
+            return Err("duplicate GH2 official public ID".into());
+        }
+        let candidate = gh2_by_id.remove(id);
+        gh2.push(json!({
+            "official_entry": entry,
+            "curated_baseline": candidate,
+            "external_reference_status": "NOT_RUN",
+            "ordinary_gui_status": "NOT_VERIFIED",
+            "implementation_status": "NOT_INFERRED"
+        }));
+    }
+    gh2_without_id.extend(gh2_by_id.into_values());
+    Ok(json!({
+        "schema_version": 1,
+        "source_revision": registry["source_revision"],
+        "source_revision_provenance": registry["source_revision_provenance"],
+        "scope": "Compiled NODES registry plus separate public GH1 and GH2 evidence; no equivalence or all-GH1 coverage claim.",
+        "geometry_scope": "audit_only",
+        "gh1": {
+            "scope": curated["scope"],
+            "curated_baseline_commit": curated["baseline_commit"],
+            "reviewed_port_baseline": reviewed["baseline_commit"],
+            "candidate_count": gh1_rows.len(),
+            "complete_inventory": false,
+            "rows": gh1_rows
+        },
+        "gh2": {
+            "source": official["source"],
+            "published_index_count": entries.len(),
+            "complete_port_metadata": false,
+            "rows": gh2,
+            "unmatched_curated_candidates": gh2_without_id
+        },
+        "nodes_registry": registry,
+        "verified_count": null
+    }))
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let revision = revision_from_args(&args)?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&inventory(revision)).unwrap()
-    );
+    let report_mode = args.first().is_some_and(|arg| arg == "--standard-ports");
+    let revision = revision_from_args(if report_mode { &args[1..] } else { &args })?;
+    if report_mode && revision.is_none() {
+        return Err("--standard-ports requires --source-revision <full-git-sha>".into());
+    }
+    let registry = inventory(revision);
+    let report = if report_mode {
+        standard_port_report(registry)?
+    } else {
+        registry
+    };
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 
@@ -179,6 +357,34 @@ mod tests {
         assert_eq!(inventory(Some(sha))["source_revision"], sha);
         assert!(revision_from_args(&["--source-revision".into(), "main".into()]).is_err());
         assert!(revision_from_args(&["--unknown".into()]).is_err());
+    }
+
+    #[test]
+    fn reviewed_port_report_rejects_type_order_and_missing_endpoint_claims() {
+        let registry = inventory(None);
+        let reviewed: Value = serde_json::from_str(include_str!(
+            "../docs/compatibility/gh1_port_contracts_1411.json"
+        ))
+        .unwrap();
+        validate_port_contract(&registry, &reviewed).unwrap();
+        let mut wrong_type = reviewed.clone();
+        wrong_type["rows"][0]["outputs"][0]["nodes_type"] = json!("Number");
+        assert!(validate_port_contract(&registry, &wrong_type).is_err());
+        let mut wrong_order = reviewed.clone();
+        wrong_order["rows"][0]["outputs"][0]["index"] = json!(1);
+        assert!(validate_port_contract(&registry, &wrong_order).is_err());
+        let mut missing_endpoint = reviewed.clone();
+        missing_endpoint["rows"][0]["outputs"][0]["port_id"] = json!(9999);
+        assert!(validate_port_contract(&registry, &missing_endpoint).is_err());
+        let mut false_claim = reviewed;
+        false_claim["rows"][0]["fixture_status"] = json!("PASS");
+        assert!(validate_port_contract(&registry, &false_claim).is_err());
+        let report = standard_port_report(registry).unwrap();
+        assert_eq!(report["gh1"]["complete_inventory"], false);
+        assert_eq!(report["gh2"]["complete_port_metadata"], false);
+        assert_eq!(report["gh2"]["published_index_count"], 1419);
+        assert_eq!(report["gh2"]["rows"].as_array().unwrap().len(), 1419);
+        assert!(report["verified_count"].is_null());
     }
 
     #[test]
