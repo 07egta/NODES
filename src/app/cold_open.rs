@@ -34,21 +34,24 @@ pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf), Failure> {
 // Presentation-only: never pass untrusted OS paths or credentials to labels/clipboard.
 // The error source and persisted project remain untouched.
 fn redact_details(input: &str) -> String {
-    fn sensitive_word(word: &str) -> bool {
-        let word = word.to_ascii_lowercase();
-        ["token", "password", "passwd", "secret", "api_key", "apikey", "authorization",
-         "bearer", "cookie", "credential", "private_key", "access_key"]
-            .iter()
-            .any(|key| word.contains(key))
-    }
+    // Prefer hiding too much rather than leaking potentially sensitive diagnostics.
+    // Preserve whitespace and benign Japanese descriptions.
     fn sensitive_piece(piece: &str) -> bool {
-        let low = piece.to_ascii_lowercase();
-        low.contains("://") || low.contains("@")
-            || low.starts_with("/") || low.starts_with("~/")
-            || (low.len() >= 2 && low.as_bytes()[1] == b':')
-            || low.starts_with("\\\\")
-            || low.contains('\\') || low.contains('/')
-            || sensitive_word(piece)
+        let lower = piece.to_ascii_lowercase();
+        const KEYS: &[&str] = &[
+            "token", "password", "passwd", "secret", "api_key", "apikey",
+            "authorization", "bearer", "cookie", "credential", "private_key",
+            "access_key", "session", "home=", "user=", "username=",
+        ];
+        KEYS.iter().any(|key| lower.contains(key))
+            || lower.contains("://")
+            || lower.contains('@')
+            || lower.starts_with('/')
+            || lower.starts_with("~/")
+            || lower.starts_with("\\\\")
+            || lower.contains('\\')
+            || lower.contains('/')
+            || (lower.len() >= 2 && lower.as_bytes()[1] == b':')
     }
     input
         .split_inclusive(char::is_whitespace)
@@ -236,7 +239,7 @@ mod tests {
         let failure = Failure {
             basename: "作品.morph".into(),
             reason: format!(
-                "読み込み失敗 token=SECRET password=PASS C:\\Users\\name\\private.morph https://example.test/path foo@example.test {}",
+                "読み込み失敗 token=SECRET password=PASS C:\\\\Users\\\\name\\\\private.morph https://example.test/path foo@example.test {}",
                 "非常に長い診断内容".repeat(300)
             ),
             details_open: std::cell::Cell::new(false),
