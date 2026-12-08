@@ -611,11 +611,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
 
 // Retain the winning face and distance without changing candidate generation,
 // traversal order, strict distance comparison, or mesh validation.
-fn closest_point_face(
-    m: &Mesh,
-    p: P,
-    stop: &dyn Fn() -> bool,
-) -> Result<(f64, P, usize), String> {
+fn closest_point_face(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<(f64, P, usize), String> {
     validate_mesh(m, stop)?;
     if !finite_point(p) {
         return Err("無効な点です。".into());
