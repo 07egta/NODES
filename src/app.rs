@@ -308,6 +308,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    file_source_bytes: Option<Vec<u8>>,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -422,14 +423,16 @@ impl NodesApp {
         // The demo project is only built when no project was opened successfully.
         let mut opened = None;
         let mut file_path = None;
+        let mut file_source_bytes = None;
         let mut external_open_failure = None;
         let mut initial_error = None;
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
             match cold_open::load(path) {
-                Ok((project, path)) => {
+                Ok((project, path, bytes)) => {
                     opened = Some(project);
                     file_path = Some(path);
+                    file_source_bytes = Some(bytes);
                 }
                 Err(failure) => external_open_failure = Some(failure),
             }
@@ -499,6 +502,7 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            file_source_bytes,
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -804,9 +808,36 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
-        match persistence::save_with_backup(&path, &self.project) {
-            Ok(()) => {
+        let current = self.file_path.as_ref().is_some_and(|open| {
+            open == &path
+                || open
+                    .canonicalize()
+                    .ok()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
+        let result = if current {
+            match self.file_source_bytes.as_deref() {
+                Some(bytes) => {
+                    persistence::save_with_backup_checked(&path, &self.project, Some(bytes))
+                }
+                None => Err("保存元を確認できません。別名で保存してください。".into()),
+            }
+        } else {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => persistence::load_with_bytes(&path).and_then(|(_, bytes)| {
+                    persistence::save_with_backup_checked(&path, &self.project, Some(&bytes))
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    persistence::save_with_backup_checked(&path, &self.project, None)
+                }
+                Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
+            }
+        };
+        match result {
+            Ok(bytes) => {
                 self.file_path = Some(path);
+                self.file_source_bytes = Some(bytes);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
@@ -841,10 +872,12 @@ impl NodesApp {
     }
     fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
         let new = match action {
-            PendingAction::New => Some((Project::new("新しい作品", Graph::default()), None)),
-            PendingAction::Template(index) => Some((templates::create(index), None)),
-            PendingAction::Open(path) => match persistence::load(&path) {
-                Ok(p) => Some((p, Some(path))),
+            PendingAction::New => {
+                Some((Project::new("新しい作品", Graph::default()), None, None))
+            }
+            PendingAction::Template(index) => Some((templates::create(index), None, None)),
+            PendingAction::Open(path) => match persistence::load_with_bytes(&path) {
+                Ok((p, bytes)) => Some((p, Some(path), Some(bytes))),
                 Err(e) => {
                     self.notify(e, true);
                     None
@@ -856,7 +889,7 @@ impl NodesApp {
                 None
             }
         };
-        if let Some((project, path)) = new {
+        if let Some((project, path, source)) = new {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.project = project;
@@ -867,6 +900,7 @@ impl NodesApp {
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
+            self.file_source_bytes = source;
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -2730,8 +2764,24 @@ impl NodesApp {
         let Some(session) = &mut self.gui_ipc else {
             return;
         };
-        match session.tick(&mut self.project.graph, changed, busy, pending) {
-            Ok(true) => {
+        let document = gui_ipc::DocumentState {
+            name: self.project.name.clone(),
+            dirty: self.dirty,
+            evaluation_revision: self.revision,
+            result_revision: self.evaluation.as_ref().map(|_| self.result_revision),
+            in_flight_revision: self.in_flight,
+            queued: self.pending_compute,
+            worker_failed: self.worker_failed,
+        };
+        match session.tick_live(
+            &mut self.project.graph,
+            &mut self.canvas.selected,
+            changed,
+            busy,
+            pending,
+            document,
+        ) {
+            Ok(gui_ipc::Change::Graph) => {
                 // Use exactly the existing human edit checkpoint and evaluator.
                 // No second history implementation or special AI persistence.
                 self.canvas.restore_graph(&self.project.graph);
@@ -2747,7 +2797,11 @@ impl NodesApp {
                 self.notify("外部AIの変更を適用しました。", false);
                 ctx.request_repaint();
             }
-            Ok(false) => {}
+            Ok(gui_ipc::Change::Selection) => {
+                self.cage_edit = Default::default();
+                ctx.request_repaint();
+            }
+            Ok(gui_ipc::Change::None) => {}
             Err(error) => {
                 self.gui_ipc = None;
                 self.notify(error, true);
@@ -4387,6 +4441,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.project = recovery;
                     self.file_path = None;
+                    self.file_source_bytes = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();

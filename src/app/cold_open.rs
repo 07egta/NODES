@@ -16,9 +16,9 @@ pub(super) enum Action {
 }
 
 /// Read the requested file without changing it or assigning it to a fallback project.
-pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf), Failure> {
-    match persistence::load(&path) {
-        Ok(project) => Ok((project, path)),
+pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf, Vec<u8>), Failure> {
+    match persistence::load_with_bytes(&path) {
+        Ok((project, bytes)) => Ok((project, path, bytes)),
         Err(reason) => Err(Failure {
             basename: path
                 .file_name()
@@ -160,8 +160,9 @@ mod tests {
         let path = folder.0.join("正常な 曲線.MORPH");
         let bytes = include_bytes!("../../examples/omega43-exact-curve-array.morph");
         fs::write(&path, bytes).unwrap();
-        let (project, returned_path) = load(path.clone()).unwrap();
+        let (project, returned_path, source) = load(path.clone()).unwrap();
         assert_eq!(path, returned_path);
+        assert_eq!(source.as_slice(), &bytes[..]);
         assert!(!project.graph.nodes.is_empty());
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
