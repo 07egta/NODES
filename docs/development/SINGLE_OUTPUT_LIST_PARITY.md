@@ -20,11 +20,17 @@ increment.
 
 ## Reverse List and List Length
 
-Reverse List reverses the order while preserving the generic payloads.
+Reverse List reverses the order while preserving generic payloads.
 List Length returns the number of items in each evaluated branch; an empty
 branch has length zero. Fixed expected values cover empty, singleton, mixed
 Number/Point payloads, and saved-graph sparse/empty branch preservation.
-No geometry or Data Tree matching implementation is changed.
+
+GH1 List Length declares an Integer output. NODES currently has no distinct
+Integer `DataType` or `Value` variant, so the count is represented as
+`Value::Number(f64)`. It is exact under the current per-branch item cap, but
+the native output type identity is a known compatibility gap. Introducing a
+new Integer type would be a broader core type-system change and is not part
+of this local list-operation patch.
 
 ## Sub List
 
@@ -46,18 +52,22 @@ or a live GH oracle.
 
 GH1 Split List accepts a generic List and an integer index. Output A contains
 items before the index; output B begins with the item at the index. Thus
-index 0 produces empty A/full B, index equal to the list length produces
-full A/empty B, and an index beyond the list length produces the same
-saturated partition.
+index 0 produces empty A/full B, and index equal to the list length produces
+full A/empty B. NODES' local policy clamps an index beyond the branch length
+to the end; the public component page does not specify the exact out-of-range
+warning/result, so this clamp is not claimed as verified GH1 behavior.
 
 Current main has two legacy one-output aliases, SetSplitHead and SetSplitTail,
 rather than one graph-routable A/B component. This increment validates their
 index as a nonnegative, finite, integral GH1 Int32 value before conversion.
 Negative, fractional, non-finite, missing, non-number and above-Int32 values
 return an error instead of silently saturating during an `as usize` cast.
-An index at or beyond the branch length is safely clamped by the existing
-`data_tree::split_list` helper. The helper preserves item order and payloads.
-No wrap behavior is added to Split List.
+Negative Split List indices are not described as tail-relative by the public
+GH1 component contract; community discussion indicates they are unsupported,
+but the exact native diagnostic is unverified. An index at or beyond the
+branch length is safely clamped by the existing `data_tree::split_list`
+helper. The helper preserves item order and payloads. No wrap behavior is
+added to Split List.
 
 The grouped A/B node-local adapter and its sparse/empty-branch fixtures are
 already staged in [#1119](https://github.com/07egta/NODES/pull/1119); it is
