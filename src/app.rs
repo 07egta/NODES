@@ -6563,6 +6563,111 @@ mod viewport_cache_tests;
 mod tests {
     use super::*;
 
+    // The supervisor assigns this fresh test process to a Windows Job Object
+    // before opening the gate. Never run this pressure probe in the normal suite.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires scripts/windows_process_memory_fixture.py"]
+    fn constrained_process_preserves_edited_project() {
+        use std::fs;
+        use std::time::{Duration, Instant};
+
+        let gate = PathBuf::from(
+            std::env::var_os("NODES_MEMORY_FIXTURE_GATE").expect("use the Job Object supervisor"),
+        );
+        let started = Instant::now();
+        while !gate.is_file() {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Job Object gate");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let root = gate.parent().unwrap();
+        let mut reservation = Vec::<u8>::new();
+        assert!(
+            reservation.try_reserve_exact(768 * 1024 * 1024).is_err(),
+            "allocation above the 512 MiB process commit limit unexpectedly succeeded"
+        );
+        println!("MEMORY_FIXTURE allocation_refused");
+        // Hold a modest committed buffer for both real application boundary calls.
+        let ballast = vec![0x5a_u8; 64 * 1024 * 1024];
+        std::hint::black_box(&ballast);
+
+        let current = root.join("current.morph");
+        let oversized_project = root.join("oversized.morph");
+        let oversized_mesh = root.join("oversized.obj");
+        let small_mesh = root.join("small.obj");
+        let edited = root.join("edited.morph");
+        fs::File::create(&oversized_project)
+            .unwrap()
+            .set_len(persistence::MAX_PROJECT_BYTES as u64 + 1)
+            .unwrap();
+        fs::File::create(&oversized_mesh)
+            .unwrap()
+            .set_len(nodes::import::MAX_IMPORT_BYTES + 1)
+            .unwrap();
+        fs::write(&small_mesh, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let mesh = graph.add(NodeKind::ImportMesh, [200., 0.]).unwrap();
+        persistence::save(&current, &Project::new("Memory fixture", graph)).unwrap();
+        let saved_bytes = fs::read(&current).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.join("unused.png")));
+        app.project
+            .graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        app.project.graph.node_mut(mesh).unwrap().script =
+            oversized_mesh.to_str().unwrap().to_owned();
+        app.dirty = true;
+        app.canvas.select_only(mesh);
+        app.queue_compute();
+        let before = app.project.clone();
+        let revision = app.revision;
+        let selected = app.canvas.selected.clone();
+
+        // Call the existing post-confirmation open boundary directly: the new
+        // document must not replace the edited one unless loading succeeded.
+        app.perform(PendingAction::Open(oversized_project), &ctx);
+        assert_eq!(app.project, before);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.canvas.selected, selected);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty);
+        let (message, is_error, _) = app.toast.as_ref().unwrap();
+        assert!(*is_error);
+        assert!(message.contains("上限は 8 MB"), "{message}");
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        println!("MEMORY_FIXTURE oversized_project_rejected");
+
+        let mut evaluator = nodes::engine::Evaluator::default();
+        let result = evaluator.evaluate(&app.project.graph, &|| false);
+        let error = result.outputs[&mesh].as_ref().unwrap_err();
+        assert!(error.contains("上限 64 MiB"), "{error}");
+        assert!(app.error_line(&result).unwrap().contains("上限 64 MiB"));
+        let number_before = result.outputs[&number].as_ref().unwrap().clone();
+        assert_eq!(app.project, before);
+        assert!(app.dirty);
+        println!("MEMORY_FIXTURE oversized_mesh_rejected");
+
+        app.project.graph.node_mut(mesh).unwrap().script =
+            small_mesh.to_str().unwrap().to_owned();
+        let result = evaluator.evaluate(&app.project.graph, &|| false);
+        assert!(result.outputs[&mesh].is_ok(), "{:?}", result.outputs[&mesh]);
+        assert_eq!(result.outputs[&number].as_ref().unwrap(), &number_before);
+        assert_eq!(app.project.graph.node(number).unwrap().params["value"], 42.);
+        assert!(app.dirty);
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        assert!(app.save_to(edited.clone()));
+        assert_eq!(persistence::load(&edited).unwrap(), app.project);
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        assert_eq!(std::hint::black_box(&ballast)[0], 0x5a);
+        println!("MEMORY_FIXTURE retry_and_save_preserved");
+    }
+
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
