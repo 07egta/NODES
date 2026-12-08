@@ -104,10 +104,7 @@ struct Inspector {
 // wire or evaluation state participates in the tooltip.
 fn output_declaration(document: Option<&PortProject>, endpoint: PortRef) -> Option<String> {
     let node = document?.project.graph.node(endpoint.node)?;
-    Some(crate::output_port_metadata::tooltip(
-        node.kind,
-        endpoint.port,
-    ))
+    Some(crate::output_port_metadata::tooltip(node.kind, endpoint.port))
 }
 
 fn clip(s: &str) -> String {
