@@ -122,9 +122,36 @@ impl From<&Node> for MinimapNode {
     }
 }
 
+// Compare the cached node descriptors during the already-required graph walk.
+// A missing, incomplete or mismatched observation must never authorize reuse.
+struct MinimapNodeCheck<'a> {
+    remaining: Option<&'a [MinimapNode]>,
+}
+
+impl<'a> MinimapNodeCheck<'a> {
+    fn new(cached: Option<&'a [MinimapNode]>, count: usize) -> Self {
+        Self {
+            remaining: cached.filter(|nodes| nodes.len() == count),
+        }
+    }
+
+    fn observe(&mut self, node: &Node) {
+        if let Some(remaining) = self.remaining {
+            self.remaining = remaining
+                .split_first()
+                .and_then(|(old, tail)| (*old == MinimapNode::from(node)).then_some(tail));
+        }
+    }
+
+    fn matches(self) -> bool {
+        self.remaining.is_some_and(<[MinimapNode]>::is_empty)
+    }
+}
+
 struct MinimapDrawing {
     inner: Rect,
     dark: bool,
+    palette: theme::Mode,
     pixels_per_point: f32,
     options: TessellationOptions,
     nodes: Vec<MinimapNode>,
@@ -157,6 +184,7 @@ impl MinimapDrawing {
         let mut drawing = Self {
             inner,
             dark,
+            palette: theme::mode(),
             pixels_per_point,
             options,
             nodes: nodes.iter().map(MinimapNode::from).collect(),
@@ -576,6 +604,7 @@ impl GraphCanvas {
         self.editing_note = None;
         self.note_focus = false;
         self.fit_selection_requested = false;
+        self.minimap = None;
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
@@ -1271,7 +1300,17 @@ impl GraphCanvas {
             rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
         });
         let mut wire_probe: Option<WireProbe<'_>> = None;
+        // Fanout already visits every node in graph order, including off-screen
+        // nodes. Observe the minimap snapshot here instead of walking it again
+        // at paint time. This does not alter wire or card rendering.
+        let minimap_snapshot = self
+            .minimap
+            .as_ref()
+            .filter(|_| map_rect.is_some())
+            .map(|drawing| drawing.nodes.as_slice());
+        let mut minimap_check = MinimapNodeCheck::new(minimap_snapshot, p.graph.nodes.len());
         for n in &p.graph.nodes {
+            minimap_check.observe(n);
             for (key, from) in &n.inputs {
                 *output_fanout.entry(*from).or_default() += 1;
                 if let (Some(source_index), Some(index)) = (
@@ -1372,6 +1411,9 @@ impl GraphCanvas {
                 }
             }
         }
+        // The remaining card interaction can move nodes or insert a reroute.
+        // Those mutation paths explicitly invalidate this frame's observation.
+        let mut minimap_nodes_match = minimap_check.matches();
         if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
@@ -1526,6 +1568,7 @@ impl GraphCanvas {
                     && !pan_active
                     && !over_map
                 {
+                    minimap_nodes_match = false;
                     let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                     for id in &self.selected {
                         if let Some(index) = self.node_indices.get(*id) {
@@ -1539,6 +1582,7 @@ impl GraphCanvas {
                     && self.dragging == Some(n.id)
                     && self.snap
                 {
+                    minimap_nodes_match = false;
                     self.snap_selected(p);
                 }
                 if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
@@ -1718,6 +1762,7 @@ impl GraphCanvas {
                 && !pan_active
                 && !over_map
             {
+                minimap_nodes_match = false;
                 let d = ui.input(|i| i.pointer.delta()) / p.zoom;
                 for id in &self.selected {
                     if let Some(index) = self.node_indices.get(*id) {
@@ -1731,6 +1776,7 @@ impl GraphCanvas {
                 && self.dragging == Some(n.id)
                 && self.snap
             {
+                minimap_nodes_match = false;
                 self.snap_selected(p);
             }
             let fixed_note = if n.baked.is_some() {
@@ -2306,7 +2352,10 @@ impl GraphCanvas {
             let world = to_world(at, rect, p.pan, p.zoom);
             let position = [world[0] - DOT_W / 2., world[1] - DOT_H / 2.];
             match insert_reroute(&mut p.graph, from, to, &key, position) {
-                Ok(id) => self.select_only(id),
+                Ok(id) => {
+                    minimap_nodes_match = false;
+                    self.select_only(id);
+                }
                 Err(e) => out.error = Some(e),
             }
         }
@@ -2442,7 +2491,7 @@ impl GraphCanvas {
             theme::muted(),
         );
         if let Some(map) = map_rect {
-            self.draw_minimap(ui, &painter, p, rect, map);
+            self.draw_minimap(ui, &painter, p, rect, map, minimap_nodes_match);
         }
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
@@ -2486,6 +2535,7 @@ impl GraphCanvas {
         p: &mut Project,
         canvas: Rect,
         map: Rect,
+        nodes_match: bool,
     ) {
         let inner = map.shrink(8.);
         let dark = theme::is_dark();
@@ -2494,16 +2544,12 @@ impl GraphCanvas {
         if self.minimap.as_ref().is_none_or(|drawing| {
             drawing.inner != inner
                 || drawing.dark != dark
+                || drawing.palette != theme::mode()
                 || drawing.pixels_per_point != pixels_per_point
                 || drawing.options != options
                 || drawing.selected != self.selected
                 || drawing.nodes.len() != p.graph.nodes.len()
-                || !p
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(MinimapNode::from)
-                    .eq(drawing.nodes.iter().copied())
+                || !nodes_match
         }) {
             self.minimap = MinimapDrawing::new(
                 &p.graph.nodes,
@@ -3287,6 +3333,10 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 #[path = "canvas_perf.rs"]
 mod perf;
+
+#[cfg(test)]
+#[path = "canvas_minimap_cache_tests.rs"]
+mod minimap_cache_tests;
 
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
