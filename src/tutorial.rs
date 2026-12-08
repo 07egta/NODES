@@ -543,10 +543,8 @@ mod tests {
                         Tutorial::first_run_from(true, &ui_polish::SettingsSnapshot::load());
                     assert!(tutorial.active);
                     let ctx = egui::Context::default();
-                    assert!(
-                        press_intro_button(&ctx, &mut tutorial, &graph, "あとで（もう出さない）")
-                            .is_none()
-                    );
+                    let later = "あとで（もう出さない）";
+                    assert!(press_intro_button(&ctx, &mut tutorial, &graph, later).is_none());
                     assert!(!tutorial.active);
                     assert_eq!(fs::read_to_string(&path).unwrap(), "tutorial=done\n");
                 }
@@ -556,13 +554,10 @@ mod tests {
                     let ctx = egui::Context::default();
                     let (output, action) = intro_frame(&ctx, &mut tutorial, &graph, vec![]);
                     assert!(action.is_none());
-                    assert!(
-                        output.shapes.iter().all(|shape| label_position(
-                            &shape.shape,
-                            "はじめての形づくり"
-                        )
-                        .is_none())
-                    );
+                    let guide_visible = output.shapes.iter().any(|shape| {
+                        label_position(&shape.shape, "はじめての形づくり").is_some()
+                    });
+                    assert!(!guide_visible);
                     // The user can still open the existing guide manually.
                     tutorial.start();
                     assert!(tutorial.active);
