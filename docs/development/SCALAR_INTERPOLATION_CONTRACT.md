@@ -8,10 +8,10 @@ This increment is limited to scalar interpolation in `src/math_nodes.rs`. It doe
 
 The existing exact finite-binary64 affine interpolation remains the implementation for the default mode. The new optional `mode` input is appended, so old three-input nodes remain linear:
 
-- `0`: linear `a + t(b-a)`; finite `t) outside [0, 1] deliberately extrapolates.
-- `1`: Ease In, `t²).
-- `2`: Ease Out, `1-(1-t)²).
-- `3`: Ease In-Out, cubic smoothstep `3t²-2t³).
+- `0`: linear `a + t(b-a)`; finite `t` outside [0, 1] deliberately extrapolates.
+- `1`: Ease In, `t²`.
+- `2`: Ease Out, `1-(1-t)²`.
+- `3`: Ease In-Out, cubic smoothstep `3t²-2t³`.
 
 Modes 1–3 clamp `t` to [0, 1]. Non-finite inputs, invalid mode values, and non-finite final results are errors. The easing mode names align with the public Grasshopper animation interpolation categories (Ease In, Ease Out and Ease In And Out), but the exact formulas above are the NODES contract; the public enum does not prescribe those formulas.
 
@@ -37,9 +37,9 @@ Grasshopper 2's public Smoothstep Function exposes S3, S5 and S7 for X0, X1, Y0 
 
 ## Ownership boundaries and verification
 
-- Graph Mapper and `math_mapper_ui.rs): untouched.
+- Graph Mapper and `math_mapper_ui.rs`: untouched.
 - Curve interpolation and its parameterization work: untouched.
-- Domain construction/remapping and `gh_maths.rs): untouched.
+- Domain construction/remapping and `gh_maths.rs`: untouched.
 - List smoothing/interpolation and stateful time smoothing: untouched.
 
 `tests/scalar_interpolation_contracts.rs` contains analytic fixtures for endpoint bit preservation, extrapolation, monotonicity, directed domains, out-of-range clamping, continuity at interval boundaries, endpoint slopes, extreme finite endpoints, invalid modes and non-finite inputs. These are independent mathematical expectations. No Rhino/Grasshopper runtime execution is claimed.
