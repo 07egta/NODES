@@ -25,7 +25,14 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+#[path = "viewport_dimensions.rs"]
+mod dimensions;
+mod grid;
+
 type V3 = [f64; 3];
+
+mod precision_measure;
+mod snap_adapter;
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
@@ -217,6 +224,7 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    grid: grid::GridSettings,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -227,6 +235,7 @@ pub struct Viewport {
     /// Colour faces steeper than `overhang_limit_deg` in orange.
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
+    dimension_axes: [bool; 3],
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
@@ -244,6 +253,7 @@ pub struct Viewport {
     /// same allocation, the per-frame fingerprint of every value is skipped. Holding the Arc
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
+    snap: snap_adapter::ViewportSnap,
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
@@ -261,6 +271,7 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    precision_measure: precision_measure::PrecisionMeasure,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -270,12 +281,14 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            grid: grid::GridSettings::default(),
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
             custom_bed: [200.0; 3],
             overhang_preview: false,
             overhang_limit_deg: 45.0,
+            dimension_axes: [false; 3],
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
@@ -287,6 +300,7 @@ impl Default for Viewport {
             geometry_hash: None,
             selection_hash: None,
             last_items: None,
+            snap: snap_adapter::ViewportSnap::default(),
             scene: Scene::default(),
             generation: 0,
             projected: None,
@@ -298,6 +312,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            precision_measure: precision_measure::PrecisionMeasure::default(),
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -731,8 +746,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
+        let was_capturing = self.precision_measure.capturing();
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        self.precision_measure
+            .validate_capture(self.generation, box_available);
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -946,16 +964,57 @@ impl Viewport {
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            format!(
+                "{}  ·  mm  ·  {}",
+                if self.orthographic {
+                    "正投影"
+                } else {
+                    "透視"
+                },
+                self.snap.status(ctrl)
+            ),
             FontId::proportional(10.0),
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
-
+        if self.dimension_axes.iter().any(|&shown| shown)
+            && let Some(bounds) = self.model_box()
+        {
+            dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
+                camera.project(p)
+            });
+        }
+        if items.is_some() && self.box_select_enabled {
+            if response.hovered()
+                && !ui.ctx().wants_keyboard_input()
+                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                self.precision_measure.clear();
+            }
+            self.precision_measure.paint(&painter, rect, camera, ink);
+        }
+        let ground = self.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
+        let ranked_grid = self.snap.grid_mode();
+        let grid_status = if !self.show_grid {
+            "格子 非表示 · スナップ OFF".into()
+        } else if self.printer == Printer::Off {
+            self.grid
+                .status(camera, self.span, ground, ctrl, ranked_grid)
+        } else {
+            let state = match (ranked_grid, ctrl) {
+                (Some(true), true) => "Ctrl OFF",
+                (Some(true), false) => "ON",
+                _ => "OFF",
+            };
+            format!("造形台グリッド {BED_GRID_MM} mm · 格子スナップ {state}")
+        };
+        painter.text(
+            rect.min + Vec2::new(14.0, 26.0),
+            Align2::LEFT_TOP,
+            grid_status,
+            FontId::proportional(10.0),
+            muted,
+        );
         if self.scene.bounds.is_none() {
             let center = rect.center();
             painter.circle_stroke(
@@ -1053,6 +1112,103 @@ impl Viewport {
             HoverStep::Hidden => {}
         }
 
+        // Snap hints are a separate opt-in query, never a replacement for
+        // element_at/pick, or a source of graph edits. Do not advertise stale
+        // geometry while an evaluation, a drag or camera motion is in flight.
+        let mut measurement_hit = None;
+        let measuring = self.precision_measure.capturing();
+        let snap_cursor = if measuring && response.clicked() {
+            response.interact_pointer_pos()
+        } else {
+            pointer
+        };
+        let snap_ctrl = if measuring && response.clicked() {
+            ui.input(|i| {
+                i.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } => Some(modifiers.ctrl || modifiers.command),
+                    _ => None,
+                })
+            })
+            .unwrap_or(ctrl)
+        } else {
+            ctrl
+        };
+        if self.snap.enabled_for(snap_ctrl)
+            && focused
+            && response.hovered()
+            && !response.dragged()
+            && !blocked
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(items) = items
+            && let Some(cursor) = snap_cursor
+        {
+            let grid = snap_adapter::printer_grid_for(self);
+            let grid_points = if self.show_grid && self.printer == Printer::Off {
+                self.grid
+                    .candidates(camera, cursor, self.span, ground, snap_ctrl)
+            } else {
+                Vec::new()
+            };
+            if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
+                scene: &self.scene,
+                items,
+                geometry_hash: self.geometry_hash,
+                camera,
+                cursor,
+                grid,
+                grid_points,
+            }) {
+                let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
+                if rect.contains(pos) {
+                    measurement_hit = Some((hit.position, hit.approximate));
+                    let color = ui.visuals().selection.stroke.color;
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, color));
+                    theme::paint_hover_label(
+                        &painter,
+                        pos,
+                        &format!(
+                            "{}{}  [{}, {}, {}] mm{}",
+                            if hit.approximate { "近似 " } else { "" },
+                            hit.kind.label(),
+                            hit.position[0],
+                            hit.position[1],
+                            hit.position[2],
+                            self.grid.local_label(hit.position).unwrap_or_default()
+                        ),
+                    );
+                }
+            }
+        }
+
+        // Do not display a second grid winner next to a ranked object hit.
+        // When ranked snapping is on but no candidate won, show only raw coordinates.
+        if measurement_hit.is_none()
+            && self.show_grid
+            && self.printer == Printer::Off
+            && focused
+            && response.hovered()
+            && !blocked
+            && !response.dragged()
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(p) = pointer
+        {
+            self.grid.paint_probe(
+                &painter,
+                camera,
+                p,
+                self.span,
+                ctrl || ranked_grid.is_some(),
+                ink,
+            );
+        }
+
         if let Some(message) = self.scene.preview_warning() {
             painter.text(
                 Pos2::new(rect.min.x + 17.0, rect.max.y - 36.0),
@@ -1070,6 +1226,15 @@ impl Viewport {
         if cage_used {
             return None;
         }
+        // Explicit measurement mode consumes only primary click gestures; a
+        // missing, stale or disabled snap never falls through into selection.
+        if was_capturing && response.clicked() {
+            if !response.double_clicked() && !alt && measuring {
+                self.precision_measure
+                    .capture_hit(measurement_hit, self.generation);
+            }
+            return None;
+        }
         if response.clicked()
             && !response.double_clicked()
             && let Some(p) = response.interact_pointer_pos()
@@ -1077,6 +1242,12 @@ impl Viewport {
             return self.pick(p);
         }
         None
+    }
+
+    /// Accept the same kernel plane used by a CAD work-plane/command session.
+    /// None restores the legacy floor; no scene or camera data is modified.
+    pub(crate) fn set_grid_plane(&mut self, plane: Option<solidcraft_geom::Plane>) -> bool {
+        self.grid.set_plane(plane)
     }
 
     pub fn fit(&mut self, items: &[PreviewItem]) {
@@ -1091,6 +1262,7 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.precision_measure.clear();
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1120,6 +1292,9 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        self.snap.controls(ui);
+        egui::CollapsingHeader::new("精密計測（世界XYZ）")
+            .show(ui, |ui| self.precision_measure.controls(ui));
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;
@@ -1161,6 +1336,7 @@ impl Viewport {
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
+        ui.add_enabled_ui(self.printer == Printer::Off, |ui| self.grid.controls(ui));
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
                 ("上", "top"),
@@ -1188,6 +1364,13 @@ impl Viewport {
                         .speed(0.5)
                         .suffix("°"),
                 );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("寸法線")
+                .on_hover_text("表示中の形を囲む箱の大きさです。単位は mm です。");
+            for (axis, shown) in ["X", "Y", "Z"].into_iter().zip(&mut self.dimension_axes) {
+                ui.checkbox(shown, axis);
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -1675,6 +1858,7 @@ impl Viewport {
         }
         self.wireframe.hash(&mut h);
         self.show_grid.hash(&mut h);
+        self.grid.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
         self.printer.hash(&mut h);
@@ -1698,7 +1882,7 @@ impl Viewport {
         );
         match bed {
             Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
-            None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
+            None if self.show_grid => self.grid.paint(&mut under, camera, self.span, ground, dark),
             None => {}
         }
         if let Some(bounds) = self.scene.bounds {
@@ -2366,68 +2550,6 @@ fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
     lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
 }
 
-fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
-    let desired = (span / 13.0).max(1.0e-9);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    let fraction = desired / power;
-    let step = power
-        * if fraction < 2.0 {
-            1.0
-        } else if fraction < 5.0 {
-            2.0
-        } else {
-            5.0
-        };
-    let cx = (camera.target[0] / step).round() * step;
-    let cy = (camera.target[1] / step).round() * step;
-    let radius = 26.0 * step;
-    for i in -26_i32..=26 {
-        let offset = f64::from(i) * step;
-        let alpha = ((1.0 - f64::from(i.abs()) / 34.0) * if dark { 27.0 } else { 37.0 }) as u8;
-        let color = if dark {
-            Color32::from_rgba_unmultiplied(166, 193, 203, alpha)
-        } else {
-            Color32::from_rgba_unmultiplied(102, 132, 145, alpha)
-        };
-        let width = if i % 5 == 0 { 0.85 } else { 0.55_f32 };
-        shapes.push(Shape::line_segment(
-            [
-                camera.project([cx + offset, cy - radius, z]),
-                camera.project([cx + offset, cy + radius, z]),
-            ],
-            Stroke::new(width, color),
-        ));
-        shapes.push(Shape::line_segment(
-            [
-                camera.project([cx - radius, cy + offset, z]),
-                camera.project([cx + radius, cy + offset, z]),
-            ],
-            Stroke::new(width, color),
-        ));
-    }
-    let axis_alpha = if dark { 66 } else { 83 };
-    shapes.push(Shape::line_segment(
-        [
-            camera.project([cx - radius, 0.0, z]),
-            camera.project([cx + radius, 0.0, z]),
-        ],
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(190, 105, 96, axis_alpha),
-        ),
-    ));
-    shapes.push(Shape::line_segment(
-        [
-            camera.project([0.0, cy - radius, z]),
-            camera.project([0.0, cy + radius, z]),
-        ],
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(85, 149, 121, axis_alpha),
-        ),
-    ));
-}
-
 fn paint_shadow(shapes: &mut Vec<Shape>, camera: Camera, bounds: Bounds, z: f64, dark: bool) {
     if camera.eye[2] <= 0.04 {
         return;
@@ -3048,6 +3170,39 @@ mod box_select_gesture_tests {
         view: Viewport,
         items: Vec<PreviewItem>,
         point: Pos2,
+        picked: Option<u64>,
+    }
+
+    #[test]
+    fn measurement_clicks_use_snap_candidates_without_selecting_nodes() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.snap.enable_for_test();
+        fixture.view.precision_measure.begin_capture();
+        let first = fixture.point;
+        let second = fixture.view.test_project([60., 0., 0.]).unwrap();
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        fixture.press(second, ctrl);
+        fixture.release(second, ctrl);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.view.precision_measure.captured_value().is_none());
+        assert!(fixture.picked.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert!(fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        fixture.press(second, egui::Modifiers::NONE);
+        fixture.release(second, egui::Modifiers::NONE);
+        assert_eq!(fixture.view.precision_measure.captured_value(), Some(60.0));
+        assert!(!fixture.view.precision_measure.capturing());
+        assert!(fixture.picked.is_none());
+        assert!(fixture.view.pending_box_selection.is_none());
+        fixture.press(first, egui::Modifiers::NONE);
+        fixture.release(first, egui::Modifiers::NONE);
+        assert_eq!(fixture.picked, Some(POINT_NODE));
     }
 
     impl BoxGestureFixture {
@@ -3077,6 +3232,7 @@ mod box_select_gesture_tests {
                 },
                 items,
                 point: Pos2::ZERO,
+                picked: None,
             };
             fixture.frame(egui::Modifiers::NONE, vec![]);
             fixture.point = fixture
@@ -3096,7 +3252,7 @@ mod box_select_gesture_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        self.view.show(ui, &self.items);
+                        self.picked = self.view.show(ui, &self.items);
                     });
                 },
             );
@@ -3805,6 +3961,24 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn grid_controls_change_projection_without_changing_project_or_selection() {
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        let original = f.viewport.projected.as_ref().unwrap().hash;
+        f.click("固定間隔");
+        let fixed = f.viewport.projected.as_ref().unwrap().hash;
+        assert_ne!(fixed, original);
+        assert!(f.viewport.set_grid_plane(Some(solidcraft_geom::Plane::XY)));
+        f.frame(vec![]);
+        let plane = f.viewport.projected.as_ref().unwrap().hash;
+        assert_ne!(plane, fixed);
+        f.click("格子スナップ");
+        assert_eq!(f.viewport.projected.as_ref().unwrap().hash, plane);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+        assert!(f.viewport.pending_box_selection.is_none());
     }
 
     #[test]

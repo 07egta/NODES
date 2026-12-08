@@ -61,6 +61,7 @@ pub mod nodes_shape;
 mod number_aggregates;
 mod number_interpolation;
 pub mod nurbs_nodes;
+pub mod object_snap;
 pub mod optimization_nodes;
 mod origami;
 pub mod parameters;
@@ -92,4 +93,5 @@ pub mod surface_curvature;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
+pub mod work_plane;
 pub mod xpbd;
