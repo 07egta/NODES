@@ -157,3 +157,15 @@ fn unsupported_representations_and_cancellation_are_errors() {
     assert!(flip_surface(&p, None, &|| true).is_err());
     assert!(flip_surface(&p, Some(&guide), &|| true).is_err());
 }
+
+#[test]
+fn closed_u_nurbs_is_rejected_for_transpose_and_required_flip() {
+    let surface = Surface::nurbs(NurbsSurface::vase(5., 7., 4., 15.).unwrap());
+    assert!(transpose_surface(&surface, &|| false).is_err());
+    assert!(flip_surface(&surface, None, &|| false).is_err());
+
+    // A guide with the same orientation needs no parameter edit and remains exact.
+    let unchanged = flip_surface(&surface, Some(&surface), &|| false).unwrap();
+    assert!(!unchanged.flipped);
+    assert_eq!(unchanged.surface, surface);
+}
