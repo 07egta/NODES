@@ -3,6 +3,7 @@ pub mod baked;
 mod bio_patterns;
 mod biomorph;
 pub mod brep_edit_nodes;
+pub mod brep_edges;
 pub mod cluster;
 pub mod compatibility;
 pub mod compute;
