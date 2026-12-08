@@ -92,6 +92,15 @@ fn prune_zero_minimum_keeps_explicit_empty_branches_until_cleaned() -> Result<()
     // Clean Tree has an independent opt-in for removing present empty branches.
     assert_eq!(clean(bounded.clone(), 0.)?, bounded);
     assert_eq!(clean(bounded, 1.)?, expected_nonempty);
-    assert_eq!(prune(Tree::default(), 0., 0.)?, Tree::default());
+    let branchless = Tree::default();
+    let one_empty_branch = Tree {
+        branches: [(vec![4], vec![])].into(),
+    };
+    assert_ne!(branchless, one_empty_branch);
+    assert_eq!(prune(one_empty_branch.clone(), 0., 0.)?, one_empty_branch);
+    assert_eq!(prune(one_empty_branch.clone(), 1., 0.)?, branchless);
+    assert_eq!(clean(one_empty_branch.clone(), 0.)?, one_empty_branch);
+    assert_eq!(clean(one_empty_branch, 1.)?, branchless);
+    assert_eq!(prune(branchless.clone(), 0., 0.)?, branchless);
     Ok(())
 }
