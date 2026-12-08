@@ -190,5 +190,5 @@ fn graph_evaluation_uses_wrap_port_and_preserves_legacy_default() {
         .outputs
         .remove(&item)
         .unwrap();
-    assert_eq!(with_wrap, Ok(numbers(&[(&[2, 7], &[30.])]))); 
+    assert_eq!(with_wrap, Ok(numbers(&[(&[2, 7], &[30.])])));
 }
