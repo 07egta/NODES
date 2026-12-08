@@ -71,6 +71,64 @@ fn public_rgb_and_hsv_channel_conventions() {
 }
 
 #[test]
+fn public_hsl_channel_conventions_and_alpha() {
+    for (hue, expected) in [
+        (0.0, [64, 255, 0, 0]),
+        (1.0 / 3.0, [64, 0, 255, 0]),
+        (2.0 / 3.0, [64, 0, 0, 255]),
+        (1.0, [64, 255, 0, 0]),
+    ] {
+        assert_eq!(
+            color(K::DisplayColorHsl, &[0.25, hue, 1.0, 0.5]),
+            expected
+        );
+    }
+    assert_eq!(
+        color(K::DisplayColorHsl, &[0.0, 0.75, 0.0, 0.5]),
+        [0, 128, 128, 128]
+    );
+    assert_eq!(
+        color(K::DisplayColorHsl, &[1.0, 0.0, 1.0, 0.0]),
+        [255, 0, 0, 0]
+    );
+    assert_eq!(
+        color(K::DisplayColorHsl, &[1.0, 0.0, 1.0, 1.0]),
+        [255, 255, 255, 255]
+    );
+    assert!(number(K::DisplayColorHsl, &[1.0, -0.1, 1.0, 0.5]).is_err());
+    assert!(number(K::DisplayColorHsl, &[1.0, 0.0, 1.0, f64::NAN]).is_err());
+}
+
+#[test]
+fn hue_interpolation_wraps_shortest_path_and_keeps_alpha_independent() {
+    // 350 degrees and 10 degrees should pass through red, not around 180 degrees.
+    let a = encode_argb([0, 255, 0, 43]);
+    let b = encode_argb([255, 255, 43, 0]);
+    for space in [3.0, 4.0] {
+        assert_eq!(
+            color(K::DisplayColorMix, &[a, b, 0.5, space]),
+            [128, 255, 0, 0]
+        );
+        assert_eq!(number(K::DisplayColorMix, &[a, b, 0.0, space]).unwrap(), a);
+        assert_eq!(number(K::DisplayColorMix, &[a, b, 1.0, space]).unwrap(), b);
+        assert_eq!(
+            color(K::DisplayColorGradient, &[0.0, 1.0, 0.25, a, b, b, space]),
+            [128, 255, 0, 0]
+        );
+
+        let gray = encode_argb([255, 128, 128, 128]);
+        let red = encode_argb([255, 255, 0, 0]);
+        let achromatic_mix = color(K::DisplayColorMix, &[gray, red, 0.5, space]);
+        assert!(
+            achromatic_mix[1] > achromatic_mix[2] && achromatic_mix[1] > achromatic_mix[3],
+            "achromatic endpoints must borrow the chromatic hue: {achromatic_mix:?}"
+        );
+    }
+    assert!(number(K::DisplayColorMix, &[a, b, 0.5, 5.0]).is_err());
+    assert!(number(K::DisplayColorGradient, &[0.0, 1.0, 0.5, a, b, b, 5.0]).is_err());
+}
+
+#[test]
 fn three_color_spaces_and_straight_alpha_are_distinct() {
     let a = encode_argb([0, 0, 0, 0]);
     let b = encode_argb([255, 255, 255, 255]);
@@ -108,6 +166,7 @@ fn malformed_color_data_is_not_silently_accepted() {
     assert!(number(K::DisplayColorRgb, &[255., 256., 0., 0.]).is_err());
     assert!(number(K::DisplayColorRgb, &[255., 0.5, 0., 0.]).is_err());
     assert!(number(K::DisplayColorHsv, &[1., -0.1, 1., 1.]).is_err());
+    assert!(number(K::DisplayColorHsl, &[1., 0.2, 1., 1.1]).is_err());
     assert!(number(K::DisplayColorHsv, &[1., 0., 1., f64::NAN]).is_err());
     assert!(number(K::DisplayColorMix, &[0., 0., 0.5, 3.]).is_err());
     assert!(number(K::DisplayColorMix, &[0., 0., -0.1, 0.]).is_err());

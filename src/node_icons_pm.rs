@@ -446,6 +446,15 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
         ],
     ),
     (
+        K::DisplayColorHsl,
+        &[
+            Part::Ring([0.5, 0.5, 0.37]),
+            Part::Line(&[[0.5, 0.5], [0.5, 0.15]]),
+            Part::Line(&[[0.5, 0.5], [0.82, 0.65]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
         K::DisplayColorGradient,
         &[
             Part::Line(&[

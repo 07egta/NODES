@@ -18,6 +18,7 @@ pub fn is_color_output(kind: K) -> bool {
         K::DisplayColorSwatch
             | K::DisplayColorRgb
             | K::DisplayColorHsv
+            | K::DisplayColorHsl
             | K::DisplayColorGradient
             | K::DisplayColorMix
     )
@@ -88,9 +89,21 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 n("value", "明度 V", 1., 0., 1., 0.01)
             ]
         ),
+        K::DisplayColorHsl => spec!(
+            "HSL 色",
+            "0〜1 の不透明度・色相・彩度・輝度から ARGB 色番号を作ります。色相0と1は同じ色です。範囲外はエラーになります。",
+            "colour HSL hue saturation luminance alpha 色相 彩度 輝度 色",
+            DataType::Number,
+            [
+                n("alpha", "不透明度 A", 1., 0., 1., 0.01),
+                n("hue", "色相 H", 0., 0., 1., 0.01),
+                n("saturation", "彩度 S", 1., 0., 1., 0.01),
+                n("luminance", "輝度 L", 0.5, 0., 1., 0.01)
+            ]
+        ),
         K::DisplayColorGradient => spec!(
             "色グラデーション",
-            "数値範囲を3色へ写します。中間色は範囲の中央。逆区間も可。色空間 0=sRGB、1=線形RGB、2=OKLab。色番号を出力します。",
+            "数値範囲を3色へ写します。中間色は範囲の中央。逆区間も可。色空間 0=sRGB、1=線形RGB、2=OKLab、3=HSV最短色相、4=HSL最短色相。色番号を出力します。",
             "gradient colour color scalar heatmap curvature ramp グラデーション 色分け 曲率",
             DataType::Number,
             [
@@ -105,7 +118,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::DisplayColorMix => spec!(
             "色の補間",
-            "2色を混ぜます。割合は0〜1。範囲外はエラー。色空間 0=sRGB、1=線形RGB、2=OKLab。不透明度は線形補間します。",
+            "2色を混ぜます。割合は0〜1。色空間 0=sRGB、1=線形RGB、2=OKLab、3=HSV最短色相、4=HSL最短色相。不透明度はRGBと独立して線形補間します。",
             "colour color mix interpolate linear rgb oklab 補間 混色",
             DataType::Number,
             [
@@ -210,17 +223,102 @@ fn gradient_parameter(value: f64, lower: f64, upper: f64) -> Result<f64, String>
     Ok(t.clamp(0., 1.))
 }
 
+fn rgb_hue_delta(rgb: [f64; 3]) -> (f64, f64, f64, f64) {
+    let max = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min = rgb[0].min(rgb[1]).min(rgb[2]);
+    let delta = max - min;
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == rgb[0] {
+        ((rgb[1] - rgb[2]) / delta).rem_euclid(6.0) / 6.0
+    } else if max == rgb[1] {
+        ((rgb[2] - rgb[0]) / delta + 2.0) / 6.0
+    } else {
+        ((rgb[0] - rgb[1]) / delta + 4.0) / 6.0
+    };
+    (hue, delta, max, min)
+}
+
+fn rgb_to_hsv(rgb: [f64; 3]) -> [f64; 3] {
+    let (hue, delta, max, _) = rgb_hue_delta(rgb);
+    let saturation = if max == 0.0 { 0.0 } else { delta / max };
+    [hue, saturation, max]
+}
+
+fn rgb_to_hsl(rgb: [f64; 3]) -> [f64; 3] {
+    let (hue, delta, max, min) = rgb_hue_delta(rgb);
+    let lightness = (max + min) * 0.5;
+    let denominator = 1.0 - (2.0 * lightness - 1.0).abs();
+    let saturation = if delta == 0.0 || denominator <= 0.0 {
+        0.0
+    } else {
+        delta / denominator
+    };
+    [hue, saturation, lightness]
+}
+
+/// Interpolate hue on the unit circle. A 180-degree tie takes the negative
+/// direction; achromatic endpoints borrow the chromatic endpoint's hue.
+fn mix_hue(a: [u8; 4], b: [u8; 4], t: f64, hsl: bool) -> [u8; 4] {
+    let rgb = |color: [u8; 4]| {
+        [color[1], color[2], color[3]].map(|value| f64::from(value) / 255.0)
+    };
+    let mut left = if hsl {
+        rgb_to_hsl(rgb(a))
+    } else {
+        rgb_to_hsv(rgb(a))
+    };
+    let mut right = if hsl {
+        rgb_to_hsl(rgb(b))
+    } else {
+        rgb_to_hsv(rgb(b))
+    };
+    let left_achromatic = left[1] <= f64::EPSILON;
+    let right_achromatic = right[1] <= f64::EPSILON;
+    match (left_achromatic, right_achromatic) {
+        (true, true) => {
+            left[0] = 0.0;
+            right[0] = 0.0;
+        }
+        (true, false) => left[0] = right[0],
+        (false, true) => right[0] = left[0],
+        (false, false) => {}
+    }
+    let hue_delta = (right[0] - left[0] + 0.5).rem_euclid(1.0) - 0.5;
+    let hue = (left[0] + hue_delta * t).rem_euclid(1.0);
+    let lerp = |x: f64, y: f64| x * (1.0 - t) + y * t;
+    let saturation = lerp(left[1], right[1]);
+    let third = lerp(left[2], right[2]);
+    let result = if hsl {
+        visual_color::hsl(hue, saturation, third)
+    } else {
+        visual_color::hsv(hue, saturation, third)
+    };
+    [
+        channel(lerp(f64::from(a[0]), f64::from(b[0]))),
+        unit_channel(result[0]),
+        unit_channel(result[1]),
+        unit_channel(result[2]),
+    ]
+}
+
 fn mix(a: [u8; 4], b: [u8; 4], t: f64, space: usize) -> [u8; 4] {
-    let t = t.clamp(0., 1.);
-    // Keep exact endpoint bytes even when conversion has roundoff.
-    if t == 0. {
+    let t = t.clamp(0.0, 1.0);
+    // Preserve exact endpoint bytes, including hidden RGB under zero alpha.
+    if t == 0.0 {
         return a;
     }
-    if t == 1. {
+    if t == 1.0 {
         return b;
     }
-    let lerp = |x: f64, y: f64| x * (1. - t) + y * t;
-    let rgb = |c: [u8; 4]| [c[1], c[2], c[3]].map(|v| f64::from(v) / 255.);
+    if space == 3 {
+        return mix_hue(a, b, t, false);
+    }
+    if space == 4 {
+        return mix_hue(a, b, t, true);
+    }
+    let lerp = |x: f64, y: f64| x * (1.0 - t) + y * t;
+    let rgb = |color: [u8; 4]| [color[1], color[2], color[3]].map(|value| f64::from(value) / 255.0);
     let (ar, br) = (rgb(a), rgb(b));
     let result = match space {
         1 => visual_color::mix_linear(ar, br, t),
@@ -339,10 +437,24 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 unit_channel(b),
             ]
         }
+        K::DisplayColorHsl => {
+            let alpha = checked_unit(num(a, 0)?)?;
+            let [r, g, b] = visual_color::hsl(
+                checked_unit(num(a, 1)?)?,
+                checked_unit(num(a, 2)?)?,
+                checked_unit(num(a, 3)?)?,
+            );
+            [
+                unit_channel(alpha),
+                unit_channel(r),
+                unit_channel(g),
+                unit_channel(b),
+            ]
+        }
         K::DisplayColorGradient => {
             let t = gradient_parameter(num(a, 2)?, num(a, 0)?, num(a, 1)?)?;
             let (start, middle, end) = (argb(3)?, argb(4)?, argb(5)?);
-            let space = checked_index(num(a, 6)?, 2)?;
+            let space = checked_index(num(a, 6)?, 4)?;
             if t <= 0.5 {
                 mix(start, middle, t * 2., space)
             } else {
@@ -353,7 +465,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             argb(0)?,
             argb(1)?,
             checked_unit(num(a, 2)?)?,
-            checked_index(num(a, 3)?, 2)?,
+            checked_index(num(a, 3)?, 4)?,
         ),
         K::DisplayColorChannel => {
             let c = argb(0)?[checked_index(num(a, 1)?, 3)?];

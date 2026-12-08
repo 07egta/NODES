@@ -1043,6 +1043,8 @@ pub enum NodeKind {
     DisplayColorChannel,
     DisplayNumericTag,
     DisplayPointIndices,
+    // HSL construction; appended to preserve serialized NodeKind identifiers.
+    DisplayColorHsl,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1901,6 +1903,7 @@ impl NodeKind {
             Self::DisplayColorSwatch,
             Self::DisplayColorRgb,
             Self::DisplayColorHsv,
+            Self::DisplayColorHsl,
             Self::DisplayColorGradient,
             Self::DisplayColorMix,
             Self::DisplayColorChannel,
