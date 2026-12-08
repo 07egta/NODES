@@ -381,16 +381,52 @@ pub(crate) fn slice_plane(
     triangles: &[[u32; 3]],
     z: f64,
 ) -> Vec<Vec<[f64; 2]>> {
+    slice_plane_impl(verts, triangles, z, false, &|| false).unwrap_or_default()
+}
+
+/// The planar node must never print only the closed subset of an invalid section.
+/// Keep the legacy vase exporter on its existing permissive policy.
+pub(crate) fn slice_plane_checked(
+    verts: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    z: f64,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    slice_plane_impl(verts, triangles, z, true, cancel)
+}
+
+fn slice_plane_impl(
+    verts: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    z: f64,
+    strict: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
+    if cancel() {
+        return Err("計算を停止しました。".into());
+    }
+    if strict && !z.is_finite() {
+        return Err("断面の高さが無効です。".into());
+    }
     let mut segments: Vec<Segment> = Vec::new();
-    'triangles: for tri in triangles {
+    'triangles: for (index, tri) in triangles.iter().enumerate() {
+        if index.is_multiple_of(4096) && cancel() {
+            return Err("計算を停止しました。".into());
+        }
         let (Some(p0), Some(p1), Some(p2)) = (
             corner(verts, tri[0]),
             corner(verts, tri[1]),
             corner(verts, tri[2]),
         ) else {
+            if strict {
+                return Err("断面の三角形に無効な頂点参照があります。".into());
+            }
             continue 'triangles;
         };
         let points = [p0, p1, p2];
+        if strict && points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("断面の三角形に無効な座標があります。".into());
+        }
         let dist = points.map(|p| p[2] - z);
         let above = dist.map(|d| d >= 0.0);
         if above[0] == above[1] && above[1] == above[2] {
@@ -407,6 +443,9 @@ pub(crate) fn slice_plane(
                 points[lo][0] + (points[hi][0] - points[lo][0]) * t,
                 points[lo][1] + (points[hi][1] - points[lo][1]) * t,
             ];
+            if strict && point.iter().any(|v| !v.is_finite()) {
+                return Err("断面の交点が有限値ではありません。".into());
+            }
             crossings.push(((tri[lo], tri[hi]), point));
         }
         if let [first, second] = crossings.as_slice() {
@@ -418,18 +457,42 @@ pub(crate) fn slice_plane(
             });
         }
     }
-    chain_loops(&segments)
+    chain_loops(&segments, strict, cancel)
 }
 
-fn chain_loops(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
+fn chain_loops(
+    segments: &[Segment],
+    strict: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<[f64; 2]>>, String> {
     let mut by_key: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (index, seg) in segments.iter().enumerate() {
+        if index.is_multiple_of(4096) && cancel() {
+            return Err("計算を停止しました。".into());
+        }
+        if strict && seg.a_key == seg.b_key {
+            return Err("断面に退化した辺があります。".into());
+        }
         by_key.entry(seg.a_key).or_default().push(index);
         by_key.entry(seg.b_key).or_default().push(index);
     }
+    if strict {
+        for (index, incident) in by_key.values().enumerate() {
+            if index.is_multiple_of(4096) && cancel() {
+                return Err("計算を停止しました。".into());
+            }
+            if incident.len() != 2 {
+                return Err("断面の輪郭が開いているか分岐しています。".into());
+            }
+        }
+    }
     let mut used = vec![false; segments.len()];
     let mut loops = Vec::new();
+    let mut walked = 0usize;
     for first in 0..segments.len() {
+        if first.is_multiple_of(4096) && cancel() {
+            return Err("計算を停止しました。".into());
+        }
         if used[first] {
             continue;
         }
@@ -452,6 +515,10 @@ fn chain_loops(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
             let Some(j) = next else {
                 break;
             };
+            walked += 1;
+            if walked.is_multiple_of(4096) && cancel() {
+                return Err("計算を停止しました。".into());
+            }
             used[j] = true;
             let Some(seg) = segments.get(j) else {
                 break;
@@ -464,13 +531,15 @@ fn chain_loops(segments: &[Segment]) -> Vec<Vec<[f64; 2]>> {
                 current = seg.a_key;
             }
         }
-        // Open chains (non-manifold input) are dropped; the last point repeats the first.
+        // The last point repeats the first. Only the legacy policy drops open chains.
         if closed {
             points.pop();
             loops.push(points);
+        } else if strict {
+            return Err("断面の輪郭を閉じられません。".into());
         }
     }
-    loops
+    Ok(loops)
 }
 
 pub(crate) fn signed_area(points: &[[f64; 2]]) -> f64 {
@@ -838,6 +907,42 @@ fn write_end(w: &mut Writer, s: &GcodeSettings, top_mm: f64) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_section_refuses_partial_open_or_branched_components() {
+        let verts = [
+            [0., 0., 0.],
+            [4., 0., 0.],
+            [0., 4., 0.],
+            [0., 0., 2.],
+            [10., 0., 0.],
+            [12., 0., 2.],
+            [10., 2., 2.],
+        ];
+        let closed = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let expected = slice_plane(&verts, &closed, 1.);
+        assert_eq!(expected.len(), 1);
+        assert!((signed_area(&expected[0]).abs() - 2.).abs() < 1e-9);
+        assert_eq!(
+            slice_plane_checked(&verts, &closed, 1., &|| false).unwrap(),
+            expected
+        );
+        let mut partial = closed.to_vec();
+        partial.push([4, 5, 6]);
+        assert_eq!(slice_plane(&verts, &partial, 1.), expected);
+        assert!(
+            slice_plane_checked(&verts, &partial, 1., &|| false)
+                .unwrap_err()
+                .contains("断面")
+        );
+        let mut branched = closed.to_vec();
+        branched.push(closed[1]);
+        assert!(slice_plane_checked(&verts, &branched, 1., &|| false).is_err());
+        assert!(slice_plane_checked(&verts, &[[0, 1, 99]], 1., &|| false).is_err());
+        assert!(slice_plane_checked(&verts, &closed, f64::NAN, &|| false).is_err());
+        assert!(slice_plane_checked(&verts, &closed, 1., &|| true).is_err());
+    }
+
 
     #[test]
     fn default_settings_are_valid() {
