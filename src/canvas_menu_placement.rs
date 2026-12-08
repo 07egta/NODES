@@ -12,9 +12,9 @@ pub(super) fn menu_max_width(viewport: Rect) -> f32 {
     (viewport.width() - 16.0).max(1.0)
 }
 
-/// Apply a presentation-only maximum width, allowing egui to wrap long labels
-/// and preventing horizontal overflow in compact windows. Never changes
-/// command selection, hit targets or popup persistence.
+/// Apply a presentation-only maximum width so long labels do not set a
+/// larger *minimum* width in compact windows. egui keeps ownership of layout,
+/// wrapping and clamping; command routing and popup state are unchanged.
 pub(super) fn constrain_menu(ui: &mut egui::Ui) {
     let width = menu_max_width(ui.ctx().content_rect());
     ui.set_max_width(width);
@@ -23,7 +23,8 @@ pub(super) fn constrain_menu(ui: &mut egui::Ui) {
 /// Pure reference oracle for the platform-independent egui placement path.
 /// Respect the same alternatives as egui Popup: preferred, symmetries,
 /// then MENU_ALIGNS. If no full fit is possible, egui Area constrains the
-/// resulting popup rectangle to the active viewport (a tall menu may scroll).
+/// resulting popup rectangle to the active viewport. Tall menu scrolling and
+/// the actual text layout need separate GUI acceptance.
 #[cfg(test)]
 fn expected_popup_rect(viewport: Rect, anchor: Rect, size: Vec2, preferred: RectAlign) -> Rect {
     let fit = RectAlign::find_best_align(
@@ -37,7 +38,7 @@ fn expected_popup_rect(viewport: Rect, anchor: Rect, size: Vec2, preferred: Rect
     )
     .expect("placement always has a preferred candidate");
     let proposed = fit.align_rect(&anchor, size, 0.0);
-    // egui Area clamps the position after alignment, using the same viewport.
+    // Approximate egui Area's final position clamp for bounded test sizes.
     Rect::from_min_size(
         egui::pos2(
             proposed.min.x.clamp(viewport.min.x, viewport.max.x - size.x),
