@@ -48,11 +48,13 @@ pub(super) fn try_length(curve: &CurveGeometry) -> Option<f64> {
     }
 }
 
-// A polynomial Bezier's chord and control polygon bound its length.
+// A degree-three-or-higher polynomial Bezier's chord and control polygon
+// bound its length. Polynomial quadratics belong to the separate #1770 draft.
 // Only skip quadrature when their gap is much smaller than the existing
 // relative tolerance; the midpoint is then within half the geometric gap.
 fn straight_bezier(n: &NurbsCurve) -> Option<f64> {
-    if n.h.len() != n.degree + 1
+    if n.degree < 3
+        || n.h.len() != n.degree + 1
         || n.knots[..=n.degree].iter().any(|&k| k != 0.)
         || n.knots[n.degree + 1..].iter().any(|&k| k != 1.)
     {
@@ -335,6 +337,7 @@ mod tests {
             arc(24.)
                 .affine(|p| super::super::add(p, [1e8, 0., 0.]))
                 .unwrap(),
+            bezier(vec![[0.; 3], [1., 0., 0.], [2., 0., 0.]]),
             bezier(vec![[0.; 3], [1., 0., 0.], [0.; 3]]),
         ] {
             assert!(try_length(&c).is_none());

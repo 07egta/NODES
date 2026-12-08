@@ -4,7 +4,10 @@ Base: `b6e148016e1a7a6c5827b76f21647addb8bc2685`. Related #259 / #405, partial; 
 #1002 owns the adaptive arc table, inverse and division; #981 owns derivative
 evaluation; #754 owns scalar certification for weak weighted trims. This patch
 adds a separate scalar geometry shortcut before the existing `length_value`
-flow, not a change to those algorithms.
+flow, not a change to those algorithms. Concurrent #1770 owns polynomial
+quadratics, so this draft explicitly excludes degree two from its polynomial
+shortcut. Both drafts touch the scalar entry point; combine the two guards
+when integrating, rather than replacing either implementation.
 
 ## Scope and safeguards
 
@@ -12,7 +15,7 @@ flow, not a change to those algorithms.
   trimmed NURBS, shifted/narrow knot clocks, and uncertain geometry retain
   the existing integrator and guards. No changes to `length_table`, `gauss`,
   `refine`, `LengthTable::parameter`, storage, or node registration.
-- For full normalized polynomial Beziers, use the chord/polygon length
+- For full normalized degree-three-or-higher polynomial Beziers, use the chord/polygon length
   bracket only with relative gap <= 1e-12. For circular rational quadratic
   Bezier chains, validate the endpoint weights, knot structure, middle
   control and circle relation; an ideal middle-control perturbation
