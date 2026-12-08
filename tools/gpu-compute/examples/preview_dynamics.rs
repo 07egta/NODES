@@ -1,6 +1,7 @@
 //! Standalone verification experiment for #167 and #168.
 //! Uses the existing bounded GPU batch API; never modifies authoritative CAD.
 use nodes_gpu_compute::{Backend, GpuEngine, MAX_COUNT, Operation, Packed, Tolerance, execute};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -439,6 +440,160 @@ fn step(
     Ok(())
 }
 
+// Deterministic, open-boundary flock candidate enumeration. Radius controls cell
+// width; the 27 neighboring cells cover every pair within the radius. Cap even
+// rejected broad-phase candidates to bound dense and adversarial inputs.
+fn neighbor_pairs(points: &[P], radius: f64, cancel: &AtomicBool) -> Result<Vec<(usize, usize)>> {
+    cancelled(cancel)?;
+    if points.len() > 60_000 || !(0.000001..=1e6).contains(&radius)
+        || points.iter().any(|&p| !finite(p))
+    {
+        return Err("invalid flock input".into());
+    }
+    let Some(&origin) = points.first() else {
+        return Ok(Vec::new());
+    };
+    let mut cells = BTreeMap::<[i64; 3], Vec<usize>>::new();
+    let mut keys = Vec::with_capacity(points.len());
+    for (i, &p) in points.iter().enumerate() {
+        if i % 256 == 0 {
+            cancelled(cancel)?;
+        }
+        let scaled = sub(p, origin).map(|x| (x / radius).floor());
+        if scaled.iter().any(|x| !x.is_finite() || x.abs() > 1e9) {
+            return Err("flock spatial coordinate limit".into());
+        }
+        let key = scaled.map(|x| x as i64);
+        cells.entry(key).or_default().push(i);
+        keys.push(key);
+    }
+    let mut pairs = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        if i % 256 == 0 {
+            cancelled(cancel)?;
+        }
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    if let Some(ids) = cells.get(&[key[0]+x,key[1]+y,key[2]+z]) {
+                        for &j in ids {
+                            if j <= i {
+                                continue;
+                            }
+                            if pairs.len() == MAX_POINTS {
+                                return Err("flock candidate budget exceeded".into());
+                            }
+                            if pairs.len() % 256 == 0 {
+                                cancelled(cancel)?;
+                            }
+                            pairs.push((i,j));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cancelled(cancel)?;
+    Ok(pairs)
+}
+
+// Cohesion, alignment and regularized separation. Exact f64 membership is
+// independent of GPU rounding at the neighborhood boundary. The GPU distances
+// participate in the candidate separation force, not in authoritative topology.
+fn flock_acceleration(
+    state: &xpbd::State,
+    pairs: &[(usize, usize)],
+    exact: &[f64],
+    approximate: &[f64],
+    radius: f64,
+    cancel: &AtomicBool,
+) -> Result<Vec<P>> {
+    let mut acc = vec![[0.;3];state.positions.len()];
+    let mut counts = vec![0_u32;state.positions.len()];
+    for (k, (&(i,j), (&exact, &distance))) in pairs.iter().zip(exact.iter().zip(approximate)).enumerate() {
+        if k % 256 == 0 {
+            cancelled(cancel)?;
+        }
+        if exact > radius {
+            continue;
+        }
+        let d = sub(state.positions[j],state.positions[i]);
+        let dv = sub(state.velocities[j],state.velocities[i]);
+        let ratio = (distance / radius).max(0.001);
+        let force = std::array::from_fn(|axis| {
+            0.2*d[axis] + 0.3*dv[axis] - 0.1*d[axis]/(ratio*ratio)
+        });
+        acc[i] = add(acc[i],force);
+        acc[j] = sub(acc[j],force);
+        counts[i] += 1;
+        counts[j] += 1;
+    }
+    for (a, count) in acc.iter_mut().zip(counts) {
+        if count != 0 {
+            *a = a.map(|v| v/f64::from(count));
+        }
+        if !finite(*a) {
+            return Err("flock force overflow".into());
+        }
+    }
+    Ok(acc)
+}
+
+fn flock_step(state: &mut xpbd::State, radius: f64, dt: f64, run: &mut Runner<'_>) -> Result<()> {
+    cancelled(run.cancel)?;
+    if state.velocities.len() != state.positions.len()
+        || state.velocities.iter().any(|&v| !finite(v))
+        || !(0.00001..=0.1).contains(&dt)
+    {
+        return Err("invalid flock state or timestep".into());
+    }
+    let frame = state.frame.checked_add(1).ok_or("flock frame overflow")?;
+    let start = Instant::now();
+    let pairs = neighbor_pairs(&state.positions,radius,run.cancel)?;
+    let delta: Vec<P> = pairs.iter().map(|&(i,j)| sub(state.positions[j],state.positions[i])).collect();
+    let exact: Vec<f64> = delta.iter().map(|&d| norm(d)).collect();
+    let acc = flock_acceleration(state,&pairs,&exact,&exact,radius,run.cancel)?;
+    let velocity = |a: &[P]| -> Vec<P> {
+        state.velocities.iter().zip(a).map(|(&v,&a)| add(v,a.map(|x| x*dt))).collect()
+    };
+    let position = |v: &[P]| -> Vec<P> {
+        state.positions.iter().zip(v).map(|(&p,&v)| add(p,v.map(|x| x*dt))).collect()
+    };
+    let reference_vel = velocity(&acc);
+    let reference_pos = position(&reference_vel);
+    run.receipt.cpu_oracle_wall += start.elapsed();
+    if reference_vel.iter().chain(&reference_pos).any(|&p| !finite(p)) {
+        return Err("flock reference overflow".into());
+    }
+    if run.gpu.is_none() && !run.emulate_hybrid {
+        cancelled(run.cancel)?;
+        *state = xpbd::State { positions:reference_pos, velocities:reference_vel, frame };
+        return Ok(());
+    }
+    let approximate = distances(&delta,run)?;
+    let acc = flock_acceleration(state,&pairs,&exact,&approximate,radius,run.cancel)?;
+    let dv: Vec<P> = acc.iter().map(|a| a.map(|x| x*dt)).collect();
+    let reference = velocity(&acc);
+    // 60k particles are below the common MAX_COUNT. No shared GPU writes.
+    let candidate_vel = run.batch(Operation::Add,&state.velocities,&dv,reference,0.00001)?;
+    let candidate_pos = position(&candidate_vel);
+    let pe = candidate_pos.iter().zip(&reference_pos).map(|(&a,&b)|norm(sub(a,b))).fold(0.0_f64,f64::max);
+    let ve = candidate_vel.iter().zip(&reference_vel).map(|(&a,&b)|norm(sub(a,b))).fold(0.0_f64,f64::max);
+    run.receipt.max_frame_position_error = run.receipt.max_frame_position_error.max(pe);
+    run.receipt.max_frame_velocity_error = run.receipt.max_frame_velocity_error.max(ve);
+    let accepted = candidate_pos.iter().chain(&candidate_vel).all(|&p|finite(p))
+        && pe <= 0.00001 && ve <= 0.0001;
+    cancelled(run.cancel)?;
+    if accepted {
+        run.receipt.hybrid_frames += 1;
+        *state = xpbd::State { positions:candidate_pos, velocities:candidate_vel, frame };
+    } else {
+        run.receipt.frame_fallbacks += 1;
+        *state = xpbd::State { positions:reference_pos, velocities:reference_vel, frame };
+    }
+    Ok(())
+}
+
 fn config() -> xpbd::Settings {
     xpbd::Settings { dt: 0.01, iterations: 1, gravity: [0.0, 0.0, -9.81], damping: 0.0, floor: None, friction: 0.0 }
 }
@@ -449,9 +604,9 @@ fn bench(gpu: Option<&mut GpuEngine>) -> Result<()> {
     let mut run = Runner { gpu, cancel: &cancel, receipt: Receipt::default(), emulate_hybrid: false };
     let mut invalid_receipts = 0;
     fn failed(r: &Receipt, require_gpu: bool) -> usize {
-        usize::from(require_gpu && (r.verified_batches == 0 || r.fallback_batches != 0
+        if require_gpu && (r.verified_batches == 0 || r.fallback_batches != 0
             || r.frame_fallbacks != 0 || r.patch_sample_fallbacks != 0
-            || r.restored_sample_fallbacks != 0))
+            || r.restored_sample_fallbacks != 0) { 1 } else { 0 }
     }
     for count in [100_000, MAX_POINTS] {
         let points: Vec<P> = (0..count).map(|i| [1e8 + (i%1000) as f64*0.125, -1e8 + (i/1000) as f64*0.125, 2e8]).collect();
@@ -492,6 +647,24 @@ fn bench(gpu: Option<&mut GpuEngine>) -> Result<()> {
             let residual = edges.iter().map(|e| (norm(sub(state.positions[e.a],state.positions[e.b]))-e.rest).abs()).fold(0.0_f64,f64::max);
             assert!(residual <= 0.0001);
             println!("xpbd n={count} repeat={repeat} residual={residual} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
+            invalid_receipts += failed(&run.receipt, require_gpu);
+        }
+    }
+    for count in [1000, 10_000, 30_000] {
+        let positions = (0..count).map(|i| [
+            (i%32) as f64*2., ((i/32)%32) as f64*2., (i/1024) as f64*2.
+        ]).collect();
+        let velocities = (0..count).map(|i| [(i%13) as f64*0.01,0.,0.]).collect();
+        let initial = xpbd::State { positions, velocities, frame: 0 };
+        for repeat in 0..6 {
+            let mut state = initial.clone();
+            run.receipt = Receipt::default();
+            let start = Instant::now();
+            flock_step(&mut state,2.1,0.01,&mut run)?;
+            assert_eq!(state.frame,1);
+            let energy: f64 = state.velocities.iter().map(|&p|0.5*norm(p).powi(2)).sum();
+            assert!(energy.is_finite());
+            println!("flock n={count} repeat={repeat} kinetic_energy_unit_mass={energy} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
             invalid_receipts += failed(&run.receipt, require_gpu);
         }
     }
@@ -560,6 +733,33 @@ mod tests {
         cancel.store(true,Ordering::Relaxed);
         assert!(step(&mut state,&[1.],&[],config(),&mut run).is_err());
         assert_eq!(state,before);
+    }
+
+    #[test]
+    fn flock_broad_phase_matches_all_pairs_and_replays() {
+        let cancel = AtomicBool::new(false);
+        let points = [[1e8,0.,0.],[1e8+1.,0.,0.],[1e8+2.,0.,0.],[1e8+4.,0.,0.]];
+        let mut found: Vec<_> = neighbor_pairs(&points,1.,&cancel).unwrap().into_iter()
+            .filter(|&(i,j)|norm(sub(points[i],points[j])) <= 1.).collect();
+        found.sort_unstable();
+        assert_eq!(found,vec![(0,1),(1,2)]);
+        let initial = xpbd::State { positions:points.to_vec(), velocities:vec![[0.;3];4], frame:0 };
+        let mut a = initial.clone();
+        let mut b = initial.clone();
+        let mut run = Runner { gpu:None,cancel:&cancel,receipt:Receipt::default(),emulate_hybrid:true };
+        for _ in 0..10 {
+            flock_step(&mut a,1.,0.01,&mut run).unwrap();
+            flock_step(&mut b,1.,0.01,&mut run).unwrap();
+        }
+        assert_eq!(a,b);
+        assert_eq!(a.positions[3],initial.positions[3]);
+        assert_eq!(run.receipt.hybrid_frames,20);
+        assert_eq!(run.receipt.verified_batches,0);
+        assert!(neighbor_pairs(&vec![[0.;3];1500],1.,&cancel).is_err());
+        cancel.store(true,Ordering::Relaxed);
+        let before = a.clone();
+        assert!(flock_step(&mut a,1.,0.01,&mut run).is_err());
+        assert_eq!(a,before);
     }
 
     #[test]
