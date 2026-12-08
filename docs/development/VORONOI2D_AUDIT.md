@@ -19,7 +19,7 @@ Audit and improve only the ordinary bounded `Voronoi2d` cell generator in `src/g
 - Use the existing exact squared-distance predicate for inside/outside classification. Keep floating arithmetic only for constructing the intersection coordinate.
 - Canonicalize the site-pair orientation and each crossing edge's endpoint order before computing an intersection. This makes the two neighboring cells calculate the same represented shared-edge point.
 - Sort only the clipping constraints. Preserve the first occurrence order of unique input sites in the returned cell list.
-- Canonicalize signed zero in normalized XY coordinates, reject non-finite XY coordinates, and preserve the established near-duplicate tolerance (`d² <= 1e-18)); Z remains intentionally ignored.
+- Canonicalize signed zero in normalized XY coordinates, reject non-finite XY coordinates, and preserve the established near-duplicate tolerance (`d² <= 1e-18`); Z remains intentionally ignored.
 - Replace the absolute normalized area cutoff with a finite, strictly-positive area check. Degenerate/zero-area cells still fail; representable positive-area cells are retained.
 - Keep the existing shared `clip_half_plane` used by Power Diagram / Lloyd unchanged. No Delaunay, Power Diagram, Lloyd, 3D, dependency, node-port, or serialization changes.
 
