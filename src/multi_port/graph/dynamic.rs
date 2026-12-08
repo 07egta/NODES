@@ -108,7 +108,9 @@ impl PortGraph {
                 break;
             }
             if id == candidate {
-                candidate = candidate.checked_add(1).ok_or(PortGraphError::OutputLimit)?;
+                candidate = candidate
+                    .checked_add(1)
+                    .ok_or(PortGraphError::OutputLimit)?;
             }
         }
         Ok(candidate)
