@@ -97,8 +97,8 @@ impl SidebarWidths {
             }
             if let Some(preference) = *stored
                 && preference.is_finite()
-                && preference >= bounds.min
-                && preference <= bounds.max
+                && bounds.max >= preference
+                && bounds.min <= preference
                 && (observed - preference).abs() > 0.5
             {
                 if name == "library" {
