@@ -519,12 +519,7 @@ fn inspector_number_row_keeps_its_own_range_when_consumers_conflict() {
     assert_eq!(type_value(Editor::Inspector, input, 1.0, "102.7"), 102.7);
 }
 
-fn select_draft(
-    context: &egui::Context,
-    editor: Editor,
-    spec: &InputSpec,
-    value: &mut f64,
-) {
+fn select_draft(context: &egui::Context, editor: Editor, spec: &InputSpec, value: &mut f64) {
     let select_all = egui::Modifiers {
         ctrl: true,
         command: true,
@@ -609,12 +604,7 @@ fn invalid_final_draft_keeps_the_last_committed_value() {
     }
 }
 
-fn leave_numeric_field(
-    context: &egui::Context,
-    editor: Editor,
-    spec: &InputSpec,
-    value: &mut f64,
-) {
+fn leave_numeric_field(context: &egui::Context, editor: Editor, spec: &InputSpec, value: &mut f64) {
     let outside = egui::pos2(700.0, 500.0);
     for pressed in [true, false] {
         frame(
