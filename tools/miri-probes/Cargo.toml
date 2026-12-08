@@ -1,0 +1,10 @@
+[package]
+name = "nodes-miri-probes"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+license = "MIT OR Apache-2.0"
+
+# Deliberately isolate this probe crate from the desktop workspace and its GPU/OS dependencies.
+[workspace]
