@@ -1248,3 +1248,8 @@
 
 - [#619](https://github.com/07egta/NODES/pull/619) を署名済み [main `f57f983`](https://github.com/07egta/NODES/commit/f57f983aaaa313d7993197d5fd9e6092d5ab4c47) に統合。メッシュから離れた点でも近い辺の取り違えを防ぐ。[統合前の厳密な候補CI](https://github.com/07egta/NODES/actions/runs/48151005972) は Linux 2,224 件・Windows 2,220 件が合格、失敗はともに 0 件。候補と統合コミットのファイル構成は同一で、Windows ZIP の再読込・展開後 CLI の起動も確認済み。[統合後の main CI](https://github.com/07egta/NODES/actions/runs/48163803563) は実行中。
 - IGES の [#515](https://github.com/07egta/NODES/pull/515) は旧 main で Linux・Windows の全対象テストに合格。新 main と組み合わせた候補は再検証する。旧候補の結果だけでマージしない。
+
+### 2026-12-09 06:34（日本時間）
+
+- [#595](https://github.com/07egta/NODES/pull/595) の競合を修正。ASCII STL の CR・LF・CRLF を扱う処理と回帰テストを現行 main に合わせた。OBJ の読み込みは変更していない。独立したレコード分割の比較 29,524 件が一致し、同じ四面体を読み込む条件 11 件と不正入力 2 件も確認。[現行 main との候補CI](https://github.com/07egta/NODES/actions/runs/48166305434) は実行中、未マージ。
+- [#1905](https://github.com/07egta/NODES/pull/1905) の丸め誤差修正は、[旧 main との候補](https://github.com/07egta/NODES/actions/runs/48162767742) で Linux の全対象テストが成功。Windows と現行 main の検証が残っているため、マージ保留は維持。
