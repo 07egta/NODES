@@ -624,6 +624,27 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
+/// Paths for distance/nearest-point nodes. Stored polylines keep repeated and
+/// sub-tolerance vertices so a zero-length edge remains a valid point segment.
+/// Exact curved geometry keeps the existing bounded dense-sampling behaviour.
+fn distance_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    let curved = c
+        .geometry
+        .as_ref()
+        .filter(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1));
+    let Some(gm) = curved else {
+        return check_path(open_path(c)?);
+    };
+    let mut path = gm.preview(DENSE, stop)?;
+    if gm.closed()?
+        && let Some(&first) = path.first()
+    {
+        path.push(first);
+    }
+    path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    check_path(path)
+}
+
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());
@@ -917,23 +938,214 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
+fn max_abs_component(v: P) -> f64 {
+    v[0].abs().max(v[1].abs()).max(v[2].abs())
+}
+
+/// Evaluate value * numerator / denominator without needlessly overflowing
+/// the intermediate ratio or underflowing a small numerator.
+fn scaled_product_ratio(value: f64, numerator: f64, denominator: f64) -> f64 {
+    if value == 0. || numerator == 0. {
+        return 0.;
+    }
+    let ratio = numerator / denominator;
+    if ratio.is_finite() && ratio != 0. {
+        value * ratio
+    } else {
+        (value * numerator) / denominator
+    }
+}
+
+/// A scale-independent unit direction and segment length. None means exactly
+/// zero length; a nonzero short segment is never classified as a point.
+fn segment_frame(a: P, b: P) -> R<Option<(P, f64)>> {
+    let delta = sub(b, a);
+    if !finite_point(delta) {
+        return Err("線分の方向ベクトルが数値範囲を超えています。".into());
+    }
+    let magnitude = max_abs_component(delta);
+    if magnitude == 0. {
+        return Ok(None);
+    }
+    let scaled = [
+        delta[0] / magnitude,
+        delta[1] / magnitude,
+        delta[2] / magnitude,
+    ];
+    let scaled_length = scaled[0].hypot(scaled[1]).hypot(scaled[2]);
+    let length = magnitude * scaled_length;
+    if !scaled_length.is_finite() || scaled_length == 0. || !length.is_finite() {
+        return Err("線分の長さを数値範囲内で扱えません。".into());
+    }
+    let direction = [
+        scaled[0] / scaled_length,
+        scaled[1] / scaled_length,
+        scaled[2] / scaled_length,
+    ];
+    Ok(Some((direction, length)))
+}
+
+/// Projection parameter of a point onto a segment, clamped to [0, 1].
+fn projected_segment_parameter(point: P, start: P, direction: P, length: f64) -> R<f64> {
+    let offset = sub(point, start);
+    if !finite_point(offset) {
+        return Err("点と線分の相対位置が数値範囲を超えています。".into());
+    }
+    let magnitude = max_abs_component(offset);
+    if magnitude == 0. {
+        return Ok(0.);
+    }
+    let scaled = [
+        offset[0] / magnitude,
+        offset[1] / magnitude,
+        offset[2] / magnitude,
+    ];
+    let along = dot(scaled, direction);
+    if !along.is_finite() {
+        return Err("線分への射影を計算できません。".into());
+    }
+    let parameter = scaled_product_ratio(along, magnitude, length);
+    if parameter.is_nan() {
+        return Err("線分への射影を計算できません。".into());
+    }
+    Ok(parameter.clamp(0., 1.))
+}
+
+fn project_point_to_segment(
+    point: P,
+    start: P,
+    end: P,
+    frame: Option<(P, f64)>,
+) -> R<P> {
+    let Some((direction, length)) = frame else {
+        return Ok(start);
+    };
+    let t = projected_segment_parameter(point, start, direction, length)?;
+    let projected = lerp(start, end, t);
+    if finite_point(projected) {
+        Ok(projected)
+    } else {
+        Err("最近接点が数値範囲を超えています。".into())
+    }
+}
+
+fn segment_pair_distance(a: P, b: P) -> R<f64> {
+    let delta = sub(a, b);
+    if !finite_point(delta) {
+        return Err("最近接点間の距離が数値範囲を超えています。".into());
+    }
+    let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if distance.is_finite() {
+        Ok(distance)
+    } else {
+        Err("最近接点間の距離が数値範囲を超えています。".into())
+    }
+}
+
+fn consider_segment_pair(best: &mut Option<(P, P, f64)>, a: P, b: P) -> R<()> {
+    let distance = segment_pair_distance(a, b)?;
+    if best.as_ref().is_none_or(|current| distance < current.2) {
+        *best = Some((a, b, distance));
+    }
+    Ok(())
+}
+
+/// Analytic finite-segment proximity used only by Curve Distance and
+/// Curve Nearest Points. Four boundary projections cover endpoint minima and
+/// parallel/collinear cases; the cross-product solution covers an interior
+/// minimum for nonparallel supporting lines.
+fn closest_segments_for_distance(p1: P, q1: P, p2: P, q2: P) -> R<(P, P, f64)> {
+    if [p1, q1, p2, q2].iter().any(|p| !finite_point(*p)) {
+        return Err("線分の座標が有限ではありません。".into());
+    }
+
+    let frame1 = segment_frame(p1, q1)?;
+    let frame2 = segment_frame(p2, q2)?;
+    let mut best = None;
+
+    // Every constrained minimum lies on one of the four parameter-box edges,
+    // unless the unconstrained line-line minimum lies in the interior.
+    let on_second_from_p1 = project_point_to_segment(p1, p2, q2, frame2)?;
+    consider_segment_pair(&mut best, p1, on_second_from_p1)?;
+
+    let on_second_from_q1 = project_point_to_segment(q1, p2, q2, frame2)?;
+    consider_segment_pair(&mut best, q1, on_second_from_q1)?;
+
+    let on_first_from_p2 = project_point_to_segment(p2, p1, q1, frame1)?;
+    consider_segment_pair(&mut best, on_first_from_p2, p2)?;
+
+    let on_first_from_q2 = project_point_to_segment(q2, p1, q1, frame1)?;
+    consider_segment_pair(&mut best, on_first_from_q2, q2)?;
+
+    if let (Some((u, length1)), Some((v, length2))) = (frame1, frame2) {
+        let normal = robust_cross(u, v);
+        let normal_scale = max_abs_component(normal);
+        if normal_scale > 0. {
+            let normal_unit = [
+                normal[0] / normal_scale,
+                normal[1] / normal_scale,
+                normal[2] / normal_scale,
+            ];
+            let normal_squared = dot(normal_unit, normal_unit);
+            let offset = sub(p1, p2);
+            if !finite_point(offset) {
+                return Err("線分間の相対位置が数値範囲を超えています。".into());
+            }
+            let offset_scale = max_abs_component(offset);
+            let offset_unit = if offset_scale == 0. {
+                [0.; 3]
+            } else {
+                [
+                    offset[0] / offset_scale,
+                    offset[1] / offset_scale,
+                    offset[2] / offset_scale,
+                ]
+            };
+
+            // Signed distances along the two unit directions. Scaling the
+            // normal and offset separately keeps the cross-product ratio
+            // useful for shallow angles and very small coordinate ranges.
+            let alpha_coefficient =
+                dot(robust_cross(v, offset_unit), normal_unit) / normal_squared;
+            let beta_coefficient =
+                dot(robust_cross(u, offset_unit), normal_unit) / normal_squared;
+            let alpha = scaled_product_ratio(alpha_coefficient, offset_scale, normal_scale);
+            let beta = scaled_product_ratio(beta_coefficient, offset_scale, normal_scale);
+
+            if alpha.is_finite()
+                && beta.is_finite()
+                && (0. ..=length1).contains(&alpha)
+                && (0. ..=length2).contains(&beta)
+            {
+                let s = alpha / length1;
+                let t = beta / length2;
+                consider_segment_pair(&mut best, lerp(p1, q1, s), lerp(p2, q2, t))?;
+            }
+        }
+    }
+
+    best.ok_or_else(|| "最近接点を数値範囲内で計算できません。".into())
+}
+
 /// Closest pair of points between two paths, with its distance.
 fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> {
     if pa.len().saturating_mul(pb.len()) > 16_000_000 {
         return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
     }
-    let mut best = (pa[0], pb[0], f64::INFINITY);
+    let mut best = None;
     for wa in pa.windows(2) {
         cancelled(stop)?;
         for wb in pb.windows(2) {
-            let (x, y) = closest_segments(wa[0], wa[1], wb[0], wb[1]);
-            let d = dist(x, y);
-            if d < best.2 {
-                best = (x, y, d);
+            let candidate = closest_segments_for_distance(wa[0], wa[1], wb[0], wb[1])?;
+            if best
+                .as_ref()
+                .is_none_or(|current: &(P, P, f64)| candidate.2 < current.2)
+            {
+                best = Some(candidate);
             }
         }
     }
-    Ok(best)
+    best.ok_or_else(|| "最近接点を計算できません。".into())
 }
 
 /// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
@@ -1348,8 +1560,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             number(f64::from(locate_in_xy(&path, point_at_arg(a, 1)?)))
         }
         K::CurveDistance | K::CurveNearestPoints => {
-            let pa = dense_path(curve_at(a, 0)?, stop)?;
-            let pb = dense_path(curve_at(a, 1)?, stop)?;
+            let pa = distance_path(curve_at(a, 0)?, stop)?;
+            let pb = distance_path(curve_at(a, 1)?, stop)?;
             let (x, y, d) = closest_paths(&pa, &pb, stop)?;
             if kind == K::CurveDistance {
                 number(d)
