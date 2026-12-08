@@ -103,10 +103,10 @@ mod tests {
     fn native_manual_window_is_independent_and_can_be_closed() {
         let ctx = egui::Context::default();
         let mut open = false;
-        ctx.run(egui::RawInput::default(), |ctx| show(ctx, &mut open));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| show(ctx, &mut open));
         assert!(!open);
         open = true;
-        ctx.run(egui::RawInput::default(), |ctx| show(ctx, &mut open));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| show(ctx, &mut open));
         assert!(open);
     }
 }
