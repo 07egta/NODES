@@ -592,6 +592,42 @@ impl GraphCanvas {
             .filter(|r| r.is_positive() && r.contains(screen))
             .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
+    /// Only empty, drawable canvas space accepts a palette node drop.
+    /// Use the current frame's view and the same card/minimap hit geometry as canvas interaction.
+    pub fn empty_drop_world_at(&self, p: &Project, screen: Pos2) -> Option<[f32; 2]> {
+        let rect = self.last_rect?;
+        if !screen.is_finite()
+            || !rect.is_positive()
+            || !rect.contains(screen)
+            || !p.zoom.is_finite()
+            || p.zoom <= 0.
+            || !p.pan.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let minimap = !self.hide_minimap
+            && p.graph.nodes.len() >= 10
+            && rect.width() >= 340.
+            && rect.height() >= 220.
+            && self.connecting.is_none()
+            && self.dragging.is_none()
+            && self.box_start.is_none();
+        if minimap
+            && Rect::from_min_size(
+                rect.right_bottom() - egui::vec2(166., 138.),
+                egui::vec2(154., 96.),
+            )
+            .contains(screen)
+        {
+            return None;
+        }
+        if point_over_card(p, rect, screen) {
+            return None;
+        }
+        let at = to_world(screen, rect, p.pan, p.zoom);
+        at.iter().all(|v| v.is_finite()).then_some(at)
+    }
+
     pub fn select_only(&mut self, id: NodeId) {
         self.selected.clear();
         self.selected.insert(id);
@@ -5644,5 +5680,66 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod shelf_drop_coordinate_fixture {
+    use super::*;
+
+    #[test]
+    fn zoom_pan_and_logical_dpi_are_mapped_to_world() {
+        let rect = Rect::from_min_size(egui::pos2(180., 95.), egui::vec2(900., 620.));
+        let canvas = GraphCanvas {
+            last_rect: Some(rect),
+            ..Default::default()
+        };
+        let mut project = Project::new("drop", Graph::default());
+        for (zoom, pan, point) in [
+            (1., [0., 0.], [120., 80.]),
+            (0.5, [-70., 45.], [280., 230.]),
+            (2., [110., -95.], [80., 90.]),
+            (2.5, [-150., -90.], [180., 155.]),
+        ] {
+            project.zoom = zoom;
+            project.pan = pan;
+            let screen = to_screen(point, rect, pan, zoom);
+            let actual = canvas.empty_drop_world_at(&project, screen).unwrap();
+            assert!((actual[0] - point[0]).abs() < 0.001);
+            assert!((actual[1] - point[1]).abs() < 0.001);
+            // egui input coordinates are logical pixels; a 150% monitor maps
+            // physical positions to the same logical screen point.
+            let physical = screen.to_vec2() * 1.5;
+            let logical = egui::pos2(physical.x / 1.5, physical.y / 1.5);
+            assert_eq!(canvas.empty_drop_world_at(&project, logical), Some(actual));
+        }
+    }
+
+    #[test]
+    fn outside_node_minimap_and_invalid_camera_reject_drop() {
+        let rect = Rect::from_min_size(egui::pos2(100., 100.), egui::vec2(900., 620.));
+        let mut project = Project::new("drop", Graph::default());
+        let mut canvas = GraphCanvas {
+            last_rect: Some(rect),
+            ..Default::default()
+        };
+        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(20., 20.)), None);
+        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(f32::NAN, 200.)), None);
+        let id = project.graph.add(NodeKind::Number, [150., 120.]).unwrap();
+        assert!(project.graph.node(id).is_some());
+        let occupied = to_screen([180., 150.], rect, project.pan, project.zoom);
+        assert_eq!(canvas.empty_drop_world_at(&project, occupied), None);
+        for i in 0..9 {
+            project.graph.add(NodeKind::Number, [2000. + i as f32 * 250., 100.]).unwrap();
+        }
+        let map = Rect::from_min_size(
+            rect.right_bottom() - egui::vec2(166., 138.),
+            egui::vec2(154., 96.),
+        );
+        assert_eq!(canvas.empty_drop_world_at(&project, map.center()), None);
+        canvas.hide_minimap = true;
+        assert!(canvas.empty_drop_world_at(&project, map.center()).is_some());
+        project.zoom = 0.;
+        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(400., 400.)), None);
     }
 }
