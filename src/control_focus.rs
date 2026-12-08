@@ -161,10 +161,60 @@ mod tests {
     }
 
     #[test]
+    fn focus_outline_follows_os_focus_without_stealing_widget_focus() {
+        let ctx = egui::Context::default();
+        let color = Color32::from_rgb(251, 72, 202);
+        let mut target_id = None;
+        let frame = |focused: bool, target_id: &mut Option<egui::Id>| {
+            ctx.run(
+                egui::RawInput {
+                    focused,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        *target_id = Some(ui.button("focus target").id);
+                    });
+                    paint(ctx, color);
+                },
+            )
+        };
+        let _ = frame(true, &mut target_id);
+        let id = target_id.unwrap();
+        ctx.memory_mut(|m| m.request_focus(id));
+        let active = frame(true, &mut target_id);
+        let count = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .filter(|x| {
+                    matches!(
+                        &x.shape,
+                        egui::Shape::Rect(rect)
+                            if rect.stroke.width == 2.0 && rect.stroke.color == color
+                    )
+                })
+                .count()
+        };
+        assert_eq!(count(&active), 1);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+
+        let inactive = frame(false, &mut target_id);
+        assert_eq!(count(&inactive), 0);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+
+        let resumed = frame(true, &mut target_id);
+        assert_eq!(count(&resumed), 1);
+    }
+
+    #[test]
     fn focus_outline_palette_remains_visible_in_light_and_dark() {
         fn linear(v: u8) -> f64 {
             let n = f64::from(v) / 255.0;
-            if n <= 0.04045 { n / 12.92 } else { ((n + 0.055) / 1.055).powf(2.4) }
+            if n <= 0.04045 {
+                n / 12.92
+            } else {
+                ((n + 0.055) / 1.055).powf(2.4)
+            }
         }
         fn luminance(c: Color32) -> f64 {
             0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
