@@ -65,6 +65,8 @@ pub struct GraphCanvas {
     menu_at: [f32; 2],
     node_indices: NodeIndices,
     card_layout: CardLayout,
+    #[cfg(test)]
+    scalar_cards: bool,
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
@@ -597,6 +599,35 @@ impl GraphCanvas {
             .filter(|r| r.is_positive() && r.contains(screen))
             .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
+    fn card_snapshots(&mut self, p: &Project, rect: Rect) -> Vec<(usize, Node, Rect)> {
+        // The test-only scalar path is the original main enumeration, using
+        // the same card painter, wire renderer, minimap, and group handling.
+        #[cfg(test)]
+        if self.scalar_cards {
+            return p
+                .graph
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(index, n)| {
+                    let bounds = Rect::from_min_size(
+                        to_screen(n.position, rect, p.pan, p.zoom),
+                        node_size(n) * p.zoom,
+                    );
+                    bounds
+                        .expand(28.)
+                        .intersects(rect)
+                        .then(|| (index, n.clone(), bounds))
+                })
+                .collect();
+        }
+        self.card_layout
+            .visible(&p.graph.nodes, rect, p.pan, p.zoom)
+            .iter()
+            .map(|&(index, bounds)| (index, p.graph.nodes[index].clone(), bounds))
+            .collect()
+    }
+
     pub fn select_only(&mut self, id: NodeId) {
         self.selected.clear();
         self.selected.insert(id);
@@ -1436,12 +1467,7 @@ impl GraphCanvas {
         };
         // Query cached world-space layout before cloning any visible card.
         // Keep the graph's original order and pre-interaction snapshots.
-        let cards: Vec<_> = self
-            .card_layout
-            .visible(&p.graph.nodes, rect, p.pan, p.zoom)
-            .iter()
-            .map(|&(index, bounds)| (index, p.graph.nodes[index].clone(), bounds))
-            .collect();
+        let cards = self.card_snapshots(p, rect);
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
         let failed_remote = std::cell::OnceCell::new();
