@@ -129,6 +129,21 @@ fn hue_interpolation_wraps_shortest_path_and_keeps_alpha_independent() {
 }
 
 #[test]
+fn hue_interpolation_modes_are_selectable_in_node_specs() {
+    for kind in [K::DisplayColorMix, K::DisplayColorGradient] {
+        let space = kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|port| port.key == "space")
+            .expect("color interpolation space port");
+        assert_eq!(space.min, 0.0);
+        assert_eq!(space.max, 4.0);
+        assert!(space.integer);
+    }
+}
+
+#[test]
 fn three_color_spaces_and_straight_alpha_are_distinct() {
     let a = encode_argb([0, 0, 0, 0]);
     let b = encode_argb([255, 255, 255, 255]);

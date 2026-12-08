@@ -113,7 +113,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 i("start", "始点色 ARGB", DEFAULT_BLUE, 0., COLOR_MAX),
                 i("middle", "中間色 ARGB", DEFAULT_WHITE, 0., COLOR_MAX),
                 i("end", "終点色 ARGB", DEFAULT_RED, 0., COLOR_MAX),
-                i("space", "色空間", 0., 0., 2.)
+                i("space", "色空間", 0., 0., 4.)
             ]
         ),
         K::DisplayColorMix => spec!(
@@ -125,7 +125,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 i("a", "始点色 ARGB", DEFAULT_BLUE, 0., COLOR_MAX),
                 i("b", "終点色 ARGB", DEFAULT_RED, 0., COLOR_MAX),
                 n("t", "割合", 0.5, 0., 1., 0.01),
-                i("space", "色空間", 0., 0., 2.)
+                i("space", "色空間", 0., 0., 4.)
             ]
         ),
         K::DisplayColorChannel => spec!(
