@@ -29,7 +29,7 @@ The published Grasshopper Maths v1 index does not list Sinh, Cosh, or Tanh. Thes
 | Cosh | finite real | [1, +∞) | Even, nonperiodic; unique minimum 1 at x = 0; no poles |
 | Tanh | finite real | (-1, 1) mathematically | Odd, strictly increasing, nonperiodic; horizontal limits ±1; no poles |
 
-All graph inputs are finite numbers. The existing scalar output boundary rejects NaN and Infinity rather than returning a plausible fallback. Consequently, Sinh/Cosh inputs whose mathematical result overflows binary64 return an explicit error; Tanh remains finite and saturates to the nearest representable value at large magnitude.
+All graph inputs are finite numbers. The existing scalar output boundary rejects NaN and Infinity rather than returning a plausible fallback. Consequently, Sinh/Cosh inputs whose mathematical result overflows binary64 return an explicit error; Tanh remains finite and saturates to the nearest representable value at large magnitude. The mathematical Atan range is open, but a very large finite binary64 input can round its result to the representable endpoint ±π/2.
 
 ## Floating-point pole handling
 
