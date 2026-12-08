@@ -1,4 +1,5 @@
 mod cad_layer_menu;
+mod cad_numeric_transform;
 
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
@@ -301,6 +302,7 @@ pub struct NodesApp {
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
+    cad_numeric_transform: cad_numeric_transform::TransformPanel,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -491,6 +493,7 @@ impl NodesApp {
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
+            cad_numeric_transform: cad_numeric_transform::TransformPanel::default(),
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -2074,6 +2077,10 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            if ui.button("CAD 数値変換").clicked() {
+                                self.cad_numeric_transform.open = true;
+                                ui.close();
+                            }
                             if ui
                                 .add_enabled(
                                     self.history.can_undo(),
@@ -4430,6 +4437,7 @@ impl eframe::App for NodesApp {
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
+            && !self.cad_numeric_transform.open
             && self.file_picker.is_none()
         {
             self.stl_quick_shortcut(ctx);
@@ -4587,6 +4595,19 @@ impl eframe::App for NodesApp {
         });
         if save_shortcut.is_some() {
             crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        }
+        if self.replaced_document_this_frame
+            || self.suppress_history
+            || self.confirm_action.is_some()
+            || self.file_picker.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || ctx.input(|i| i.viewport().close_requested())
+        {
+            self.cad_numeric_transform.cancel();
+        }
+        if let Some(message) = self.cad_numeric_transform.show(ctx, &mut self.project) {
+            self.notify(message, false);
         }
         // The ordinary canvas edits Graph directly. Validate potential CAD
         // refresh dependencies before recording or evaluating the graph edit.
