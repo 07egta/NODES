@@ -444,9 +444,7 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
     if nurbs.degree() > 2 {
         return Err("Extremes: 3次以上の曲線は未対応です。".into());
     }
-    // Exact constant projection of a degenerate line is well defined, but
-    // a completely collapsed curve is excluded from the geometry contract.
-    if !mode.eq(&0) && !mode.eq(&1) && !mode.eq(&2) && !mode.eq(&3) {
+    if mode > 3 {
         return Err("Extremes: modeは0〜3です。".into());
     }
     // Split at internal knots in the oriented normalized parameter interval.
@@ -871,11 +869,13 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveLineLine => return line_line(curve(a, 0)?, curve(a, 1)?, num(a, 2)?),
         CurveLinePlane => return line_plane(curve(a, 0)?, arg(a, 1)?, arg(a, 2)?, num(a, 3)?),
         CurveExtremes => {
-            let mode = num(a, 3)? as usize;
-            if mode > 3 { return Err("Extremes: modeは0〜3です。".into()); }
-            // Origin shifts heights equally and cannot change either selected point.
+            let raw_mode = num(a, 3)?;
+            if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0. ..=3.).contains(&raw_mode) {
+                return Err("Extremes: modeは0〜3の整数です。".into());
+            }
+            // Origin shifts all projected heights equally; it cannot change the extrema.
             let _origin = arg(a, 1)?;
-            return curve_extremes(curve(a, 0)?, arg(a, 2)?, mode, cancel);
+            return curve_extremes(curve(a, 0)?, arg(a, 2)?, raw_mode as usize, cancel);
         }
         CurveOffsetPreview => offset(curve(a, 0)?, num(a, 1)?, cancel)?,
         CurveReverse => {
