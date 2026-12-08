@@ -1258,3 +1258,8 @@
 
 - [#1905](https://github.com/07egta/NODES/pull/1905) の[旧 main ベースのLinux配布物](https://github.com/07egta/NODES/actions/runs/48162767742/artifacts/16220514619)を検証。全対象テスト2,246件が成功、失敗0件。CLIで3作品を保存・再読込し、黄金比や累積積を含む77個の数値が期待値とビット単位で一致した。Windowsと現行 main の再検証を行うため、マージ保留は維持。
 - [#515](https://github.com/07egta/NODES/pull/515) の[現行 main との候補](https://github.com/07egta/NODES/actions/runs/48164864837)はLinuxの全対象テストに合格。配布ビルドとWindows検証はまだ完了していない。
+
+### 2026-12-09 07:04（日本時間）
+
+- [#585](https://github.com/07egta/NODES/pull/585) の競合を解消。メッシュ面のごく浅い傾きを0°や180°に丸めてしまうケースを、現行 main の配布CLIで保存・再読込後も再現。#619の回帰テストを残したまま傾きの修正とテストを更新し、[現行 main とのCI](https://github.com/07egta/NODES/actions/runs/48171880771)を開始。未マージ。
+- [#595](https://github.com/07egta/NODES/pull/595) は[現行 main とのCI](https://github.com/07egta/NODES/actions/runs/48166305434)のLinuxで全対象2,226件が成功。改行別の形状一致と行番号の回帰も通過。Windowsは実行中。
