@@ -23,14 +23,15 @@ The strict reproduction in `codec-repros/unknown-input-type.ghx` differs from mo
 
 From the repository root:
 
+    python3 scripts/verify_gh_binary_modern_fixtures.py
     cargo test --locked --test gh_binary_modern_interop
     cargo test --locked --test ghx_modern_type_id_repro -- --ignored --nocapture
     git hash-object tests/fixtures/gh-binary-modern-interop/upstream/simple_def.gh
 
 Expected hash: `433a552ae30f821aaf61bbdc5fe0ffebc0c14565`.
 
-The existing Check workflow runs on push to develop/** and on PR; use the push run matching the exact head SHA, not the PR synthetic merge candidate, for fmt/check/strict Clippy/test evidence. Local Rust execution is unavailable (cargo/rustc absent, direct Git clone failed DNS); this is not an executed compatibility claim. Actual Grasshopper import, native GH binary support, GHX exporter, real GH multi-output numerical equivalence, and editing semantics remain unverified.
+The isolated GH binary and modern GHX fixture checks workflow checks out the exact PR head SHA, verifies it with git rev-parse, and runs independent Python layout/provenance verification and focused Rust fmt/check/strict Clippy/test. The explicit ignored known-gap diagnostic is separate and non-blocking. The existing Check workflow still runs unchanged; its push run can be cancelled by the PR merge-candidate run, which is why the dedicated workflow exists. Local Rust execution is unavailable (cargo/rustc absent, direct Git clone failed DNS); this is not an executed compatibility claim. Actual Grasshopper import, native GH binary support, GHX exporter, real GH multi-output numerical equivalence, and editing semantics remain unverified.
 
 ## Coordination
 
-Complementary to the parallel `develop/ghx-fixture-compat-dec08` legacy chain/opaque/missing scalar/slider-range audit (which had no real binary sample). Related #857 (port identity), #1123 (endpoint migration), #1100 (reporting), #1159 (multi-port E2E), #1201 (load perf), #1234 (export golden), #1453 (typed defaults), #1225/#1045 (.morph). No shared source, native codec, manifest, registry, evaluator or existing workflow files changed. Keep Draft; do not merge.
+Complementary to the parallel `develop/ghx-fixture-compat-dec08` legacy chain/opaque/missing scalar/slider-range audit (which had no real binary sample). Related #857 (port identity), #1123 (endpoint migration), #1100 (reporting), #1159 (multi-port E2E), #1201 (load perf), #1234 (export golden), #1453 (typed defaults), #1225/#1045 (.morph). No shared source, native codec, manifest, registry, evaluator or existing workflow files changed. Added a dedicated CI workflow and independent Python verifier only. Keep Draft; do not merge.
