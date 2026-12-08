@@ -66,7 +66,7 @@ impl FileTask {
             Self::ExportPly => "PLY に書き出す",
             Self::ExportGcode => "G-code に書き出す",
             Self::ExportThreeMf => "3MF に書き出す",
-            Self::ExportStep => "STEP を保存",
+            Self::ExportStep => "STEP / IGES を保存",
             Self::Export3dm => "3DM に書き出す",
             Self::PickSlicer => "スライサーを選ぶ",
             Self::SavePart => "部品を書き出す",

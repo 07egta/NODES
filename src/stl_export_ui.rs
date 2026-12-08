@@ -164,6 +164,12 @@ impl StlExportUi {
         self.status = None;
     }
 
+    /// Enter the existing mesh settings with the format chosen by the format selector.
+    pub fn open_format(&mut self, format: OutputFormat) {
+        self.open_dialog();
+        self.options.format = format;
+    }
+
     /// Open the existing export dialog for the beginner exercise, without writing a file.
     pub fn open_tutorial_stl(&mut self) {
         self.mode = SourceMode::Output;
@@ -969,6 +975,33 @@ mod tests {
             revision: 3,
             base_name: "test".into(),
             start_dir: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn export_format_chooser_preserves_the_exact_mesh_format_in_the_picker() {
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        let source = sources(1, 10.0);
+        for (format, expected) in [
+            (OutputFormat::StlBinary, FileTask::ExportStl),
+            (OutputFormat::StlAscii, FileTask::ExportStl),
+            (OutputFormat::ThreeMf, FileTask::ExportThreeMf),
+            (OutputFormat::Obj, FileTask::ExportObj),
+            (OutputFormat::Ply, FileTask::ExportPly),
+        ] {
+            dialog.open_format(format);
+            assert!(dialog.is_open());
+            assert_eq!(dialog.options.format, format);
+            let Some(UiRequest::Pick {
+                task, file_name, ..
+            }) = dialog.pick_request(&source)
+            else {
+                panic!("chosen format did not request its picker");
+            };
+            assert_eq!(task, expected);
+            assert!(file_name.ends_with(&format!(".{}", format.extension())));
+            dialog.cancel_picker();
         }
     }
 

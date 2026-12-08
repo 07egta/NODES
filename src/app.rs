@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod export_format_ui;
 
 struct ComputeRequest {
     revision: u64,
@@ -349,6 +350,7 @@ pub struct NodesApp {
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
+    export_format_open: bool,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
@@ -529,6 +531,7 @@ impl NodesApp {
             partial_3dm_notices: Vec::new(),
             partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
+            export_format_open: false,
             toast: None,
             confirm_action: None,
             allow_close: false,
@@ -857,6 +860,7 @@ impl NodesApp {
             self.close_unaccepted_3dm_picker();
             self.project = project;
             self.stl_export.project_changed();
+            self.export_format_open = false;
             self.tutorial.project_changed();
             self.clipboard.clear();
             self.clipboard_marker = None;
@@ -995,7 +999,11 @@ impl NodesApp {
                             .and_then(|(id, revision)| self.save_step(&path, id, revision));
                         match result {
                             Ok(bytes) => {
-                                self.notify(format!("STEP を保存しました（{bytes} バイト）"), false)
+                                let iges = path.extension().and_then(|ext| ext.to_str()).is_some_and(
+                                    |ext| ext.eq_ignore_ascii_case("iges") || ext.eq_ignore_ascii_case("igs"),
+                                );
+                                let format = if iges { "IGES" } else { "STEP" };
+                                self.notify(format!("{format} を保存しました（{bytes} バイト）"), false);
                             }
                             Err(e) => self.notify(e, true),
                         }
@@ -2076,20 +2084,8 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
-                                self.stl_export.open_dialog();
-                                ui.close();
-                            }
-                            if ui.button("3DM に書き出す").clicked() {
-                                self.file_picker = Some(FilePicker::new(
-                                    FileTask::Export3dm,
-                                    self.start_directory(),
-                                    export_3dm_file_name(&self.project.name),
-                                ));
-                                ui.close();
-                            }
-                            if ui.button("G-code（花瓶モード・未検証）").clicked() {
-                                self.gcode.open();
+                            if ui.button("書き出し形式を選ぶ…").clicked() {
+                                self.open_export_formats();
                                 ui.close();
                             }
                         });
@@ -2317,13 +2313,13 @@ impl NodesApp {
                             ui,
                             melt::Tool::Export,
                             "書き出し",
-                            "形をファイルに書き出す（STL・OBJ・3MF）",
+                            "用途別に書き出し形式を選ぶ",
                             false,
                             labels,
                         )
                         .clicked()
                         {
-                            self.stl_export.open_dialog();
+                            self.open_export_formats();
                         }
                         let name_width = (full.width() * 0.5 - ui.cursor().left() + full.left()
                             - 150.)
@@ -3418,6 +3414,7 @@ impl NodesApp {
             && !self.help_window.open
             && !self.shortcuts_open
             && !self.stl_export.is_open()
+            && !self.export_format_open
             && !self.gcode.is_open()
     }
 
@@ -3906,7 +3903,7 @@ impl NodesApp {
             SaveAs => {
                 self.save(true);
             }
-            Export => self.stl_export.open_dialog(),
+            Export => self.open_export_formats(),
             Help => self.open_help(),
             Tutorial => self.tutorial.start(),
             Examples => self.template_open = true,
@@ -3978,6 +3975,10 @@ impl NodesApp {
     }
 
     fn open_step_export_from_selection(&mut self) {
+        self.open_exchange_export_from_selection("step");
+    }
+
+    fn open_exchange_export_from_selection(&mut self, extension: &str) {
         let mut selected = self.canvas.selected.iter().copied();
         let Some(id) = selected.next() else {
             self.notify("STEP 書き出しノードを1つ選んでください。", false);
@@ -4008,7 +4009,7 @@ impl NodesApp {
         self.file_picker = Some(FilePicker::new(
             FileTask::ExportStep,
             self.start_directory(),
-            format!("{}.step", safe_name(&self.project.name)),
+            format!("{}.{extension}", safe_name(&self.project.name)),
         ));
     }
 
@@ -4358,6 +4359,7 @@ impl NodesApp {
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
+                    self.export_format_open = false;
                     self.tutorial.project_changed();
                     self.clipboard.clear();
                     self.clipboard_marker = None;
@@ -4488,6 +4490,7 @@ impl eframe::App for NodesApp {
             && !self.command_palette.open
             && !self.template_open
             && !self.help_open
+            && !self.export_format_open
             && !self.gcode.is_open()
             && self.file_picker.is_none()
         {
@@ -4520,6 +4523,7 @@ impl eframe::App for NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
+            || self.export_format_open
             || ctx.input(|input| input.viewport().close_requested())
         {
             self.command_palette.close();
@@ -4551,6 +4555,7 @@ impl eframe::App for NodesApp {
         }
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
+        self.export_format_dialog(ctx);
         self.help_dialog(ctx);
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
