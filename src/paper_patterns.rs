@@ -7,6 +7,7 @@ const EPS: f64 = 1e-7;
 const MAX_PANELS: usize = 512;
 const MAX_VERTICES: usize = 4096;
 const MAX_CORNERS: usize = 32;
+const MAX_TOTAL_CORNERS: usize = 4096;
 const LIMIT: f64 = 100_000.0;
 
 pub type Edge = [usize; 2];
@@ -98,6 +99,8 @@ pub struct Metrics {
     pub max_reconstruction_error_mm: f64,
     /// All edges have two oppositely directed uses; not a solid/self-intersection certificate.
     pub closed_edge_incidence: bool,
+    /// Maximum reconstructed endpoint gap across all shared edges, including cut seams.
+    pub max_seam_gap_mm: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +112,7 @@ pub struct Pattern {
     tabs: Vec<Tab>,
     assembly: Vec<usize>,
     metrics: Metrics,
+    seam_labels: Vec<(Vec2, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -153,14 +157,13 @@ fn sides(p: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
 
 fn convex(p: &[Vec2]) -> bool {
     p.len() >= 3
-        && p.iter().all(|v| {
-            v.is_finite() && v.x.abs() <= LIMIT && v.y.abs() <= LIMIT
-        })
-        && sides(p).all(|(a, b)| {
+        && p.iter()
+            .all(|v| v.is_finite() && v.x.abs() <= LIMIT && v.y.abs() <= LIMIT)
+        && sides(p).enumerate().all(|(i, (a, b))| {
             let d = b - a;
             d.len() > EPS
-                && p.iter().all(|&v| {
-                    v == a || v == b || d.cross(v - a) > EPS * d.len()
+                && p.iter().enumerate().all(|(j, &v)| {
+                    j == i || j == (i + 1) % p.len() || d.cross(v - a) > EPS * d.len()
                 })
         })
         && area(p) > EPS * EPS
@@ -168,6 +171,20 @@ fn convex(p: &[Vec2]) -> bool {
 
 /// Separating-axis test for strictly convex polygons. Boundary-only contact is allowed.
 fn overlaps(a: &[Vec2], b: &[Vec2]) -> bool {
+    for axis in [Vec2::X, Vec2::Y] {
+        let bounds = |p: &[Vec2]| {
+            p.iter()
+                .map(|&v| axis.dot(v))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
+                    (lo.min(t), hi.max(t))
+                })
+        };
+        let (al, ah) = bounds(a);
+        let (bl, bh) = bounds(b);
+        if ah.min(bh) - al.max(bl) <= EPS {
+            return false;
+        }
+    }
     let separated = sides(a).chain(sides(b)).any(|(p, q)| {
         let axis = (q - p).perp();
         let project = |poly: &[Vec2]| {
@@ -202,11 +219,16 @@ fn prepare(mesh: &PanelMesh) -> Result<Prepared> {
     let mut local = Vec::new();
     let mut edges: BTreeMap<Edge, Vec<Side>> = BTreeMap::new();
     let mut unique = BTreeSet::new();
+    let mut corners = 0;
     for (face, ids) in mesh.faces.iter().enumerate() {
         if !(3..=MAX_CORNERS).contains(&ids.len())
             || ids.iter().any(|&id| id >= mesh.vertices.len())
         {
             return Err(format!("パネル {face}: 頂点数またはIDが不正です。"));
+        }
+        corners += ids.len();
+        if corners > MAX_TOTAL_CORNERS {
+            return Err("パネル頂点の合計は最大4096です。".into());
         }
         let sorted: BTreeSet<_> = ids.iter().copied().collect();
         if sorted.len() != ids.len() || !unique.insert(sorted) {
@@ -237,7 +259,11 @@ fn prepare(mesh: &PanelMesh) -> Result<Prepared> {
             uses.push(Side { face, corner, a, b });
         }
     }
-    Ok(Prepared { frames, local, edges })
+    Ok(Prepared {
+        frames,
+        local,
+        edges,
+    })
 }
 
 fn cut_set(p: &Prepared, cuts: &[Edge]) -> Result<BTreeSet<Edge>> {
@@ -286,6 +312,9 @@ fn neighbors(p: &Prepared, cuts: &BTreeSet<Edge>) -> Vec<Vec<(Side, Side)>> {
 /// Deterministic greedy edge unfolding. Tries alternate hinges before opening another island.
 /// Explicit cuts are never used as hinges. No guarantee of a globally minimum-cut net.
 pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Pattern> {
+    if !(0.0..=LIMIT).contains(&tab_width_mm) {
+        return Err("のりしろ幅が不正です。".into());
+    }
     let p = prepare(mesh)?;
     let mut cut = cut_set(&p, cuts)?;
     let links = neighbors(&p, &cut);
@@ -326,8 +355,12 @@ pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Patt
                 queue.push_back(b.face);
             }
         }
-        let left = island.iter().filter_map(|&id| flat[id].as_ref())
-            .flatten().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        let left = island
+            .iter()
+            .filter_map(|&id| flat[id].as_ref())
+            .flatten()
+            .map(|v| v.x)
+            .fold(f64::INFINITY, f64::min);
         let shift = right - left;
         for id in island {
             if let Some(poly) = &mut flat[id] {
@@ -338,20 +371,41 @@ pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Patt
             }
         }
         // Leave room for tabs on both neighboring islands.
-        right += 1.0 + 2.0 * tab_width_mm.max(0.0);
+        right += 1.0 + 2.0 * tab_width_mm;
     }
     for (e, uses) in &p.edges {
         if uses.len() == 2 && !kept.contains(e) {
             cut.insert(*e);
         }
     }
-    let panels = flat.into_iter().collect::<Option<Vec<_>>>().ok_or("missing panel")?;
-    from_layout(mesh, Layout { panels, cuts: cut.into_iter().collect() }, tab_width_mm)
+    let panels = flat
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or("missing panel")?;
+    from_layout(
+        mesh,
+        Layout {
+            panels,
+            cuts: cut.into_iter().collect(),
+        },
+        tab_width_mm,
+    )
 }
 
 fn same_segment(a: [Vec2; 2], b: [Vec2; 2]) -> bool {
     (a[0].dist(b[0]) <= EPS && a[1].dist(b[1]) <= EPS)
         || (a[0].dist(b[1]) <= EPS && a[1].dist(b[0]) <= EPS)
+}
+
+// Positive-length collinear contact is ambiguous for a cutter, even if panel areas are disjoint.
+fn shared_segment([a, b]: [Vec2; 2], [c, d]: [Vec2; 2]) -> bool {
+    let u = (b - a) / a.dist(b);
+    if u.cross(c - a).abs() > EPS || u.cross(d - a).abs() > EPS {
+        return false;
+    }
+    let x = u.dot(c - a);
+    let y = u.dot(d - a);
+    a.dist(b).min(x.max(y)) - 0.0_f64.max(x.min(y)) > EPS
 }
 
 fn tab_polygon([a, b]: [Vec2; 2], width: f64) -> Vec<Vec2> {
@@ -380,13 +434,16 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         max_distance_error_mm: 0.0,
         max_reconstruction_error_mm: 0.0,
         closed_edge_incidence: p.edges.values().all(|s| s.len() == 2),
+        max_seam_gap_mm: 0.0,
     };
+    let mut restored = Vec::new();
     for (id, (poly, local)) in layout.panels.iter().zip(&p.local).enumerate() {
         if poly.len() != local.len() || !convex(poly) {
             return Err(format!("パネル {id}: 展開形状が不正です。"));
         }
         let frame = p.frames[id];
         let axis = (poly[1] - poly[0]) / poly[1].dist(poly[0]);
+        let mut restored_face = Vec::new();
         for (i, &a) in poly.iter().enumerate() {
             for (j, &b) in poly.iter().enumerate().skip(i + 1) {
                 let error = (a.dist(b) - local[i].dist(local[j])).abs();
@@ -397,7 +454,9 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             metrics.max_reconstruction_error_mm = metrics.max_reconstruction_error_mm.max(
                 rebuilt.dist(mesh.vertices[mesh.faces[id][i]]),
             );
+            restored_face.push(rebuilt);
         }
+        restored.push(restored_face);
         metrics.source_area_mm2 += area(local);
         metrics.flat_area_mm2 += area(poly);
         for (other, q) in layout.panels.iter().enumerate().take(id) {
@@ -413,6 +472,7 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
     let mut hinges = Vec::new();
     let mut seams = Vec::new();
     let mut tabs: Vec<Tab> = Vec::new();
+    let mut seam_labels = Vec::new();
     for (edge, uses) in &p.edges {
         let a = uses[0];
         let ab = segment(&layout.panels[a.face], a);
@@ -421,6 +481,15 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             continue;
         };
         let ba = segment(&layout.panels[b.face], *b);
+        let ra = &restored[a.face];
+        let rb = &restored[b.face];
+        let gap = ra[a.corner]
+            .dist(rb[(b.corner + 1) % rb.len()])
+            .max(ra[(a.corner + 1) % ra.len()].dist(rb[b.corner]));
+        metrics.max_seam_gap_mm = metrics.max_seam_gap_mm.max(gap);
+        if gap > EPS {
+            return Err(format!("辺 {edge:?} の復元端点が一致しません。"));
+        }
         if !cut.contains(edge) {
             if ab[0].dist(ba[1]) > EPS || ab[1].dist(ba[0]) > EPS {
                 return Err(format!("折線 {edge:?} の端点が一致しません。"));
@@ -439,7 +508,11 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             } else {
                 LineKind::Flat
             };
-            hinges.push(Hinge { edge: *edge, panels: [a.face, b.face], angle_rad: angle });
+            hinges.push(Hinge {
+                edge: *edge,
+                panels: [a.face, b.face],
+                angle_rad: angle,
+            });
             add_line(&mut lines, ab, kind, None);
             continue;
         }
@@ -448,6 +521,7 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
         // Coincident slit sides are one physical cut, not a glue flap.
         if same_segment(ab, ba) {
             add_line(&mut lines, ab, LineKind::Cut, Some(number));
+            seam_labels.push(((ab[0] + ab[1]) * 0.5, format!("S{number}")));
         } else {
             if tab_width_mm > EPS {
                 for (side, s) in [(a, ab), (*b, ba)] {
@@ -455,9 +529,20 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
                     if convex(&poly)
                         && !layout.panels.iter().any(|q| overlaps(q, &poly))
                         && !tabs.iter().any(|t| overlaps(&t.polygon, &poly))
+                        && !sides(&poly).skip(1).any(|(u, v)| {
+                            layout.panels.iter().any(|q| {
+                                sides(q).any(|(c, d)| shared_segment([u, v], [c, d]))
+                            }) || tabs.iter().any(|t| {
+                                sides(&t.polygon).any(|(c, d)| shared_segment([u, v], [c, d]))
+                            })
+                        })
                     {
                         tab_panel = Some(side.face);
-                        tabs.push(Tab { seam: number, panel: side.face, polygon: poly });
+                        tabs.push(Tab {
+                            seam: number,
+                            panel: side.face,
+                            polygon: poly,
+                        });
                         break;
                     }
                 }
@@ -469,6 +554,7 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
                     LineKind::Cut
                 };
                 add_line(&mut lines, s, kind, Some(number));
+                seam_labels.push(((s[0] + s[1]) * 0.5, format!("S{number}")));
             }
             if let Some(tab) = tabs.last().filter(|t| t.seam == number) {
                 for (u, v) in sides(&tab.polygon).skip(1) {
@@ -476,7 +562,18 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
                 }
             }
         }
-        seams.push(Seam { number, edge: *edge, panels: [a.face, b.face], tab_panel });
+        seams.push(Seam {
+            number,
+            edge: *edge,
+            panels: [a.face, b.face],
+            tab_panel,
+        });
+    }
+    // Detect overlapping tool paths after hinges and paired slit sides have been deduplicated.
+    for (i, line) in lines.iter().enumerate() {
+        if lines[..i].iter().any(|other| shared_segment(line.points, other.points)) {
+            return Err(format!("加工線 {i} が別の加工線と重複しています。"));
+        }
     }
     let links = neighbors(&p, &cut);
     let mut assembly = Vec::new();
@@ -497,13 +594,29 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             }
         }
     }
-    Ok(Pattern { layout, lines, hinges, seams, tabs, assembly, metrics })
+    Ok(Pattern {
+        layout,
+        lines,
+        hinges,
+        seams,
+        tabs,
+        assembly,
+        metrics,
+        seam_labels,
+    })
 }
 
 /// Reuse the analytic Miura node's actual folded and flat vertex generator.
 pub fn miura(values: [f64; 6], cuts: &[Edge], tab_width_mm: f64) -> Result<Pattern> {
     let (mesh, panels) = crate::origami::panel_layout(values)?;
-    from_layout(&mesh, Layout { panels, cuts: cuts.to_vec() }, tab_width_mm)
+    from_layout(
+        &mesh,
+        Layout {
+            panels,
+            cuts: cuts.to_vec(),
+        },
+        tab_width_mm,
+    )
 }
 
 impl Pattern {
@@ -543,21 +656,7 @@ impl Pattern {
             let center = poly.iter().fold(Vec2::ZERO, |sum, &p| sum + p) / poly.len() as f64;
             labels.push((center, format!("P{}", step + 1)));
         }
-        for l in &self.lines {
-            if let Some(n) = l.seam
-                && l.kind != LineKind::TabFold
-                && !self.tabs.iter().any(|t| {
-                    t.seam == n && sides(&t.polygon).skip(1).any(|(a, b)| same_segment([a, b], l.points))
-                })
-            {
-                labels.push(((l.points[0] + l.points[1]) * 0.5, format!("S{n}")));
-            }
-            if let Some(n) = l.seam
-                && l.kind == LineKind::TabFold
-            {
-                labels.push(((l.points[0] + l.points[1]) * 0.5, format!("S{n}")));
-            }
-        }
+        labels.extend(self.seam_labels.iter().cloned());
         labels
     }
 
@@ -580,15 +679,28 @@ impl Pattern {
         );
         for l in &self.lines {
             let [a, b] = l.points;
-            let dash = if l.kind == LineKind::Cut { "" } else { " stroke-dasharray=\"2 1\"" };
+            let dash = if l.kind == LineKind::Cut {
+                ""
+            } else {
+                " stroke-dasharray=\"2 1\""
+            };
             let _ = writeln!(
                 out,
                 "<line data-layer=\"{}\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"0.2\"{dash}/>",
-                l.kind.layer(), a.x, -a.y, b.x, -b.y, l.kind.color()
+                l.kind.layer(),
+                a.x,
+                -a.y,
+                b.x,
+                -b.y,
+                l.kind.color()
             );
         }
         for (p, label) in self.labels() {
-            let _ = writeln!(out, "<text x=\"{}\" y=\"{}\" font-size=\"2\" text-anchor=\"middle\">{label}</text>", p.x, -p.y);
+            let _ = writeln!(
+                out,
+                "<text x=\"{}\" y=\"{}\" font-size=\"2\" text-anchor=\"middle\">{label}</text>",
+                p.x, -p.y
+            );
         }
         out.push_str("</svg>\n");
         out
@@ -596,13 +708,43 @@ impl Pattern {
 
     /// Minimal ASCII DXF with millimetre units; classification is by layer, not line style.
     pub fn dxf(&self) -> String {
-        let mut out = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        let mut out = String::from(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+        );
+        out.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n7\n");
+        for (layer, color) in [
+            ("0", 7),
+            ("CUT", 7),
+            ("MOUNTAIN", 1),
+            ("VALLEY", 5),
+            ("FLAT", 8),
+            ("TAB_FOLD", 3),
+            ("LABEL", 7),
+        ] {
+            let _ = writeln!(
+                out,
+                "0\nLAYER\n100\nAcDbSymbolTableRecord\n100\nAcDbLayerTableRecord\n2\n{layer}\n70\n0\n62\n{color}\n6\nCONTINUOUS"
+            );
+        }
+        out.push_str("0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
         for l in &self.lines {
             let [a, b] = l.points;
-            let _ = writeln!(out, "0\nLINE\n8\n{}\n10\n{}\n20\n{}\n30\n0\n11\n{}\n21\n{}\n31\n0", l.kind.layer(), a.x, a.y, b.x, b.y);
+            let _ = writeln!(
+                out,
+                "0\nLINE\n100\nAcDbEntity\n8\n{}\n100\nAcDbLine\n10\n{}\n20\n{}\n30\n0\n11\n{}\n21\n{}\n31\n0",
+                l.kind.layer(),
+                a.x,
+                a.y,
+                b.x,
+                b.y
+            );
         }
         for (p, label) in self.labels() {
-            let _ = writeln!(out, "0\nTEXT\n8\nLABEL\n10\n{}\n20\n{}\n30\n0\n40\n2\n1\n{label}", p.x, p.y);
+            let _ = writeln!(
+                out,
+                "0\nTEXT\n100\nAcDbEntity\n8\nLABEL\n100\nAcDbText\n10\n{}\n20\n{}\n30\n0\n40\n2\n1\n{label}\n100\nAcDbText\n73\n0",
+                p.x, p.y
+            );
         }
         out.push_str("0\nENDSEC\n0\nEOF\n");
         out
