@@ -971,34 +971,50 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     Ok(report)
 }
 
+// Match the existing atomic writer's 128 KiB buffer: full chunks can pass
+// through BufWriter without another small-fragment buffering pass.
+const OBJ_TEXT_CHUNK_BYTES: usize = 128 * 1024;
+
+fn flush_obj_chunk_if_full(file: &mut impl Write, chunk: &mut Vec<u8>) -> std::io::Result<()> {
+    if chunk.len() >= OBJ_TEXT_CHUNK_BYTES {
+        file.write_all(chunk)?;
+        chunk.clear();
+    }
+    Ok(())
+}
+
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let report = export_check(trees)?;
     let (all_meshes, _) = meshes(trees)?;
     atomic_write(path, |file| {
+        let mut chunk = Vec::with_capacity(OBJ_TEXT_CHUNK_BYTES + 1024);
         writeln!(
-            file,
+            chunk,
             "# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry"
         )?;
         let mut offset = 1usize;
         for (object, mesh) in all_meshes.iter().enumerate() {
-            writeln!(file, "o NODES_{}", object + 1)?;
+            writeln!(chunk, "o NODES_{}", object + 1)?;
+            flush_obj_chunk_if_full(file, &mut chunk)?;
             for point in &mesh.vertices {
                 // Preserve the validated binary64 coordinates on text round-trip.
                 // Fixed decimals can flatten valid thin triangles after checking.
-                writeln!(file, "v {} {} {}", point[0], point[1], point[2])?;
+                writeln!(chunk, "v {} {} {}", point[0], point[1], point[2])?;
+                flush_obj_chunk_if_full(file, &mut chunk)?;
             }
             for t in &mesh.triangles {
                 writeln!(
-                    file,
+                    chunk,
                     "f {} {} {}",
                     t[0] as usize + offset,
                     t[1] as usize + offset,
                     t[2] as usize + offset
                 )?;
+                flush_obj_chunk_if_full(file, &mut chunk)?;
             }
             offset += mesh.vertices.len();
         }
-        Ok(())
+        file.write_all(&chunk)
     })?;
     Ok(report)
 }

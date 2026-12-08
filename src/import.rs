@@ -338,20 +338,27 @@ fn parse_obj_with_budget(
     // UTF-8 byte-order mark (some Windows exporters write one) must not hide the first `v`.
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_start_matches('\u{feff}');
+    // ASCII whitespace is cheaper to scan before parsing numeric tokens. Rust's
+    // ASCII whitespace excludes vertical tab, unlike Unicode whitespace.
+    // Preserve the original lexer for non-ASCII or vertical-tab input.
+    let ascii = text.is_ascii() && !text.as_bytes().contains(&b'\x0b');
     let mut raw: Vec<[f64; 3]> = Vec::new();
     let mut builder = Builder::default();
+    // Reuse face storage; its size remains bounded by MAX_POLYGON_VERTICES.
+    let mut corners: Vec<[f64; 3]> = Vec::new();
     let mut lines = text.lines().enumerate();
     while let Some((line_no, line)) = lines.next() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
-        let (words, continued) = obj_fragment(line);
+        let (words, continued) = obj_fragment(line, ascii);
         let mut statement = ObjStatement {
             lines: &mut lines,
             words,
             continued,
             line_no,
             cancel,
+            ascii,
         };
         // Older Wavefront files used fo; the reference reader treats it the same as f.
         let command = statement
@@ -370,31 +377,12 @@ fn parse_obj_with_budget(
                 raw.push(parse_xyz(coords.into_iter())?);
             }
             Some("f") => {
-                let mut corners: Vec<[f64; 3]> = Vec::new();
+                corners.clear();
                 while let Some(word) = statement.next_word()? {
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
                     }
-                    let head = word.split('/').next().unwrap_or("");
-                    let index: i64 = head
-                        .parse()
-                        .map_err(|_| "面の頂点番号が正しくありません。".to_string())?;
-                    let len = i64::try_from(raw.len()).unwrap_or(i64::MAX);
-                    let position = match index {
-                        0 => {
-                            return Err(
-                                "OBJ の頂点番号は 1 から始まります（0 は使えません）。".into()
-                            );
-                        }
-                        n if n > 0 => n - 1,
-                        n => len + n,
-                    };
-                    let point = usize::try_from(position)
-                        .ok()
-                        .and_then(|p| raw.get(p))
-                        .copied()
-                        .ok_or("面が存在しない頂点を参照しています。")?;
-                    corners.push(point);
+                    corners.push(obj_position(word, &raw)?);
                 }
                 // A successful simple polygon yields exactly n - 2 triangles.
                 // Reject a face that cannot fit before doing expensive triangulation.
@@ -427,22 +415,71 @@ fn parse_obj_with_budget(
     builder.finish()
 }
 
-fn obj_fragment(line: &str) -> (std::str::SplitWhitespace<'_>, bool) {
-    // A backslash in a comment is literal, not a continuation.
-    let text = line.split('#').next().unwrap_or("").trim_end();
-    match text.strip_suffix('\\') {
-        Some(prefix) => (prefix.split_whitespace(), true),
-        None => (text.split_whitespace(), false),
+/// Resolve only the position field: the existing geometry-only reader ignores
+/// texture and normal indices. Keep signed decimal parsing (including + and
+/// leading zeros), and never negate i64::MIN or index the vertex array unchecked.
+fn obj_position(word: &str, raw: &[[f64; 3]]) -> Result<[f64; 3], String> {
+    let head = word.split_once('/').map_or(word, |(head, _)| head);
+    let index: i64 = head
+        .parse()
+        .map_err(|_| "面の頂点番号が正しくありません。".to_string())?;
+    let position = match index {
+        0 => return Err("OBJ の頂点番号は 1 から始まります（0 は使えません）。".into()),
+        n if n > 0 => usize::try_from(n - 1).ok(),
+        n => usize::try_from(n.unsigned_abs())
+            .ok()
+            .and_then(|distance| raw.len().checked_sub(distance)),
+    };
+    position
+        .and_then(|p| raw.get(p))
+        .copied()
+        .ok_or_else(|| "面が存在しない頂点を参照しています。".into())
+}
+
+enum ObjWords<'a> {
+    Ascii(std::str::SplitAsciiWhitespace<'a>),
+    Unicode(std::str::SplitWhitespace<'a>),
+}
+
+impl<'a> Iterator for ObjWords<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Ascii(words) => words.next(),
+            Self::Unicode(words) => words.next(),
+        }
     }
+}
+
+fn obj_fragment(line: &str, ascii: bool) -> (ObjWords<'_>, bool) {
+    // A backslash in a comment is literal, not a continuation.
+    let text = line.split_once('#').map_or(line, |(prefix, _)| prefix);
+    let text = if ascii {
+        text.trim_ascii_end()
+    } else {
+        text.trim_end()
+    };
+    let (text, continued) = match text.strip_suffix('\\') {
+        Some(prefix) => (prefix, true),
+        None => (text, false),
+    };
+    let words = if ascii {
+        ObjWords::Ascii(text.split_ascii_whitespace())
+    } else {
+        ObjWords::Unicode(text.split_whitespace())
+    };
+    (words, continued)
 }
 
 /// Stream one logical record without copying or allocating a joined line.
 struct ObjStatement<'text, 'reader> {
     lines: &'reader mut std::iter::Enumerate<std::str::Lines<'text>>,
-    words: std::str::SplitWhitespace<'text>,
+    words: ObjWords<'text>,
     continued: bool,
     line_no: usize,
     cancel: &'reader dyn Fn() -> bool,
+    ascii: bool,
 }
 
 impl<'text> ObjStatement<'text, '_> {
@@ -456,7 +493,7 @@ impl<'text> ObjStatement<'text, '_> {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(self.cancel)?;
         }
-        (self.words, self.continued) = obj_fragment(line);
+        (self.words, self.continued) = obj_fragment(line, self.ascii);
         Ok(())
     }
 
