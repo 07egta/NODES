@@ -5,8 +5,8 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::{
     diagnostics::{
-        FailureInput, InputCheck, InputIssue, InputState, InputTransform,
-        MAX_DIAGNOSTIC_MESSAGE_BYTES, SourceResult,
+        FailureInput, InputCheck, InputIssue, InputState, InputTransform, MAX_DIAGNOSTIC_MESSAGE_BYTES,
+        SourceResult,
     },
     model::{Node, NodeKind},
 };
@@ -113,7 +113,7 @@ fn recovery_hints(kind: NodeKind, message: &str, inputs: &[FailureInput<'_>]) ->
             hints.push(hint(input, cause, action));
         }
         if input.key == "b" && is_divide_by_zero(kind, message) {
-            let explanation = crate::friendly::explain(DIVIDE_BY_ZERO);
+            let explanation = nodes::friendly::explain(DIVIDE_BY_ZERO);
             hints.push(hint(input, explanation.why, explanation.fix));
         }
     }
@@ -187,11 +187,7 @@ mod tests {
         let mut graph = Graph::default();
         let extrude = add(&mut graph, NodeKind::Extrude);
         let divide = add(&mut graph, NodeKind::Divide);
-        graph
-            .node_mut(divide)
-            .unwrap()
-            .params
-            .insert("b".into(), 0.);
+        graph.node_mut(divide).unwrap().params.insert("b".into(), 0.);
         let downstream = add(&mut graph, NodeKind::Add);
         graph.connect(divide, downstream, "a").unwrap();
         let evaluation = Evaluator::default().evaluate(&graph, &|| false);
@@ -219,11 +215,7 @@ mod tests {
     fn type_range_and_integer_observations_include_the_right_port() {
         let mut graph = Graph::default();
         let zero = add(&mut graph, NodeKind::Number);
-        graph
-            .node_mut(zero)
-            .unwrap()
-            .params
-            .insert("value".into(), 0.);
+        graph.node_mut(zero).unwrap().params.insert("value".into(), 0.);
         let fractional = add(&mut graph, NodeKind::Number);
         graph
             .node_mut(fractional)
@@ -268,6 +260,10 @@ mod tests {
         };
         assert!(hints(&graph, &evaluation, divide).is_empty());
         assert!(!is_divide_by_zero(NodeKind::Add, DIVIDE_BY_ZERO));
+        evaluation.outputs.remove(&source);
+        let unvisited = hints(&graph, &evaluation, divide);
+        assert_eq!(unvisited.len(), 1);
+        assert!(unvisited[0].action.contains("断定できません"));
 
         evaluation.outputs.insert(
             source,
