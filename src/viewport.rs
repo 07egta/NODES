@@ -4717,7 +4717,11 @@ mod lod_motion_oracle_tests {
                     modifiers,
                 }]
             };
-            let time = if i < 7 { (i + 1) as f64 * 0.016 } else { i as f64 };
+            let time = if i < 7 {
+                (i + 1) as f64 * 0.016
+            } else {
+                i as f64
+            };
             let _ = frame(&mut view, time, events, pending);
             let projection = view.projected.as_ref().expect("painted projection");
             assert_eq!(projection.rect, rect);
@@ -4752,6 +4756,21 @@ mod lod_motion_oracle_tests {
     fn lod_motion_sparse_oracle_is_visible_during_zoom_and_after_idle() {
         for orthographic in [true, false] {
             assert_eq!(replay(false, orthographic), (vec![], true));
+        }
+    }
+
+    // Characterize legacy main in the normal suite as well. This is not
+    // an acceptance test: the strict test below remains the integration gate.
+    #[test]
+    fn lod_motion_dense_legacy_baseline_or_fixed() {
+        for orthographic in [true, false] {
+            let (mismatches, rgba_matches) = replay(true, orthographic);
+            if mismatches.is_empty() {
+                assert!(rgba_matches);
+            } else {
+                assert_eq!(mismatches, [0, 2, 4, 6, 7, 8]);
+                assert!(!rgba_matches);
+            }
         }
     }
 
