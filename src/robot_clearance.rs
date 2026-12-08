@@ -282,7 +282,13 @@ pub fn check_trajectory(
             check_stop(stop)?;
             let t = k as f64 / (samples_per_segment - 1) as f64;
             let q = std::array::from_fn(|i| {
-                (1. - t) * start.angles_deg[i] + t * end.angles_deg[i]
+                let a = start.angles_deg[i];
+                let b = end.angles_deg[i];
+                if k + 1 == samples_per_segment {
+                    b
+                } else {
+                    (a + t * (b - a)).clamp(a.min(b), a.max(b))
+                }
             });
             let points = arm.skeleton(q, stop)?;
             for (index, obstacle) in obstacles.iter().enumerate() {

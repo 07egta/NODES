@@ -345,6 +345,28 @@ impl Pcb {
                 issues.push(format!("筐体とのクリアランス不足: {}", component.id));
             }
         }
+        // Bounding envelopes are intentionally conservative. Keepouts are
+        // reserved free volumes, so overlaps with occupied envelopes are not
+        // silently ignored (keepout/keepout overlap is harmless).
+        let occupied: Vec<_> = b
+            .components
+            .iter()
+            .map(|v| (&v.id, v.bounds))
+            .chain(b.connectors.iter().map(|v| (&v.id, v.bounds)))
+            .collect();
+        for (i, &(id, bounds)) in occupied.iter().enumerate() {
+            checkpoint(stop)?;
+            for &(other_id, other) in &occupied[..i] {
+                if bounds.overlaps(other, gap) {
+                    issues.push(format!("部品外接箱の干渉候補: {id} / {other_id}"));
+                }
+            }
+            for keepout in &b.keepouts {
+                if bounds.overlaps(keepout.bounds, gap) {
+                    issues.push(format!("keepout への侵入候補: {id} / {}", keepout.id));
+                }
+            }
+        }
         for (i, h) in b.holes.iter().enumerate() {
             checkpoint(stop)?;
             let radius = h.diameter / 2. + e.post_wall;
@@ -394,12 +416,21 @@ impl Pcb {
                 issues.push(format!("コネクタ開口が壁を横断しないか端部に接触: {}", connector.id));
                 continue;
             }
-            let wall_face = if connector.side.low() { c.min[axis] } else { c.max[axis] };
+            let wall_face = if connector.side.low() {
+                c.min[axis]
+            } else {
+                c.max[axis]
+            };
             cutter.min[axis] = wall_face - e.wall - gap;
             cutter.max[axis] = wall_face + e.wall + gap;
-            if openings.iter().any(|o| {
-                o.side == connector.side && o.cutter.overlaps(cutter, EPS)
-            }) {
+            if !cutter.valid() {
+                issues.push(format!("コネクタ開口の座標が上限外: {}", connector.id));
+                continue;
+            }
+            if openings
+                .iter()
+                .any(|o| o.side == connector.side && o.cutter.overlaps(cutter, EPS))
+            {
                 issues.push(format!("コネクタ開口が重複: {}", connector.id));
                 continue;
             }

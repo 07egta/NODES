@@ -155,7 +155,33 @@ fn pcb_bad_outline_holes_and_clearances_fail_closed() {
     data["keepouts"][0]["bounds"] =
         serde_json::json!({"min":[16,26,-3],"max":[18,28,-1]});
     let pcb = parse(&data).unwrap();
-    assert!(pcb.report(STOP).unwrap().issues.iter().any(|s| s.contains("H1")));
+    assert!(
+        pcb.report(STOP)
+            .unwrap()
+            .issues
+            .iter()
+            .any(|s| s.contains("H1"))
+    );
+
+    let mut data = fixture();
+    data["keepouts"][0]["bounds"] =
+        serde_json::json!({"min":[26,31,2],"max":[30,35,4]});
+    let pcb = parse(&data).unwrap();
+    assert!(
+        pcb.report(STOP)
+            .unwrap()
+            .issues
+            .iter()
+            .any(|s| s.contains("U1") && s.contains("K1"))
+    );
+
+    // A concave outline is supported; a mounting hole in the removed
+    // corner must be rejected even though it is inside the outer AABB.
+    let mut data = fixture();
+    data["outline"] = serde_json::json!([[10,20],[70,20],[70,60],[40,60],[40,40],[10,40]]);
+    assert!(parse(&data).is_ok());
+    data["holes"][0]["center"] = serde_json::json!([20,50]);
+    assert!(parse(&data).is_err());
 }
 
 fn range(min_deg: f64, max_deg: f64) -> JointRange {
@@ -254,6 +280,17 @@ fn spatial_trajectory_never_certifies_unsampled_contact_as_clear() {
     assert!(clear.lower_bound_mm > 0.);
     let multi = check_trajectory(arm(), &path, &[far, obstacle], 3, STOP).unwrap();
     assert_eq!(multi.minimum_sample.obstacle, 1);
+
+    // The second time interval carries the same contact; its witness uses
+    // authored seconds rather than a segment-local normalized parameter.
+    let longer = [
+        wp(0., [0., 0., 90.]),
+        wp(4., [0., 0., 90.]),
+        wp(8., [90., 0., 90.]),
+    ];
+    let contact = check_trajectory(arm(), &longer, &[obstacle], 3, STOP).unwrap();
+    assert_eq!(contact.verdict, Verdict::Contact);
+    close(contact.minimum_sample.time_s, 6., 1e-10);
 
     // Invalid ordering, limit violation, nonfinite input, sample cap, cancellation.
     assert!(check_trajectory(arm(), &[path[1], path[0]], &[far], 3, STOP).is_err());
