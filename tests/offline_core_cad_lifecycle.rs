@@ -39,6 +39,7 @@ fn disconnected_node_cad_edit_save_reload_export_without_services() {
     let mut project = Project::new("オフラインの作品", graph);
     let original = temp.file("日本語の作品.morph");
     persistence::save(&original, &project).unwrap();
+    let original_bytes = fs::read(&original).unwrap();
 
     // Editing uses the actual native graph, not the restricted AI graph API.
     project.graph.node_mut(shape).unwrap().params.insert("width".into(), 24.0);
@@ -47,8 +48,7 @@ fn disconnected_node_cad_edit_save_reload_export_without_services() {
     persistence::save(&edited, &project).unwrap();
     let reloaded = persistence::load(&edited).unwrap();
     assert_eq!(reloaded, project);
-    assert_eq!(persistence::load(&original).unwrap().graph.node(shape).unwrap().name,
-        project.graph.node(shape).unwrap().kind.spec().label);
+    assert_eq!(fs::read(&original).unwrap(), original_bytes);
 
     let result = Evaluator::default().evaluate(&reloaded.graph, &|| false);
     assert!(!result.cancelled);
