@@ -25,6 +25,13 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+#[path = "viewport/frame_budget.rs"]
+mod frame_budget;
+
+#[cfg(test)]
+#[path = "viewport/frame_budget_tests.rs"]
+mod frame_budget_tests;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -261,6 +268,7 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    frame_budget: frame_budget::FrameBudget,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -298,6 +306,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            frame_budget: frame_budget::FrameBudget::default(),
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -844,15 +853,39 @@ impl Viewport {
         let painter = ui.painter_at(rect);
         painter.add(background(rect, dark));
 
+        let (now, editing) = ui.input(|i| {
+            (
+                i.time,
+                (i.pointer.any_down() && i.pointer.delta() != Vec2::ZERO)
+                    || (response.hovered()
+                        && (i.smooth_scroll_delta != Vec2::ZERO
+                            || (i.zoom_delta() - 1.0).abs() > 1e-4)),
+            )
+        });
+        let active = !self.scene.triangles.is_empty()
+            && (editing || response.dragged() || self.auto_rotate || items.is_none());
+        if self.frame_budget.update(now, active) {
+            // Shading only: retain the geometry hash used by press/box selection.
+            // The identical owner buffer and hit geometry are rebuilt below.
+            self.projected = None;
+        }
+        if let Some(delay) = self.frame_budget.recovery_delay(now, active) {
+            ui.ctx().request_repaint_after(delay);
+        }
+
         let camera = self.camera(rect);
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
         if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+            let started = std::time::Instant::now();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
             if let Some(image) = projection.image.take() {
                 self.upload(ui.ctx(), image);
             }
             self.projected = Some(projection);
+            if self.frame_budget.observe_full(started.elapsed()) && active {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
@@ -955,6 +988,15 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if self.frame_budget.reduced() && !self.scene.triangles.is_empty() {
+            painter.text(
+                rect.right_top() + Vec2::new(-14.0, 12.0),
+                Align2::RIGHT_TOP,
+                "操作中：陰影を簡略化",
+                FontId::proportional(10.0),
+                muted,
+            );
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1764,6 +1806,7 @@ impl Viewport {
             triangles.reserve(projected.len());
         }
         let mut wires = Vec::new();
+        let reduced_shading = self.frame_budget.reduced();
         for (triangle, p, _) in projected {
             let kind = if overhang_on
                 && !triangle.plate
@@ -1775,19 +1818,28 @@ impl Viewport {
             } else {
                 SurfaceKind::Normal
             };
-            let mut colors = [Color32::BLACK; 3];
-            for (i, color) in colors.iter_mut().enumerate() {
-                let mut normal = triangle.normals[i];
+            let shade = |mut normal: V3| {
                 if dot(normal, camera.eye) < 0.0 {
                     normal = mul(normal, -1.0);
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
-                let soft_specular = dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12;
+                let soft_specular = if reduced_shading {
+                    0.0
+                } else {
+                    dot(normal, specular_direction).max(0.0).powf(28.0) * 0.12
+                };
                 let brightness = (0.42 + diffuse * 0.62 + soft_specular + (1.0 - facing) * 0.08)
                     .clamp(0.28, 1.15);
-                *color = surface_color(kind, dark, brightness, self.wireframe);
-            }
+                surface_color(kind, dark, brightness, self.wireframe)
+            };
+            // Reduced shading still submits every retained triangle at exactly
+            // the same screen positions, depth keys and source ownership.
+            let colors = if reduced_shading {
+                [shade(triangle.face); 3]
+            } else {
+                triangle.normals.map(shade)
+            };
             match frame.as_mut() {
                 Some(frame) => {
                     let keys = triangle.p.map(|v| camera.key(v) as f32);

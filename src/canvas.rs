@@ -1260,8 +1260,9 @@ impl GraphCanvas {
         let mut to_disconnect = None;
         let mut to_disconnect_wire: Option<(NodeId, String)> = None;
         let mut to_disconnect_all = None;
-        // Count every connection, including hidden and off-screen wires.
-        let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
+        // Count all connections, including hidden/off-screen wires, in graph order.
+        // A dense index avoids a second hash lookup and allocation per source.
+        let mut output_fanout = vec![0usize; p.graph.nodes.len()];
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
         // Reuse one buffer for visible wire parameter lookups.
         let mut display_key = String::new();
@@ -1273,9 +1274,12 @@ impl GraphCanvas {
         let mut wire_probe: Option<WireProbe<'_>> = None;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
-                *output_fanout.entry(*from).or_default() += 1;
+                let source_index = self.node_indices.get(*from);
+                if let Some(index) = source_index {
+                    output_fanout[index] += 1;
+                }
                 if let (Some(source_index), Some(index)) = (
-                    self.node_indices.get(*from),
+                    source_index,
                     n.kind.spec().inputs.iter().position(|s| s.key == key),
                 ) {
                     let src = &p.graph.nodes[source_index];
@@ -2065,7 +2069,7 @@ impl GraphCanvas {
                 }
             }
             let op = output_pos(n, rect, p.pan, p.zoom);
-            let fanout = output_fanout.get(&n.id).copied().unwrap_or(0);
+            let fanout = output_fanout[*node_index];
             let out_col = if error.is_some() {
                 theme::error()
             } else {
@@ -3291,6 +3295,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_frame_budget_tests.rs"]
+mod frame_budget_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
