@@ -347,7 +347,7 @@ pub struct NodesApp {
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
     pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
     /// Captured selected graph node IDs; never fall back to whole-scene export.
-    selected_3dm_export: Option<Vec<NodeId>>,
+    selected_3dm_export: Option<(Vec<NodeId>, u64)>,
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
@@ -1007,9 +1007,9 @@ impl NodesApp {
                     }
                     FileTask::Export3dm => {
                         let captured = self.selected_3dm_export.take();
-                        let trees = if let Some(captured) = captured {
+                        let trees = if let Some((captured, revision)) = captured {
                             let current: Vec<_> = self.canvas.selected.iter().copied().collect();
-                            if current != captured {
+                            if current != captured || self.result_revision != revision {
                                 Err("選択が変わりました。対象を確認してから書き出してください。".into())
                             } else if !self.stale()
                                 && !same_calculation(
@@ -4006,13 +4006,22 @@ impl NodesApp {
     }
 
     fn open_selected_3dm_export(&mut self) {
+        if !self.stale()
+            && !same_calculation(&self.edits.previous.graph, &self.project.graph)
+        {
+            self.notify(
+                "形状を更新中です。更新が終わってから書き出してください。",
+                true,
+            );
+            return;
+        }
         if let Err(error) = self.selected_trees() {
             self.notify(error, true);
             return;
         }
         let selection: Vec<_> = self.canvas.selected.iter().copied().collect();
         self.open_3dm_export();
-        self.selected_3dm_export = Some(selection);
+        self.selected_3dm_export = Some((selection, self.result_revision));
     }
 
     fn open_step_export_from_selection(&mut self) {
