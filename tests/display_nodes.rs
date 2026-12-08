@@ -104,7 +104,14 @@ fn hue_interpolation_wraps_shortest_path_and_keeps_alpha_independent() {
     // 350 degrees and 10 degrees should pass through red, not around 180 degrees.
     let a = encode_argb([0, 255, 0, 43]);
     let b = encode_argb([255, 255, 43, 0]);
+    let red = encode_argb([255, 255, 0, 0]);
+    let cyan = encode_argb([255, 0, 255, 255]);
     for space in [3.0, 4.0] {
+        // An exact half-turn tie uses the documented negative hue direction.
+        assert_eq!(
+            color(K::DisplayColorMix, &[red, cyan, 0.5, space]),
+            [255, 128, 0, 255]
+        );
         assert_eq!(
             color(K::DisplayColorMix, &[a, b, 0.5, space]),
             [128, 255, 0, 0]
@@ -183,7 +190,7 @@ fn malformed_color_data_is_not_silently_accepted() {
     assert!(number(K::DisplayColorHsv, &[1., -0.1, 1., 1.]).is_err());
     assert!(number(K::DisplayColorHsl, &[1., 0.2, 1., 1.1]).is_err());
     assert!(number(K::DisplayColorHsv, &[1., 0., 1., f64::NAN]).is_err());
-    assert!(number(K::DisplayColorMix, &[0., 0., 0.5, 3.]).is_err());
+    assert!(number(K::DisplayColorMix, &[0., 0., 0.5, 5.]).is_err());
     assert!(number(K::DisplayColorMix, &[0., 0., -0.1, 0.]).is_err());
     assert!(number(K::DisplayColorChannel, &[0., 4.]).is_err());
     assert!(number(K::DisplayColorRgb, &[255., 0., 0.]).is_err());
