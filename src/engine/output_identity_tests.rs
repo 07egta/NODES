@@ -1,8 +1,6 @@
 //! Exact differential oracle pinned to b6e148016e1a7a6c5827b76f21647addb8bc2685.
 use super::*;
-use crate::multi_port::{
-    DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, PortProject, PortRef,
-};
+use crate::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, PortProject, PortRef};
 use crate::persistence::Project;
 use std::hint::black_box;
 
@@ -62,11 +60,11 @@ fn list_equality_and_head_middle_tail_changes_match_original() {
         }
         for i in [0, count / 2, count - 1] {
             let mut b = a.clone();
-            b.branches.get_mut(&vec![0]).unwrap()[i] = Value::Number(-1.);
+            b.branches.get_mut(&[0][..]).unwrap()[i] = Value::Number(-1.);
             assert_equivalent(&a, &b, false);
         }
         let mut b = a.clone();
-        b.branches.get_mut(&vec![0]).unwrap().pop();
+        b.branches.get_mut(&[0][..]).unwrap().pop();
         assert_equivalent(&a, &b, false);
     }
 }
@@ -83,24 +81,24 @@ fn data_tree_paths_empty_branches_and_item_order_remain_exact() {
     assert_equivalent(&a, &a.clone(), true);
 
     let mut b = a.clone();
-    let tail = b.branches.remove(&vec![9, 0]).unwrap();
+    let tail = b.branches.remove(&[9, 0][..]).unwrap();
     b.branches.insert(vec![9, 1], tail);
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
-    b.branches.get_mut(&vec![9, 0]).unwrap().swap(0, 1);
+    b.branches.get_mut(&[9, 0][..]).unwrap().swap(0, 1);
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
-    b.branches.get_mut(&vec![4]).unwrap().push(Value::Number(0.));
+    b.branches.get_mut(&[4][..]).unwrap().push(Value::Number(0.));
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
-    b.branches.remove(&vec![4]);
+    b.branches.remove(&[4][..]);
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
-    b.branches.get_mut(&vec![9, 0]).unwrap().clear();
+    b.branches.get_mut(&[9, 0][..]).unwrap().clear();
     assert_equivalent(&a, &b, false);
 
     let empty = Tree::default();
@@ -136,7 +134,7 @@ fn exact_float_bits_variant_and_geometry_identity_are_preserved() {
     Arc::make_mut(&mut copy_on_write).vertices[99_999][0] = 9.;
     for replacement in [Arc::new((*mesh).clone()), copy_on_write] {
         let mut b = a.clone();
-        b.branches.get_mut(&vec![0]).unwrap()[63] = Value::Mesh(replacement);
+        b.branches.get_mut(&[0][..]).unwrap()[63] = Value::Mesh(replacement);
         // Even a separate allocation with identical vertices is conservative.
         assert_equivalent(&a, &b, false);
     }
@@ -178,7 +176,7 @@ fn named_dispatch_tail_edit_keeps_only_unchanged_side_consumer_cached() {
     let mut evaluator = PortEvaluator::default();
     let before = evaluator.evaluate_safe(&doc, &[a, b], &|| false).unwrap();
     assert!(before.outputs.values().all(Result::is_ok));
-    values.branches.get_mut(&vec![0]).unwrap()[4_095] = Value::Number(-123.);
+    values.branches.get_mut(&[0][..]).unwrap()[4_095] = Value::Number(-123.);
     doc.project.graph.unbake_node(list).unwrap();
     doc.project.graph.bake_node(list, &values).unwrap();
     let edited = evaluator.evaluate_safe(&doc, &[a, b], &|| false).unwrap();
@@ -209,18 +207,18 @@ fn measure(compare: fn(&Tree, &Tree) -> bool, a: &Tree, b: &Tree, rounds: u32) -
 fn output_identity_benchmark() {
     let equal = numeric_list(16_384);
     let mut head = equal.clone();
-    head.branches.get_mut(&vec![0]).unwrap()[0] = Value::Number(-1.);
+    head.branches.get_mut(&[0][..]).unwrap()[0] = Value::Number(-1.);
     let mut tail = equal.clone();
-    tail.branches.get_mut(&vec![0]).unwrap()[16_383] = Value::Number(-1.);
+    tail.branches.get_mut(&[0][..]).unwrap()[16_383] = Value::Number(-1.);
     let many = Tree {
         branches: (0..128)
             .map(|i| (vec![i], vec![Value::Number(f64::from(i)); 128]))
             .collect(),
     };
     let mut many_tail = many.clone();
-    many_tail.branches.get_mut(&vec![127]).unwrap()[127] = Value::Number(-1.);
+    many_tail.branches.get_mut(&[127][..]).unwrap()[127] = Value::Number(-1.);
     let mut path_tail = many.clone();
-    let last = path_tail.branches.remove(&vec![127]).unwrap();
+    let last = path_tail.branches.remove(&[127][..]).unwrap();
     path_tail.branches.insert(vec![128], last);
     let mesh = Arc::new(Mesh {
         vertices: vec![[1., 2., 3.]; 250_000],
