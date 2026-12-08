@@ -60,7 +60,7 @@ fn named_output_lifecycle_preserves_values_across_fanout_and_rewires() {
         (right, DISPATCH_B_PORT),
     ]
     .map(|(node, port)| PortRef { node, port });
-    let mut doc = PortProject::from_legacy(Project::new("Dispatch route lifecycle", graph)).unwrap();
+    let mut doc = PortProject::from_legacy(Project::new("Dispatch routes", graph)).unwrap();
     for (source, target, input) in [
         (PortRef::primary(left_items), left, "list"),
         (PortRef::primary(right_items), right, "list"),
