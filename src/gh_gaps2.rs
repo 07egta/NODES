@@ -1120,18 +1120,20 @@ pub fn run_list(
         }
         K::PointCentroid => {
             let points = points_of(list)?;
-            let Some(&origin) = points.first() else {
+            if points.is_empty() {
                 return Ok(Vec::new());
-            };
-            // Averaging offsets from the first point keeps large coordinates accurate.
-            let mut sum = [0.; 3];
-            for p in &points {
-                for (slot, (c, o)) in sum.iter_mut().zip(p.iter().zip(origin.iter())) {
-                    *slot += c - o;
-                }
             }
-            let count = points.len() as f64;
-            point(std::array::from_fn(|k| origin[k] + sum[k] / count))
+            // Sum the original coordinates exactly, without losing small
+            // coordinates when large offsets of opposite signs cancel.
+            let mut coordinates = vec![0.; points.len()];
+            let mut centroid = [0.; 3];
+            for (axis, mean) in centroid.iter_mut().enumerate() {
+                for (coordinate, p) in coordinates.iter_mut().zip(&points) {
+                    *coordinate = p[axis];
+                }
+                *mean = crate::number_aggregates::sum_divided(&coordinates, points.len(), stop)?;
+            }
+            point(centroid)
         }
         K::PointSort => {
             let mut points = points_of(list)?;
