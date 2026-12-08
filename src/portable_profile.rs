@@ -9,7 +9,7 @@ use std::{
 
 const DATA: &str = "NODES-data";
 
-struct Profile {
+pub(super) struct Profile {
     root: Option<PathBuf>,
     warning: Option<String>,
 }
@@ -19,7 +19,12 @@ impl Profile {
         Self {
             root: None,
             warning: Some(format!(
-                "ポータブル版の設定・自動復旧を保存できません。通常版の設定には切り替えません。\n                 書き込み可能なフォルダーへ NODES を移して起動してください。作品の手動保存は別の場所を指定できます。\n{reason}"
+                concat!(
+                    "ポータブル版の設定・自動復旧を保存できません。通常版の設定には切り替えません。\n",
+                    "書き込み可能なフォルダーへ NODES を移して起動してください。\n",
+                    "作品の手動保存は別の場所を指定できます。\n{}"
+                ),
+                reason
             )),
         }
     }
@@ -130,6 +135,22 @@ fn write_probe(root: &Path) -> io::Result<()> {
     result.and(cleanup)
 }
 
+// Match only the absolute profile created by startup::attempt, not an
+// arbitrary direct --startup-probe invocation with the normal user profile.
+fn isolated_probe(report: &Path, local: Option<&Path>) -> bool {
+    if !report.is_absolute() {
+        return false;
+    }
+    let profile = match report.file_name().and_then(|name| name.to_str()) {
+        Some("preferred.log") => "preferred-profile",
+        Some("software.log") => "software-profile",
+        _ => return false,
+    };
+    report
+        .parent()
+        .is_some_and(|parent| local == Some(parent.join(profile).as_path()))
+}
+
 #[cfg(target_os = "windows")]
 pub(super) fn current() -> Option<&'static Profile> {
     static PROFILE: std::sync::OnceLock<Option<Profile>> = std::sync::OnceLock::new();
@@ -137,8 +158,12 @@ pub(super) fn current() -> Option<&'static Profile> {
         .get_or_init(|| {
             // The existing startup-check child explicitly receives an isolated
             // LOCALAPPDATA. Do not probe or change the real portable profile.
-            if std::env::args_os().nth(1).as_deref()
-                == Some(std::ffi::OsStr::new("--startup-probe"))
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let args: Vec<_> = std::env::args_os().skip(1).take(2).collect();
+            if args.first().is_some_and(|arg| arg == "--startup-probe")
+                && args
+                    .get(1)
+                    .is_some_and(|report| isolated_probe(Path::new(report), local.as_deref()))
             {
                 return None;
             }
@@ -148,10 +173,7 @@ pub(super) fn current() -> Option<&'static Profile> {
                     .canonicalize()
             });
             match dir {
-                Ok(dir) => {
-                    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-                    resolve(&dir, local.as_deref(), write_probe)
-                }
+                Ok(dir) => resolve(&dir, local.as_deref(), write_probe),
                 Err(error) => Some(Profile::blocked(error)),
             }
         })
@@ -226,17 +248,25 @@ mod tests {
         assert_eq!(reopened.file("settings.txt").unwrap(), settings);
         assert_eq!(fs::read_to_string(settings).unwrap(), "theme=dark\n");
         assert_eq!(
-            serde_json::from_slice::<BTreeSet<NodeKind>>(&fs::read(favorites_path).unwrap())
-                .unwrap(),
+            serde_json::from_slice::<BTreeSet<NodeKind>>(&fs::read(favorites_path).unwrap()).unwrap(),
             favorites
         );
         let other = scratch.dir("other ZIP");
         fs::write(other.join("NODES.portable"), b"").unwrap();
         let independent = resolve(&other, Some(&local), write_probe).unwrap();
         assert!(!independent.file("settings.txt").unwrap().exists());
-        assert_eq!(fs::read(installed.join("settings.txt")).unwrap(), b"theme=installed\n");
-        assert_eq!(fs::read(installed.join("favorites.json")).unwrap(), b"installed favorites");
-        assert_eq!(fs::read(installed.join("recovery.morph")).unwrap(), b"installed recovery");
+        assert_eq!(
+            fs::read(installed.join("settings.txt")).unwrap(),
+            b"theme=installed\n"
+        );
+        assert_eq!(
+            fs::read(installed.join("favorites.json")).unwrap(),
+            b"installed favorites"
+        );
+        assert_eq!(
+            fs::read(installed.join("recovery.morph")).unwrap(),
+            b"installed recovery"
+        );
     }
 
     #[test]
@@ -291,6 +321,17 @@ mod tests {
         assert_eq!(fs::read(old).unwrap(), b"portable");
         assert_eq!(fs::read(sentinel).unwrap(), b"installed");
         assert_eq!(fs::read_dir(data).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn portable_profile_diagnostic_override_requires_isolated_report_profile() {
+        let scratch = Scratch::new();
+        let report = scratch.0.join("preferred.log");
+        let profile = scratch.0.join("preferred-profile");
+        assert!(isolated_probe(&report, Some(&profile)));
+        assert!(!isolated_probe(&report, Some(&scratch.0)));
+        assert!(!isolated_probe(&report, None));
+        assert!(!isolated_probe(Path::new("preferred.log"), Some(&profile)));
     }
 
     #[cfg(unix)]
