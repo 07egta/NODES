@@ -5076,6 +5076,10 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
 
+#[cfg(test)]
+#[path = "node_duplicate_command_tests.rs"]
+mod node_duplicate_command_tests;
+
 // Leave Shift+Tab and other modified Tab events to the normal focus/input route.
 fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|input| {
