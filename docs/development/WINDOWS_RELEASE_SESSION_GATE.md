@@ -58,6 +58,6 @@ CLI が作成した作品を GUI で作成したと主張しない。通常 GUI 
 - [#1103](https://github.com/07egta/NODES/pull/1103) / [#1459](https://github.com/07egta/NODES/pull/1459): PR 統合監査と queue/一覧。本書は個々の PR の採否や merge を行わない。
 - [#1178](https://github.com/07egta/NODES/pull/1178): 統合 workflow と GUI screenshot。[#1174](https://github.com/07egta/NODES/pull/1174) / [#1479](https://github.com/07egta/NODES/pull/1479): 多段 CAD/AI E2E・実画面証拠。本変更は小さな公開判定と二つの配布実行ファイル間の headless セッション契約に限定、これらの harness を再実装しない。
 - [#1116](https://github.com/07egta/NODES/pull/1116) / [#870](https://github.com/07egta/NODES/pull/870) / [#1446](https://github.com/07egta/NODES/pull/1446) / [#1588](https://github.com/07egta/NODES/pull/1588): 配布/起動/インストール/オフライン加算 smoke。既存担当は変更せず、配布・真のオフライン試験を再実装しない。
-- main の [CLI 契約](../../CLI.md) と [既存 CLI fixture](../../../tests/cli_workflows.rs) を根拠とする。既存 CLI-only test に対し、NODES.exe の headless build-graph/validate と別の CLI の双方で保存内容の往復を確認する。独立した STL oracle は製品 reader を使わない。
+- main の [CLI 契約](../CLI.md) と [既存 CLI fixture](../../tests/cli_workflows.rs) を根拠とする。既存 CLI-only test に対し、NODES.exe の headless build-graph/validate と別の CLI の双方で保存内容の往復を確認する。独立した STL oracle は製品 reader を使わない。
 
 基準 SHA 取得時の push Check はキャンセル済み3件と queued 1件で、成功を確認できていない。Windows 実機および公開候補の実行結果は未確認。Draft はマージせず、対象 HEAD の CI を別途記録する。
