@@ -7,7 +7,11 @@ use nodes::{
     persistence::{self, Project},
     stl_export::{self, OutputFormat},
 };
-use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -22,10 +26,14 @@ impl Fixture {
         fs::create_dir(&root).expect("create private local fixture directory");
         Self(root)
     }
-    fn file(&self, name: &str) -> PathBuf { self.0.join(name) }
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
 }
 impl Drop for Fixture {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -42,7 +50,12 @@ fn disconnected_node_cad_edit_save_reload_export_without_services() {
     let original_bytes = fs::read(&original).unwrap();
 
     // Editing uses the actual native graph, not the restricted AI graph API.
-    project.graph.node_mut(shape).unwrap().params.insert("width".into(), 24.0);
+    project
+        .graph
+        .node_mut(shape)
+        .unwrap()
+        .params
+        .insert("width".into(), 24.0);
     project.graph.node_mut(shape).unwrap().name = "編集後の箱".into();
     let edited = temp.file("編集済み.morph");
     persistence::save(&edited, &project).unwrap();
@@ -60,7 +73,10 @@ fn disconnected_node_cad_edit_save_reload_export_without_services() {
     assert!(!meshes.is_empty());
     let destination = temp.file("出力.stl");
     let summary = stl_export::write_bodies(
-        OutputFormat::StlBinary, &destination, &meshes, false
+        OutputFormat::StlBinary,
+        &destination,
+        &meshes,
+        false,
     ).unwrap();
     assert_eq!(summary.files, vec![destination.clone()]);
     assert!(fs::metadata(&destination).unwrap().len() > 84);
@@ -74,7 +90,11 @@ fn unavailable_external_endpoint_cannot_block_local_geometry_or_project_io() {
     let temp = Fixture::new();
     let mut graph = Graph::default();
     let point = graph.add(NodeKind::Point, [0.0, 0.0]).unwrap();
-    graph.node_mut(point).unwrap().params.insert("x".into(), 7.0);
+    graph
+        .node_mut(point)
+        .unwrap()
+        .params
+        .insert("x".into(), 7.0);
     let path = temp.file("local.morph");
     persistence::save(&path, &Project::new("local", graph.clone())).unwrap();
     let restored = persistence::load(&path).unwrap();
