@@ -31,8 +31,7 @@ fn numbers(ids: &[usize]) -> Vec<Value> {
 }
 
 fn raw_query(kind: K, mesh: &Value, a: f64, b: f64) -> Vec<Value> {
-    mesh_topology_queries::run(kind, &[mesh, &Value::Number(a), &Value::Number(b)], &go)
-        .unwrap()
+    mesh_topology_queries::run(kind, &[mesh, &Value::Number(a), &Value::Number(b)], &go).unwrap()
 }
 
 fn raw_edges(kind: K, mesh: &Value) -> Vec<[[f64; 3]; 2]> {
@@ -82,8 +81,14 @@ fn split_seam_distinguishes_both_index_spaces_without_editing_mesh() {
             .len(),
         9
     );
-    assert_eq!(raw_query(K::MeshVertexFacets, &input, 1., 0.), numbers(&[0]));
-    assert_eq!(raw_query(K::MeshVertexFacets, &input, 3., 0.), numbers(&[1]));
+    assert_eq!(
+        raw_query(K::MeshVertexFacets, &input, 1., 0.),
+        numbers(&[0])
+    );
+    assert_eq!(
+        raw_query(K::MeshVertexFacets, &input, 3., 0.),
+        numbers(&[1])
+    );
     assert!(raw_query(K::MeshFacetNeighbours, &input, 0., 0.).is_empty());
     assert_eq!(view.face_neighbours(0, &go).unwrap(), vec![1]);
 }
@@ -93,8 +98,8 @@ fn split_seam_has_six_raw_edges_but_five_topology_edges() {
     let mesh = seam();
     let view = MeshTopologyView::build(&mesh, &go).unwrap();
     let input = Value::Mesh(Arc::new(mesh.clone()));
-    let expected = [[0, 1], [0, 2], [1, 2], [3, 4], [3, 5], [4, 5]]
-        .map(|pair| pair.map(|i| mesh.vertices[i]));
+    let expected =
+        [[0, 1], [0, 2], [1, 2], [3, 4], [3, 5], [4, 5]].map(|pair| pair.map(|i| mesh.vertices[i]));
     assert_eq!(raw_edges(K::MeshEdges, &input), expected);
     assert_eq!(raw_edges(K::MeshBoundary, &input), expected);
     assert_eq!(
@@ -140,8 +145,14 @@ fn nonmanifold_edge_returns_sorted_faces_and_excludes_point_only_contact() {
     assert_eq!(view.vertex_faces(T(0)), Some(&[0, 1, 2, 3][..]));
     assert_eq!(view.face_neighbours(2, &go).unwrap(), vec![1, 3]);
     assert!(view.face_neighbours(0, &go).unwrap().is_empty());
-    assert_eq!(raw_query(K::MeshEdgeFacets, &input, 1., 0.), numbers(&[1, 2, 3]));
-    assert_eq!(raw_query(K::MeshFacetNeighbours, &input, 2., 0.), numbers(&[1, 3]));
+    assert_eq!(
+        raw_query(K::MeshEdgeFacets, &input, 1., 0.),
+        numbers(&[1, 2, 3])
+    );
+    assert_eq!(
+        raw_query(K::MeshFacetNeighbours, &input, 2., 0.),
+        numbers(&[1, 3])
+    );
     assert_eq!(raw_edges(K::MeshBoundary, &input).len(), 9);
     assert_eq!(raw_edges(K::MeshNonManifold, &input).len(), 1);
 }
@@ -161,7 +172,10 @@ fn tetrahedron_has_no_boundary_and_all_other_faces_are_neighbours() {
     );
     assert!(raw_edges(K::MeshBoundary, &input).is_empty());
     assert_eq!(view.face_neighbours(1, &go).unwrap(), vec![0, 2, 3]);
-    assert_eq!(raw_query(K::MeshFacetNeighbours, &input, 1., 0.), numbers(&[0, 2, 3]));
+    assert_eq!(
+        raw_query(K::MeshFacetNeighbours, &input, 1., 0.),
+        numbers(&[0, 2, 3])
+    );
 }
 
 #[test]

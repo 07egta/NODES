@@ -51,6 +51,7 @@ pub mod mesh_gpu;
 pub mod mesh_tools;
 pub mod mesh_topology_queries;
 pub mod mesh_topology_view;
+pub mod mesh_output_ports;
 pub mod model;
 pub mod multi_port;
 pub mod multiscale;
