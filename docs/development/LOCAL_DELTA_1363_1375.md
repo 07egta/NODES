@@ -21,7 +21,9 @@ Base: 29305e2b9b9015ac1143966cab004438eed03623.
   cancellation leave the previous snapshot intact. This covers area-weighted
   mesh vertex normals only, not crease-aware viewport normals, adaptive NURBS
   tessellation, persistent B-rep IDs or general local Boolean updates.
-  Full mesh validation and change discovery are still O(V+F); cache memory is
+  Same-topology updates revalidate only changed coordinates and return ordered
+  dirty face/vertex IDs. Topology comparison and change discovery remain O(V+F);
+  cache memory is
   O(V+F). This is an explicit reusable API, not yet wired into the renderer.
 - NurbsSampleCache reuses fixed native-parameter sample points for nonperiodic
   curves under control-coordinate-only edits, preserving scalar de Boor arithmetic.

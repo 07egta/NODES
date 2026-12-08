@@ -2,10 +2,13 @@ use nodes::curve_geometry::{NurbsCurve, Point3};
 use nodes::curve_sampling_delta::NurbsSampleCache;
 use nodes::mesh_tools::incremental_normals::MeshNormalCache;
 use nodes::mesh_tools::vertex_normals;
-use nodes::model::{Graph, Mesh, NodeId, NodeKind, Value};
+use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
 use nodes::multi_port::demand::PortDemandEvaluator;
-use nodes::multi_port::{PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT};
+use nodes::multi_port::{
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT,
+};
 use nodes::persistence::Project;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -130,6 +133,55 @@ fn retained_geometry_is_shared_and_unused_geometry_is_skipped() {
     assert!(!Arc::ptr_eq(&first(&before, ids[0]), &first(&after, ids[0])));
 }
 
+#[test]
+fn named_dispatch_does_not_evaluate_unused_primary_or_side_input() {
+    let mut graph = Graph::default();
+    let list = add(&mut graph, NodeKind::Number);
+    let pattern = add(&mut graph, NodeKind::Number);
+    let side = add(&mut graph, NodeKind::Number);
+    let dispatch = add(&mut graph, NodeKind::SetDispatch);
+    let tree = |numbers: &[f64]| Tree {
+        branches: std::collections::BTreeMap::from([(
+            vec![0],
+            numbers.iter().copied().map(Value::Number).collect(),
+        )]),
+    };
+    graph.bake_node(list, &tree(&[10., 20., 30.])).unwrap();
+    graph.bake_node(pattern, &tree(&[1., 0.])).unwrap();
+    graph
+        .node_mut(side)
+        .unwrap()
+        .params
+        .insert("value".into(), 2.);
+    let mut doc = PortProject::from_legacy(Project::new("dispatch", graph)).unwrap();
+    for (id, input) in [(list, "list"), (pattern, "pattern"), (side, "side")] {
+        doc.connect(PortRef::primary(id), dispatch, input).unwrap();
+    }
+    let a = port(dispatch, DISPATCH_A_PORT);
+    let b = port(dispatch, DISPATCH_B_PORT);
+    let mut demand = PortDemandEvaluator::default();
+    let before = demand.evaluate_safe(&doc, &[a, b], &|| false).unwrap();
+    let full = PortEvaluator::default()
+        .evaluate_safe(&doc, &[a, b], &|| false)
+        .unwrap();
+    assert!(full.outputs[&PortRef::primary(dispatch)].is_err());
+    assert!(!before.outputs.contains_key(&PortRef::primary(dispatch)));
+    assert!(!before.outputs.contains_key(&PortRef::primary(side)));
+    assert_eq!(before.outputs[&a], Ok(tree(&[10., 30.])));
+    assert_eq!(before.outputs[&b], Ok(tree(&[20.])));
+    assert_eq!(before.outputs[&a], full.outputs[&a]);
+    assert_eq!(before.outputs[&b], full.outputs[&b]);
+    doc.project
+        .graph
+        .node_mut(side)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.);
+    let after = demand.evaluate_safe(&doc, &[b, a], &|| false).unwrap();
+    assert_eq!(after.computed, 0);
+    assert_eq!(after.outputs, before.outputs);
+}
+
 fn assert_normals(cache: &MeshNormalCache, mesh: &Mesh) {
     let full = vertex_normals(&mesh.vertices, &mesh.triangles);
     assert_eq!(full.len(), cache.normals().len());
@@ -149,10 +201,20 @@ fn local_normals_are_bit_exact_and_transactional() {
     let work = cache.update(edited.clone(), &|| false).unwrap();
     assert_eq!(work.faces, 6);
     assert_eq!(work.vertices, 7);
+    assert_eq!(work.face_ids.len(), work.faces);
+    assert_eq!(work.vertex_ids.len(), work.vertices);
+    assert!(work.vertex_ids.contains(&65));
     assert!(!work.rebuilt);
     assert_normals(&cache, &edited);
     assert_eq!(cache.update(edited.clone(), &|| false).unwrap().faces, 0);
     assert!(cache.update(original.clone(), &|| true).is_err());
+    assert!(Arc::ptr_eq(cache.mesh(), &edited));
+    let polls = Cell::new(0);
+    let stop = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= 6
+    };
+    assert!(cache.update(original.clone(), &stop).is_err());
     assert!(Arc::ptr_eq(cache.mesh(), &edited));
     let mut invalid = (*edited).clone();
     invalid.triangles[0][0] = u32::MAX;
@@ -213,7 +275,18 @@ fn rational_curve_samples_match_scalar_at_repeated_knots_and_after_undo() {
     bad[0][0] = f64::NAN;
     assert!(cache.update_control_points(bad, &|| false).is_err());
     assert_eq!(cache.samples(), saved);
-    assert!(cache.update_control_points(controls.clone(), &|| true).is_err());
+    assert!(
+        cache
+            .update_control_points(controls.clone(), &|| true)
+            .is_err()
+    );
+    assert_eq!(cache.samples(), saved);
+    let polls = Cell::new(0);
+    let stop = || {
+        polls.set(polls.get() + 1);
+        polls.get() >= 4
+    };
+    assert!(cache.update_control_points(controls.clone(), &stop).is_err());
     assert_eq!(cache.samples(), saved);
     cache.update_control_points(controls, &|| false).unwrap();
     for (a, b) in cache.samples().iter().zip(original) {

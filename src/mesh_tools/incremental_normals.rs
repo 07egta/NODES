@@ -1,17 +1,20 @@
 //! Exact local updates for area-weighted mesh vertex normals.
 //! This is not the viewport's separate crease-aware corner-normal algorithm.
-use super::{P, Stop, add, raw_check, tick, tri_normal, unit};
+use super::{P, Stop, add, finite, raw_check, tick, tri_normal, unit};
 use crate::engine::cancelled;
 use crate::model::Mesh;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Number of face contributions and vertex normals actually recomputed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NormalUpdate {
     pub faces: usize,
     pub vertices: usize,
     pub rebuilt: bool,
+    /// Ordered affected IDs for a partial update. On rebuild all IDs are dirty.
+    pub face_ids: Vec<usize>,
+    pub vertex_ids: Vec<usize>,
 }
 
 /// One immutable mesh snapshot, its face contributions, and face incidence.
@@ -71,16 +74,27 @@ impl MeshNormalCache {
         if Arc::ptr_eq(&mesh, &self.mesh) {
             return Ok(NormalUpdate::default());
         }
-        raw_check(&mesh, stop)?;
-        let same_topology = mesh.vertices.len() == self.mesh.vertices.len()
-            && mesh.triangles.len() == self.mesh.triangles.len()
-            && mesh.triangles == self.mesh.triangles;
+        // The retained snapshot passed raw_check. Compare connectivity first;
+        // equal indices are already valid, and only changed coordinates need
+        // validation. Poll cancellation even for a large unchanged topology.
+        let mut same_topology = mesh.vertices.len() == self.mesh.vertices.len()
+            && mesh.triangles.len() == self.mesh.triangles.len();
+        if same_topology {
+            for (i, (old, new)) in self.mesh.triangles.iter().zip(&mesh.triangles).enumerate() {
+                tick(i, stop)?;
+                if old != new {
+                    same_topology = false;
+                    break;
+                }
+            }
+        }
         if !same_topology {
             let next = Self::new(mesh, stop)?;
             let work = NormalUpdate {
                 faces: next.faces.len(),
                 vertices: next.normals.len(),
                 rebuilt: true,
+                ..NormalUpdate::default()
             };
             *self = next;
             return Ok(work);
@@ -89,6 +103,9 @@ impl MeshNormalCache {
         for (i, (old, new)) in self.mesh.vertices.iter().zip(&mesh.vertices).enumerate() {
             tick(i, stop)?;
             if old.map(f64::to_bits) != new.map(f64::to_bits) {
+                if !finite(*new) {
+                    return Err("無効な頂点座標があります。".into());
+                }
                 for (j, &face) in self.incident[i].iter().enumerate() {
                     tick(j, stop)?;
                     dirty_faces.insert(face);
@@ -118,6 +135,8 @@ impl MeshNormalCache {
             faces: changed_faces.len(),
             vertices: changed_normals.len(),
             rebuilt: false,
+            face_ids: changed_faces.keys().copied().collect(),
+            vertex_ids: changed_normals.iter().map(|(id, _)| *id).collect(),
         };
         for (face, normal) in changed_faces {
             self.faces[face] = normal;
