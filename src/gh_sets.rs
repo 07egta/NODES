@@ -176,7 +176,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::StreamFilter => node_spec!(
             "ストリームの切り替え",
-            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側は使われません。",
+            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側の接続は不要です。接続済みの上流ノードは通常どおり計算します。",
             "stream filter switch select gate 切り替え 選択 ゲート",
             DataType::Any,
             [
@@ -689,6 +689,10 @@ fn whole_setting(inputs: &[Tree], index: usize, max: usize) -> Result<usize, Str
     Ok(x as usize)
 }
 
+pub(crate) fn stream_filter_input(gate: &Tree) -> Result<usize, String> {
+    Ok(1 + whole_setting(std::slice::from_ref(gate), 0, 1)?)
+}
+
 fn number_branches(tree: &Tree, f: impl Fn(&[u32]) -> Result<f64, String>) -> Result<Tree, String> {
     let mut out = Tree::default();
     for path in tree.branches.keys() {
@@ -709,13 +713,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
     }
     let tree = inputs.first().ok_or("ツリーがありません。")?;
     let result = match node.kind {
-        K::StreamFilter => {
-            let gate = whole_setting(inputs, 0, 1)?;
-            inputs
-                .get(1 + gate)
-                .cloned()
-                .ok_or("選んだ入力がありません。")?
-        }
+        K::StreamFilter => inputs
+            .get(stream_filter_input(tree)?)
+            .cloned()
+            .ok_or("選んだ入力がありません。")?,
         K::StreamGate => {
             if whole_setting(inputs, 0, 1000)? == whole_setting(inputs, 2, 1000)? {
                 inputs.get(1).cloned().ok_or("データがありません。")?
