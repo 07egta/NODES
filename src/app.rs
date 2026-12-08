@@ -2740,20 +2740,28 @@ impl NodesApp {
             ),
         };
         let file = node.script.as_str();
+        let display = import_path_display(file);
         ui.add_space(6.);
         ui.label(RichText::new("ファイル").strong());
-        let shown = if file.is_empty() {
-            "未選択".to_string()
-        } else {
-            Path::new(file)
-                .file_name()
-                .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned())
-        };
-        ui.label(theme::small(shown))
+        ui.add(egui::Label::new(theme::small(&display.name)).truncate())
             .on_hover_text(if file.is_empty() { hint } else { file });
-        if ui.button("ファイルを選ぶ").on_hover_text(hint).clicked() {
+        if display.missing {
+            ui.colored_label(
+                theme::error(),
+                "ファイルが見つかりません。移動・削除された場合は選び直してください。",
+            );
+        }
+        if ui
+            .button(if file.is_empty() { "ファイルを選ぶ" } else { "ファイルを変更" })
+            .on_hover_text(hint)
+            .clicked()
+        {
             self.import_target = Some(node.id);
-            self.file_picker = Some(FilePicker::new(task, self.start_directory(), String::new()));
+            self.file_picker = Some(FilePicker::new(
+                task,
+                import_picker_directory(file, &self.start_directory()),
+                String::new(),
+            ));
         }
     }
 
@@ -5050,6 +5058,40 @@ impl EditTracker {
         }
         (edited, recalculate)
     }
+}
+
+
+#[derive(Debug, PartialEq, Eq)]
+struct ImportPathDisplay {
+    name: String,
+    missing: bool,
+}
+
+fn import_path_display(file: &str) -> ImportPathDisplay {
+    if file.is_empty() {
+        return ImportPathDisplay {
+            name: "未選択".into(),
+            missing: false,
+        };
+    }
+    let path = Path::new(file);
+    ImportPathDisplay {
+        name: path
+            .file_name()
+            .map_or_else(|| file.to_owned(), |name| name.to_string_lossy().into_owned()),
+        // Only report missing files, not permissions or other metadata errors.
+        missing: matches!(path.try_exists(), Ok(false)),
+    }
+}
+
+fn import_picker_directory(file: &str, fallback: &Path) -> PathBuf {
+    // Reopening a selected node should start beside that file. Never mutate
+    // the persisted script on a cancelled picker, and never guess permissions.
+    let path = Path::new(file);
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback.to_path_buf())
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
