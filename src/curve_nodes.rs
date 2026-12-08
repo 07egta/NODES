@@ -461,27 +461,29 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
     cuts.sort_by(f64::total_cmp);
     cuts.dedup();
     let mut candidates = cuts.clone();
-    // Within each knot span, the derivative of a quadratic non-rational
-    // B-spline projection is affine. Its zero is determined by the endpoint
-    // derivative values, evaluated strictly inside the span to avoid the
-    // endpoint knot's one-sided derivative convention.
-    for window in cuts.windows(2) {
-        cancelled(cancel)?;
-        let (a, b) = (window[0], window[1]);
-        let width = b - a;
-        if width <= 0. { continue; }
-        let t1 = a + width * 0.25;
-        let t2 = a + width * 0.75;
-        let d1 = cg::dot(g.derivatives(t1)?[1], normal);
-        let d2 = cg::dot(g.derivatives(t2)?[1], normal);
-        if !d1.is_finite() || !d2.is_finite() {
-            return Err("Extremes: 導関数が有限ではありません。".into());
-        }
-        let slope = (d2 - d1) / (t2 - t1);
-        if slope != 0. && slope.is_finite() {
-            let zero = t1 - d1 / slope;
-            if zero.is_finite() && zero > a && zero < b {
-                candidates.push(zero);
+    // For degree one the projection is linear per span: extrema only occur
+    // at knots. For degree two, the projected derivative is affine per span.
+    if nurbs.degree() == 2 {
+        for window in cuts.windows(2) {
+            cancelled(cancel)?;
+            let (a, b) = (window[0], window[1]);
+            let width = b - a;
+            if width <= 0. {
+                continue;
+            }
+            let t1 = a + width * 0.25;
+            let t2 = a + width * 0.75;
+            let d1 = cg::dot(g.derivatives(t1)?[1], normal);
+            let d2 = cg::dot(g.derivatives(t2)?[1], normal);
+            if !d1.is_finite() || !d2.is_finite() {
+                return Err("Extremes: 導関数が有限ではありません。".into());
+            }
+            let slope = (d2 - d1) / (t2 - t1);
+            if slope != 0. && slope.is_finite() {
+                let zero = t1 - d1 / slope;
+                if zero.is_finite() && zero > a && zero < b {
+                    candidates.push(zero);
+                }
             }
         }
     }
