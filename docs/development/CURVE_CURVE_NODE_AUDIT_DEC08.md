@@ -115,4 +115,41 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
 
+## Follow-up: actual native knot clocks and output mapping (2026-12-08)
+
+Audited main again at `54b8034b38e25038460ccc14e0ae30952ddf6565`.
+The point-only API and node adapter remain unchanged. PR #1239's Check
+run 47939194377 completed successfully on both Linux and Windows for its
+head `a365f63987c80b13c9f931532863605f2f206b61`; that is not evidence
+that this PR passes. This PR's earlier Check run 48021765427 failed at
+rustfmt (one multiline vector); compilation and tests were skipped.
+The reported rustfmt change is applied in this follow-up.
+
+All five active tests now compare the node's point sequence directly with
+the existing bridge result, including exact cardinality/order, separately
+from independent analytic expectations. Two additional tests use actual
+non-unit knot vectors rather than only recording hypothetical domains:
+
+| World point | Native pair, first clock | Native pair, second clock |
+|---|---|---|
+| (1,0,0) | (3,23) | (102,36) |
+| (3,0,0) | (7,21) | (110,32) |
+
+A is degree-one with controls (0,-2,0), (2,2,0), (4,-2,0).
+Its native spans are [2,4], [4,10] or [100,104], [104,116].
+B travels from (4,0,0) to (0,0,0), with domain [20,24] or [30,38].
+The independent analytic pairs are evaluated on both original NURBS.
+Separately sorting the B lane would swap the associations. The current
+bridge returns identical geometric points within tolerance under both
+clocks, with no parameter payload. The single-hit/empty case checks
+native line domains [2,10] and [-4,4]; the crossing x=1 has analytic
+pair (4,-2), while x=5 is outside A's span.
+
+These fixtures intentionally distinguish passing point conversion from
+unimplemented P/tA/tB publication. Do not substitute zero, normalized
+parameters, independent sorting, or nearest-point guesses. A future
+shared event API must retain event identity and the actual native pair
+before its spatial deduplication; multi-port routing is separately owned.
+No production files, GH runtime capture, or kernel change is included.
+
 **Draft only. Do not merge.** No issue is closed by this audit.
