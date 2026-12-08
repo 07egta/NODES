@@ -46,19 +46,37 @@ pub(super) struct SidebarWidths {
     workspace: Option<f32>,
     last_library_bounds: Option<SidebarBounds>,
     last_workspace_bounds: Option<SidebarBounds>,
+    library_visible_last_frame: bool,
+    workspace_visible_last_frame: bool,
 }
 
 impl SidebarWidths {
+    pub(super) fn hidden(&mut self, name: &'static str) {
+        if name == "library" {
+            self.library_visible_last_frame = false;
+        } else {
+            self.workspace_visible_last_frame = false;
+        }
+    }
+
     pub(super) fn prepare(
         &mut self,
         ctx: &egui::Context,
         name: &'static str,
         bounds: SidebarBounds,
     ) {
-        let (stored, previous_bounds) = if name == "library" {
-            (&mut self.library, &mut self.last_library_bounds)
+        let (stored, previous_bounds, was_visible) = if name == "library" {
+            (
+                &mut self.library,
+                &mut self.last_library_bounds,
+                &mut self.library_visible_last_frame,
+            )
         } else {
-            (&mut self.workspace, &mut self.last_workspace_bounds)
+            (
+                &mut self.workspace,
+                &mut self.last_workspace_bounds,
+                &mut self.workspace_visible_last_frame,
+            )
         };
         let id = egui::Id::new(name);
         if let Some(mut state) = egui::containers::panel::PanelState::load(ctx, id) {
@@ -66,7 +84,7 @@ impl SidebarWidths {
             // Only accept widths recorded during an unconstrained previous
             // frame. If a resize happened while screen width was restricted,
             // preserve the last known user preference.
-            if let Some(old) = *previous_bounds
+            if *was_visible && let Some(old) = *previous_bounds
                 && observed.is_finite()
                 && old.max >= old.min
                 && old.max > old.min
@@ -91,6 +109,7 @@ impl SidebarWidths {
             }
         }
         *previous_bounds = Some(bounds);
+        *was_visible = true;
     }
 }
 
