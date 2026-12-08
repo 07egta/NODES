@@ -346,6 +346,8 @@ pub struct NodesApp {
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
     pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
+    /// Captured selected graph node IDs; never fall back to whole-scene export.
+    selected_3dm_export: Option<Vec<NodeId>>,
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
@@ -526,6 +528,7 @@ impl NodesApp {
             cage_edit: Default::default(),
             step_export: None,
             pending_3dm_export: None,
+            selected_3dm_export: None,
             partial_3dm_notices: Vec::new(),
             partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
@@ -900,6 +903,7 @@ impl NodesApp {
         {
             self.file_picker = None;
         }
+        self.selected_3dm_export = None;
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(
@@ -939,6 +943,7 @@ impl NodesApp {
                     self.after_save = None;
                     self.import_target = None;
                     self.step_export = None;
+                    self.selected_3dm_export = None;
                     self.stl_export.cancel_picker();
                 }
                 PickerEvent::Chosen(path) => match task {
@@ -1001,7 +1006,25 @@ impl NodesApp {
                         }
                     }
                     FileTask::Export3dm => {
-                        let result = self.result_trees().and_then(|trees| {
+                        let captured = self.selected_3dm_export.take();
+                        let trees = if let Some(captured) = captured {
+                            let current: Vec<_> = self.canvas.selected.iter().copied().collect();
+                            if current != captured {
+                                Err("選択が変わりました。対象を確認してから書き出してください。".into())
+                            } else if !self.stale()
+                                && !same_calculation(
+                                    &self.edits.previous.graph,
+                                    &self.project.graph,
+                                )
+                            {
+                                Err("形状を更新中です。更新が終わってから書き出してください。".into())
+                            } else {
+                                self.selected_trees()
+                            }
+                        } else {
+                            self.result_trees()
+                        };
+                        let result = trees.and_then(|trees| {
                             nodes::export_3dm::SceneSelection::from_trees(&trees)
                         });
                         match result {
@@ -2080,12 +2103,16 @@ impl NodesApp {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
+                            if ui.button("選択ノードのみ書き出す（STL・OBJ・3MF）").clicked() {
+                                self.stl_export.open_selected_dialog();
+                                ui.close();
+                            }
                             if ui.button("3DM に書き出す").clicked() {
-                                self.file_picker = Some(FilePicker::new(
-                                    FileTask::Export3dm,
-                                    self.start_directory(),
-                                    export_3dm_file_name(&self.project.name),
-                                ));
+                                self.open_3dm_export();
+                                ui.close();
+                            }
+                            if ui.button("選択ノードのみ 3DM に書き出す").clicked() {
+                                self.open_selected_3dm_export();
                                 ui.close();
                             }
                             if ui.button("G-code（花瓶モード・未検証）").clicked() {
@@ -3970,11 +3997,22 @@ impl NodesApp {
     }
 
     fn open_3dm_export(&mut self) {
+        self.selected_3dm_export = None;
         self.file_picker = Some(FilePicker::new(
             FileTask::Export3dm,
             self.start_directory(),
             export_3dm_file_name(&self.project.name),
         ));
+    }
+
+    fn open_selected_3dm_export(&mut self) {
+        if let Err(error) = self.selected_trees() {
+            self.notify(error, true);
+            return;
+        }
+        let selection: Vec<_> = self.canvas.selected.iter().copied().collect();
+        self.open_3dm_export();
+        self.selected_3dm_export = Some(selection);
     }
 
     fn open_step_export_from_selection(&mut self) {
