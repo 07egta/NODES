@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Case = [i32; 16];
 type Check = Result<(), String>;
@@ -69,13 +69,13 @@ fn shrink(property: Property, mut case: Case, signature: &str) -> Case {
                 }
                 let mut candidate = case;
                 candidate[i] = 0;
-                if outcome(property, &candidate).as_deref() == Err(signature) {
+                if outcome(property, &candidate).err().as_deref() == Some(signature) {
                     case = candidate;
                     break;
                 }
                 candidate[i] = current / 2;
                 if candidate[i] == 0
-                    || outcome(property, &candidate).as_deref() != Err(signature)
+                    || outcome(property, &candidate).err().as_deref() != Some(signature)
                 {
                     break;
                 }
@@ -94,7 +94,7 @@ fn record(name: &str, seed: u64, case: &Case) -> String {
     format!("{name} {seed} {coordinates}")
 }
 
-fn check_case(name: &str, seed: u64, case: Case, property: Property, dir: &PathBuf) {
+fn check_case(name: &str, seed: u64, case: Case, property: Property, dir: &Path) {
     if let Err(signature) = outcome(property, &case) {
         let reduced = shrink(property, case, &signature);
         // Append rather than overwrite: retain original and reduced inputs across reruns.
@@ -115,7 +115,7 @@ fn check_case(name: &str, seed: u64, case: Case, property: Property, dir: &PathB
     }
 }
 
-fn replay(name: &str, data: &str, property: Property, dir: &PathBuf) -> usize {
+fn replay(name: &str, data: &str, property: Property, dir: &Path) -> usize {
     let mut count = 0;
     for line in data.lines().map(str::trim) {
         if line.is_empty() || line.starts_with('#') {
@@ -302,7 +302,7 @@ fn mesh_property(c: &Case) -> Check {
         face.swap(1, 2);
     }
     near(mesh::signed_volume(&m, &|| false)?, -volume, volume, "reversed winding")?;
-    m.triangles.pop();
+    let _ = m.triangles.pop();
     require(mesh::audit(&m, &|| false)?.boundary_edges == 3, "open boundary")?;
     require(mesh::signed_volume(&m, &|| false).is_err(), "open volume refused")?;
     m.triangles[0][0] = u32::MAX;
