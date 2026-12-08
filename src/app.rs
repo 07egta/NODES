@@ -3262,7 +3262,7 @@ impl NodesApp {
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
-                    inspector_node_name(ui, id, &mut n.name);
+                    transactional_inspector_node_name(ui, id, self.revision, &mut n.name);
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
@@ -6127,6 +6127,80 @@ fn apply_batch_parameter(
 }
 
 /// Only a deliberate choice changes the saved transform; rendering does not repair invalid codes.
+/// Keep the existing byte-limited name field, but publish its accepted text
+/// only on explicit confirmation. This is local UI state, not document data.
+fn transactional_inspector_node_name(
+    ui: &mut egui::Ui,
+    id: NodeId,
+    revision: u64,
+    name: &mut String,
+) {
+    #[derive(Clone)]
+    struct Draft {
+        id: NodeId,
+        revision: u64,
+        last_frame: u64,
+        original: String,
+        text: String,
+    }
+
+    // One active transaction per Inspector. Selection changes, project
+    // replacement/undo, or a hidden Inspector invalidate the old draft.
+    let key = ui.make_persistent_id("inspector_display_name_transaction");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let draft = ui.data(|data| data.get_temp::<Draft>(key)).filter(|draft| {
+        draft.id == id
+            && draft.revision == revision
+            && draft.original == *name
+            && frame.saturating_sub(draft.last_frame) <= 1
+    });
+
+    if let Some(mut draft) = draft {
+        inspector_node_name(ui, id, &mut draft.text);
+        ui.label(theme::small("確定すると現在の入力欄の名前を反映します。"));
+        let (apply, cancel) = ui
+            .horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(draft.text != *name, egui::Button::new("名前を確定"))
+                    .clicked();
+                let cancel = ui.button("名前の変更をキャンセル").clicked();
+                (apply, cancel)
+            })
+            .inner;
+        if cancel || apply {
+            if apply && !cancel {
+                *name = draft.text;
+            }
+            ui.data_mut(|data| data.remove::<Draft>(key));
+        } else {
+            draft.last_frame = frame;
+            ui.data_mut(|data| data.insert_temp(key, draft));
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<Draft>(key));
+        ui.label("名前");
+        ui.label(if name.is_empty() {
+            "（空の名前）"
+        } else {
+            name.as_str()
+        });
+        if ui.button("名前を編集").clicked() {
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    key,
+                    Draft {
+                        id,
+                        revision,
+                        last_frame: frame,
+                        original: name.clone(),
+                        text: name.clone(),
+                    },
+                );
+            });
+        }
+    }
+}
+
 fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
     use crate::canvas::{INPUT_TRANSFORM_OPTIONS, input_transform_label};
     use nodes::data_tree::PORT_PREFIX;
@@ -6546,6 +6620,10 @@ mod inspector_name_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "inspector_display_name_tests.rs"]
+mod inspector_display_name_tests;
 
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]
