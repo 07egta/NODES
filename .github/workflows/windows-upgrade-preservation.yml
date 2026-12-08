@@ -22,9 +22,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify exact head and run independent QA fixtures
+      - name: Verify exact head
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
+        run: >-
           python -c "import os,subprocess; actual=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(); print('checkout:',actual); assert actual==os.environ['EXPECTED_HEAD']"
-          python -m unittest discover -s tests/windows_upgrade_preservation -v
+      - name: Run independent QA fixtures
+        run: python -m unittest discover -s tests/windows_upgrade_preservation -v
