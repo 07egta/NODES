@@ -142,9 +142,7 @@ impl CompensatedMoment {
 /// a global shift loses small centroid coordinates even with compensated sums.
 /// The returned moment is scaled by six, not twenty-four, to avoid an extra
 /// factor of four in the world-coordinate products.
-fn compound_moments<'a>(
-    mut faces: impl Iterator<Item = &'a FaceSums>, counts: &[usize], origins: &[Vec3],
-) -> Option<(f64, f64, Vec3)> {
+fn compound_moments<'a>(mut faces: impl Iterator<Item = &'a FaceSums>, counts: &[usize], origins: &[Vec3]) -> Option<(f64, f64, Vec3)> {
     let (mut area, mut offset) = (0.0, 0usize);
     let mut volume = CompensatedMoment::default();
     let mut world = [CompensatedMoment::default(); 3];
@@ -642,7 +640,7 @@ mod tests {
     fn analytic_cube_faces(side: f64, sign: f64) -> [FaceSums; 6] {
         let v6 = sign * side.powi(3);
         std::array::from_fn(|i| {
-            let normal = [Vec3::X, Vec3::Y, Vec3::Z][i / 2] * if i % 2 == 0 { -1.0 } else { 1.0 };
+            let normal = [Vec3::X, Vec3::Y, Vec3::Z][i / 2] * if i & 1 == 0 { -1.0 } else { 1.0 };
             (side * side, v6, normal * (1.5 * side * v6), normal * (sign * side * side))
         })
     }
@@ -754,12 +752,12 @@ mod tests {
             let iterations = (1_000_000 / count).max(100);
             let started = Instant::now();
             for _ in 0..iterations {
-                black_box(legacy_compound(black_box(&faces), &origins, origin));
+                let _ = black_box(legacy_compound(black_box(&faces), &origins, origin));
             }
             let old = started.elapsed().as_secs_f64() / iterations as f64;
             let started = Instant::now();
             for _ in 0..iterations {
-                black_box(compound_moments(black_box(faces.iter()), &counts, &origins));
+                let _ = black_box(compound_moments(black_box(faces.iter()), &counts, &origins));
             }
             let new = started.elapsed().as_secs_f64() / iterations as f64;
             println!("{count} shells: legacy {old:.9} s, new {new:.9} s per reduction");
