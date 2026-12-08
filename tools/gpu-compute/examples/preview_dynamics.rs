@@ -28,6 +28,11 @@ struct Receipt {
     cpu_oracle_wall: Duration,
     max_candidate_error: f64,
     frame_fallbacks: usize,
+    hybrid_frames: usize,
+    patch_sample_fallbacks: usize,
+    restored_sample_fallbacks: usize,
+    max_frame_position_error: f64,
+    max_frame_velocity_error: f64,
 }
 
 fn cancelled(cancel: &AtomicBool) -> Result<()> {
@@ -68,6 +73,8 @@ struct Runner<'a> {
     gpu: Option<&'a mut GpuEngine>,
     cancel: &'a AtomicBool,
     receipt: Receipt,
+    // Exercise candidate formulas in CPU-only unit tests; not GPU evidence.
+    emulate_hybrid: bool,
 }
 
 impl Runner<'_> {
@@ -157,6 +164,7 @@ fn transform(points: &[P], rows: [[f64; 4]; 3], run: &mut Runner<'_>) -> Result<
         let reference: Vec<P> = local.iter().map(|&p| affine(p, linear)).collect();
         run.receipt.cpu_oracle_wall += start.elapsed();
         let zeros = vec![[0.0; 3]; local.len()];
+        let exact = reference.clone();
         let values = run.batch(
             Operation::Affine(linear.map(|r| r.map(|x| x as f32))),
             &local,
@@ -164,12 +172,18 @@ fn transform(points: &[P], rows: [[f64; 4]; 3], run: &mut Runner<'_>) -> Result<
             reference,
             POSITION_TOL,
         )?;
-        for p in values {
+        for (p, reference) in values.into_iter().zip(exact) {
             let p = add(p, target_origin);
-            if !finite(p) {
+            let reference = add(reference, target_origin);
+            if !finite(reference) {
                 return Err("non-finite transformed point".into());
             }
-            out.push(p);
+            if finite(p) && norm(sub(p, reference)) <= POSITION_TOL {
+                out.push(p);
+            } else {
+                run.receipt.restored_sample_fallbacks += 1;
+                out.push(reference);
+            }
         }
     }
     cancelled(run.cancel)?;
@@ -308,17 +322,19 @@ fn patch(
         let d = run.batch(Operation::Affine(denominator.map(|r| r.map(|x| x as f32))), &inputs, &zeros, dr, 0.0000001)?;
         for ((n, d), reference) in n.into_iter().zip(d).zip(exact) {
             let p = n.map(|x| x/d[0]);
-            let chosen = if d[0] > 0.0 && finite(p) && norm(sub(p, reference)) <= POSITION_TOL {
-                p
-            } else {
-                run.receipt.fallback_batches += 1;
-                reference
-            };
-            let p = add(chosen, origin);
-            if !finite(p) {
+            let world = add(p, origin);
+            let exact_world = add(reference, origin);
+            if !finite(exact_world) {
                 return Err("patch origin overflow".into());
             }
-            out.push(p);
+            if d[0] > 0.0 && finite(world) && norm(sub(p, reference)) <= POSITION_TOL
+                && norm(sub(world, exact_world)) <= POSITION_TOL
+            {
+                out.push(world);
+            } else {
+                run.receipt.patch_sample_fallbacks += 1;
+                out.push(exact_world);
+            }
         }
     }
     cancelled(run.cancel)?;
@@ -351,8 +367,9 @@ fn step(
             true
         }
     });
-    if run.gpu.is_none() || cfg.floor.is_some() || cfg.iterations != 1 || !disjoint {
-        if run.gpu.is_some() {
+    let try_hybrid = run.gpu.is_some() || run.emulate_hybrid;
+    if !try_hybrid || cfg.floor.is_some() || cfg.iterations != 1 || !disjoint {
+        if try_hybrid {
             run.receipt.frame_fallbacks += 1;
         }
         cancelled(run.cancel)?;
@@ -407,10 +424,13 @@ fn step(
         .map(|(&a,&b)| norm(sub(a,b))).fold(0.0_f64,f64::max);
     let ve = predicted.velocities.iter().zip(&reference.velocities)
         .map(|(&a,&b)| norm(sub(a,b))).fold(0.0_f64,f64::max);
+    run.receipt.max_frame_position_error = run.receipt.max_frame_position_error.max(pe);
+    run.receipt.max_frame_velocity_error = run.receipt.max_frame_velocity_error.max(ve);
     valid &= predicted.positions.iter().chain(&predicted.velocities).all(|&p| finite(p))
         && pe <= 0.00001 && ve <= 0.0001;
     cancelled(run.cancel)?;
     if valid {
+        run.receipt.hybrid_frames += 1;
         *state = predicted;
     } else {
         run.receipt.frame_fallbacks += 1;
@@ -425,7 +445,14 @@ fn config() -> xpbd::Settings {
 
 fn bench(gpu: Option<&mut GpuEngine>) -> Result<()> {
     let cancel = AtomicBool::new(false);
-    let mut run = Runner { gpu, cancel: &cancel, receipt: Receipt::default() };
+    let require_gpu = gpu.is_some();
+    let mut run = Runner { gpu, cancel: &cancel, receipt: Receipt::default(), emulate_hybrid: false };
+    let mut invalid_receipts = 0;
+    fn failed(r: &Receipt, require_gpu: bool) -> usize {
+        usize::from(require_gpu && (r.verified_batches == 0 || r.fallback_batches != 0
+            || r.frame_fallbacks != 0 || r.patch_sample_fallbacks != 0
+            || r.restored_sample_fallbacks != 0))
+    }
     for count in [100_000, MAX_POINTS] {
         let points: Vec<P> = (0..count).map(|i| [1e8 + (i%1000) as f64*0.125, -1e8 + (i/1000) as f64*0.125, 2e8]).collect();
         let triangles: Vec<[P;3]> = points.iter().map(|&p| [p, add(p,[1.0,0.0,0.0]), add(p,[0.0,1.0,0.0])]).collect();
@@ -437,16 +464,19 @@ fn bench(gpu: Option<&mut GpuEngine>) -> Result<()> {
             assert_eq!(result.len(), count);
             assert!(norm(sub(result[0], [1e8+3.0,1e8-2.0,2e8+4.0])) <= POSITION_TOL);
             println!("transform n={count} repeat={repeat} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
+            invalid_receipts += failed(&run.receipt, require_gpu);
             run.receipt = Receipt::default();
             let start = Instant::now();
             let result = normals(&triangles, &mut run)?;
             assert!(result.iter().all(|&p| norm(sub(p,[0.,0.,1.])) <= 0.0001));
             println!("normals n={count} repeat={repeat} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
+            invalid_receipts += failed(&run.receipt, require_gpu);
             run.receipt = Receipt::default();
             let start = Instant::now();
             let result = patch([[1e8,0.,0.],[1e8+1.,0.,0.],[1e8,1.,0.],[1e8+1.,1.,1.]], [1.,2.,1.,2.], &uv, &mut run)?;
             assert_eq!(result.len(), count);
             println!("patch n={count} repeat={repeat} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
+            invalid_receipts += failed(&run.receipt, require_gpu);
         }
     }
     for count in [1000, 10_000, 60_000] {
@@ -462,7 +492,11 @@ fn bench(gpu: Option<&mut GpuEngine>) -> Result<()> {
             let residual = edges.iter().map(|e| (norm(sub(state.positions[e.a],state.positions[e.b]))-e.rest).abs()).fold(0.0_f64,f64::max);
             assert!(residual <= 0.0001);
             println!("xpbd n={count} repeat={repeat} residual={residual} wall_ms={:.3} {:?}", start.elapsed().as_secs_f64()*1000., run.receipt);
+            invalid_receipts += failed(&run.receipt, require_gpu);
         }
+    }
+    if invalid_receipts != 0 {
+        return Err(format!("{invalid_receipts} workloads were not fully GPU-verified; not hardware acceptance evidence"));
     }
     Ok(())
 }
@@ -498,7 +532,7 @@ mod tests {
     #[test]
     fn cpu_geometry_and_rational_patch() {
         let cancel = AtomicBool::new(false);
-        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default() };
+        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default(), emulate_hybrid: false };
         let p = [1e8, -1e8, 2e8];
         assert_eq!(transform(&[p, add(p,[1.,2.,3.])], [[0.,-1.,0.,3.],[1.,0.,0.,-2.],[0.,0.,1.,4.]], &mut run).unwrap(), vec![[1e8+3.,1e8-2.,2e8+4.],[1e8+1.,1e8-1.,2e8+7.]]);
         assert_eq!(normals(&[[p,add(p,[1.,0.,0.]),add(p,[0.,1.,0.])],[p,p,p]], &mut run).unwrap(), vec![[0.,0.,1.],[0.;3]]);
@@ -515,7 +549,7 @@ mod tests {
     #[test]
     fn chunk_boundary_and_atomic_cancel() {
         let cancel = AtomicBool::new(false);
-        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default() };
+        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default(), emulate_hybrid: false };
         let points = vec![[1e8,2.,3.];MAX_COUNT+1];
         let rows = [[1.,0.,0.,1.],[0.,1.,0.,0.],[0.,0.,1.,0.]];
         assert_eq!(transform(&points,rows,&mut run).unwrap(),vec![[1e8+1.,2.,3.];points.len()]);
@@ -529,9 +563,51 @@ mod tests {
     }
 
     #[test]
+    fn independent_distance_candidate_matches_authoritative_solver() {
+        let cancel = AtomicBool::new(false);
+        let mut run = Runner {
+            gpu: None,
+            cancel: &cancel,
+            receipt: Receipt::default(),
+            emulate_hybrid: true,
+        };
+        let initial = xpbd::State {
+            positions: vec![[0., 0., 0.], [2., 0., 0.], [4., 1., 0.], [6., 0., 0.]],
+            velocities: vec![[0.; 3], [0.2, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0; 3]],
+            frame: 0,
+        };
+        let weights = [0., 1., 2., 1.];
+        let disjoint = [
+            xpbd::Distance { a: 0, b: 1, rest: 1., compliance: 0. },
+            xpbd::Distance { a: 2, b: 3, rest: 1.5, compliance: 0.0001 },
+        ];
+        let mut cfg = config();
+        cfg.damping = 0.05;
+        let mut expected = initial.clone();
+        let mut actual = initial.clone();
+        xpbd::step(&mut expected, &weights, &disjoint, cfg, &|| false).unwrap();
+        step(&mut actual, &weights, &disjoint, cfg, &mut run).unwrap();
+        assert_eq!(actual.frame, expected.frame);
+        assert_eq!(actual.positions[0], initial.positions[0]);
+        assert_eq!(run.receipt.hybrid_frames, 1);
+        assert_eq!(run.receipt.frame_fallbacks, 0);
+        assert_eq!(run.receipt.verified_batches, 0);
+        for (a, b) in actual.positions.iter().zip(&expected.positions) {
+            assert!(norm(sub(*a, *b)) < 1e-9);
+        }
+        let shared = [disjoint[0], xpbd::Distance { a: 1, b: 2, rest: 1., compliance: 0. }];
+        let mut expected = initial.clone();
+        let mut actual = initial;
+        xpbd::step(&mut expected, &weights, &shared, cfg, &|| false).unwrap();
+        step(&mut actual, &weights, &shared, cfg, &mut run).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(run.receipt.frame_fallbacks, 1);
+    }
+
+    #[test]
     fn free_fall_and_pinned_spring_cpu_reference() {
         let cancel = AtomicBool::new(false);
-        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default() };
+        let mut run = Runner { gpu: None, cancel: &cancel, receipt: Receipt::default(), emulate_hybrid: false };
         let mut state = xpbd::State { positions:vec![[0.;3]],velocities:vec![[0.;3]],frame:0 };
         for _ in 0..1000 {
             step(&mut state,&[1.],&[],config(),&mut run).unwrap();
