@@ -1806,7 +1806,6 @@ fn push_oriented(mesh: &mut Mesh, tri: [u32; 3], outside: [f64; 3]) {
 mod tests {
     use super::*;
 
-
     fn scalar_test_grid(extent: f64, res: usize) -> Lattice {
         let side = res + 2;
         Lattice {
@@ -1869,7 +1868,8 @@ mod tests {
             for z in 0..side {
                 let checked = |p: [f64; 3]| {
                     let i = calls.get();
-                    let expected = reference.point_at(i % side, (i / side) % side, i / (side * side));
+                    let expected =
+                        reference.point_at(i % side, (i / side) % side, i / (side * side));
                     assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
                     calls.set(i + 1);
                     field(p)
@@ -1946,7 +1946,8 @@ mod tests {
             assert!(result.is_err());
         }
         for extent in [0., -1., f64::NAN, f64::INFINITY, f64::MAX] {
-            let result = mesh_scalar_field(extent, 8, |_| panic!("invalid extent sampled"), &|| false);
+            let result =
+                mesh_scalar_field(extent, 8, |_| panic!("invalid extent sampled"), &|| false);
             assert!(result.is_err());
         }
     }
@@ -1957,7 +1958,9 @@ mod tests {
         use std::hint::black_box;
         use std::time::Instant;
 
-        println!("field,res,samples,legacy_ms,cached_ms,legacy_ring_bytes,cached_ring_plus_axis_bytes");
+        println!(
+            "field,res,samples,legacy_ms,cached_ms,legacy_ring_bytes,cached_ring_plus_axis_bytes"
+        );
         for res in [8, 16, 24, 32, 48, 64] {
             let extent = 3.7;
             let side = res + 2;
@@ -1974,20 +1977,19 @@ mod tests {
                     let start = Instant::now();
                     for _ in 0..repeats {
                         let mut grid = scalar_test_grid(extent, res);
-                        let axis = if legacy {
-                            [(0., 0.); MAX_SCALAR_RES + 2]
-                        } else {
-                            scalar_sample_axis(&grid, extent)
-                        };
-                        for z in 0..side {
-                            if legacy {
+                        if legacy {
+                            for z in 0..side {
                                 fill_scalar_plane_reference(&mut grid, extent, z, &field, &|| false)
                                     .unwrap();
-                            } else {
+                                black_box(&grid.values);
+                            }
+                        } else {
+                            let axis = scalar_sample_axis(&grid, extent);
+                            for z in 0..side {
                                 fill_scalar_plane(&mut grid, &axis[..side], z, &field, &|| false)
                                     .unwrap();
+                                black_box(&grid.values);
                             }
-                            black_box(&grid.values);
                         }
                     }
                     start.elapsed().as_secs_f64() * 1000. / repeats as f64
