@@ -346,42 +346,35 @@ fn weave(
         return Err("パターンが空です。".into());
     }
     too_many(a.len().saturating_add(b.len()))?;
+    // A stream absent from the pattern must not contribute to the result.
+    // Keep the original input-size check above, even for unselected streams.
+    let a = if order.contains(&0) { a } else { &[] };
+    let b = if order.contains(&1) { b } else { &[] };
     let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
     let mut step = 0usize;
-    let mut stalled = 0usize;
-    while taken_a < a.len() || taken_b < b.len() {
+    while taken_a < a.len() && taken_b < b.len() {
         if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
-        let side = order.get(step % order.len()).copied().unwrap_or(0);
+        let side = order[step % order.len()];
         step += 1;
-        let next = if side == 0 {
-            let v = a.get(taken_a);
-            if v.is_some() {
-                taken_a += 1;
-            }
-            v
+        if side == 0 {
+            out.push(a[taken_a].clone());
+            taken_a += 1;
         } else {
-            let v = b.get(taken_b);
-            if v.is_some() {
-                taken_b += 1;
-            }
-            v
-        };
-        match next {
-            Some(v) => {
-                out.push(v.clone());
-                stalled = 0;
-            }
-            None => {
-                // The pattern only names a list that has run out: nothing more can be taken.
-                stalled += 1;
-                if stalled > order.len() {
-                    break;
-                }
-            }
+            out.push(b[taken_b].clone());
+            taken_b += 1;
         }
+    }
+    // Once a selected stream is exhausted, only one stream can contribute.
+    // Skipping the exhausted slots preserves order without rescanning the
+    // entire pattern per remaining item. Keep cancellation checks in the tail.
+    for (index, value) in a[taken_a..].iter().chain(&b[taken_b..]).enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
+        out.push(value.clone());
     }
     Ok(out)
 }
