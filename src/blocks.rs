@@ -8,6 +8,7 @@
 use crate::model::{Tree, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_DEFINITIONS: usize = 16_384;
 pub const MAX_INSTANCES: usize = 262_144;
@@ -18,21 +19,32 @@ const MAX_EXPANSION_STEPS: usize = 1_000_000;
 const MAX_EXPANSION_DEPTH: usize = 256;
 const MAX_NAME_BYTES: usize = 256;
 
+/// A session-scoped definition handle. The local sequence is not persistent
+/// and handles from different BlockStore values are intentionally distinct.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DefinitionId(u64);
+pub struct DefinitionId {
+    store_id: u64,
+    local_id: u64,
+}
 
 impl DefinitionId {
+    /// Returns the per-store sequence number (not a globally unique or persistent ID).
     pub fn get(self) -> u64 {
-        self.0
+        self.local_id
     }
 }
 
+/// A session-scoped placement handle, valid only in its originating BlockStore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct InstanceId(u64);
+pub struct InstanceId {
+    store_id: u64,
+    local_id: u64,
+}
 
 impl InstanceId {
+    /// Returns the per-store sequence number (not a globally unique or persistent ID).
     pub fn get(self) -> u64 {
-        self.0
+        self.local_id
     }
 }
 
@@ -209,15 +221,39 @@ pub struct BlockUsage {
 }
 
 /// An independent store per scene/session. IDs are not recycled within this store.
+/// The private namespace rejects handles accidentally passed from another store.
 /// No implicit references to live graph nodes, no serialization, no GPU allocation.
-#[derive(Debug, Default)]
+static NEXT_BLOCK_STORE_ID: AtomicU64 = AtomicU64::new(1);
+
+fn allocate_block_store_id() -> u64 {
+    NEXT_BLOCK_STORE_ID
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
+        .expect("BlockStore session namespace exhausted")
+}
+
+#[derive(Debug)]
 pub struct BlockStore {
+    store_id: u64,
     definitions: BTreeMap<DefinitionId, BlockDefinition>,
     names: BTreeMap<String, DefinitionId>,
     instances: BTreeMap<InstanceId, BlockInstance>,
     next_definition: u64,
     next_instance: u64,
     total_members: usize,
+}
+
+impl Default for BlockStore {
+    fn default() -> Self {
+        Self {
+            store_id: allocate_block_store_id(),
+            definitions: BTreeMap::new(),
+            names: BTreeMap::new(),
+            instances: BTreeMap::new(),
+            next_definition: 0,
+            next_instance: 0,
+            total_members: 0,
+        }
+    }
 }
 
 fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
@@ -342,7 +378,7 @@ impl BlockStore {
         if self.definitions.len() >= MAX_DEFINITIONS {
             return Err(BlockError::Capacity("definitions"));
         }
-        let id = DefinitionId(self.next_definition);
+        let id = DefinitionId { store_id: self.store_id, local_id: self.next_definition };
         let next = self
             .next_definition
             .checked_add(1)
@@ -425,7 +461,7 @@ impl BlockStore {
         if self.instances.len() >= MAX_INSTANCES {
             return Err(BlockError::Capacity("instances"));
         }
-        let id = InstanceId(self.next_instance);
+        let id = InstanceId { store_id: self.store_id, local_id: self.next_instance };
         let next = self
             .next_instance
             .checked_add(1)
