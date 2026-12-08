@@ -31,6 +31,14 @@ pub struct DiagnosticsWindow {
 }
 
 impl DiagnosticsWindow {
+    /// Release the old document's index even while this panel is closed.
+    pub(crate) fn project_changed(&mut self) {
+        self.node_index.clear();
+        self.index_revision = None;
+        self.pages = [0; 5];
+        self.inspect_target = None;
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,
@@ -903,5 +911,29 @@ mod tests {
         assert!(find("Before").is_empty());
         assert_eq!(find("AFTER かな"), vec![0]);
         assert!(find("#invalid").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod project_cpu_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn closed_diagnostics_panel_releases_previous_document_index() {
+        let mut window = DiagnosticsWindow {
+            node_index: (1..=1024).map(|id| (id, id as usize - 1)).collect(),
+            index_revision: Some(3),
+            pages: [2; 5],
+            inspect_target: Some(42),
+            query: "keep filter".into(),
+            ..Default::default()
+        };
+        window.project_changed();
+        assert!(window.node_index.is_empty());
+        assert_eq!(window.index_revision, None);
+        assert_eq!(window.inspect_target, None);
+        assert_eq!(window.pages, [0; 5]);
+        assert_eq!(window.query, "keep filter");
+        assert!(!window.open);
     }
 }

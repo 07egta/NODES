@@ -566,6 +566,19 @@ fn insert_point_coordinates(graph: &mut Graph, from: NodeId) -> Result<[NodeId; 
 
 impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
+    /// Unlike undo/redo, replacing a document retires the cached node index and
+    /// minimap even when the canvas is not shown. Keep workspace preferences.
+    pub(crate) fn project_changed(&mut self, ctx: &egui::Context, graph: &Graph) {
+        self.close_coordinate_keyboard_popup(ctx);
+        if let Some(id) = self.wire_menu.take() {
+            egui::Popup::close_id(ctx, id.with("popup"));
+        }
+        self.selected.clear();
+        self.restore_graph(graph);
+        self.node_indices = NodeIndices::default();
+        self.minimap = None;
+    }
+
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
         self.selected.retain(|id| graph.node(*id).is_some());
         self.connecting = None;
@@ -5644,5 +5657,47 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod project_cpu_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_canvas_releases_old_index_and_minimap_without_losing_preferences() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        for i in 0..256 {
+            graph.add(NodeKind::Number, [i as f32, 0.]).unwrap();
+        }
+        let mut canvas = GraphCanvas::default();
+        canvas.snap = true;
+        canvas.hide_minimap = true;
+        canvas.node_indices.update(&graph.nodes);
+        canvas.minimap = MinimapDrawing::new(
+            &graph.nodes,
+            &canvas.selected,
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(180., 100.)),
+            false,
+            1.,
+            egui::epaint::TessellationOptions::default(),
+        );
+        let mesh = match &canvas.minimap.as_ref().unwrap().shape {
+            Shape::Mesh(mesh) => std::sync::Arc::downgrade(mesh),
+            _ => panic!("expected a CPU minimap mesh"),
+        };
+        let old_id = graph.nodes[0].id;
+        canvas.selected.insert(old_id);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            canvas.project_changed(ctx, &Graph::default());
+        });
+        assert!(mesh.upgrade().is_none());
+        assert!(canvas.node_indices.order.is_empty());
+        assert_eq!(canvas.node_indices.order.capacity(), 0);
+        assert_eq!(canvas.node_indices.by_id.capacity(), 0);
+        assert!(canvas.node_indices.get(old_id).is_none());
+        assert!(canvas.selected.is_empty());
+        assert!(canvas.snap && canvas.hide_minimap);
     }
 }

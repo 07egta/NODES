@@ -854,12 +854,11 @@ impl NodesApp {
         if let Some((project, path)) = new {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
-            self.close_unaccepted_3dm_picker();
+            self.close_unaccepted_document_picker();
             self.project = project;
+            self.reset_document_ui(ctx);
             self.stl_export.project_changed();
             self.tutorial.project_changed();
-            self.clipboard.clear();
-            self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
@@ -870,8 +869,6 @@ impl NodesApp {
             self.last_autosave = Instant::now() - Duration::from_secs(20);
             self.history = History::default();
             self.suppress_history = true;
-            self.canvas.selected.clear();
-            self.canvas.restore_graph(&self.project.graph);
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
@@ -880,8 +877,6 @@ impl NodesApp {
             // The next queue_compute must publish the new revision even though
             // the old document may still have a snapshot in flight.
             self.in_flight = None;
-            self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-            self.preview_cache = None;
             self.diagnostics = None;
             self.queue_compute();
             self.preview_mode = 0;
@@ -890,14 +885,31 @@ impl NodesApp {
             }
         }
     }
-    /// The suggested destination belongs to the previously visible document.
-    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
-    fn close_unaccepted_3dm_picker(&mut self) {
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::Export3dm)
-        {
+    /// Drop document-owned UI allocations and intents even when their panels
+    /// are hidden. This runs only after the replacement has been accepted.
+    fn reset_document_ui(&mut self, ctx: &egui::Context) {
+        self.preview_cache = None;
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.diagnostics_window.project_changed();
+        self.canvas.project_changed(ctx, &self.project.graph);
+        self.clipboard = Vec::new();
+        self.clipboard_marker = None;
+        self.edits = EditTracker::new(&self.project);
+        self.import_target = None;
+        self.part_target = None;
+        self.step_export = None;
+        self.gcode_node = None;
+        self.after_save = None;
+        self.gcode.project_changed();
+    }
+
+    /// Unaccepted import/export/save destinations belong to the old document.
+    /// An accepted 3DM export owns its geometry snapshot and must still finish.
+    /// Opening a file and choosing the global slicer are not node-bound tasks.
+    fn close_unaccepted_document_picker(&mut self) {
+        if self.file_picker.as_ref().is_some_and(|picker| {
+            !matches!(picker.task, FileTask::Open | FileTask::PickSlicer)
+        }) {
             self.file_picker = None;
         }
     }
@@ -4351,41 +4363,40 @@ impl NodesApp {
             self.recovery.clear();
         } else if let Some(path) = selected {
             match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.project = recovery;
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    self.clipboard.clear();
-                    self.clipboard_marker = None;
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport = Viewport::default();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
+                Ok(recovery) => self.install_recovered_project(recovery, ctx),
                 Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
             }
         }
     }
+    fn install_recovered_project(&mut self, recovery: Project, ctx: &egui::Context) {
+        crate::gcode_ui::script_project_changed(ctx);
+        self.replaced_document_this_frame = true;
+        self.close_unaccepted_document_picker();
+        self.project = recovery;
+        self.reset_document_ui(ctx);
+        self.file_path = None;
+        self.stl_export.project_changed();
+        self.tutorial.project_changed();
+        self.wire_source = None;
+        self.palette_open = false;
+        self.cage_edit = Default::default();
+        self.history = History::default();
+        self.viewport = Viewport::default();
+        self.preview_revision = None;
+        self.evaluation = None;
+        // Do not let the previous document's in-flight revision
+        // block (or be mistaken for) the recovery document's work.
+        self.in_flight = None;
+        self.diagnostics = None;
+        self.recovery.clear();
+        self.recovery_slot = None;
+        self.last_autosave = Instant::now() - Duration::from_secs(20);
+        self.dirty = true;
+        self.suppress_history = true;
+        self.canvas.fit_requested = false;
+        self.queue_compute();
+    }
+
     /// 「名前」: message for the selected node's error, else the first error.
     fn error_line(&self, e: &Evaluation) -> Option<String> {
         let selected = self.canvas.selected.iter().next_back().copied();
@@ -6550,6 +6561,10 @@ mod inspector_name_tests {
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]
 mod live_preview_tests;
+
+#[cfg(test)]
+#[path = "project_cpu_lifecycle_tests.rs"]
+mod project_cpu_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]

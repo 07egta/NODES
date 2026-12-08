@@ -19,6 +19,12 @@ impl GcodeDialog {
         self.estimate = None;
     }
 
+    /// An estimate belongs to the previous document; keep user settings.
+    pub(crate) fn project_changed(&mut self) {
+        self.open = false;
+        self.estimate = None;
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
