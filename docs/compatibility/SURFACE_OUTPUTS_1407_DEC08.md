@@ -32,15 +32,15 @@ Observed head / Check outcomes before this increment:
 - #1294 d15621ae53f1c641771a1167828b8d773422faee: [failure](https://github.com/07egta/NODES/actions/runs/47944007305).
 - #1297 b615832e34b79dd987a022162b21d5f2c6208174: [success](https://github.com/07egta/NODES/actions/runs/47944163375).
 - #1298 d5e44c90f916f2eb8c0f402754f0287f8a5885b7: [failure](https://github.com/07egta/NODES/actions/runs/47944179044).
-- #989 7f7c154348dc86b66fbe478deb49e1fe98a5da88: [failure](https://github.com/07egta/NODES/actions/runs/47783255654).
+- #989 current head b2e0a31372455488b1180285157962dd4c1034a8 is 90 commits behind current main; latest Check run [48020319680 is queued](https://github.com/07egta/NODES/actions/runs/48020319680). Earlier head 7f7c154348dc86b66fbe478deb49e1fe98a5da88 failed at formatting before compilation/tests.
 
 ## Verification
 
-Five authored integration-test functions: non-unit native knot intervals and independent rational formula with first derivatives; skew plane orientation and double flip; translated parallel/opposite/perpendicular guides and Boolean results; analytic saddle K and signed H; unsupported sphere transposition, no-op sphere with aligned guide, cancellation. Absolute tolerance 1e-10 on these small fixtures only, not a general numerical error bound. Run:
+Five authored integration-test functions: non-unit native knot intervals and independent rational formula with first derivatives; transposed point/tangent/normal correspondence; skew plane orientation and double flip; translated parallel/opposite/perpendicular guides and Boolean results; analytic saddle point/tangent/normal mapping plus signed H and K; unsupported sphere transposition, no-op sphere with aligned guide, cancellation. Absolute tolerance 1e-10 on these small fixtures only, not a general numerical error bound. Run:
 ```sh
 cargo fmt --all -- --check
 cargo test --locked --test surface_orientation_outputs_dec08
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
 ```
-No local Rust toolchain or repository checkout (GitHub DNS unavailable). Tests are authored, not executed here. Require Windows/Linux Check and record the exact PR head and actual tested merge SHA; do not mark complete from an earlier head. GH1/GH2 runtime comparison, graph port types and full tree wiring are not verified.
+Rust tests have not been executed locally in this session. PR #1454 current head 9933410623cb4b1af027c438db5015d1bdcbf0f8 has [Check run 48020809009 queued](https://github.com/07egta/NODES/actions/runs/48020809009); Windows is gated on Linux. Require both exact-head jobs and record the actual tested merge SHA; do not mark complete from an earlier head. GH1/GH2 runtime comparison, graph port types and full tree wiring are not verified.
