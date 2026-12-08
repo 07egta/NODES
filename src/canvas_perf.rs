@@ -153,3 +153,150 @@ fn report_canvas_pan(name: &str, graph: Graph, evaluation: Option<&Evaluation>, 
         shape_count as f64 / elapsed.len() as f64
     );
 }
+
+fn collect_grid_dots(
+    shape: &egui::Shape,
+    color: egui::Color32,
+    radius: f32,
+    dots: &mut Vec<egui::Pos2>,
+) {
+    match shape {
+        egui::Shape::Circle(dot)
+            if dot.fill == color && (dot.radius - radius).abs() < 0.0001 =>
+        {
+            dots.push(dot.center);
+        }
+        egui::Shape::Vec(children) => {
+            for child in children {
+                collect_grid_dots(child, color, radius, dots);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn background_grid_display_fixture() {
+    crate::theme::set_mode(crate::theme::Mode::Melt);
+    let ctx = egui::Context::default();
+    let mut canvas = GraphCanvas {
+        hide_minimap: true,
+        ..GraphCanvas::default()
+    };
+    let mut project = Project::new("background grid display", Graph::default());
+    project.pan = [3.0, -5.0];
+    // The old background disappeared at 25%; all three levels now share
+    // exactly the same 24-point visible grid at these transition samples.
+    for zoom in [0.25, 0.5, 1.0] {
+        project.zoom = zoom;
+        let output = canvas_frame(&ctx, &mut canvas, &mut project, None);
+        let rect = canvas.last_rect.unwrap();
+        let radius = 0.8_f32.max(1.0 / output.pixels_per_point.max(0.5));
+        let color = crate::theme::grid_dot();
+        let mut actual = Vec::new();
+        for shape in &output.shapes {
+            collect_grid_dots(&shape.shape, color, radius, &mut actual);
+        }
+        let mut expected = Vec::new();
+        let mut x = rect.left() + 3.0;
+        while x < rect.right() {
+            let mut y = rect.top() + 19.0;
+            while y < rect.bottom() {
+                expected.push(egui::pos2(x, y));
+                y += 24.0;
+            }
+            x += 24.0;
+        }
+        assert!(!expected.is_empty());
+        assert_eq!(actual, expected, "zoom {zoom}");
+        assert_eq!(project.pan, [3.0, -5.0]);
+        assert_eq!(project.zoom, zoom);
+        assert_eq!(super::GRID, 24.0);
+        assert!(!ctx.tessellate(output.shapes, output.pixels_per_point).is_empty());
+    }
+
+    canvas.hide_grid = true;
+    let output = canvas_frame(&ctx, &mut canvas, &mut project, None);
+    let radius = 0.8_f32.max(1.0 / output.pixels_per_point.max(0.5));
+    let mut hidden = Vec::new();
+    for shape in &output.shapes {
+        collect_grid_dots(&shape.shape, crate::theme::grid_dot(), radius, &mut hidden);
+    }
+    assert!(hidden.is_empty());
+}
+
+fn background_grid_frame(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    pan: [f32; 2],
+    zoom: f32,
+    adaptive: bool,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(rect),
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0, crate::theme::canvas_bg());
+            if adaptive {
+                super::background_grid::paint(&painter, rect, pan, zoom, ctx.pixels_per_point());
+            } else {
+                // Pinned legacy display loop, identical spacing and radius.
+                let spacing = super::GRID * zoom;
+                if spacing >= 8.0 {
+                    let mut x = rect.left() + pan[0].rem_euclid(spacing);
+                    while x < rect.right() {
+                        let mut y = rect.top() + pan[1].rem_euclid(spacing);
+                        while y < rect.bottom() {
+                            painter.circle_filled(
+                                egui::pos2(x, y),
+                                0.8,
+                                crate::theme::grid_dot(),
+                            );
+                            y += spacing;
+                        }
+                        x += spacing;
+                    }
+                }
+            }
+        });
+    })
+}
+
+/// Compare only background painting and egui CPU tessellation, not GPU FPS.
+/// cargo test --release --locked --bin NODES benchmark_background_grid -- --ignored --nocapture
+#[test]
+#[ignore = "manual release background grid CPU benchmark"]
+fn benchmark_background_grid() {
+    crate::theme::set_mode(crate::theme::Mode::Melt);
+    for size in [egui::vec2(1280.0, 800.0), egui::vec2(3840.0, 2160.0)] {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for zoom in [0.25, 0.35, 0.5, 0.75, 1.0, 2.0] {
+            for adaptive in [false, true] {
+                let ctx = egui::Context::default();
+                let mut times = Vec::new();
+                let mut shapes = 0;
+                for frame in 0..36 {
+                    let pan = [3.0 + frame as f32 * 0.375, -5.0];
+                    let start = Instant::now();
+                    let output = background_grid_frame(&ctx, rect, pan, zoom, adaptive);
+                    let count = output.shapes.len();
+                    black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+                    if frame >= 6 {
+                        times.push(start.elapsed().as_secs_f64() * 1_000.0);
+                        shapes += count;
+                    }
+                }
+                times.sort_unstable_by(f64::total_cmp);
+                let median = times[times.len() / 2];
+                let p95 = times[(times.len() * 95).div_ceil(100) - 1];
+                println!(
+                    "grid {size:?} zoom={zoom:.2} adaptive={adaptive} p50_ms={median:.3} p95_ms={p95:.3} shapes_per_frame={:.1}",
+                    shapes as f64 / times.len() as f64
+                );
+            }
+        }
+    }
+}

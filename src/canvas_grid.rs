@@ -35,7 +35,7 @@ impl Axis {
     }
 
     fn even(self, index: usize) -> bool {
-        self.first_even == (index % 2 == 0)
+        self.first_even == (index.is_multiple_of(2))
     }
 }
 
@@ -58,7 +58,8 @@ fn finite_rect(rect: Rect) -> bool {
 
 fn mix_background(background: Color32, dot: Color32, weight: f64) -> Color32 {
     let channel = |a: u8, b: u8| {
-        (f64::from(a) + (f64::from(b) - f64::from(a)) * weight).round() as u8
+        let value = f64::from(a) + (f64::from(b) - f64::from(a)) * weight;
+        value.round() as u8
     };
     Color32::from_rgb(
         channel(background.r(), dot.r()),
@@ -92,7 +93,9 @@ impl GridPlan {
         // two-physical-pixel diameter at ordinary desktop DPI (0.5 or above).
         // Do not round the center to a pixel: that would make pans jump.
         let radius = 0.8_f32.max(1.0 / pixels_per_point.max(0.5));
-        let visible = rect.intersect(clip.expand(radius));
+        // Include one physical pixel of antialias fringe across a clip edge.
+        let clip_margin = radius + 1.0 / pixels_per_point.max(0.5);
+        let visible = rect.intersect(clip.expand(clip_margin));
         if !finite_rect(visible) {
             return None;
         }
@@ -211,9 +214,7 @@ mod tests {
         assert_eq!(exact[0], (egui::pos2(13.0, 39.0), DOT));
         assert_eq!(before.len(), exact.len());
         assert_eq!(after.len(), exact.len());
-        for ((p, color), ((b, bc), (a, ac))) in
-            exact.iter().zip(before.iter().zip(after.iter()))
-        {
+        for ((p, color), ((b, bc), (a, ac))) in exact.iter().zip(before.iter().zip(after.iter())) {
             assert_eq!((*color, *bc, *ac), (DOT, DOT, DOT));
             assert!(p.distance(*b) < 0.01);
             assert!(p.distance(*a) < 0.01);
@@ -234,9 +235,15 @@ mod tests {
         let pan = [-73.0, 53.0];
         let full = GridPlan::new(rect, rect, pan, 0.75, 1.0, BG, DOT).unwrap();
         let clipped = GridPlan::new(rect, clip, pan, 0.75, 1.0, BG, DOT).unwrap();
+        let expanded = clip.expand(full.radius + 1.0);
         let expected: Vec<_> = dots(&full)
             .into_iter()
-            .filter(|(p, _)| clip.expand(full.radius).contains(*p))
+            .filter(|(p, _)| {
+                p.x >= expanded.left()
+                    && p.x < expanded.right()
+                    && p.y >= expanded.top()
+                    && p.y < expanded.bottom()
+            })
             .collect();
         assert!(!expected.is_empty());
         assert_eq!(clipped.step, full.step);
@@ -255,8 +262,7 @@ mod tests {
             for dpi in [0.5, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] {
                 for zoom in [0.01, 0.15, 0.25, 0.3334, 0.5, 0.75, 1.0, 2.0, 4.0] {
                     let plan =
-                        GridPlan::new(view, view, [-1.0e7, 1.0e7], zoom, dpi, bg, dot)
-                            .unwrap();
+                        GridPlan::new(view, view, [-1.0e7, 1.0e7], zoom, dpi, bg, dot).unwrap();
                     assert!(plan.radius * dpi >= 1.0 - f32::EPSILON);
                     assert!(plan.step >= MIN_SPACING);
                     assert!(plan.step * f64::from(dpi) >= MIN_PHYSICAL_SPACING);
