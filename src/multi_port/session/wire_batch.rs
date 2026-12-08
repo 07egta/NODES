@@ -226,7 +226,8 @@ impl PortSession {
         if receipt.changed != 0 {
             // Same history/epoch contract as a successful single-wire edit.
             // Existing encode limit is below the history byte budget.
-            self.undo.push(std::mem::replace(&mut self.encoded, encoded));
+            self.undo
+                .push(std::mem::replace(&mut self.encoded, encoded));
             self.redo = Snapshots::default();
             self.document = document;
             self.epoch = Arc::new(super::Epoch);
