@@ -21,7 +21,7 @@
   - 17 cycle ごとに評価キャンセルと再試行
   - worker panic と loopback IPC disconnect を開始時に注入
   - 任意で WGPU dispatch を有効化
-  - 60 秒ごとに cycle p50/p95、fault injection、recovery count を JSONL 出力
+  - 60 秒ごとに cycle p50/p95、fault injection、recovery count を JSONL 出力し、worker panic / IPC disconnect / GPU device loss / evaluation cancel の内訳を final summary に記録
 - `scripts/run_resilience_soak.py`
   - Windows/Linux の RSS、peak RSS、thread count、handle/FD count を標準ライブラリだけで計測
   - supervisor が実プロセスの連続稼働時間を monotonic clock で計測

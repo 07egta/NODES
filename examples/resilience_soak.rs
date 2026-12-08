@@ -158,6 +158,10 @@ fn run() -> Result<(), String> {
     let mut gpu_fallback = 0_u64;
     let mut fault_injections = 0_u64;
     let mut recovery_successes = 0_u64;
+    let mut worker_panic_injections = 0_u64;
+    let mut ipc_disconnect_injections = 0_u64;
+    let mut gpu_device_loss_injections = 0_u64;
+    let mut evaluation_cancel_injections = 0_u64;
     let mut iterations = 0_u64;
     let mut latency_window = Vec::with_capacity(512);
     let started = Instant::now();
@@ -166,9 +170,11 @@ fn run() -> Result<(), String> {
     // These probes use a local channel and loopback only. The current main
     // branch has no production GUI IPC transport to exercise.
     worker_panic_probe()?;
+    worker_panic_injections += 1;
     fault_injections += 1;
     recovery_successes += 1;
     ipc_disconnect_probe()?;
+    ipc_disconnect_injections += 1;
     fault_injections += 1;
     recovery_successes += 1;
 
@@ -218,6 +224,7 @@ fn run() -> Result<(), String> {
             let interrupted = evaluator.evaluate(&project.graph, &|| {
                 polls.fetch_add(1, Ordering::Relaxed) >= 2
             });
+            evaluation_cancel_injections += 1;
             fault_injections += 1;
             if !interrupted.cancelled {
                 return Err("evaluation cancellation injection was not observed".into());
@@ -256,6 +263,7 @@ fn run() -> Result<(), String> {
             &cancel,
         )
         .map_err(|error| format!("CPU fallback after device loss: {error:?}"))?;
+        gpu_device_loss_injections += 1;
         fault_injections += 1;
         if fallback.backend != Backend::CpuFallback(AcceleratorFailure::DeviceLost)
             || fallback.values != vec![[5.0, 7.0, 9.0]]
@@ -341,6 +349,15 @@ fn run() -> Result<(), String> {
         "fault_injections": fault_injections,
         "recovery_successes": recovery_successes,
         "recovery_success_rate": rate,
+        "fault_breakdown": {
+            "worker_panic": worker_panic_injections,
+            "ipc_disconnect": ipc_disconnect_injections,
+            "gpu_device_loss": gpu_device_loss_injections,
+            "evaluation_cancel": evaluation_cancel_injections,
+        },
+        "save_reload_cycles": iterations,
+        "undo_redo_cycles": iterations,
+        "recovery_slot_cycles": iterations,
         "gpu_requested": use_gpu,
         "gpu_adapter": adapter_name,
         "gpu_verified": gpu_verified,

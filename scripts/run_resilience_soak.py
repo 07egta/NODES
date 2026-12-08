@@ -327,8 +327,10 @@ def start(args) -> int:
     state = Path(args.state_dir).resolve()
     state.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(state / "workspace", ignore_errors=True)
-    if (state / "supervisor.pid").exists() and pid_alive(
-        int((state / "supervisor.pid").read_text(encoding="ascii").strip())
+    if (
+        not (state / "summary.json").exists()
+        and (state / "supervisor.pid").exists()
+        and pid_alive(int((state / "supervisor.pid").read_text(encoding="ascii").strip()))
     ):
         raise RuntimeError("a resilience soak supervisor is already running in this directory")
 
