@@ -81,9 +81,18 @@ mod tests {
     #[test]
     fn display_fixtures_are_explicit() {
         let samples = [
-            (0, 0, 0, false, false, "選択 0 · ノード 0 · 接続 0", "未保存の新規作品"),
-            (2, 10, 7, true, true, "選択 2 · ノード 10 · 接続 7", "未保存の変更"),
-            (3, 16_384, 20_000, false, true, "選択 3 · ノード 16384 · 接続 20000", "保存済み"),
+            (
+                0, 0, 0, false, false,
+                "選択 0 · ノード 0 · 接続 0", "未保存の新規作品",
+            ),
+            (
+                2, 10, 7, true, true,
+                "選択 2 · ノード 10 · 接続 7", "未保存の変更",
+            ),
+            (
+                3, 16_384, 20_000, false, true,
+                "選択 3 · ノード 16384 · 接続 20000", "保存済み",
+            ),
         ];
         for (selected, nodes, connections, dirty, has_path, counts, saved) in samples {
             let state = StatusMetrics {
