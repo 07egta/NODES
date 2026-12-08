@@ -1320,3 +1320,8 @@
 - [PR #1905](https://github.com/07egta/NODES/pull/1905) の旧main `0026bdeb` 上の署名候補 `811d8695` は、[Check 48175938854](https://github.com/07egta/NODES/actions/runs/48175938854) でLinux 2,249件・Windows 2,245件合格、失敗0。Windows配布ZIPの1,033ファイルとビルド情報を独立確認。Windowsで実行したのはCI内の回帰テストと配布CLIの起動確認で、同一の数値110項目の実機比較は未実施。最新mainの合格ではなく、保留ラベルを維持。
 - [PR #585](https://github.com/07egta/NODES/pull/585) の `b34fa3f5` 上の候補 `9f886302` はLinux 2,227件合格・失敗0。配布CLIで平行移動・両面の向きを含む36例が解析値と一致し、保存・再読込でも維持。Windows検証中で、現main `2460886` の合格ではない。
 - `b34fa3f5` のLinux版で、日本語と空白を含む経路から作品を再読込し、同じSTL（11,808面）を出力できた。既存の通常ファイルへの上書きは成功。出力先がフォルダ、または親フォルダがない場合はエラーとなり、原本・既存出力・フォルダ内の原稿は変わらなかった。WindowsやGUIの保存操作を検証したものではない。
+
+### 2026-12-09 08:35 JST — ASCII STLの旧候補が両OS合格、新mainで再検証（#595）
+
+- [PR #595](https://github.com/07egta/NODES/pull/595) の署名候補 `2b427ae1` は、[チェック](https://github.com/07egta/NODES/actions/runs/48177289689) でLinux 2,227件、Windows 2,223件合格・失敗0。改行種類と行番号・構造の回帰テストが両OSで合格。Windows ZIPとビルド情報、1,033ファイルの整合性も独立確認。
+- 自動キューは旧候補を「現行mainを含まない」と保留。同じ2ファイルを現main `2460886` に追従し、先端 `beead9ac`、署名候補 `b2346d69`、ツリー `00300c56` の [Check 48187853031](https://github.com/07egta/NODES/actions/runs/48187853031) を開始。新候補が両OSで合格するまで未マージ。
