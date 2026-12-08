@@ -288,7 +288,13 @@ def main():
                 row["baseline"] = dict(existing=old, added=witness)
                 if any(x["status"] != "survived" for x in [*old, witness]):
                     row["reason"] = "baseline did not pass"
-                    checkpoint()
+                checkpoint()
+
+            # All baseline executables must run before the first source change.
+            # Cargo can overwrite their paths when rebuilding a mutant.
+            for row in rows:
+                cid = row["id"]
+                if "reason" in row:
                     continue
                 source = work / row["path"]
                 original = source.read_bytes()
@@ -312,6 +318,12 @@ def main():
                                               True, work, env)
                         row["existing_results"], row["added_result"] = before, after
                         statuses = [x["status"] for x in before]
+                        # Do not hide a timeout or crash behind another killed test.
+                        if any(s not in ("killed", "survived")
+                               for s in [*statuses, after["status"]]):
+                            row["outcome"] = "inconclusive"
+                            checkpoint()
+                            continue
                         row["before_status"] = combine(statuses)
                         row["after_status"] = combine([*statuses, after["status"]])
                         outcome = row["after_status"]
