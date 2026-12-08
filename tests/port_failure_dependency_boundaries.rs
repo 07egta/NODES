@@ -14,11 +14,7 @@ fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
 }
 
 fn param(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
-    graph
-        .node_mut(id)
-        .unwrap()
-        .params
-        .insert(key.into(), value);
+    graph.node_mut(id).unwrap().params.insert(key.into(), value);
 }
 
 fn numbers(items: &[f64]) -> Tree {
