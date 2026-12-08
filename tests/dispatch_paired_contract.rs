@@ -65,7 +65,10 @@ fn dispatch_declares_distinct_generic_ports_in_a_b_order() {
         .filter(|port| port.id != 0)
         .map(|port| (port.id, port.label, port.kind))
         .collect();
-    assert_eq!(named, vec![(1, "A", DataType::Any), (2, "B", DataType::Any)]);
+    assert_eq!(
+        named,
+        vec![(1, "A", DataType::Any), (2, "B", DataType::Any)]
+    );
 }
 
 #[test]
