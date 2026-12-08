@@ -1019,7 +1019,9 @@ fn plane_point_events(
         if let Some(&q) = path.get(k + 1) {
             let fb = distance(q)?;
             if fa == 0. && fb == 0. {
-                return Err("曲線と平面の重複区間は未対応です。交点だけでは表現できません。".into());
+                return Err(
+                    "曲線と平面の重複区間は未対応です。交点だけでは表現できません。".into(),
+                );
             }
             if (fa < 0. && fb > 0.) || (fa > 0. && fb < 0.) {
                 out.push(lerp(p, q, fa / (fa - fb)));
@@ -1045,27 +1047,38 @@ fn framed_plane_intersection(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> 
     let y = cross(normal, x);
     let path = dense_path(c, stop)?;
     let tolerance = crate::kernel_bridge::tol::ABS;
-    let hits = plane_point_events(&path, |p| dot(sub(p, origin), normal), tolerance, c.closed, stop)?;
+    let hits = plane_point_events(
+        &path,
+        |p| dot(sub(p, origin), normal),
+        tolerance,
+        c.closed,
+        stop,
+    )?;
     match kind {
         K::CurvePlaneFramePoints => hits.into_iter().map(point_value).collect(),
-        K::CurvePlaneFrameUv => hits.into_iter().map(|p| {
-            let r = sub(p, origin);
-            point_value([dot(r, x), dot(r, y), 0.])
-        }).collect(),
+        K::CurvePlaneFrameUv => hits
+            .into_iter()
+            .map(|p| {
+                let r = sub(p, origin);
+                point_value([dot(r, x), dot(r, y), 0.])
+            })
+            .collect(),
         K::CurvePlaneFrameParams => {
             let g = crate::curve_nodes::geometry(c)?;
-            hits.into_iter().map(|p| {
-                cancelled(stop)?;
-                let t = g.closest_parameter(p, stop)?;
-                let q = g.point(t)?;
-                if !(0. ..=1.).contains(&t)
-                    || dist(p, q) > tolerance * 10.
-                    || dot(sub(q, origin), normal).abs() > tolerance * 10.
-                {
-                    return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
-                }
-                Ok(Value::Number(t))
-            }).collect()
+            hits.into_iter()
+                .map(|p| {
+                    cancelled(stop)?;
+                    let t = g.closest_parameter(p, stop)?;
+                    let q = g.point(t)?;
+                    if !(0. ..=1.).contains(&t)
+                        || dist(p, q) > tolerance * 10.
+                        || dot(sub(q, origin), normal).abs() > tolerance * 10.
+                    {
+                        return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
+                    }
+                    Ok(Value::Number(t))
+                })
+                .collect()
         }
         _ => Err("不明な曲線・平面交差出力です。".into()),
     }
