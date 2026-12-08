@@ -2682,6 +2682,14 @@ impl NodesApp {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
             }
         }
+        if node.kind == NodeKind::PathCompare {
+            ui.label(theme::small(
+                "マスク例: {*;1}（* は 0 個以上の段、? は任意の 1 段）",
+            ));
+            if let Some(n) = self.project.graph.node_mut(id) {
+                ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
+            }
+        }
         if node.kind == NodeKind::ManualTrigger
             && let Some(n) = self.project.graph.node_mut(id)
         {

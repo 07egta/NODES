@@ -1030,6 +1030,7 @@ pub enum NodeKind {
     IsNull,
     ReplaceNull,
     ReplacePaths,
+    DeconstructPath,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1858,6 +1859,7 @@ impl NodeKind {
             Self::IsNull,
             Self::ReplaceNull,
             Self::ReplacePaths,
+            Self::DeconstructPath,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2620,7 +2622,7 @@ pub struct Node {
     #[serde(deserialize_with = "deserialize_unique_map")]
     pub inputs: BTreeMap<String, NodeId>,
     pub preview: bool,
-    /// Script source of a `Script` node. Empty (and not saved) for other nodes.
+    /// Text setting used by Script and text-configured operation nodes (for example path masks).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub script: String,
     /// Definition id (`Graph::clusters`) of a `Cluster` node.
@@ -2692,6 +2694,8 @@ impl Graph {
                 default.into()
             } else if kind == NodeKind::PathMapper {
                 "{A;B}->{B;A}".into()
+            } else if kind == NodeKind::PathCompare {
+                "{*}".into()
             } else if kind == NodeKind::SplitTree {
                 "{0;*}".into()
             } else {

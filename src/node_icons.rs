@@ -3094,6 +3094,15 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::DeconstructPath,
+        &[
+            Part::Dot([0.15, 0.3]),
+            Part::Dot([0.5, 0.5]),
+            Part::Dot([0.85, 0.7]),
+            Part::Line(&[[0.15, 0.3], [0.5, 0.5], [0.85, 0.7]]),
+        ],
+    ),
+    (
         NodeKind::PathCompare,
         &[
             Part::Line(&[[0.12, 0.36], [0.88, 0.36]]),

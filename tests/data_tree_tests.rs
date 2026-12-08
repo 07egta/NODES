@@ -677,6 +677,11 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
             (&[2], vec![Value::Path(vec![3])]),
         ]))
     );
+    let deconstructed = wire_one(&mut graph, NodeKind::DeconstructPath, built, "path");
+    assert_eq!(
+        eval_result(&graph, deconstructed),
+        Ok(numbers(&[(&[0], &[1., 2.]), (&[1], &[]), (&[2], &[3.])]))
+    );
     let negative = baked_number(&mut graph, &numbers(&[(&[0], &[-1.])]));
     let bad = wire_one(&mut graph, NodeKind::ConstructPath, negative, "tree");
     assert!(eval_result(&graph, bad).is_err());
@@ -719,42 +724,23 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
         .unwrap();
     assert!(eval_result(&graph, replace_null).is_err());
 
-    let left = baked_number(
-        &mut graph,
-        &items(&[
-            (&[0], vec![Value::Path(vec![1, 2])]),
-            (&[1], vec![Value::Path(vec![3])]),
-        ]),
-    );
-    let right = baked_number(
-        &mut graph,
-        &items(&[
-            (&[0], vec![Value::Path(vec![1, 2])]),
-            (&[1], vec![Value::Path(vec![4])]),
-        ]),
-    );
     let compare = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
-    graph.connect(left, compare, "a").unwrap();
-    graph.connect(right, compare, "b").unwrap();
+    graph.connect(built, compare, "path").unwrap();
+    graph.node_mut(compare).unwrap().script = "{*;2}".into();
     assert_eq!(
         eval_result(&graph, compare),
-        Ok(numbers(&[(&[0], &[1.]), (&[1], &[0.])]))
+        Ok(numbers(&[(&[0], &[1.]), (&[1], &[]), (&[2], &[0.])]))
     );
-    let with_null = baked_number(&mut graph, &items(&[(&[0], vec![Value::Null])]));
-    let compare_null = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
-    graph.connect(with_null, compare_null, "a").unwrap();
-    graph.connect(right, compare_null, "b").unwrap();
-    assert!(eval_result(&graph, compare_null).is_err());
+    let null_node = graph.add(NodeKind::NullValue, [0., 0.]).unwrap();
+    assert!(graph.connect(null_node, compare, "path").is_err());
 
     let data = numbers(&[(&[0], &[1.]), (&[1], &[2.]), (&[2], &[3.])]);
     let data_source = baked_number(&mut graph, &data);
-    let new_paths = baked_number(
+    let new_path_indices = baked_number(
         &mut graph,
-        &items(&[
-            (&[0], vec![Value::Path(vec![7])]),
-            (&[1], vec![Value::Path(vec![8])]),
-        ]),
+        &numbers(&[(&[0], &[7.]), (&[1], &[8.])]),
     );
+    let new_paths = wire_one(&mut graph, NodeKind::ConstructPath, new_path_indices, "tree");
     let renamed = graph.add(NodeKind::ReplacePaths, [0., 0.]).unwrap();
     graph.connect(data_source, renamed, "tree").unwrap();
     graph.connect(new_paths, renamed, "paths").unwrap();
@@ -771,6 +757,151 @@ fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
     assert!(graph.connect(null_node, flags, "tree").is_ok());
     let extrude = graph.add(NodeKind::Extrude, [0., 0.]).unwrap();
     assert!(graph.connect(null_node, extrude, "curve").is_err());
+}
+
+
+#[test]
+fn construct_deconstruct_path_cover_sparse_depth_and_integer_boundaries() {
+    let mut graph = Graph::default();
+    let sparse = numbers(&[
+        (&[2], &[0., 7., i32::MAX as f64]),
+        (&[9, 1], &[4.]),
+        (&[17, 3, 8], &[2., 5.]),
+        (&[31], &[]),
+    ]);
+    let source = baked_number(&mut graph, &sparse);
+    let constructed = wire_one(&mut graph, NodeKind::ConstructPath, source, "tree");
+    assert_eq!(
+        eval_result(&graph, constructed),
+        Ok(items(&[
+            (&[2], vec![Value::Path(vec![0, 7, i32::MAX as u32])]),
+            (&[9, 1], vec![Value::Path(vec![4])]),
+            (&[17, 3, 8], vec![Value::Path(vec![2, 5])]),
+            (&[31], vec![]),
+        ]))
+    );
+    let deconstructed = wire_one(&mut graph, NodeKind::DeconstructPath, constructed, "path");
+    assert_eq!(eval_result(&graph, deconstructed), Ok(sparse));
+
+    let max_depth = vec![i32::MAX as f64; 32];
+    let max_depth_source = baked_number(&mut graph, &numbers(&[(&[8], &max_depth)]));
+    let max_depth_path = wire_one(&mut graph, NodeKind::ConstructPath, max_depth_source, "tree");
+    let max_depth_back = wire_one(&mut graph, NodeKind::DeconstructPath, max_depth_path, "path");
+    assert_eq!(
+        eval_result(&graph, max_depth_back),
+        Ok(numbers(&[(&[8], &max_depth)]))
+    );
+
+    let negative_zero_source = baked_number(&mut graph, &numbers(&[(&[4], &[-0.0])]));
+    let negative_zero_path = wire_one(&mut graph, NodeKind::ConstructPath, negative_zero_source, "tree");
+    assert_eq!(
+        eval_result(&graph, negative_zero_path),
+        Ok(items(&[(&[4], vec![Value::Path(vec![0])])]))
+    );
+
+    let invalid_trees = vec![
+        numbers(&[(&[0], &[-1.])]),
+        numbers(&[(&[0], &[1.5])]),
+        numbers(&[(&[0], &[2_147_483_648.])]),
+        numbers(&[(&[0], &[f64::NAN])]),
+        numbers(&[(&[0], &[f64::INFINITY])]),
+        numbers(&[(&[0], &[1.; 33])]),
+    ];
+    for invalid in invalid_trees {
+        let source = baked_number(&mut graph, &invalid);
+        let node = wire_one(&mut graph, NodeKind::ConstructPath, source, "tree");
+        assert!(eval_result(&graph, node).is_err());
+    }
+
+    let deconstruct = graph.add(NodeKind::DeconstructPath, [0., 0.]).unwrap();
+    let node = graph.node(deconstruct).unwrap();
+    for invalid_path in [vec![], vec![0; 33], vec![u32::MAX]] {
+        let invalid = items(&[(&[0], vec![Value::Path(invalid_path)])]);
+        assert!(nodes::data_tree_nodes::run_tree(node, &[invalid], &|| false).is_err());
+    }
+    let multiple_paths = items(&[(
+        &[0],
+        vec![Value::Path(vec![1]), Value::Path(vec![2])],
+    )]);
+    assert!(
+        nodes::data_tree_nodes::run_tree(node, &[multiple_paths], &|| false).is_err()
+    );
+}
+
+#[test]
+fn path_compare_uses_gh1_path_mask_wildcards() {
+    let mut graph = Graph::default();
+    let indices = numbers(&[
+        (&[10], &[4., 1.]),
+        (&[20], &[0., 0., 1.]),
+        (&[30], &[1.]),
+        (&[40], &[1., 2.]),
+        (&[50], &[2., 1.]),
+        (&[60], &[0., 1., 2.]),
+        (&[70], &[]),
+    ]);
+    let source = baked_number(&mut graph, &indices);
+    let paths = wire_one(&mut graph, NodeKind::ConstructPath, source, "tree");
+    let compare = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
+    graph.connect(paths, compare, "path").unwrap();
+
+    graph.node_mut(compare).unwrap().script = "{*;1}".into();
+    assert_eq!(
+        eval_result(&graph, compare),
+        Ok(numbers(&[
+            (&[10], &[1.]),
+            (&[20], &[1.]),
+            (&[30], &[1.]),
+            (&[40], &[0.]),
+            (&[50], &[1.]),
+            (&[60], &[0.]),
+            (&[70], &[]),
+        ]))
+    );
+
+    graph.node_mut(compare).unwrap().script = "{?;1}".into();
+    assert_eq!(
+        eval_result(&graph, compare),
+        Ok(numbers(&[
+            (&[10], &[1.]),
+            (&[20], &[0.]),
+            (&[30], &[0.]),
+            (&[40], &[0.]),
+            (&[50], &[1.]),
+            (&[60], &[0.]),
+            (&[70], &[]),
+        ]))
+    );
+
+    graph.node_mut(compare).unwrap().script = "{0;?;2}".into();
+    assert_eq!(
+        eval_result(&graph, compare),
+        Ok(numbers(&[
+            (&[10], &[0.]),
+            (&[20], &[0.]),
+            (&[30], &[0.]),
+            (&[40], &[0.]),
+            (&[50], &[0.]),
+            (&[60], &[1.]),
+            (&[70], &[]),
+        ]))
+    );
+
+    let too_many_parts = format!("{{{}}}", vec!["?"; 33].join(";"));
+    let too_long = format!("{{{}}}", "0;".repeat(600));
+    for invalid_mask in [
+        String::new(),
+        "0;1".to_string(),
+        "{}".to_string(),
+        "{0;;1}".to_string(),
+        "{-1}".to_string(),
+        "{2147483648}".to_string(),
+        too_many_parts,
+        too_long,
+    ] {
+        graph.node_mut(compare).unwrap().script = invalid_mask;
+        assert!(eval_result(&graph, compare).is_err());
+    }
 }
 
 #[test]

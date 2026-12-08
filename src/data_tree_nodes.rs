@@ -283,14 +283,19 @@ node!(
     DataType::Path
 );
 node!(
+    DECONSTRUCT_PATH,
+    "パスを分解",
+    "各枝の 1 つのパスから番号を順に取り出します。空枝は保持します。1 枝に複数のパスがある場合は曖昧なのでエラーにします。",
+    "deconstruct path indices パス 分解 番号",
+    &[g("path", "パス", DataType::Path)],
+    DataType::Number
+);
+node!(
     PATH_COMPARE,
     "パスを比べる",
-    "2 つのパスを同じ位置どうしで比べ、同じなら 1、違えば 0 を出します。枝の対応はデータ照合の規則に従います。",
-    "path compare equal パス 比較 同じ",
-    &[
-        g("a", "パス A", DataType::Path),
-        g("b", "パス B", DataType::Path)
-    ],
+    "パスとマスクを照合し、一致なら 1、不一致なら 0 を出します。マスクは設定欄に入力します。* は 0 個以上の段、? は 1 段です。",
+    "path compare mask パス 比較 マスク 一致",
+    &[g("path", "パス", DataType::Path)],
     DataType::Number
 );
 node!(
@@ -346,6 +351,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         Jitter => &JITTER,
         NullValue => &NULL_VALUE,
         ConstructPath => &CONSTRUCT_PATH,
+        DeconstructPath => &DECONSTRUCT_PATH,
         PathCompare => &PATH_COMPARE,
         IsNull => &IS_NULL,
         ReplaceNull => &REPLACE_NULL,
@@ -372,6 +378,7 @@ pub fn is_tree_kind(kind: NodeKind) -> bool {
             | TreeStatistics
             | NullValue
             | ConstructPath
+            | DeconstructPath
             | PathCompare
             | IsNull
             | ReplaceNull
@@ -536,8 +543,9 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
                 .collect(),
         }),
         ConstructPath => construct_paths(t, cancel),
+        DeconstructPath => deconstruct_paths(t, cancel),
         IsNull => null_flags(t, cancel),
-        PathCompare => compare_paths(inputs, cancel),
+        PathCompare => compare_paths(t, &node.script, cancel),
         ReplaceNull => replace_nulls(inputs, cancel),
         ReplacePaths => replace_paths(
             t,
@@ -561,26 +569,55 @@ fn path_index(value: &Value) -> Result<u32, String> {
 
 fn path_of(value: &Value) -> Result<&[u32], String> {
     match value {
-        Value::Path(p) => Ok(p.as_slice()),
+        Value::Path(path) => {
+            dt::validate_path(path)?;
+            Ok(path.as_slice())
+        }
         _ => Err("パスではないデータがあります。".into()),
     }
 }
 
 fn construct_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     let mut out = Tree::default();
-    for (path, values) in &tree.branches {
+    for (branch_path, values) in &tree.branches {
         cancelled(cancel)?;
         if values.is_empty() {
-            out.branches.insert(path.clone(), Vec::new());
+            out.branches.insert(branch_path.clone(), Vec::new());
             continue;
         }
-        let indices = values
-            .iter()
-            .map(path_index)
-            .collect::<Result<Vec<u32>, String>>()?;
+        if values.len() > dt::MAX_DEPTH {
+            return Err("パスの段数は 32 個までです。".into());
+        }
+        let mut indices = Vec::with_capacity(values.len());
+        for value in values {
+            cancelled(cancel)?;
+            indices.push(path_index(value)?);
+        }
         dt::validate_path(&indices)?;
         out.branches
-            .insert(path.clone(), vec![Value::Path(indices)]);
+            .insert(branch_path.clone(), vec![Value::Path(indices)]);
+    }
+    Ok(out)
+}
+
+fn deconstruct_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for (branch_path, values) in &tree.branches {
+        cancelled(cancel)?;
+        let indices = match values.as_slice() {
+            [] => Vec::new(),
+            [value] => {
+                let path = path_of(value)?;
+                let mut numbers = Vec::with_capacity(path.len());
+                for &index in path {
+                    cancelled(cancel)?;
+                    numbers.push(Value::Number(f64::from(index)));
+                }
+                numbers
+            }
+            _ => return Err("各枝にはパスを 1 つだけ接続してください。".into()),
+        };
+        out.branches.insert(branch_path.clone(), indices);
     }
     Ok(out)
 }
@@ -598,21 +635,94 @@ fn null_flags(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     Ok(out)
 }
 
-fn compare_paths(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
-    let mut out = Tree::default();
-    for m in dt::match_branches(inputs)? {
-        cancelled(cancel)?;
-        let pairs = dt::ItemMatches::new(&m.lists, dt::MatchMode::Longest, MAX_ITEMS)?;
-        let mut flags = Vec::new();
-        for pair in pairs {
-            cancelled(cancel)?;
-            let (Some(a), Some(b)) = (pair.first().copied(), pair.get(1).copied()) else {
-                return Err("比べるデータが揃っていません。".into());
-            };
-            let same = path_of(a)? == path_of(b)?;
-            flags.push(Value::Number(if same { 1. } else { 0. }));
+#[derive(Clone, Copy)]
+enum PathMaskPart {
+    AnyDepth,
+    AnyIndex,
+    Index(u32),
+}
+
+fn parse_path_mask(text: &str) -> Result<Vec<PathMaskPart>, String> {
+    if text.len() > 1024 {
+        return Err("パスのマスクが長すぎます。".into());
+    }
+    let inner = text
+        .trim()
+        .strip_prefix('{')
+        .and_then(|text| text.strip_suffix('}'))
+        .ok_or("マスクは {0;*;?} の形式で入力してください。")?;
+    let mut parts = Vec::new();
+    for raw in inner.split(';') {
+        if parts.len() >= dt::MAX_DEPTH {
+            return Err("マスクの段数は 32 個までです。".into());
         }
-        out.branches.insert(m.path, flags);
+        let part = match raw.trim() {
+            "*" => PathMaskPart::AnyDepth,
+            "?" => PathMaskPart::AnyIndex,
+            raw => {
+                let index = raw
+                    .parse::<u32>()
+                    .map_err(|_| "マスクには 0 以上の番号、*、? を使ってください。")?;
+                if index > i32::MAX as u32 {
+                    return Err("マスクの番号が上限を超えています。".into());
+                }
+                PathMaskPart::Index(index)
+            }
+        };
+        parts.push(part);
+    }
+    Ok(parts)
+}
+
+/// GH1 path masks: '*' consumes zero or more path indices; '?' consumes one.
+fn path_matches_mask(path: &[u32], mask: &[PathMaskPart]) -> bool {
+    let mut reachable = [false; dt::MAX_DEPTH + 1];
+    reachable[0] = true;
+    for part in mask {
+        match part {
+            PathMaskPart::AnyDepth => {
+                for i in 1..=path.len() {
+                    let previous = reachable[i - 1];
+                    reachable[i] |= previous;
+                }
+            }
+            PathMaskPart::AnyIndex => {
+                for i in (1..=path.len()).rev() {
+                    reachable[i] = reachable[i - 1];
+                }
+                reachable[0] = false;
+            }
+            PathMaskPart::Index(expected) => {
+                for i in (1..=path.len()).rev() {
+                    reachable[i] = reachable[i - 1] && path[i - 1] == *expected;
+                }
+                reachable[0] = false;
+            }
+        }
+    }
+    reachable[path.len()]
+}
+
+fn compare_paths(
+    tree: &Tree,
+    mask_text: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    let mask = parse_path_mask(mask_text)?;
+    let mut out = Tree::default();
+    for (branch_path, values) in &tree.branches {
+        cancelled(cancel)?;
+        let mut flags = Vec::with_capacity(values.len());
+        for value in values {
+            cancelled(cancel)?;
+            let path = path_of(value)?;
+            flags.push(Value::Number(if path_matches_mask(path, &mask) {
+                1.0
+            } else {
+                0.0
+            }));
+        }
+        out.branches.insert(branch_path.clone(), flags);
     }
     Ok(out)
 }
