@@ -93,10 +93,12 @@ fn local_value(
 // Use the existing de Boor recurrence on four independent weight contributions
 // at a time; this does not alter knot selection, interpolation or basis math.
 fn jet_anchor(controls: &[Homogeneous], knots: &[f64], first: usize, t: f64) -> R<usize> {
-    let (min_weight, max_weight) = controls.iter().fold(
-        (f64::INFINITY, 0.0_f64),
-        |(lo, hi), h| (lo.min(h[3]), hi.max(h[3])),
-    );
+    let mut min_weight = f64::INFINITY;
+    let mut max_weight = 0.0_f64;
+    for h in controls {
+        min_weight = min_weight.min(h[3]);
+        max_weight = max_weight.max(h[3]);
+    }
     // Retain the original inexpensive origin for well-scaled weights.
     if max_weight <= 1024. * min_weight {
         return Ok(0);
@@ -447,6 +449,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dominant_anchor_can_be_outside_first_four_controls() {
+        let eps = 1e-12;
+        let points = (0..6).map(|i| [f64::from(i), 0., 0.]).collect();
+        let mut weights = vec![eps; 6];
+        weights[5] = 1.;
+        let curve =
+            NurbsCurve::new(5, points, weights, [vec![0.; 6], vec![1.; 6]].concat()).unwrap();
+        let jet = curve.derivative_jet(1., 2, KnotSide::Right).unwrap();
+        assert_eq!(jet[0], [5., 0., 0.]);
+        relative(jet[1][0], 5. * eps, 2e-11);
+        relative(jet[2][0], -50. * eps * (1. - eps), 2e-11);
     }
 
     fn weighted_kink(eps: f64) -> NurbsCurve {
