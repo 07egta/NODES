@@ -1,0 +1,35 @@
+name: Shortcut Help Registry Fixture
+
+on:
+  pull_request:
+    paths:
+      - 'src/shortcut_help.rs'
+      - 'src/app.rs'
+      - 'src/command_palette.rs'
+      - 'src/ui_polish.rs'
+      - 'src/main.rs'
+      - '.github/workflows/shortcut-help-fixture.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registry-help:
+    name: Registry help at target SHA
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record exact source SHA
+        shell: pwsh
+        run: |
+          Write-Host "Validating source SHA: ${{ github.sha }}"
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne "${{ github.sha }}") { throw "Checkout SHA mismatch" }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Shortcut registry/display fixture
+        run: cargo test --locked --bin NODES shortcut_help::tests -- --nocapture
+      - name: Windows shortcut help formatting
+        run: cargo fmt --all -- --check
