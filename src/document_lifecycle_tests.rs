@@ -30,6 +30,17 @@ fn mesh_project(name: &str) -> (Project, NodeId) {
     let node = graph.node_mut(id).unwrap();
     node.params.insert("segments".into(), 96.);
     node.params.insert("rings".into(), 48.);
+    for row in 0..9 {
+        let number = graph
+            .add(NodeKind::Number, [500., row as f32 * 200.])
+            .unwrap();
+        let value = if name == "A" { 11. } else { 22. };
+        graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), value);
+    }
     (Project::new(name, graph), id)
 }
 
@@ -51,6 +62,38 @@ fn mesh(app: &NodesApp, id: NodeId) -> Arc<Mesh> {
         panic!("expected sphere mesh");
     };
     Arc::clone(mesh)
+}
+
+fn paint_then_hide_indices(app: &mut NodesApp, ctx: &egui::Context) {
+    app.canvas.hide_minimap = false;
+    app.diagnostics_window.open = true;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.canvas
+                    .show(ui, &mut app.project, app.evaluation.as_ref(), false);
+            });
+            let _ = app.diagnostics_window.show(
+                ctx,
+                app.diagnostics.as_ref(),
+                app.evaluation.as_ref(),
+                &app.project.graph,
+                false,
+                app.revision,
+            );
+        },
+    );
+    assert_eq!(app.canvas.document_cache_entries(), (10, 10));
+    assert_eq!(app.diagnostics_window.document_index_entries(), 10);
+    app.canvas.hide_minimap = true;
+    app.diagnostics_window.open = false;
 }
 
 fn retained_mesh_bytes(retired: &[(Weak<Mesh>, usize)]) -> usize {
@@ -96,8 +139,9 @@ fn repeated_document_open_and_recovery_release_cpu_payloads() {
     let (a, id) = mesh_project("A");
     let (b, other_id) = mesh_project("B");
     assert_eq!(id, other_id);
-    // Identical computational graphs with different document identities are
-    // intentional: a revision-only worker would reuse the same mesh Arc.
+    // Identical sphere keys with different document identities are intentional:
+    // a revision-only worker would reuse the same mesh Arc. The independent
+    // Number nodes have distinct values to catch cross-document publication.
     persistence::save(&first, &a).unwrap();
     persistence::save(&second, &b).unwrap();
     std::fs::write(&broken, b"not a project").unwrap();
@@ -108,8 +152,24 @@ fn repeated_document_open_and_recovery_release_cpu_payloads() {
     settle(&mut app, &ctx);
     let mut retired = Vec::new();
     let measure_process = std::env::var_os("NODES_MEASURE_DOCUMENT_MEMORY").is_some();
+    if measure_process {
+        println!(
+            "initial process={}",
+            process_memory().expect("requested process memory sample")
+        );
+    }
+
+    // Within the same document, an ordinary reevaluation still shares the
+    // cached mesh. The lifetime boundary must not disable normal caching.
+    let same_document = mesh(&app, id);
+    app.queue_compute();
+    settle(&mut app, &ctx);
+    assert!(Arc::ptr_eq(&same_document, &mesh(&app, id)));
+    assert_eq!(app.evaluation.as_ref().unwrap().cached, 10);
+    drop(same_document);
 
     for cycle in 0..32 {
+        paint_then_hide_indices(&mut app, &ctx);
         app.canvas.select_only(id);
         let payload = mesh(&app, id);
         let bytes = payload.vertices.capacity() * std::mem::size_of::<[f64; 3]>()
@@ -167,14 +227,26 @@ fn repeated_document_open_and_recovery_release_cpu_payloads() {
         settle(&mut app, &ctx);
         let evaluation = app.evaluation.as_ref().unwrap();
         assert_eq!(evaluation.cached, 0);
-        assert_eq!(evaluation.computed, 1);
+        assert_eq!(evaluation.computed, 10);
+        let number_id = app.project.graph.nodes[1].id;
+        let number = evaluation.outputs[&number_id]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .unwrap()
+            .number()
+            .unwrap();
+        assert_eq!(number, if expected == "A" { 11. } else { 22. });
         assert_eq!(retained_mesh_bytes(&retired), 0, "cycle {cycle}");
         assert!(mesh(&app, id).triangles.len() > 1_000);
         if measure_process && cycle % 4 == 0 {
             println!(
-                "cycle={cycle} retired_payload_bytes={} process={:?}",
+                "cycle={cycle} retiring_bytes={bytes} retired_payload_bytes={} process={}",
                 retained_mesh_bytes(&retired),
-                process_memory()
+                process_memory().expect("requested process memory sample")
             );
         }
     }
@@ -188,8 +260,15 @@ fn repeated_document_open_and_recovery_release_cpu_payloads() {
     assert!(app.evaluation.as_ref().unwrap().outputs.is_empty());
     assert_eq!(weak.strong_count(), 0);
     println!(
-        "cycles=32 retired_meshes={} retained_payload_bytes={}",
+        "cycles=32 retired_meshes={} retired_buffer_bytes={} retained_payload_bytes={}",
         retired.len(),
+        retired.iter().map(|(_, bytes)| *bytes).sum::<usize>(),
         retained_mesh_bytes(&retired)
     );
+    if measure_process {
+        println!(
+            "final empty project process={}",
+            process_memory().expect("requested process memory sample")
+        );
+    }
 }

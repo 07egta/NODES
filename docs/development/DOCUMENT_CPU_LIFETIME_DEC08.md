@@ -32,15 +32,23 @@ cargo test --locked --bin NODES document_lifecycle_tests -- --nocapture --test-t
 NODES_MEASURE_DOCUMENT_MEMORY=1 cargo test --locked --bin NODES document_lifecycle_tests -- --nocapture --test-threads=1
 ```
 
-32 actual saved-document open/recovery cycles, reused node IDs and identical
-sphere geometry, failed-open control, new empty document, actual worker
-settlement, Weak<Mesh> and preview Arc ownership. Record retired mesh vertex
+32 saved-document open/recovery cycles with real worker settlement, reused
+node IDs, identical sphere geometry, distinct numeric sentinels, failed-open
+control, new empty document, Weak<Mesh> and preview Arc ownership. Render
+the canvas/minimap and diagnostics before hiding them and replacing the
+document. Also verify normal same-document cache reuse. Record retired mesh vertex
 and triangle buffer capacity in bytes (not allocator overhead; zero live
 retired payload is a deterministic assertion). Optional Linux VmRSS or Windows
 working set/private bytes are process-wide informational observations only;
-run the isolated test for both revisions, report raw output and environment.
+record raw output and environment. For a main-versus-candidate comparison,
+backport only the compatible sampling harness; the new regression also uses
+candidate-specific state and deliberately fails against the old lifecycle.
 Allocator RSS can remain high even after all owned allocations are freed.
 Accepted 3DM snapshots remain intentionally owned until their write completes.
+
+The dedicated document-lifetime workflow checks out the exact PR head and
+runs the isolated test with process sampling enabled on Linux and Windows.
+Its logs are evidence only when the run and test actually complete.
 
 Local Rust toolchain and direct git network access unavailable: the fixture,
 formatting, Clippy, Linux/Windows CI and physical GUI memory measurements have
