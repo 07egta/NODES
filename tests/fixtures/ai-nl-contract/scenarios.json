@@ -91,6 +91,34 @@
             0
           ]
         ]
+      },
+      "revision": {
+        "control": "radius",
+        "value": 15,
+        "expected": {
+          "points": [
+            [
+              15,
+              0,
+              0
+            ],
+            [
+              0,
+              15,
+              0
+            ],
+            [
+              -15,
+              0,
+              0
+            ],
+            [
+              0,
+              -15,
+              0
+            ]
+          ]
+        }
       }
     },
     {
@@ -183,6 +211,44 @@
             0
           ]
         ]
+      },
+      "revision": {
+        "control": "pitch",
+        "value": 16,
+        "expected": {
+          "points": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              16,
+              0,
+              0
+            ],
+            [
+              32,
+              0,
+              0
+            ],
+            [
+              0,
+              8,
+              0
+            ],
+            [
+              16,
+              8,
+              0
+            ],
+            [
+              32,
+              8,
+              0
+            ]
+          ]
+        }
       }
     },
     {
@@ -279,7 +345,19 @@
         "height": 80,
         "thickness": 2,
         "segments": 16,
-        "layers": 4
+        "layers": 4,
+        "rim_outer_radius": 28.2
+      },
+      "revision": {
+        "control": "height",
+        "value": 120,
+        "expected": {
+          "height": 120,
+          "thickness": 2,
+          "segments": 16,
+          "layers": 4,
+          "rim_outer_radius": 28.2
+        }
       }
     }
   ],

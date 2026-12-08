@@ -63,6 +63,7 @@ fn check_vessel(values: &[Value], expected: &Json) {
     let outer = rim[segments];
     assert!(inner > 0.);
     close(outer - inner, thickness);
+    close(outer, expected["rim_outer_radius"].as_f64().unwrap());
     for &radius in &rim[..segments] {
         close(radius, inner);
     }
@@ -119,11 +120,13 @@ fn mock_designs_use_registered_ports_and_evaluate_to_expected_geometry() {
         let evaluation = graph_api::evaluate(&graph, &|| false).unwrap();
         assert!(!evaluation.cancelled, "{id}");
         for node in &graph.nodes {
-            assert!(
-                evaluation.outputs[&node.id].is_ok(),
-                "{id}: {:?}",
-                evaluation.outputs[&node.id]
-            );
+            let tree = evaluation.outputs[&node.id]
+                .as_ref()
+                .unwrap_or_else(|e| panic!("{id}: node {}: {e}", node.id));
+            let declared = node.kind.spec().output;
+            for value in tree.branches.values().flatten() {
+                assert!(declared.accepts(value.kind()), "{id}: node {}", node.id);
+            }
         }
         let sink = aliases[case["sink"].as_str().unwrap()];
         let values: Vec<_> = evaluation.outputs[&sink]
@@ -144,31 +147,42 @@ fn mock_designs_use_registered_ports_and_evaluate_to_expected_geometry() {
 }
 
 #[test]
-fn changing_the_height_control_re_evaluates_the_vessel() {
+fn upstream_parameter_changes_re_evaluate_all_three_designs() {
     let fixture = fixtures();
-    let case = &fixture["cases"][2];
-    let mut graph = Graph::default();
-    let aliases = graph_api::apply(&mut graph, &parse(&case["request"]).unwrap()).unwrap();
-    let height = aliases["height"];
-    let sink = aliases["preview"];
-    let edit = serde_json::json!({
-        "api_version": 1,
-        "edits": [{"op": "set", "node": height.to_string(), "input": "value", "value": 120}]
-    });
-    graph_api::apply(&mut graph, &parse(&edit).unwrap()).unwrap();
-    let evaluation = graph_api::evaluate(&graph, &|| false).unwrap();
-    assert!(!evaluation.cancelled);
-    let values: Vec<_> = evaluation.outputs[&sink]
-        .as_ref()
-        .unwrap()
-        .branches
-        .values()
-        .flatten()
-        .cloned()
-        .collect();
-    let mut expected = case["expected"].clone();
-    expected["height"] = serde_json::json!(120);
-    check_vessel(&values, &expected);
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut graph = Graph::default();
+        let aliases = graph_api::apply(&mut graph, &parse(&case["request"]).unwrap()).unwrap();
+        let revision = &case["revision"];
+        let control = aliases[revision["control"].as_str().unwrap()];
+        let sink = aliases[case["sink"].as_str().unwrap()];
+        let edit = serde_json::json!({
+            "api_version": 1,
+            "edits": [{
+                "op": "set",
+                "node": control.to_string(),
+                "input": "value",
+                "value": revision["value"]
+            }]
+        });
+        graph_api::apply(&mut graph, &parse(&edit).unwrap()).unwrap();
+        let evaluation = graph_api::evaluate(&graph, &|| false).unwrap();
+        assert!(!evaluation.cancelled);
+        assert!(evaluation.outputs.values().all(Result::is_ok));
+        let values: Vec<_> = evaluation.outputs[&sink]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let expected = &revision["expected"];
+        if let Some(points) = expected.get("points") {
+            check_points(&values, points);
+        } else {
+            check_vessel(&values, expected);
+        }
+    }
 }
 
 #[test]
@@ -192,7 +206,8 @@ fn explicit_named_port_fixture_uses_existing_port_project_not_v1_connect() {
     let before = doc.clone();
     assert!(doc.connect(PortRef::primary(p), sum, input).is_err());
     assert_eq!(doc, before);
-    assert!(doc.connect(PortRef { node: p, port: 99 }, sum, input).is_err());
+    let unknown = PortRef { node: p, port: 99 };
+    assert!(doc.connect(unknown, sum, input).is_err());
     assert_eq!(doc, before);
     assert!(doc.connect(x, sum, "missing").is_err());
     assert_eq!(doc, before);

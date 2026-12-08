@@ -42,11 +42,14 @@ node kinds. No fallback from an unknown ID to primary output is allowed.
 
 - Circular pattern: four explicit Cartesian points at cardinal directions;
   the initial Number node drives X on the seed Point. No duplicate 360-degree point.
+  Editing the same upstream number to 15 must move all four points to radius 15.
 - Grid: six explicit row-major points, 12 x 8 model-unit pitch, Number drives dx.
+  Changing dx to 16 must preserve row count and Y spacing.
 - Container: a single preview mesh; expected axial extent 80, then 120 after
   editing the upstream Number; a circular open rim with radial thickness 2;
   finite vertices, index bounds, two faces per undirected boundary edge.
-  The nominal radius is the vase profile control, not its maximum radius.
+  The nominal radius is the vase profile control, not its maximum radius;
+  the documented native profile gives outer top radius 0.94 x 30 = 28.2.
   Counts derive from two (layers+1)-ring walls, two floor centers and the rim.
   This does not certify self-intersection freedom, exact B-rep, or printability.
 - Named output: Point X=7 plus 5 yields 12. Primary Point -> numeric input,
@@ -66,8 +69,11 @@ cargo test --all-targets --locked
 
 The existing Check workflow includes the integration test through
 `cargo test --all-targets --locked` on Linux and Windows. The develop branch
-also triggers push CI on its exact head. Pull request CI normally checks the
-synthetic merge SHA; do not conflate it with head-only evidence. The authoring
+also triggers push CI on its exact head. Its run may be cancelled by the
+normal PR Check concurrency group. The independent path-filtered AI NL contract
+workflow checks out the exact PR head SHA, verifies it, and runs the focused
+Rust test; normal PR Check still evaluates the synthetic merge candidate.
+Do not conflate those results. The authoring
 environment has no cargo/rustfmt and direct clone DNS failed. Tests are authored
 but not locally executed; the PR records the observed CI run state.
 Do not mark real model or Windows GUI success from mock or hosted CI.
