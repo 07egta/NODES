@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod undo_redo_display;
 
 struct ComputeRequest {
     revision: u64,
@@ -2094,21 +2095,22 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo = HistoryActionDisplay::from_history(&self.history, Direction::Undo);
+                            let redo = HistoryActionDisplay::from_history(&self.history, Direction::Redo);
                             if ui
-                                .add_enabled(
-                                    self.history.can_undo(),
-                                    egui::Button::new("元に戻す  Ctrl+Z"),
-                                )
+                                .add_enabled(undo.enabled, egui::Button::new(&undo.menu_label))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(
-                                    self.history.can_redo(),
-                                    egui::Button::new("やり直す  Ctrl+Y"),
-                                )
+                                .add_enabled(redo.enabled, egui::Button::new(&redo.menu_label))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
@@ -3476,16 +3478,21 @@ impl NodesApp {
                             {
                                 self.repeat_last_add();
                             }
+                            use undo_redo_display::{Direction, HistoryActionDisplay};
+                            let undo = HistoryActionDisplay::from_history(&self.history, Direction::Undo);
+                            let redo = HistoryActionDisplay::from_history(&self.history, Direction::Redo);
                             if ui
-                                .add_enabled(self.history.can_undo(), egui::Button::new("↩"))
-                                .on_hover_text("元に戻す · Ctrl+Z")
+                                .add_enabled(undo.enabled, egui::Button::new("↩"))
+                                .on_disabled_hover_text(&undo.tooltip)
+                                .on_hover_text(&undo.tooltip)
                                 .clicked()
                             {
                                 self.undo(ctx);
                             }
                             if ui
-                                .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
-                                .on_hover_text("やり直す · Ctrl+Y")
+                                .add_enabled(redo.enabled, egui::Button::new("↪"))
+                                .on_disabled_hover_text(&redo.tooltip)
+                                .on_hover_text(&redo.tooltip)
                                 .clicked()
                             {
                                 self.redo(ctx);
