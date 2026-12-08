@@ -30,9 +30,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04]
+        include:
+          - os: windows-2022
+            experiment: lto
+          - os: ubuntu-24.04
+            experiment: lto
+          - os: ubuntu-24.04
+            experiment: pgo
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -55,7 +61,7 @@ jobs:
       - name: Compare same-source fat and thin release builds
         env:
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXTENDED: ${{ inputs.extended || false }}
+          EXTENDED: ${{ inputs.extended || matrix.experiment == 'pgo' }}
         shell: bash
         run: |
           profiles=(thin)
@@ -65,7 +71,7 @@ jobs:
         if: ${{ always() && hashFiles('release-profiles.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: release-profiles-${{ matrix.os }}-${{ github.event.pull_request.head.sha || github.sha }}
+          name: release-profiles-${{ matrix.os }}-${{ matrix.experiment }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: release-profiles.json
           if-no-files-found: error
           retention-days: 14

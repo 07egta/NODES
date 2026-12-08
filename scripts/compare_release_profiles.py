@@ -124,7 +124,8 @@ def build(work, profile, keep, flags=(), tests=True):
             result["test_build_ms"] = test_ms
         return result
     finally:
-        shutil.rmtree(target, ignore_errors=False) if target.exists() else None
+        if target.exists():
+            shutil.rmtree(target)
 
 
 def evaluate(directory, fixture, env=None):
@@ -158,6 +159,63 @@ def train_pgo(work, report):
     return [f"-Cprofile-use={merged}"]
 
 
+def validate_scalar_and_error(directory, work):
+    # Generated scratch projects stay out of the committed editable-example registry.
+    def node(i, kind, params, inputs):
+        return {"id": i, "kind": kind, "name": kind, "position": [i * 100, 0],
+                "params": params, "inputs": inputs, "preview": True}
+    nodes = [node(0, "number", {"value": -0.0}, {}),
+             node(1, "number", {"value": 3.0}, {}),
+             node(2, "multiply", {}, {"a": 0, "b": 1}),
+             node(3, "add", {"b": 7.0}, {"a": 2})]
+    project = {"schema_version": 1, "name": "release oracle",
+               "graph": {"nodes": nodes, "next_id": len(nodes)},
+               "pan": [0, 0], "zoom": 1}
+    fixture = work / "scalar.morph"
+    fixture.write_text(json.dumps(project), encoding="utf-8")
+    _, raw = evaluate(directory, fixture)
+    stable, _ = stable_cli(raw)
+    values = json.loads(raw)["result"]["evaluation"]["nodes"]
+    for item, value in zip(values, [-0.0, 3.0, -0.0, 7.0], strict=True):
+        data = item["data"]
+        if data["branch_count"] != 1 or data["item_count"] != 1:
+            raise ValueError("scalar tree shape changed")
+        actual = data["preview"][0]["value"]
+        if actual != value or math.copysign(1, actual) != math.copysign(1, value):
+            raise ValueError("scalar analytic oracle mismatch")
+    nodes.append(node(4, "divide", {"b": 0.0}, {"a": 1}))
+    nodes.append(node(5, "add", {"b": 2.0}, {"a": 4}))
+    project["graph"]["next_id"] = len(nodes)
+    fixture.write_text(json.dumps(project), encoding="utf-8")
+    p = subprocess.run([str(directory / ("nodes-cli" + EXE)), "evaluate", str(fixture)],
+                       cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    response = json.loads(p.stdout)
+    if p.returncode != 1 or response["ok"] or response["error"]["code"] != "evaluation_failed":
+        raise ValueError("expected divide-by-zero evaluation failure")
+    errors = response["error"]["nodes"]
+    if [error["node_id"] for error in errors] != [4, 5]:
+        raise ValueError("incorrect error propagation")
+    err = {k: response["error"][k] for k in ("code", "message", "nodes")}
+    return {"scalar": hashlib.sha256(stable.encode()).hexdigest(),
+            "error": json.dumps(err, sort_keys=True, ensure_ascii=False)}
+
+
+def export_mesh(directory, work):
+    # Exact bytes of one actual mesh output, stronger than CLI preview counts alone.
+    destination = work / "oracle.stl"
+    if destination.exists():
+        destination.unlink()
+    run([directory / ("nodes-cli" + EXE), "export-stl", ROOT / "examples/01.morph",
+         destination], timeout=120)
+    data = destination.read_bytes()
+    if len(data) < 84:
+        raise ValueError("invalid binary STL")
+    triangles = int.from_bytes(data[80:84], "little")
+    if not triangles or len(data) != 84 + 50 * triangles:
+        raise ValueError("invalid STL triangle length")
+    return {"triangles": triangles, "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def peak_kib(directory, fixture, work):
     # Separate Linux process; do not contaminate paired startup measurements.
     if platform.system() != "Linux" or not Path("/usr/bin/time").is_file():
@@ -174,6 +232,17 @@ def experiment(work, modes, samples, report, save):
         flags = train_pgo(work, report) if name == "pgo" else []
         report["builds"][name] = build(work, name, paths[name], flags)
         save()
+    reference = None
+    report["independent_oracles"] = {}
+    for name in modes:
+        oracle = validate_scalar_and_error(paths[name], work)
+        oracle["stl"] = export_mesh(paths[name], work)
+        report["independent_oracles"][name] = oracle
+        save()
+        if reference is None:
+            reference = oracle
+        else:
+            compare(oracle, reference)
     expected = {}
     for fixture in TRAIN + HOLDOUT:
         _, raw = evaluate(paths["fat"], fixture)

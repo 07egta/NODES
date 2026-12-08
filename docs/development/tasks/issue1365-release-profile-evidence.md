@@ -8,8 +8,10 @@
 - 同じソースSHA、同じホスト、独立した空targetで fat/ thin LTO、任意 thin+8 CGU、任意 thin+PGO を比較。CPU native指定なし。依存変更なし。ビルド時間は1回の冷ビルド（fetch後）、再現試験は複数回別実行する。
 - PGOはRust付属LLVM profile-generate/profile-use、同じtoolchainの llvm-profdata。CLI訓練作例と未訓練作例を分ける。GUIの訓練はしていない。外部実行環境は製品には不要。
 - 既存 engine_perf_tests を各release設定でビルドし、実行順を回転して11標本の cold/warm/edit/cancel/wide 計測を収集、既存回帰assertを通す。CLI新規プロセスの help 応答とevaluate全体、内部評価時間を分ける。
-- CLI応答のタイミング以外を厳密比較（符号付きゼロ保持）。CLI出力はプレビュー/集計であり完全形状・全Treeの同一性証明ではない。GUI描画起動・操作時間とCLI起動は異なる。Linux peak RSSは別実行（/usr/bin/time、KiB）。Windows RAMは未計測。実行ファイル2本のサイズ・ZIPサイズを記録（配布全体ではない）。
+- 独立の一時scalar作品で解析値 -0, 3, -0, 7 と枝数・項目数、ゼロ除算と下流の公開エラー順序を照合する。既存ねじれ花器はbinary STLの三角形数とSHA256を比較する。CLI応答のタイミング以外を厳密比較（符号付きゼロ保持）。CLI出力はプレビュー/集計であり完全形状・全Treeの同一性証明ではない。GUI描画起動・操作時間とCLI起動は異なる。Linux peak RSSは別実行（/usr/bin/time、KiB）。Windows RAMは未計測。実行ファイル2本のサイズ・ZIPサイズを記録（配布全体ではない）。
 - Pythonは既存 compare_engine_perf.py の再利用とCargo/OS測定のための開発補助だけ。通常実行・配布には不要。
+
+Windows/Linuxのfat/thin比較と独立Linuxのthin8/PGO探索をPR CIで実行する。WindowsのPGOは追加実行で確認する。各ジョブの結果は独立であり、一方の失敗で他方の測定を無効にしない。
 
 ## 再現
 
