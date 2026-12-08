@@ -118,4 +118,92 @@ mod tests {
             assert!(label.contains("ノード") || label.contains("プレビュー"));
         }
     }
+    fn viewport_frame(
+        ctx: &egui::Context,
+        viewport: &mut super::super::Viewport,
+        items: &[super::super::PreviewItem],
+        events: Vec<egui::Event>,
+    ) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    viewport.show(ui, items);
+                });
+            },
+        );
+    }
+
+    fn secondary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn viewport_context_secondary_click_fixtures_target_empty_and_stale() {
+        use nodes::model::{Tree, Value};
+
+        for (enabled, on_shape, expected) in [
+            (true, true, Some(47)),
+            (true, false, None),
+            (false, true, None),
+        ] {
+            let ctx = egui::Context::default();
+            let mut viewport = super::super::Viewport::default();
+            viewport.box_select_enabled = enabled;
+            let items = [super::super::PreviewItem {
+                node_id: 47,
+                tree: Tree::single(Value::Point([0.0, 0.0, 0.0])),
+                selected: true,
+            }];
+            viewport_frame(&ctx, &mut viewport, &items, Vec::new());
+            let projected_point = viewport
+                .projected
+                .as_ref()
+                .expect("rendered projection")
+                .points[0]
+                .p;
+            let at = if on_shape {
+                projected_point
+            } else {
+                egui::Pos2::new(15.0, 15.0)
+            };
+            viewport_frame(
+                &ctx,
+                &mut viewport,
+                &items,
+                vec![egui::Event::PointerMoved(at), secondary(at, true)],
+            );
+            assert_eq!(viewport.take_context_action(), None);
+            viewport_frame(&ctx, &mut viewport, &items, vec![secondary(at, false)]);
+            assert_eq!(viewport.take_context_selection(), expected);
+            assert_eq!(viewport.take_context_action(), None);
+            assert_eq!(viewport.scene.points.len(), 1);
+        }
+    }
+
+    #[test]
+    fn viewport_context_document_clear_discards_captured_source_and_actions() {
+        let mut viewport = super::super::Viewport::default();
+        viewport.context_target = Some(47);
+        viewport.pending_context_selection = Some(47);
+        viewport.pending_context_action =
+            Some((47, ViewportContextAction::DeleteSourceNode));
+        viewport.clear();
+        assert_eq!(viewport.context_target, None);
+        assert_eq!(viewport.take_context_selection(), None);
+        assert_eq!(viewport.take_context_action(), None);
+    }
+
 }
