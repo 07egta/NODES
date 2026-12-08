@@ -445,10 +445,7 @@ fn check_mapped_spans(
         let actual = pair[1] - pair[0];
         if !actual.is_finite()
             || (old == 0. && actual != 0.)
-            || (old > 0.
-                && (expected <= 0.
-                    || actual <= 0.
-                    || (actual / expected - 1.).abs() > 1e-10))
+            || (old > 0. && (expected <= 0. || actual <= 0. || (actual / expected - 1.).abs() > 1e-10))
         {
             return Err("節点区間を数値精度で保持できません。曲面を変更していません。".into());
         }
@@ -511,9 +508,9 @@ fn reverse_uv(
     if !reverse_u && !reverse_v {
         return Ok(surface.clone());
     }
-    let mut form = surface.exact_form().map_err(|_| {
-        "閉じたNURBSのUV反転は未対応です。近似曲面には変換しません。".to_string()
-    })?;
+    let mut form = surface
+        .exact_form()
+        .map_err(|_| "閉じたNURBSのUV反転は未対応です。近似曲面には変換しません。".to_string())?;
     match &mut form {
         ExactSurface::Plane { origin, u, v } => {
             if reverse_u {
@@ -571,9 +568,9 @@ fn reverse_uv(
 
 fn normalized_uv(surface: &Surface, stop: &dyn Fn() -> bool) -> Result<Surface, String> {
     cancelled(stop)?;
-    let mut form = surface.exact_form().map_err(|_| {
-        "閉じたNURBSのネイティブ節点の正規化は未対応です。".to_string()
-    })?;
+    let mut form = surface
+        .exact_form()
+        .map_err(|_| "閉じたNURBSのネイティブ節点の正規化は未対応です。".to_string())?;
     if let ExactSurface::Nurbs { ku, kv, .. } = &mut form {
         *ku = normalize_knots(ku)?;
         *kv = normalize_knots(kv)?;
