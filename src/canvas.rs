@@ -135,6 +135,21 @@ struct MinimapDrawing {
 }
 
 impl MinimapDrawing {
+    /// Validate both the existing ID index and the drawing snapshot in one
+    /// walk. Graph::nodes is public, so a revision or pointer alone cannot
+    /// prove that a same-length edit (including undo/import) is unchanged.
+    fn matches_indexed_nodes(&self, nodes: &[Node], order: &[NodeId]) -> bool {
+        nodes.len() == self.nodes.len()
+            && nodes.len() == order.len()
+            && nodes
+                .iter()
+                .zip(&self.nodes)
+                .zip(order)
+                .all(|((node, expected), id)| {
+                    expected.id == *id && MinimapNode::from(node) == *expected
+                })
+    }
+
     fn project(&self, point: Pos2) -> Pos2 {
         self.inner.center() + (point - self.bounds.center()) * self.scale
     }
@@ -579,6 +594,21 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+        self.minimap = None;
+    }
+
+    /// Share the existing ID-order validation with the minimap's exact
+    /// snapshot check. On a miss, keep the normal ID-index update path; on a
+    /// hit the index and drawing are both already current. No spatial index,
+    /// graph revision, or rendering policy is changed.
+    fn update_minimap_and_node_indices(&mut self, nodes: &[Node], visible: bool) {
+        if visible && let Some(drawing) = &self.minimap {
+            if drawing.matches_indexed_nodes(nodes, &self.node_indices.order) {
+                return;
+            }
+            self.minimap = None;
+        }
+        self.node_indices.update(nodes);
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -597,14 +627,18 @@ impl GraphCanvas {
         self.selected.insert(id);
     }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
-    fn snap_selected(&self, p: &mut Project) {
+    fn snap_selected(&mut self, p: &mut Project) {
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
+                let before = m.position;
                 m.position = [
                     ui_polish::snap(m.position[0], GRID),
                     ui_polish::snap(m.position[1], GRID),
                 ];
+                if m.position != before {
+                    self.minimap = None;
+                }
             }
         }
     }
@@ -957,7 +991,6 @@ impl GraphCanvas {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
         if self.fit_selection_requested {
             self.fit_nodes(p, rect, true);
@@ -1001,6 +1034,7 @@ impl GraphCanvas {
                 egui::vec2(154., 96.),
             )
         });
+        self.update_minimap_and_node_indices(&p.graph.nodes, map_rect.is_some());
         let over_map = pointer.is_some_and(|pos| map_rect.is_some_and(|r| r.contains(pos)));
         // Keep the underlying tooltip and its diagnostics intact. Only the
         // optional type prefix is suppressed while moving or making a wire.
@@ -1530,8 +1564,12 @@ impl GraphCanvas {
                     for id in &self.selected {
                         if let Some(index) = self.node_indices.get(*id) {
                             let m = &mut p.graph.nodes[index];
+                            let before = m.position;
                             m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
                             m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                            if m.position != before {
+                                self.minimap = None;
+                            }
                         }
                     }
                 }
@@ -1722,8 +1760,12 @@ impl GraphCanvas {
                 for id in &self.selected {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
+                        let before = m.position;
                         m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
                         m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                        if m.position != before {
+                            self.minimap = None;
+                        }
                     }
                 }
             }
@@ -2497,13 +2539,10 @@ impl GraphCanvas {
                 || drawing.pixels_per_point != pixels_per_point
                 || drawing.options != options
                 || drawing.selected != self.selected
+                // In-frame insertion can change the length after validation.
+                // Position writes explicitly invalidate the drawing at their
+                // mutation sites; external edits are checked on the next show.
                 || drawing.nodes.len() != p.graph.nodes.len()
-                || !p
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(MinimapNode::from)
-                    .eq(drawing.nodes.iter().copied())
         }) {
             self.minimap = MinimapDrawing::new(
                 &p.graph.nodes,
@@ -2620,8 +2659,12 @@ impl GraphCanvas {
                 for id in &group.nodes {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
+                        let before = m.position;
                         m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
                         m.position[1] = (m.position[1] + d.y).clamp(-1e6, 1e6);
+                        if m.position != before {
+                            self.minimap = None;
+                        }
                     }
                 }
             }
@@ -5644,5 +5687,213 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod minimap_cache_tests {
+    use super::*;
+    use std::hint::black_box;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn graph_with_nodes(count: usize) -> Graph {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let template = graph.nodes[0].clone();
+        // Avoid the quadratic ID search in Graph::add during fixture setup.
+        graph.nodes = (0..count)
+            .map(|i| {
+                let mut node = template.clone();
+                node.id = first + i as NodeId;
+                node.position = [(i % 100) as f32 * 240., (i / 100) as f32 * 180.];
+                node
+            })
+            .collect();
+        graph.next_id = first + count as NodeId;
+        graph
+    }
+
+    fn frame(ctx: &egui::Context, canvas: &mut GraphCanvas, project: &mut Project) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, project, None, false);
+                });
+            },
+        );
+    }
+
+    fn mesh(canvas: &GraphCanvas) -> Arc<egui::Mesh> {
+        match &canvas.minimap.as_ref().unwrap().shape {
+            Shape::Mesh(mesh) => mesh.clone(),
+            _ => panic!("minimap should be a mesh"),
+        }
+    }
+
+    fn assert_current(canvas: &GraphCanvas, project: &Project) {
+        let drawing = canvas.minimap.as_ref().unwrap();
+        assert!(
+            drawing
+                .nodes
+                .iter()
+                .copied()
+                .eq(project.graph.nodes.iter().map(MinimapNode::from))
+        );
+        assert!(
+            canvas
+                .node_indices
+                .order
+                .iter()
+                .copied()
+                .eq(project.graph.nodes.iter().map(|node| node.id))
+        );
+    }
+
+    #[test]
+    fn minimap_cache_updates_for_graph_edits_and_reuses_viewport_only_frames() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut project = Project::new("minimap", graph_with_nodes(16));
+        frame(&ctx, &mut canvas, &mut project);
+        let original = mesh(&canvas);
+        project.pan = [-300., 120.];
+        project.zoom = 0.4;
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(Arc::ptr_eq(&original, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+
+        let added = project.graph.add(NodeKind::Number, [-200., -500.]).unwrap();
+        frame(&ctx, &mut canvas, &mut project);
+        let after_add = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&original, &after_add));
+        assert_current(&canvas, &project);
+        project.graph.remove(added);
+        frame(&ctx, &mut canvas, &mut project);
+        let after_remove = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&after_add, &after_remove));
+        assert_current(&canvas, &project);
+
+        canvas.hide_minimap = true;
+        frame(&ctx, &mut canvas, &mut project);
+        project.graph.nodes[3].position = [-800., 700.];
+        project.graph.nodes.swap(2, 5);
+        frame(&ctx, &mut canvas, &mut project);
+        canvas.hide_minimap = false;
+        frame(&ctx, &mut canvas, &mut project);
+        let after_hidden_edit = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&after_remove, &after_hidden_edit));
+        assert_current(&canvas, &project);
+
+        // Equal length, IDs and order, but different positions in a new graph.
+        let mut replacement = project.graph.clone();
+        replacement.nodes[0].position = [600., 600.];
+        canvas.restore_graph(&replacement);
+        assert!(canvas.minimap.is_none());
+        project.graph = replacement;
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&after_hidden_edit, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+    }
+
+    #[test]
+    fn minimap_cache_detects_same_length_edits_and_snapping_after_validation() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut project = Project::new("minimap", graph_with_nodes(16));
+        frame(&ctx, &mut canvas, &mut project);
+        let initial = mesh(&canvas);
+        project.graph.nodes[0].kind = NodeKind::Reroute;
+        frame(&ctx, &mut canvas, &mut project);
+        let changed_kind = mesh(&canvas);
+        assert!(!Arc::ptr_eq(&initial, &changed_kind));
+        assert_current(&canvas, &project);
+
+        let id = project.graph.nodes[1].id;
+        project.graph.nodes[1].position = [13., 13.];
+        canvas.select_only(id);
+        frame(&ctx, &mut canvas, &mut project);
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, true);
+        let before_snap = mesh(&canvas);
+        canvas.snap_selected(&mut project);
+        assert!(canvas.minimap.is_none());
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&before_snap, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+
+        // Index may already have been updated by a hidden frame while the
+        // drawing still has the old order. The two snapshots must not alias.
+        let before_reorder = mesh(&canvas);
+        project.graph.nodes.reverse();
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, false);
+        canvas.update_minimap_and_node_indices(&project.graph.nodes, true);
+        assert!(canvas.minimap.is_none());
+        frame(&ctx, &mut canvas, &mut project);
+        assert!(!Arc::ptr_eq(&before_reorder, &mesh(&canvas)));
+        assert_current(&canvas, &project);
+    }
+
+    #[test]
+    #[ignore = "release-only timing; no wall-clock pass threshold"]
+    fn minimap_cache_validation_benchmark() {
+        for count in [1_000, 10_000] {
+            let graph = graph_with_nodes(count);
+            let mut indices = NodeIndices::default();
+            indices.update(&graph.nodes);
+            let drawing = MinimapDrawing::new(
+                &graph.nodes,
+                &BTreeSet::new(),
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(138., 80.)),
+                false,
+                1.,
+                TessellationOptions::default(),
+            )
+            .unwrap();
+            let baseline = || {
+                let nodes = black_box(graph.nodes.as_slice());
+                let order = black_box(indices.order.as_slice());
+                let cached = black_box(drawing.nodes.as_slice());
+                order.len() == nodes.len()
+                    && order.iter().copied().eq(nodes.iter().map(|node| node.id))
+                    && cached.len() == nodes.len()
+                    && nodes.iter().map(MinimapNode::from).eq(cached.iter().copied())
+            };
+            let fused = || {
+                black_box(&drawing).matches_indexed_nodes(
+                    black_box(graph.nodes.as_slice()),
+                    black_box(indices.order.as_slice()),
+                )
+            };
+            assert!(baseline() && fused());
+            fn measure(check: impl Fn() -> bool) -> f64 {
+                let rounds = 1_000;
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    assert!(black_box(check()));
+                }
+                start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+            }
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for i in 0..7 {
+                if i % 2 == 0 {
+                    before.push(measure(baseline));
+                    after.push(measure(fused));
+                } else {
+                    after.push(measure(fused));
+                    before.push(measure(baseline));
+                }
+            }
+            before.sort_by(f64::total_cmp);
+            after.sort_by(f64::total_cmp);
+            eprintln!(
+                "nodes={count}: baseline={:.3} us, fused={:.3} us (median of 7 batches; validation only)",
+                before[3], after[3]
+            );
+        }
     }
 }
