@@ -436,9 +436,14 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
 fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     let normal = cg::unit(normal)?;
     let g = geometry(c)?;
-    let nurbs = g.as_nurbs().ok_or("Extremes: 非NURBS解析曲線は未対応です。")?;
+    let nurbs = g
+        .as_nurbs()
+        .ok_or("Extremes: 非NURBS解析曲線は未対応です。")?;
     let weights = nurbs.weights();
-    if weights.iter().any(|w| (w - weights[0]).abs() > 1e-12 * weights[0].abs().max(1.)) {
+    if weights
+        .iter()
+        .any(|w| (w - weights[0]).abs() > 1e-12 * weights[0].abs().max(1.))
+    {
         return Err("Extremes: 有理NURBSは未対応です（円を含む）。".into());
     }
     if nurbs.degree() > 2 {
@@ -502,10 +507,16 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
             return Err("Extremes: 高さが有限ではありません。".into());
         }
         // Earlier t wins ties (including a perfectly flat interval).
-        if lo.as_ref().is_none_or(|(h, _, _)| height < *h - 1e-12 * h.abs().max(1.)) {
+        if lo
+            .as_ref()
+            .is_none_or(|(h, _, _)| height < *h - 1e-12 * h.abs().max(1.))
+        {
             lo = Some((height, t, point));
         }
-        if hi.as_ref().is_none_or(|(h, _, _)| height > *h + 1e-12 * h.abs().max(1.)) {
+        if hi
+            .as_ref()
+            .is_none_or(|(h, _, _)| height > *h + 1e-12 * h.abs().max(1.))
+        {
             hi = Some((height, t, point));
         }
     }
@@ -514,7 +525,11 @@ fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> b
     } else {
         hi.ok_or("Extremes: 候補点がありません。")?
     };
-    Ok(vec![if mode >= 2 { Value::Number(t) } else { Value::Point(p) }])
+    Ok(vec![if mode >= 2 {
+        Value::Number(t)
+    } else {
+        Value::Point(p)
+    }])
 }
 fn point(v: &Value) -> R<Point3> {
     match v {
@@ -871,6 +886,7 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         CurveExtremes => {
             let raw_mode = num(a, 3)?;
             if !raw_mode.is_finite() || raw_mode.fract() != 0. || !(0.0..=3.0).contains(&raw_mode) {
+
                 return Err("Extremes: modeは0〜3の整数です。".into());
             }
             // Origin shifts all projected heights equally; it cannot change the extrema.
