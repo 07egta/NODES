@@ -122,6 +122,35 @@ impl From<&Node> for MinimapNode {
     }
 }
 
+/// Observes the existing card traversal instead of walking the graph a second time.
+/// The graph exposes mutable nodes, so a pointer or a revision guessed from input
+/// events cannot safely stand in for exact node identity, order and geometry.
+struct MinimapNodeCheck<'a> {
+    nodes: Option<&'a [MinimapNode]>,
+}
+
+impl<'a> MinimapNodeCheck<'a> {
+    fn new(drawing: Option<&'a MinimapDrawing>, count: usize) -> Self {
+        Self {
+            nodes: drawing
+                .filter(|drawing| drawing.nodes.len() == count)
+                .map(|drawing| drawing.nodes.as_slice()),
+        }
+    }
+
+    fn observe(&mut self, index: usize, node: &Node) {
+        if let Some(nodes) = self.nodes
+            && nodes.get(index).is_none_or(|old| *old != MinimapNode::from(node))
+        {
+            self.nodes = None;
+        }
+    }
+
+    fn matches(self) -> bool {
+        self.nodes.is_some()
+    }
+}
+
 struct MinimapDrawing {
     inner: Rect,
     dark: bool,
@@ -579,6 +608,7 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+        self.minimap = None;
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -1429,6 +1459,12 @@ impl GraphCanvas {
         } else {
             None
         };
+        // Group movement has already run. Every node, including off-screen
+        // cards, passes through this existing traversal before visibility filtering.
+        let mut minimap_check = MinimapNodeCheck::new(
+            self.minimap.as_ref().filter(|_| map_rect.is_some()),
+            p.graph.nodes.len(),
+        );
         // Avoid cloning invisible nodes, including potentially large script strings.
         let cards: Vec<_> = p
             .graph
@@ -1436,6 +1472,7 @@ impl GraphCanvas {
             .iter()
             .enumerate()
             .filter_map(|(index, n)| {
+                minimap_check.observe(index, n);
                 let bounds = Rect::from_min_size(
                     to_screen(n.position, rect, p.pan, p.zoom),
                     node_size(n) * p.zoom,
@@ -1446,6 +1483,7 @@ impl GraphCanvas {
                     .then(|| (index, n.clone(), bounds))
             })
             .collect();
+        let minimap_nodes_match = minimap_check.matches();
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
         let failed_remote = std::cell::OnceCell::new();
@@ -2352,6 +2390,10 @@ impl GraphCanvas {
                 theme::port_color(n.kind.spec().output),
             );
         }
+        // A card gesture may move/snap nodes after the observation, including
+        // a drag that starts and ends in this frame. Check before clearing it.
+        // A late reroute insertion is covered by the final node-count guard.
+        let minimap_nodes_match = minimap_nodes_match && self.dragging.is_none();
         if !ui.input(|i| i.pointer.primary_down()) {
             self.dragging = None;
         }
@@ -2442,7 +2484,7 @@ impl GraphCanvas {
             theme::muted(),
         );
         if let Some(map) = map_rect {
-            self.draw_minimap(ui, &painter, p, rect, map);
+            self.draw_minimap(ui, &painter, p, rect, map, minimap_nodes_match);
         }
         if let Some(id) = self.probe_source {
             if let Some(node) = p.graph.node(id) {
@@ -2486,6 +2528,7 @@ impl GraphCanvas {
         p: &mut Project,
         canvas: Rect,
         map: Rect,
+        nodes_match: bool,
     ) {
         let inner = map.shrink(8.);
         let dark = theme::is_dark();
@@ -2498,12 +2541,7 @@ impl GraphCanvas {
                 || drawing.options != options
                 || drawing.selected != self.selected
                 || drawing.nodes.len() != p.graph.nodes.len()
-                || !p
-                    .graph
-                    .nodes
-                    .iter()
-                    .map(MinimapNode::from)
-                    .eq(drawing.nodes.iter().copied())
+                || !nodes_match
         }) {
             self.minimap = MinimapDrawing::new(
                 &p.graph.nodes,
@@ -3287,6 +3325,10 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 #[path = "canvas_perf.rs"]
 mod perf;
+
+#[cfg(test)]
+#[path = "canvas_minimap_cache_tests.rs"]
+mod minimap_cache_tests;
 
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
