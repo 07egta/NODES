@@ -110,6 +110,51 @@ pub fn add_group(graph: &mut Graph, ids: &[NodeId], name: &str) -> Result<usize,
     Ok(graph.groups.len() - 1)
 }
 
+/// An explicit membership change to one existing annotation group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupMembershipEdit {
+    Add,
+    Remove,
+}
+
+/// Edit only the group at `index`, without changing nodes or other groups.
+/// Ignore stale selections and de-duplicate live members on an actual edit.
+/// Removing the last live member dissolves the group, just like `prune`.
+/// A no-op (including an invalid index) leaves the graph exactly unchanged.
+pub fn edit_group_members(
+    graph: &mut Graph,
+    index: usize,
+    selection: &BTreeSet<NodeId>,
+    edit: GroupMembershipEdit,
+) -> bool {
+    let Some(group) = graph.groups.get(index) else {
+        return false;
+    };
+    let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+    let mut members: BTreeSet<_> = group
+        .nodes
+        .iter()
+        .copied()
+        .filter(|id| live.contains(id))
+        .collect();
+    let mut changed = false;
+    for id in selection.intersection(&live) {
+        changed |= match edit {
+            GroupMembershipEdit::Add => members.insert(*id),
+            GroupMembershipEdit::Remove => members.remove(id),
+        };
+    }
+    if !changed || members.len() > MAX_NODES {
+        return false;
+    }
+    if members.is_empty() {
+        graph.groups.remove(index);
+    } else {
+        graph.groups[index].nodes = members.into_iter().collect();
+    }
+    true
+}
+
 /// Remove every group that holds one of `ids` (the nodes themselves stay).
 /// Returns how many groups were removed.
 pub fn ungroup(graph: &mut Graph, ids: &[NodeId]) -> usize {

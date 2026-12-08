@@ -2554,7 +2554,7 @@ impl GraphCanvas {
 
 impl GraphCanvas {
     /// Coloured rectangles behind member nodes. The label band selects (click), moves
-    /// (drag) and edits (right-click: rename, colour, ungroup) the group.
+    /// (drag) and edits (right-click: rename, colour, membership, ungroup) the group.
     fn draw_groups(
         &mut self,
         ui: &mut egui::Ui,
@@ -2564,6 +2564,7 @@ impl GraphCanvas {
         pan_active: bool,
     ) {
         let mut remove = None;
+        let mut membership_edit = None;
         for gi in 0..p.graph.groups.len() {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
                 continue;
@@ -2598,7 +2599,7 @@ impl GraphCanvas {
             let lr = ui
                 .interact(band, Id::new(("group_band", gi)), Sense::click_and_drag())
                 .on_hover_text(
-                    "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
+                    "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・所属・解除",
                 );
             if !pan_active && (lr.clicked() || lr.drag_started_by(egui::PointerButton::Primary)) {
                 self.selected = group
@@ -2629,14 +2630,18 @@ impl GraphCanvas {
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
                     if ui.text_edit_singleline(&mut g.name).changed()
-                        && g.name.len() > MAX_GROUP_NAME_BYTES
+                        && (g.name.len() > MAX_GROUP_NAME_BYTES || g.name.contains('\0'))
                     {
                         g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
                     }
                     ui.horizontal(|ui| {
-                        for c in GROUP_COLORS {
+                        for (c, label) in GROUP_COLORS
+                            .into_iter()
+                            .zip(["青緑", "青", "黄土色", "紫", "赤", "灰"])
+                        {
                             let (sw, resp) =
                                 ui.allocate_exact_size(egui::vec2(18., 18.), Sense::click());
+                            let resp = resp.on_hover_text(label);
                             ui.painter().circle_filled(
                                 sw.center(),
                                 7.,
@@ -2655,16 +2660,55 @@ impl GraphCanvas {
                         }
                     });
                 }
+                ui.separator();
+                let members: BTreeSet<_> = group.nodes.iter().copied().collect();
+                let mut can_add = false;
+                let mut can_remove = false;
+                for &id in &self.selected {
+                    if self.node_indices.get(id).is_some() {
+                        let is_member = members.contains(&id);
+                        can_add |= !is_member;
+                        can_remove |= is_member;
+                    }
+                }
+                if ui
+                    .add_enabled(can_add, egui::Button::new("選択ノードを追加"))
+                    .clicked()
+                {
+                    membership_edit = Some((
+                        gi,
+                        self.selected.clone(),
+                        annotations::GroupMembershipEdit::Add,
+                    ));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        can_remove,
+                        egui::Button::new("選択ノードを除外（空なら解除）"),
+                    )
+                    .clicked()
+                {
+                    membership_edit = Some((
+                        gi,
+                        self.selected.clone(),
+                        annotations::GroupMembershipEdit::Remove,
+                    ));
+                    ui.close();
+                }
                 if ui.button("グループを解除（ノードは残す）").clicked() {
                     remove = Some(gi);
                     ui.close();
                 }
             });
         }
+        // Defer membership mutations until every index-based group widget has been drawn.
         if let Some(gi) = remove
             && gi < p.graph.groups.len()
         {
             p.graph.groups.remove(gi);
+        } else if let Some((gi, selection, edit)) = membership_edit {
+            annotations::edit_group_members(&mut p.graph, gi, &selection, edit);
         }
     }
 
@@ -4446,6 +4490,82 @@ mod premium_tests {
         let (delta, selected) = group_drag_positions(1., &[egui::vec2(2., 1.)]);
         assert_eq!(delta, [Vec2::ZERO; 3]);
         assert_eq!(selected.len(), 2);
+    }
+
+    #[test]
+    fn group_menu_adds_and_removes_only_selected_members() {
+        fn label_position(shape: &Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| label_position(s, label)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let b = graph.add(NodeKind::Number, [400., 100.]).unwrap();
+        let other = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+        annotations::add_group(&mut graph, &[a], "target").unwrap();
+        annotations::add_group(&mut graph, &[other], "untouched").unwrap();
+        let original_nodes = graph.nodes.clone();
+        let untouched = graph.groups[1].clone();
+        let mut project = Project::new("group membership menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        canvas.selected = BTreeSet::from([b]);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+
+        for (selection, label, expected) in [
+            (b, "選択ノードを追加", vec![a, b]),
+            (b, "選択ノードを除外（空なら解除）", vec![a]),
+            (a, "選択ノードを除外（空なら解除）", vec![]),
+        ] {
+            canvas.selected = BTreeSet::from([selection]);
+            let bounds = group_rect(
+                &project,
+                &canvas.node_indices,
+                &project.graph.groups[0].nodes,
+                canvas.last_rect.unwrap(),
+            )
+            .unwrap();
+            let band = bounds.min + egui::vec2(44., 12.);
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                band,
+                egui::PointerButton::Secondary,
+                false,
+            );
+            let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let target = menu
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    label_position(&shape.shape, label)
+                        .filter(|point| shape.clip_rect.contains(*point))
+                })
+                .expect("right-click must open the group membership menu");
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                target,
+                egui::PointerButton::Primary,
+                false,
+            );
+            if expected.is_empty() {
+                assert_eq!(project.graph.groups, vec![untouched.clone()]);
+            } else {
+                assert_eq!(project.graph.groups[0].nodes, expected);
+                assert_eq!(project.graph.groups[1], untouched);
+            }
+            assert_eq!(project.graph.nodes, original_nodes);
+            assert_eq!(canvas.selected, BTreeSet::from([selection]));
+            project.validate().unwrap();
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        }
     }
 
     fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {
