@@ -629,7 +629,12 @@ impl NodesApp {
                             &result.evaluation,
                             primary_busy,
                         );
-                        self.status_errors = result.evaluation.outputs.values().filter(|r| r.is_err()).count();
+                        self.status_errors = result
+                            .evaluation
+                            .outputs
+                            .values()
+                            .filter(|r| r.is_err())
+                            .count();
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
