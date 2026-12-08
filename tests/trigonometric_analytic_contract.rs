@@ -112,6 +112,15 @@ fn inverse_trigonometric_functions_have_principal_ranges_and_domains() {
 }
 
 #[test]
+fn inverse_trig_numeric_controls_match_the_real_domain() {
+    for kind in [NodeKind::Asin, NodeKind::Acos] {
+        let spec = math_nodes::spec(kind).unwrap();
+        assert_eq!(spec.inputs[0].min, -1.0);
+        assert_eq!(spec.inputs[0].max, 1.0);
+    }
+}
+
+#[test]
 fn binary_atan2_preserves_quadrants_and_rejects_the_origin() {
     close(eval2(NodeKind::Atan2, 1.0, 1.0).unwrap(), PI / 4.0, 1.0e-15);
     close(eval2(NodeKind::Atan2, 1.0, -1.0).unwrap(), 3.0 * PI / 4.0, 1.0e-15);
@@ -145,9 +154,15 @@ fn hyperbolic_functions_are_nonperiodic_with_expected_symmetry_and_extrema() {
     close(eval(NodeKind::Sinh, 0.0).unwrap(), 0.0, 0.0);
     close(eval(NodeKind::Cosh, 0.0).unwrap(), 1.0, 0.0);
     close(eval(NodeKind::Tanh, 0.0).unwrap(), 0.0, 0.0);
-    assert!(eval(NodeKind::Cosh, 0.0).unwrap() < eval(NodeKind::Cosh, 1.0).unwrap());
-    assert!(eval(NodeKind::Sinh, -1.0).unwrap() < 0.0);
-    assert!(eval(NodeKind::Sinh, 1.0).unwrap() > 0.0);
+    let samples = [-4.0, -1.0, 0.0, 1.0, 4.0];
+    for pair in samples.windows(2) {
+        assert!(eval(NodeKind::Sinh, pair[0]).unwrap() < eval(NodeKind::Sinh, pair[1]).unwrap());
+        assert!(eval(NodeKind::Tanh, pair[0]).unwrap() < eval(NodeKind::Tanh, pair[1]).unwrap());
+    }
+    let nonnegative = [0.0, 1.0, 4.0];
+    for pair in nonnegative.windows(2) {
+        assert!(eval(NodeKind::Cosh, pair[0]).unwrap() < eval(NodeKind::Cosh, pair[1]).unwrap());
+    }
     assert!(eval(NodeKind::Tanh, -4.0).unwrap() > -1.0);
     assert!(eval(NodeKind::Tanh, 4.0).unwrap() < 1.0);
     assert!(eval(NodeKind::Tanh, 711.0).unwrap() == 1.0);
