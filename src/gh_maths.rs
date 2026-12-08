@@ -798,7 +798,6 @@ pub fn run_list(
             stop,
         )?),
         K::MathMassMultiplication => cumulative_products(list, stop),
-        }
         K::MathRelativeDifferences => {
             let v = numbers(list)?;
             many(v.windows(2).map(|w| w[1] - w[0]).collect())
