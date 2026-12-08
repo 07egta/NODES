@@ -5,6 +5,8 @@ use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, Point3};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
+mod offset_validation;
+
 type R<T> = Result<T, String>;
 const C: InputSpec = g("curve", "曲線", DataType::Curve);
 const P: InputSpec = g("points", "点のリスト", DataType::Point);
@@ -650,6 +652,9 @@ fn line_plane(c: &Curve, origin: Point3, normal: Point3, tol: f64) -> R<Vec<Valu
 }
 fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     let p = &c.points;
+    if !d.is_finite() || p.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("オフセットの入力が有限ではありません。".into());
+    }
     if p.len() < 2 || c.closed && p.len() < 3 || p.iter().any(|q| (q[2] - p[0][2]).abs() > 1e-8) {
         return Err("XYに平行な平面内の折れ線だけに対応しています。".into());
     }
@@ -675,6 +680,9 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
             cg::scale(cg::add(a, b), d / den)
         };
         out.push(cg::add(p[i], shift));
+    }
+    if d != 0. {
+        offset_validation::validate(p, &out, c.closed, cancel)?;
     }
     // Intentionally no smooth geometry: the result is the offset of the sampled polyline,
     // not an exact offset of its source NURBS. The viewer marks the result as a polyline.
