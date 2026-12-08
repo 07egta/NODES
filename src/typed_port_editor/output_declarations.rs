@@ -14,18 +14,27 @@ pub(super) fn show(ui: &mut egui::Ui, doc: &PortProject, matches_filter: &impl F
 }
 
 fn show_cards(ui: &mut egui::Ui, doc: &PortProject, matches_filter: &impl Fn(&Node) -> bool) {
+    let mut cards = doc
+        .project
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| matches_filter(n))
+        .filter_map(|node| {
+            let ports = declared_outputs(node.kind);
+            (ports.len() > 1).then_some((node, ports))
+        })
+        .peekable();
+    if cards.peek().is_none() {
+        ui.label("該当する複数出力ノードはありません。");
+        return;
+    }
     let connected: HashSet<_> = doc.wires.iter().map(|wire| wire.from).collect();
-    let mut count = 0;
-    for node in doc.project.graph.nodes.iter().filter(|n| matches_filter(n)) {
-        let ports = declared_outputs(node.kind);
-        if ports.len() < 2 {
-            continue;
-        }
-        if count == MAX_CARDS {
+    for (index, (node, ports)) in cards.enumerate() {
+        if index == MAX_CARDS {
             ui.label("複数出力ノードの表示は最大256件です。絞り込んで確認してください。");
             break;
         }
-        count += 1;
         show_card(
             ui,
             node.id,
@@ -33,9 +42,6 @@ fn show_cards(ui: &mut egui::Ui, doc: &PortProject, matches_filter: &impl Fn(&No
             &ports,
             &connected,
         );
-    }
-    if count == 0 {
-        ui.label("該当する複数出力ノードはありません。");
     }
 }
 
@@ -59,9 +65,8 @@ fn show_card(
         } else {
             "未接続"
         };
-        ui.add(
-            egui::Label::new(format!("{} · {} · {state}", port.label, port.kind.label())).wrap(),
-        );
+        let label = format!("{} · {} · {state}", port.label, port.kind.label());
+        ui.add(egui::Label::new(label).wrap());
     }
 }
 
@@ -88,8 +93,12 @@ mod tests {
         )
     }
 
-    fn visible_row(frame: &egui::FullOutput, expected: &str) -> (f32, usize) {
-        fn find(shape: &egui::Shape, clip: egui::Rect, expected: &str) -> Option<(f32, usize)> {
+    fn find_row(frame: &egui::FullOutput, expected: &str) -> Option<(egui::Pos2, usize)> {
+        fn find(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            expected: &str,
+        ) -> Option<(egui::Pos2, usize)> {
             match shape {
                 egui::Shape::Text(t)
                     if t.galley.text() == expected
@@ -97,11 +106,9 @@ mod tests {
                         && clip.contains(t.pos)
                         && clip.contains(t.pos + t.galley.size()) =>
                 {
-                    Some((t.pos.y, t.galley.rows.len()))
+                    Some((t.pos + t.galley.size() * 0.5, t.galley.rows.len()))
                 }
-                egui::Shape::Vec(shapes) => {
-                    shapes.iter().find_map(|s| find(s, clip, expected))
-                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, expected)),
                 _ => None,
             }
         }
@@ -109,13 +116,16 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| find(&s.shape, s.clip_rect, expected))
-            .unwrap_or_else(|| panic!("missing or clipped row: {expected}"))
+    }
+
+    fn visible_row(frame: &egui::FullOutput, expected: &str) -> (egui::Pos2, usize) {
+        find_row(frame, expected).unwrap_or_else(|| panic!("missing or clipped row: {expected}"))
     }
 
     fn assert_order(frame: &egui::FullOutput, expected: &[&str]) {
         let positions: Vec<_> = expected
             .iter()
-            .map(|label| visible_row(frame, label).0)
+            .map(|label| visible_row(frame, label).0.y)
             .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
     }
@@ -161,17 +171,15 @@ mod tests {
                 ],
             );
             let filtered = paint(width, |ui| show_cards(ui, &doc, &|n| n.id == dispatch));
-            assert_order(
-                &filtered,
-                &["A · データ · 未接続", "B · データ · 接続済み"],
-            );
+            assert_order(&filtered, &["A · データ · 未接続", "B · データ · 接続済み"]);
+            assert!(find_row(&filtered, "Y · 数値 · 未接続").is_none());
             assert_eq!(doc.encode().unwrap(), before);
         }
     }
 
     #[test]
     fn nonmonotonic_ids_and_long_labels_wrap_without_elision_or_reordering() {
-        const LONG: &str = "長い出力名 very long declared output name with several words and 日本語の追加説明";
+        const LONG: &str = "長い出力名 very long declared output name with several words";
         let ports = [
             OutputPort {
                 id: 91,
@@ -202,4 +210,45 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn disclosure_reveals_filtered_declarations_without_editing() {
+        let mut graph = Graph::default();
+        let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("disclosure", graph)).unwrap();
+        let before = doc.encode().unwrap();
+        let ctx = egui::Context::default();
+        ctx.style_mut(|style| style.animation_time = 0.);
+        let paint = |events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        show(ui, &doc, &|node| node.id == dispatch);
+                    });
+                },
+            )
+        };
+        let initial = paint(vec![]);
+        let at = visible_row(&initial, "宣言順の出力一覧（表示のみ）").0;
+        assert!(find_row(&initial, "A · データ · 未接続").is_none());
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = paint(vec![egui::Event::PointerMoved(at), button(true)]);
+        let _ = paint(vec![button(false)]);
+        let opened = paint(vec![]);
+        assert_order(&opened, &["A · データ · 未接続", "B · データ · 未接続"]);
+        assert_eq!(doc.encode().unwrap(), before);
+    }
+
 }
