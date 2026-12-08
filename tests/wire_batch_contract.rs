@@ -25,18 +25,10 @@ fn xyz_fixture() -> (PortSession, [PortRef; 3], [NodeId; 2]) {
     let a = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     let b = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     for (axis, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
-        graph
-        .node_mut(point)
-        .unwrap()
-        .params
-        .insert(axis.into(), value);
+        graph.node_mut(point).unwrap().params.insert(axis.into(), value);
     }
     for node in [a, b] {
-        graph
-        .node_mut(node)
-        .unwrap()
-        .params
-        .insert("b".into(), 100.);
+        graph.node_mut(node).unwrap().params.insert("b".into(), 100.);
     }
     let ports = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node: point, port });
     let mut doc = PortProject::from_legacy(Project::new("XYZ", graph)).unwrap();
@@ -134,11 +126,19 @@ fn invalid_second_edit_noop_and_cancel_preserve_redo_and_current_lease() {
         assert!(session.lease_is_current(&lease));
     }
     let too_many = vec![first; MAX_WIRE_BATCH_EDITS + 1];
-    assert!(session.prepare_wire_batch(&lease, &too_many, &|| false).is_err());
+    assert!(
+        session
+            .prepare_wire_batch(&lease, &too_many, &|| false)
+            .is_err()
+    );
     assert!(session.prepare_wire_batch(&lease, &[], &|| false).is_err());
     let calls = AtomicUsize::new(0);
     let cancel_during = || calls.fetch_add(1, Ordering::Relaxed) == 2;
-    assert!(session.prepare_wire_batch(&lease, &initial, &cancel_during).is_err());
+    assert!(
+        session
+            .prepare_wire_batch(&lease, &initial, &cancel_during)
+            .is_err()
+    );
     let plan = session
         .prepare_wire_batch(&lease, &initial, &|| false)
         .unwrap();
