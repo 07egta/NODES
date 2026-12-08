@@ -71,6 +71,7 @@ pub mod polygon_triangulation;
 pub mod print_info;
 pub mod project_diff;
 pub mod raster;
+pub mod reconstruction;
 pub mod remote_nodes;
 pub mod robust_geometry;
 pub mod scientific;
