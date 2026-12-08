@@ -15,6 +15,7 @@ const ICON_WIDTH: f32 = 28.0;
 const MENU_WIDTH: f32 = 64.0;
 const OVERFLOW_WIDTH: f32 = 92.0;
 const BRAND_WIDTH: f32 = 76.0;
+const NAME_WIDTH: f32 = 225.0;
 const SAFETY: f32 = 20.0;
 const MIN_STRIP_WIDTH: f32 = MENU_WIDTH + OVERFLOW_WIDTH + GAP + SAFETY;
 
@@ -25,6 +26,7 @@ const MIN_STRIP_WIDTH: f32 = MENU_WIDTH + OVERFLOW_WIDTH + GAP + SAFETY;
 pub struct Plan {
     pub brand: bool,
     pub menus: bool,
+    pub name_edit: bool,
     pub overflow: bool,
     visible: [bool; 10],
 }
@@ -36,9 +38,11 @@ impl Plan {
     fn used_width(&self) -> f32 {
         let count = 1 + usize::from(self.brand) + usize::from(self.overflow)
             + if self.menus { 3 } else { 0 }
+            + usize::from(self.name_edit)
             + self.visible.iter().filter(|visible| **visible).count();
         (MENU_WIDTH + if self.brand { BRAND_WIDTH } else { 0.0 }
             + if self.menus { 3.0 * MENU_WIDTH } else { 0.0 }
+            + if self.name_edit { NAME_WIDTH } else { 0.0 }
             + if self.overflow { OVERFLOW_WIDTH } else { 0.0 }
             + self.visible.iter().filter(|visible| **visible).count() as f32 * ICON_WIDTH)
             + count.saturating_sub(1) as f32 * GAP + SAFETY
@@ -50,6 +54,7 @@ pub fn plan(width: f32) -> Plan {
     let mut result = Plan {
         brand: false,
         menus: false,
+        name_edit: false,
         overflow: true,
         visible: [false; 10],
     };
@@ -79,6 +84,10 @@ pub fn plan(width: f32) -> Plan {
     }
     if remaining >= 3.0 * (MENU_WIDTH + GAP) {
         result.menus = true;
+        remaining -= 3.0 * (MENU_WIDTH + GAP);
+    }
+    if remaining >= NAME_WIDTH + GAP {
+        result.name_edit = true;
     }
     // Eliminate overflow only if the full menu and all actions fit without it.
     let all_actions = Action::ALL.iter().all(|action| result.show(*action));
