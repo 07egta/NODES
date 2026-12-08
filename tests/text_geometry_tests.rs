@@ -88,7 +88,26 @@ fn hole_extrusion_preserves_volume_and_native_topology() {
     assert_eq!(region.holes().len(), 2);
     let solid = region.extrude(3., &|| false).unwrap();
     assert!(solid.native_is_closed());
-    let expected = region.area() * 3.;
+    // Independently decoded original font contours: polygon union = 243413 font-unit².
+    // At 1000 units/em and 10 mm/em this is 24.3413 mm², 73.0239 mm³.
+    assert!((region.area() - 24.3413).abs() < 1e-8);
+    let expected = 73.0239;
     let actual = solid.volume().unwrap();
     assert!((actual - expected).abs() <= expected * 1e-6);
+}
+
+#[test]
+fn original_font_quadratic_area_matches_independent_integral() {
+    let spec = TextSpec {
+        text: "O8".into(),
+        chord_mm: 0.005,
+        ..TextSpec::default()
+    };
+    let text = layout(&spec, None, &|| false).unwrap();
+    // Independent SFNT glyf decoding and analytic quadratic Green integral.
+    // Font blob 2ba38277c07f94b6e7b870e2b0f6f05d48768de9, UPEM 1000.
+    for (glyph, exact) in text.glyphs.iter().zip([17.2897916667, 15.2995791667]) {
+        let actual: f64 = glyph.regions.iter().map(|region| region.area()).sum();
+        assert!((actual - exact).abs() < 0.15, "{}: {actual}", glyph.character);
+    }
 }

@@ -1,5 +1,6 @@
 //! Bounded, font-backed planar text geometry. No font fallback, no font embedding,
 //! no claim of OpenType shaping. The contours are chord-tolerance polylines.
+//! Nonzero winding resolves intersecting strokes before topology classification.
 use crate::kernel_bridge::{self, BrepValue, Stop};
 use crate::model::Curve;
 use serde::{Deserialize, Serialize};
@@ -415,6 +416,233 @@ fn classify(rings: Vec<Vec<P>>, budget: &mut usize, stop: Stop) -> R<Vec<Region>
         .collect())
 }
 
+// Nonzero fill: split intersecting stroke contours, retain only boundaries
+// between filled and unfilled cells, and reject non-manifold arrangements.
+type Edge = (P, P);
+
+fn add_parameter(out: &mut Vec<f64>, t: f64, length: f64) {
+    let margin = EPS / length;
+    if (-margin..=1. + margin).contains(&t) {
+        out.push(t.clamp(0., 1.));
+    }
+}
+
+fn split_pair(a: Edge, b: Edge, sa: &mut Vec<f64>, sb: &mut Vec<f64>) {
+    let d = sub(a.1, a.0);
+    let e = sub(b.1, b.0);
+    let w = sub(b.0, a.0);
+    let la = dist(a.0, a.1);
+    let lb = dist(b.0, b.1);
+    let det = cross(d, e);
+    if det.abs() > 1e-12 * la * lb {
+        let t = cross(w, e) / det;
+        let u = cross(w, d) / det;
+        if (-EPS / la..=1. + EPS / la).contains(&t) && (-EPS / lb..=1. + EPS / lb).contains(&u) {
+            add_parameter(sa, t, la);
+            add_parameter(sb, u, lb);
+        }
+    } else if cross(d, w).abs() <= 1e-9 * la && cross(d, sub(b.1, a.0)).abs() <= 1e-9 * la {
+        for p in [b.0, b.1] {
+            add_parameter(sa, dot(sub(p, a.0), d) / dot(d, d), la);
+        }
+        for p in [a.0, a.1] {
+            add_parameter(sb, dot(sub(p, b.0), e) / dot(e, e), lb);
+        }
+    }
+}
+
+fn lerp(a: P, b: P, t: f64) -> P {
+    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+}
+
+fn winding_step(p: P, a: P, b: P) -> i32 {
+    let side = cross(sub(b, a), sub(p, a));
+    if a[1] <= p[1] && b[1] > p[1] && side > 0. {
+        1
+    } else if a[1] > p[1] && b[1] <= p[1] && side < 0. {
+        -1
+    } else {
+        0
+    }
+}
+
+fn boundary_direction(
+    a: P,
+    b: P,
+    segments: &[Edge],
+    budget: &mut usize,
+    stop: Stop,
+) -> R<i32> {
+    let length = dist(a, b);
+    let center = mid(a, b);
+    let delta = sub(b, a);
+    let mut offset = length * 0.125;
+    for &(c, d) in segments {
+        charge(budget, stop)?;
+        let distance = segment_distance(center, c, d);
+        if distance > 1e-9 {
+            offset = offset.min(distance * 0.25);
+        }
+    }
+    if offset <= EPS * 0.5 {
+        return Err("文字輪郭の近接・交差が許容誤差内で曖昧です。".into());
+    }
+    let normal = [-delta[1] * offset / length, delta[0] * offset / length];
+    let left = [center[0] + normal[0], center[1] + normal[1]];
+    let right = sub(center, normal);
+    let mut wl = 0;
+    let mut wr = 0;
+    for &(c, d) in segments {
+        charge(budget, stop)?;
+        wl += winding_step(left, c, d);
+        wr += winding_step(right, c, d);
+    }
+    Ok(match (wl != 0, wr != 0) {
+        (true, false) => 1,
+        (false, true) => -1,
+        _ => 0,
+    })
+}
+
+fn vertex_id(
+    point: P,
+    points: &mut Vec<P>,
+    cells: &mut std::collections::BTreeMap<(i64, i64), usize>,
+) -> R<usize> {
+    let cell = point.map(|v| (v / (EPS * 0.5)).floor() as i64);
+    let mut found = None;
+    for dx in -2..=2 {
+        for dy in -2..=2 {
+            if let Some(&i) = cells.get(&(cell[0] + dx, cell[1] + dy))
+                && dist(points[i], point) <= EPS
+            {
+                if found.is_some() {
+                    return Err("文字輪郭の接続点が曖昧です。".into());
+                }
+                found = Some(i);
+            }
+        }
+    }
+    if let Some(i) = found {
+        return Ok(i);
+    }
+    if points.len() >= MAX_GLYPH_POINTS {
+        return Err("整理後の字形の頂点数が上限を超えました。".into());
+    }
+    let i = points.len();
+    points.push(point);
+    cells.insert((cell[0], cell[1]), i);
+    Ok(i)
+}
+
+fn remove_collinear(ring: &mut Vec<P>, budget: &mut usize, stop: Stop) -> R<()> {
+    loop {
+        let mut remove = None;
+        for (i, &p) in ring.iter().enumerate() {
+            charge(budget, stop)?;
+            let a = ring[(i + ring.len() - 1) % ring.len()];
+            let b = ring[(i + 1) % ring.len()];
+            if dot(sub(a, p), sub(b, p)) < 0. && segment_distance(p, a, b) <= 1e-9 {
+                remove = Some(i);
+                break;
+            }
+        }
+        match remove {
+            Some(i) if ring.len() > 3 => {
+                ring.remove(i);
+            }
+            _ => return Ok(()),
+        }
+    }
+}
+
+fn resolve_nonzero(rings: &[Vec<P>], budget: &mut usize, stop: Stop) -> R<Vec<Vec<P>>> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if rings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let segments: Vec<_> = rings.iter().flat_map(|r| edges(r)).collect();
+    if segments.iter().any(|&(a, b)| dist(a, b) <= EPS) {
+        return Err("文字輪郭の辺が短すぎます。".into());
+    }
+    let mut cuts = vec![vec![0., 1.]; segments.len()];
+    let mut count = 2 * segments.len();
+    for (i, &a) in segments.iter().enumerate() {
+        for (j, &b) in segments.iter().enumerate().skip(i + 1) {
+            charge(budget, stop)?;
+            let (left, right) = cuts.split_at_mut(j);
+            let sa = &mut left[i];
+            let sb = &mut right[0];
+            let old = sa.len() + sb.len();
+            split_pair(a, b, sa, sb);
+            count += sa.len() + sb.len() - old;
+            if count > 16 * MAX_GLYPH_POINTS {
+                return Err("文字輪郭の交差点数が上限を超えました。".into());
+            }
+        }
+    }
+    let mut points = Vec::new();
+    let mut cells = BTreeMap::new();
+    let mut boundary = BTreeSet::new();
+    for ((a, b), mut ts) in segments.iter().copied().zip(cuts) {
+        let length = dist(a, b);
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|x, y| (*x - *y).abs() * length <= EPS);
+        if let Some(last) = ts.last_mut() {
+            *last = 1.;
+        }
+        for pair in ts.windows(2) {
+            let p = lerp(a, b, pair[0]);
+            let q = lerp(a, b, pair[1]);
+            let direction = boundary_direction(p, q, &segments, budget, stop)?;
+            if direction == 0 {
+                continue;
+            }
+            let u = vertex_id(p, &mut points, &mut cells)?;
+            let v = vertex_id(q, &mut points, &mut cells)?;
+            if u == v {
+                return Err("文字輪郭の微小境界を保全できません。".into());
+            }
+            let edge = if direction > 0 { (u, v) } else { (v, u) };
+            if boundary.contains(&(edge.1, edge.0)) {
+                return Err("文字輪郭の面方向が矛盾しています。".into());
+            }
+            boundary.insert(edge);
+        }
+    }
+    let mut next = BTreeMap::new();
+    let mut incoming = BTreeSet::new();
+    for (a, b) in boundary {
+        if next.insert(a, b).is_some() || !incoming.insert(b) {
+            return Err("文字輪郭が一点接触するため閉曲線に分離できません。".into());
+        }
+    }
+    if next.is_empty() || next.keys().any(|a| !incoming.contains(a)) {
+        return Err("文字輪郭を閉じることができません。".into());
+    }
+    let mut loops = Vec::new();
+    while let Some((&start, _)) = next.first_key_value() {
+        let mut ring = Vec::new();
+        let mut current = start;
+        loop {
+            ring.push(points[current]);
+            current = next
+                .remove(&current)
+                .ok_or("文字輪郭の接続が閉じていません。")?;
+            if current == start {
+                break;
+            }
+        }
+        if ring.len() < 3 {
+            return Err("文字輪郭の面積がありません。".into());
+        }
+        remove_collinear(&mut ring, budget, stop)?;
+        loops.push(ring);
+    }
+    Ok(loops)
+}
+
 struct Baseline {
     points: Vec<P>,
     lengths: Vec<f64>,
@@ -604,7 +832,9 @@ pub fn layout(spec: &TextSpec, local_bytes: Option<&[u8]>, stop: Stop) -> R<Text
         if total_points > MAX_TOTAL_POINTS {
             return Err("文字輪郭の総頂点数が上限を超えました。".into());
         }
-        let mut regions = classify(builder.rings, &mut budget, stop)
+        let rings = resolve_nonzero(&builder.rings, &mut budget, stop)
+            .map_err(|e| format!("U+{:04X}: {e}", u32::from(c)))?;
+        let mut regions = classify(rings, &mut budget, stop)
             .map_err(|e| format!("U+{:04X}: {e}", u32::from(c)))?;
         let (anchor, direction, offset) = match spec.direction {
             Direction::Horizontal => {
@@ -685,6 +915,32 @@ mod tests {
             let mut budget = MAX_PAIRS;
             assert!(classify(rings, &mut budget, &|| false).is_err());
         }
+    }
+
+    #[test]
+    fn nonzero_winding_unions_overlapping_strokes_and_does_not_invent_holes() {
+        let mut budget = MAX_PAIRS;
+        let rings = resolve_nonzero(
+            &[square(0., 10., true), square(8., 12., true)],
+            &mut budget,
+            &|| false,
+        )
+        .unwrap();
+        let regions = classify(rings, &mut budget, &|| false).unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].area(), 112.);
+        assert!(regions[0].holes().is_empty());
+
+        let rings = resolve_nonzero(
+            &[square(0., 10., true), square(2., 8., true)],
+            &mut budget,
+            &|| false,
+        )
+        .unwrap();
+        let regions = classify(rings, &mut budget, &|| false).unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].area(), 100.);
+        assert!(regions[0].holes().is_empty());
     }
 
     #[test]
