@@ -901,6 +901,20 @@ impl NodesApp {
             self.file_picker = None;
         }
     }
+    /// Open an existing geometry importer without changing the current document.
+    /// The shared picker owns extension checks; codecs and evaluation stay untouched.
+    fn open_geometry_import_dialog(&mut self, task: FileTask) {
+        debug_assert!(matches!(
+            task,
+            FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
+        ));
+        self.import_target = None;
+        self.file_picker = Some(FilePicker::new(
+            task,
+            self.start_directory(),
+            String::new(),
+        ));
+    }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(
             FileTask::Open,
@@ -2075,6 +2089,18 @@ impl NodesApp {
                                 self.save(true);
                                 ui.close();
                             }
+                            ui.menu_button("形状を読み込む", |ui| {
+                                for (label, task) in [
+                                    ("メッシュ（STL・OBJ・3MF・3DM）", FileTask::ImportMesh),
+                                    ("STEP / IGES（精密形状）", FileTask::ImportStep),
+                                    ("3DM（平面 B-rep）", FileTask::Import3dmBrep),
+                                ] {
+                                    if ui.button(label).clicked() {
+                                        self.open_geometry_import_dialog(task);
+                                        ui.close();
+                                    }
+                                }
+                            });
                             ui.separator();
                             if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
                                 self.stl_export.open_dialog();
