@@ -62,6 +62,7 @@ jobs:
       - name: Test inventory and checkpoint scripts
         run: |
           python3 scripts/update_gh2_inventory.py --self-test
+          python3 scripts/run_resilience_soak.py self-test
           python3 scripts/export_ci_checkpoint.py --self-test
           python3 scripts/audit_dependencies.py --self-test
           python3 scripts/test_release_archive.py
@@ -142,6 +143,8 @@ jobs:
         run: cargo build --release --locked --bins
       - name: Test archive helper on Windows
         run: |
+          python scripts/run_resilience_soak.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Soak supervisor telemetry self-test failed" }
           python scripts/test_release_archive.py
           if ($LASTEXITCODE -ne 0) { throw "Archive self-tests failed" }
           python scripts/test_release_evidence.py
