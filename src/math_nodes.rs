@@ -1759,6 +1759,15 @@ pub fn run_list(
         }
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
+            if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {
+                // Explicitly empty interval data has no intersection, but a
+                // nonempty operand must still describe a valid interval.
+                let other = if a.is_empty() { b } else { a };
+                if !other.is_empty() {
+                    domain(other)?;
+                }
+                return Ok(vec![]);
+            }
             if a.is_empty() {
                 return Ok(vec![]);
             }

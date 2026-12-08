@@ -8,7 +8,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX_CAMERA_SPAN, MAX_COORDINATE, MIN_CAMERA_SPAN, PERSPECTIVE_DISTANCE_SPANS, Viewport,
+    MAX_CAMERA_SPAN, MAX_COORDINATE, MIN_CAMERA_SPAN, Viewport,
 };
 
 const SETTINGS_KEY: &str = "viewport_named_views_v1";
@@ -23,7 +23,7 @@ const MAX_NAME_CHARS: usize = 48;
 /// viewport camera function; it is not stored twice.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CameraState {
+struct CameraState {
     pub yaw: f64,
     pub pitch: f64,
     pub target: [f64; 3],
@@ -54,18 +54,6 @@ impl CameraState {
         Ok(())
     }
 
-    /// Camera eye position implied by this state and the viewport's existing
-    /// perspective-distance convention. Returns None for an invalid state.
-    pub fn camera_position(self) -> Option<[f64; 3]> {
-        self.validate().ok()?;
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let eye = [cp * cy, cp * sy, sp];
-        let distance = self.span * PERSPECTIVE_DISTANCE_SPANS;
-        Some(std::array::from_fn(|axis| {
-            self.target[axis] + eye[axis] * distance
-        }))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,12 +148,6 @@ impl NamedViews {
         self.load_error.as_deref()
     }
 
-    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, CameraState)> + '_ {
-        self.views
-            .iter()
-            .map(|view| (view.name.as_str(), view.state))
-    }
-
     pub(super) fn get(&self, name: &str) -> Option<CameraState> {
         let key = name_key(name.trim()).ok()?;
         self.views
@@ -233,7 +215,7 @@ fn name_key(name: &str) -> Result<String, &'static str> {
 
 impl Viewport {
     /// Capture the current camera state without including display or rendering settings.
-    pub fn camera_state(&self) -> CameraState {
+    fn camera_state(&self) -> CameraState {
         CameraState {
             yaw: self.yaw,
             pitch: self.pitch,
@@ -245,7 +227,7 @@ impl Viewport {
 
     /// Restore a validated camera state through the existing viewport fields.
     /// Invalid input is rejected transactionally and leaves the current view intact.
-    pub fn restore_camera_state(&mut self, state: CameraState) -> Result<(), &'static str> {
+    fn restore_camera_state(&mut self, state: CameraState) -> Result<(), &'static str> {
         state.validate()?;
         self.yaw = state.yaw;
         self.pitch = state.pitch;
@@ -256,105 +238,138 @@ impl Viewport {
         // A named view can be applied before the first scene is ready. Do not
         // let the first-scene auto-fit overwrite the explicitly restored camera.
         self.first_fit = false;
+        self.fit_requested = false;
         self.projected = None;
+        // A marquee or hover label from the previous projection is no longer valid.
+        self.hover.0 = None;
+        self.empty_box_press = None;
+        self.box_drag = None;
+        self.pending_box_selection = None;
         Ok(())
     }
 
-    pub(super) fn named_view_controls(&mut self, ui: &mut egui::Ui) {
-        let entries: Vec<(String, CameraState)> = self
-            .named_views
-            .entries()
-            .map(|(name, state)| (name.to_owned(), state))
-            .collect();
-        let selected = self.selected_named_view.clone();
-        let mut chosen: Option<(String, CameraState)> = None;
+    /// Only replace the live catalog after the existing settings writer succeeds.
+    fn register_named_view(
+        &mut self,
+        name: &str,
+        save: impl FnOnce(&NamedViews) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let mut next = self.named_views.clone();
+        let (name, updated) = next.register(name, self.camera_state())?;
+        save(&next)?;
+        self.named_views = next;
+        self.named_view_name.clone_from(&name);
+        self.selected_named_view = Some(name.clone());
+        Ok(if updated {
+            format!("「{name}」を更新しました。")
+        } else {
+            format!("「{name}」を登録しました。")
+        })
+    }
 
+    fn recall_named_view(&mut self, name: &str) -> Result<String, String> {
+        let state = self
+            .named_views
+            .get(name)
+            .ok_or_else(|| "保存ビューが見つかりません。".to_owned())?;
+        self.restore_camera_state(state).map_err(str::to_owned)?;
+        self.named_view_name = name.to_owned();
+        self.selected_named_view = Some(name.to_owned());
+        Ok(format!("「{name}」を呼び出しました。"))
+    }
+
+    fn delete_named_view(
+        &mut self,
+        name: &str,
+        save: impl FnOnce(&NamedViews) -> Result<(), String>,
+    ) -> Result<String, String> {
+        let mut next = self.named_views.clone();
+        let removed = next.remove(name)?;
+        save(&next)?;
+        self.named_views = next;
+        self.selected_named_view = None;
+        self.named_view_name.clear();
+        Ok(format!("「{removed}」を削除しました。"))
+    }
+
+    pub(super) fn named_view_controls(&mut self, ui: &mut egui::Ui) {
+        self.named_view_controls_with(ui, NamedViews::save);
+    }
+
+    fn named_view_controls_with(
+        &mut self,
+        ui: &mut egui::Ui,
+        save: impl Fn(&NamedViews) -> Result<(), String>,
+    ) {
+        let mut selected = self.selected_named_view.clone();
+        let previous = selected.clone();
+        let can_edit = self.named_views.can_edit();
         ui.horizontal_wrapped(|ui| {
-            ui.label("保存ビュー");
+            ui.label("保存ビュー").on_hover_text(
+                "アプリ共通の設定です。作品ファイルには含まれません。",
+            );
             egui::ComboBox::from_id_salt("viewport-named-views")
                 .selected_text(selected.as_deref().unwrap_or("選択してください"))
                 .show_ui(ui, |ui| {
-                    if entries.is_empty() {
+                    if self.named_views.views.is_empty() {
                         ui.label("登録済みビューはありません");
                     }
-                    for (name, state) in &entries {
-                        if ui
-                            .selectable_label(selected.as_deref() == Some(name.as_str()), name)
-                            .clicked()
-                        {
-                            chosen = Some((name.clone(), *state));
-                        }
+                    for view in &self.named_views.views {
+                        ui.selectable_value(&mut selected, Some(view.name.clone()), &view.name);
                     }
                 });
-
+            if selected != previous {
+                self.selected_named_view.clone_from(&selected);
+                if let Some(name) = &selected {
+                    self.named_view_name.clone_from(name);
+                }
+            }
+            if ui
+                .add_enabled(selected.is_some(), egui::Button::new("呼び出し"))
+                .clicked()
+                && let Some(name) = &selected
+            {
+                let result = self.recall_named_view(name);
+                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.named_view_name)
                     .desired_width(112.0)
                     .hint_text("ビュー名"),
             );
-            let can_edit = self.named_views.can_edit();
             let can_register = can_edit && !self.named_view_name.trim().is_empty();
             if ui
-                .add_enabled(can_register, egui::Button::new("登録/更新"))
-                .on_hover_text("現在のカメラ位置・注視点・投影方式・ズームを保存します。同名なら更新します")
+                .add_enabled(can_register, egui::Button::new("登録"))
+                .on_hover_text("現在のカメラを登録します。同名なら更新します")
                 .clicked()
             {
-                let mut next = self.named_views.clone();
-                match next.register(&self.named_view_name, self.camera_state()) {
-                    Ok((name, updated)) => match next.save() {
-                        Ok(()) => {
-                            self.named_views = next;
-                            self.selected_named_view = Some(name.clone());
-                            self.named_view_status = Some(if updated {
-                                format!("「{name}」を更新しました。")
-                            } else {
-                                format!("「{name}」を登録しました。")
-                            });
-                        }
-                        Err(error) => {
-                            self.named_view_status = Some(format!("保存できませんでした: {error}"));
-                        }
-                    },
-                    Err(error) => self.named_view_status = Some(error),
-                }
+                let name = self.named_view_name.clone();
+                let result = self.register_named_view(&name, &save);
+                self.named_view_status = Some(result.unwrap_or_else(|error| error));
             }
-
-            let can_delete = can_edit
-                && selected
-                    .as_deref()
-                    .is_some_and(|name| self.named_views.get(name).is_some());
             if ui
-                .add_enabled(can_delete, egui::Button::new("削除"))
+                .add_enabled(can_edit && selected.is_some(), egui::Button::new("更新"))
+                .on_hover_text("選択中の保存ビューを現在のカメラで上書きします")
+                .clicked()
+                && let Some(name) = &selected
+            {
+                let result = self.register_named_view(name, &save);
+                self.named_view_status = Some(result.unwrap_or_else(|error| error));
+            }
+            if ui
+                .add_enabled(can_edit && selected.is_some(), egui::Button::new("削除"))
                 .on_hover_text("選択中の保存ビューを削除します")
                 .clicked()
-                && let Some(name) = selected.as_deref()
+                && let Some(name) = &selected
             {
-                let mut next = self.named_views.clone();
-                match next.remove(name) {
-                    Ok(removed) => match next.save() {
-                        Ok(()) => {
-                            self.named_views = next;
-                            self.selected_named_view = None;
-                            self.named_view_status = Some(format!("「{removed}」を削除しました。"));
-                        }
-                        Err(error) => {
-                            self.named_view_status = Some(format!("保存できませんでした: {error}"));
-                        }
-                    },
-                    Err(error) => self.named_view_status = Some(error),
-                }
+                let result = self.delete_named_view(name, &save);
+                self.named_view_status = Some(result.unwrap_or_else(|error| error));
             }
         });
-
-        if let Some((name, state)) = chosen {
-            self.selected_named_view = Some(name.clone());
-            self.named_view_status = match self.restore_camera_state(state) {
-                Ok(()) => Some(format!("「{name}」を呼び出しました。")),
-                Err(error) => Some(error.to_owned()),
-            };
-        }
         if let Some(error) = self.named_views.load_error() {
-            ui.colored_label(egui::Color32::RED, error);
+            ui.label(error);
         }
         if let Some(status) = &self.named_view_status {
             ui.label(status);
@@ -400,18 +415,23 @@ mod tests {
         source.orthographic = false;
         source.span = 5.0;
         let saved = source.camera_state();
-        let position = saved.camera_position().unwrap();
-        assert!(position
-            .iter()
-            .zip([10.0, 10.0, 30.0])
-            .all(|(actual, expected)| (actual - expected).abs() < 1.0e-10));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let camera = source.camera(rect);
+        let position: [f64; 3] = std::array::from_fn(|axis| {
+            camera.target[axis] + camera.eye[axis] * camera.distance
+        });
+        for (actual, expected) in position.iter().zip([10.0, 10.0, 30.0]) {
+            assert!((actual - expected).abs() < 1.0e-10);
+        }
 
         let mut restored = Viewport::default();
         restored.auto_rotate = true;
+        restored.fit_requested = true;
         restored.restore_camera_state(saved).unwrap();
         assert_eq!(restored.camera_state(), saved);
         assert!(!restored.auto_rotate);
         assert!(!restored.first_fit);
+        assert!(!restored.fit_requested);
         assert!(restored.projected.is_none());
     }
 
@@ -494,6 +514,130 @@ mod tests {
         assert_ne!(viewport.camera_state(), top);
         viewport.restore_camera_state(views.get("TOP").unwrap()).unwrap();
         assert_eq!(viewport.camera_state(), top);
+    }
+
+    #[test]
+    fn multiple_views_and_failed_writes_preserve_camera_and_catalog() {
+        let mut view = Viewport {
+            named_views: NamedViews::default(),
+            ..Default::default()
+        };
+        let save = |_: &NamedViews| Ok(());
+        view.set_view("top");
+        view.target = [12.0, -4.0, 8.0];
+        view.span = 120.0;
+        let top = view.camera_state();
+        view.register_named_view("上面", save).unwrap();
+
+        view.set_view("iso");
+        view.orthographic = false;
+        view.target = [-1.0, 7.0, 21.0];
+        view.span = 45.0;
+        let iso = view.camera_state();
+        view.register_named_view("透視", save).unwrap();
+
+        view.recall_named_view("上面").unwrap();
+        assert_eq!(view.camera_state(), top);
+        view.recall_named_view("透視").unwrap();
+        assert_eq!(view.camera_state(), iso);
+
+        view.span = 20.0;
+        let edited = view.camera_state();
+        assert!(view.register_named_view("透視", |_| Err("disk full".into())).is_err());
+        assert_eq!(view.camera_state(), edited);
+        assert_eq!(view.named_views.get("透視"), Some(iso));
+        assert!(view.delete_named_view("透視", |_| Err("read only".into())).is_err());
+        assert_eq!(view.selected_named_view.as_deref(), Some("透視"));
+        assert_eq!(view.named_views.get("透視"), Some(iso));
+
+        view.register_named_view("透視", save).unwrap();
+        assert_eq!(view.named_views.get("透視"), Some(edited));
+        view.delete_named_view("透視", save).unwrap();
+        assert_eq!(view.camera_state(), edited);
+        assert!(view.recall_named_view("透視").is_err());
+        assert_eq!(view.camera_state(), edited);
+        view.recall_named_view("上面").unwrap();
+        assert_eq!(view.camera_state(), top);
+    }
+
+    #[test]
+    fn headless_named_view_buttons_recall_update_and_delete() {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
+                _ => None,
+            }
+        }
+        fn frame(
+            ctx: &egui::Context,
+            view: &mut Viewport,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        view.named_view_controls_with(ui, |_| Ok(()));
+                    });
+                },
+            )
+        }
+        fn click(ctx: &egui::Context, view: &mut Viewport, label: &str) {
+            let output = frame(ctx, view, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| find(&shape.shape, label))
+                .expect("named-view button must be drawn");
+            frame(ctx, view, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    ctx,
+                    view,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut view = Viewport {
+            named_views: NamedViews::default(),
+            named_view_name: "正面".into(),
+            ..Default::default()
+        };
+        view.set_view("front");
+        let original = view.camera_state();
+        click(&ctx, &mut view, "登録");
+        assert_eq!(view.named_views.get("正面"), Some(original));
+        view.set_view("iso");
+        view.orthographic = false;
+        click(&ctx, &mut view, "呼び出し");
+        assert_eq!(view.camera_state(), original);
+        view.span = 37.0;
+        view.orthographic = false;
+        let updated = view.camera_state();
+        click(&ctx, &mut view, "更新");
+        assert_eq!(view.named_views.get("正面"), Some(updated));
+        view.set_view("top");
+        click(&ctx, &mut view, "呼び出し");
+        assert_eq!(view.camera_state(), updated);
+        click(&ctx, &mut view, "削除");
+        assert!(view.named_views.get("正面").is_none());
+        assert_eq!(view.camera_state(), updated);
     }
 
     #[test]
