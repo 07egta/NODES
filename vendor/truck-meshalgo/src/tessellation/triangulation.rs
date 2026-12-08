@@ -1311,6 +1311,12 @@ pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64
     let mut out = vec![p0];
     let mut stack: Vec<(f64, f64, Point3, Point3, usize)> = vec![(range.0, range.1, p0, p1, 0)];
     while let Some((a, b, pa, pb, depth)) = stack.pop() {
+        // Once forced to accept a segment, its interior probes cannot change
+        // the result. Intersection-curve probes may each perform grid searches.
+        if depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
+            out.push(pb);
+            continue;
+        }
         let t = a + (b - a) * 0.4729;
         let chord = pa + (pb - pa) * 0.4729;
         let d2 = curve.try_subs(t).unwrap_or(nan).distance2(chord);
@@ -1319,7 +1325,7 @@ pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64
         let dm = sm.unwrap_or(nan).distance2(pa.midpoint(pb));
         let flat = !(d2 >= tol * tol || dm >= tol * tol);
         let flat = flat && !d.turns(turn2, d2.max(dm), pa.distance2(pb));
-        if flat || depth >= 24 || out.len() + stack.len() >= MAX_EDGE_POINTS {
+        if flat {
             out.push(pb);
         } else {
             let pm = sm.unwrap_or_else(|| curve.approx_subs(tm));
@@ -1343,6 +1349,14 @@ pub(super) fn bounded_surface_division<S: PreMeshableSurface>(surface: &S, (ur, 
         let mut fv = vec![false; vdiv.len() - 1];
         // What the angle alone asks for.
         let (mut au, mut av) = (fu.clone(), fv.clone());
+        // Each grid corner is shared by up to four adjacent cells. Cache it
+        // lazily for this refinement round, without changing probe parameters
+        // or arithmetic, and do not evaluate corners of skipped cells.
+        let stride = vdiv.len();
+        let mut corners = vec![None; udiv.len() * stride];
+        let mut corner = |i: usize, j: usize| {
+            *corners[i * stride + j].get_or_insert_with(|| surface.subs(udiv[i], vdiv[j]))
+        };
         for (i, u) in udiv.windows(2).enumerate() {
             for (j, v) in vdiv.windows(2).enumerate() {
                 if fu[i] && fv[j] {
@@ -1351,10 +1365,10 @@ pub(super) fn bounded_surface_division<S: PreMeshableSurface>(surface: &S, (ur, 
                 let (p, q) = (0.4729, 0.5271);
                 let (u0, v0) = (u[0] * (1.0 - p) + u[1] * p, v[0] * (1.0 - q) + v[1] * q);
                 let p0 = surface.subs(u0, v0);
-                let pt00 = surface.subs(u[0], v[0]).to_vec();
-                let pt01 = surface.subs(u[0], v[1]).to_vec();
-                let pt10 = surface.subs(u[1], v[0]).to_vec();
-                let pt11 = surface.subs(u[1], v[1]).to_vec();
+                let pt00 = corner(i, j).to_vec();
+                let pt01 = corner(i, j + 1).to_vec();
+                let pt10 = corner(i + 1, j).to_vec();
+                let pt11 = corner(i + 1, j + 1).to_vec();
                 let pt = Point3::from_vec(pt00 * (1.0 - p) * (1.0 - q) + pt01 * (1.0 - p) * q + pt10 * p * (1.0 - q) + pt11 * p * q);
                 // SolidCraft (#1666): a cell is drawn as two triangles, not as the bilinear blend
                 // of its corners. A twisted cell (a bilinear patch is the blend exactly, so `pt`
