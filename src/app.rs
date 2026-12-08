@@ -3583,6 +3583,11 @@ impl NodesApp {
                         });
                     });
                 let stale = self.stale();
+                self.canvas.set_evaluation_activity(
+                    self.pending_compute,
+                    self.in_flight.is_some(),
+                    self.worker_failed,
+                );
                 let outcome = if self.coordinate_popup_allowed() {
                     self.canvas.show_with_coordinate_keys(
                         ui,

@@ -12,6 +12,10 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_evaluation_status.rs"]
+mod evaluation_status;
+use evaluation_status::{EvaluationActivity, NodeEvaluationStatus};
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -71,6 +75,8 @@ pub struct GraphCanvas {
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
     keyboard_coordinate_focus: Option<Id>,
+    // One-frame view of the existing application evaluation lifecycle.
+    evaluation_activity: EvaluationActivity,
 }
 
 #[derive(Default)]
@@ -895,6 +901,15 @@ impl GraphCanvas {
         self.show_with_coordinate_keys(ui, p, evaluation, stale, false)
     }
 
+    pub(crate) fn set_evaluation_activity(
+        &mut self,
+        pending: bool,
+        in_flight: bool,
+        worker_failed: bool,
+    ) {
+        self.evaluation_activity = EvaluationActivity::from_flags(pending, in_flight, worker_failed);
+    }
+
     pub(crate) fn allow_keyboard_zoom_once(&mut self, focus_free: bool) {
         self.keyboard_zoom_start_focus_free = focus_free;
     }
@@ -933,6 +948,10 @@ impl GraphCanvas {
         stale: bool,
         keyboard_allowed: bool,
     ) -> CanvasOutcome {
+        let activity = std::mem::take(&mut self.evaluation_activity);
+        let status_report = evaluation;
+        // A cancelled report can contain partial outputs, never a completed value.
+        let evaluation = evaluation.filter(|report| !report.cancelled);
         let mut out = CanvasOutcome::default();
         let mut seen_keyboard_popup = false;
         let keyboard_zoom_focus_free = std::mem::take(&mut self.keyboard_zoom_start_focus_free);
@@ -1473,6 +1492,7 @@ impl GraphCanvas {
                 melt::failed_input(&p.graph, n, &is_failed, remote).is_some()
             });
             let root_error = error.is_some() && !blocked_by_failure;
+            let status = activity.node_status(status_report, stale, n.id, n.off);
             if n.kind == NodeKind::Reroute {
                 // A reroute dot: a small pill with an input on the left and an output on the right.
                 let centre = nr.center();
@@ -1557,9 +1577,13 @@ impl GraphCanvas {
                             80,
                         ));
                         ui.label(theme::small("リルート点 · ドラッグで移動 · Delete で削除"));
+                        ui.label(theme::small(status.tooltip(status_report, n.id)));
                     });
                 } else {
-                    body.on_hover_text("リルート点 · ドラッグで移動 · Delete で削除");
+                    body.on_hover_ui(|ui| {
+                        ui.label("リルート点 · ドラッグで移動 · Delete で削除");
+                        ui.label(theme::small(status.tooltip(status_report, n.id)));
+                    });
                 }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
@@ -1738,12 +1762,15 @@ impl GraphCanvas {
             } else {
                 ""
             };
-            hr.clone().on_hover_text(format!(
-                "{}{} · {}{fixed_note}",
-                if type_hints { "ノード · " } else { "" },
-                n.name,
-                n.kind.spec().description
-            ));
+            hr.clone().on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}{} · {}{fixed_note}",
+                    if type_hints { "ノード · " } else { "" },
+                    n.name,
+                    n.kind.spec().description
+                ));
+                ui.label(theme::small(status.tooltip(status_report, n.id)));
+            });
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
@@ -2217,18 +2244,12 @@ impl GraphCanvas {
                     ui.label(theme::small("右クリックでプローブを固定"));
                 }
             });
-            let text = if stale {
-                "更新中".to_owned()
-            } else if n.off {
-                "無効 · 出力なし".into()
-            } else if blocked_by_failure {
+            let text = if blocked_by_failure {
                 "上流のエラー".into()
             } else if let Some(message) = error {
                 format!("! {}", short(message, 15))
-            } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
-                format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
             } else {
-                "入力待ち".into()
+                status.footer(status_report, n.id)
             };
             let footer_split = nr.left() + 112. * p.zoom;
             let status_rect =
@@ -2240,6 +2261,11 @@ impl GraphCanvas {
                 FontId::proportional(10. * p.zoom),
                 if root_error {
                     theme::error()
+                } else if matches!(
+                    status,
+                    NodeEvaluationStatus::Complete | NodeEvaluationStatus::Cached
+                ) {
+                    theme::teal()
                 } else {
                     theme::muted()
                 },
