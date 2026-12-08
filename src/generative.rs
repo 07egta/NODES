@@ -925,17 +925,12 @@ fn voronoi_bisector_value(p: P2, a: P2, b: P2) -> f64 {
 // the existing exact binary64 distance predicate; the floating value is used
 // only to locate the intersection. Canonical site and edge orientations make
 // both sides of a shared edge compute the same intersection coordinates.
-fn clip_voronoi_half_plane(
-    poly: &[P2],
-    site: P2,
-    other: P2,
-) -> Result<Vec<P2>, String> {
-    let (a, b, keep_negative) =
-        if compare_voronoi_points(site, other) == Ordering::Less {
-            (site, other, true)
-        } else {
-            (other, site, false)
-        };
+fn clip_voronoi_half_plane(poly: &[P2], site: P2, other: P2) -> Result<Vec<P2>, String> {
+    let (a, b, keep_negative) = if compare_voronoi_points(site, other) == Ordering::Less {
+        (site, other, true)
+    } else {
+        (other, site, false)
+    };
     let mut clipped = Vec::with_capacity(poly.len() + 1);
     for (&p, &q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
         let order = |point: P2| {
