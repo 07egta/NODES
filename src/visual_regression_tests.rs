@@ -49,7 +49,6 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
     app.show_workspace = case.panels;
     app.show_inspector = case.panels;
     app.canvas.hide_minimap = false;
-    app.tutorial = crate::tutorial::Tutorial::default();
     if case.multi {
         app.project.graph = Graph::default();
         let origin = app.project.graph.add(NodeKind::Point, [32., 60.]).unwrap();
