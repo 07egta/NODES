@@ -76,12 +76,13 @@
 | Trees | パスの番号を取り出す（Deconstruct Path）、パスの長さ（Path Length） | 枝ごとに数値1つ。Path 型の値がないため、番号の数値で扱う |
 | Trees | 枝を順番で取り出す（Explode Tree 相当） | 1本だけ取り出す。動的な複数出力は未対応 |
 | Trees | データを 4 つ結合（Merge） | 同じパスのデータを連結 |
+| Trees | パスをシフト（Shift Paths） | 正は先頭、負は末尾から削除。衝突は元のパス順で連結、空枝保持、深さ不足はエラー。GH実機比較は未実施 |
 
 ### 未対応で残ったもの
 
 - Combine Data / Replace Nulls / Null Item: Null 値が無いため（BLOCKED）
 - Explode Tree の全出力、Split List の2出力同時、Cross Reference の複数出力: 複数出力の仕組みが前提
-- Construct Path / Replace Paths / Shift Paths / Path Compare / Split Tree（パスマスク）: Path 型の値が無い
+- Construct Path / Replace Paths / Path Compare / Split Tree（パスマスク）: Path 型の値が無い
 - Pick'n'Choose、Weave の3入力以上、Stream Filter の3入力以上: 挙動の確認が不十分、または可変入力が前提
 
 ## Params・Display・Mesh の追加分（未検証・CIで確認）
