@@ -14,6 +14,7 @@ const REVERSED: &[u8] = include_bytes!("fixtures/ghx-import-audit/fanin-reversed
 const UNKNOWN: &[u8] = include_bytes!("fixtures/ghx-import-audit/unknown-dual-missing-source.ghx");
 const NO_DEFAULT: &[u8] = include_bytes!("fixtures/ghx-import-audit/missing-default.ghx");
 const NO_PIVOT: &[u8] = include_bytes!("fixtures/ghx-import-audit/missing-pivot.ghx");
+const REAL_GH: &[u8] = include_bytes!("fixtures/ghx-import-audit/external/sum.gh");
 
 fn numbers(graph: &Graph, node_index: usize, expected: &[f64]) {
     let evaluation = Evaluator::default().evaluate(graph, &|| false);
@@ -144,18 +145,16 @@ fn unknown_multi_output_component_retains_both_lanes_and_the_dangling_source() {
     assert_eq!(opaque.outputs.len(), 2);
     assert_eq!(opaque.outputs[0].name, "First");
     assert_eq!(opaque.outputs[1].name, "Second");
-    assert_ne!(
-        opaque.outputs[0].instance_guid,
-        opaque.outputs[1].instance_guid
-    );
+    let first_output = &opaque.outputs[0];
+    let second_output = &opaque.outputs[1];
+    assert_ne!(first_output.instance_guid, second_output.instance_guid);
 
     let first = &report.connections[1];
     let second = &report.connections[2];
-    assert_eq!((first.source_object, first.source_port), (Some(1), Some(1)));
-    assert_eq!(
-        (second.source_object, second.source_port),
-        (Some(1), Some(0))
-    );
+    let first_endpoint = (first.source_object, first.source_port);
+    let second_endpoint = (second.source_object, second.source_port);
+    assert_eq!(first_endpoint, (Some(1), Some(1)));
+    assert_eq!(second_endpoint, (Some(1), Some(0)));
     assert_eq!(first.source_guid, opaque.outputs[1].instance_guid);
     assert_eq!(second.source_guid, opaque.outputs[0].instance_guid);
     assert_eq!((first.target_port, first.source_order), (Some(0), 0));
@@ -241,8 +240,8 @@ fn file_import_round_trip_and_failure_are_non_destructive() {
     let report_path = temp.path("inspection.json");
     fs::write(&input, CHAIN).unwrap();
     ghx::inspect_file(&input, &report_path).unwrap();
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    let report_bytes = fs::read(report_path).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&report_bytes).unwrap();
     assert_eq!(report["source_xml"], std::str::from_utf8(CHAIN).unwrap());
     ghx::convert_file(&input, &destination).unwrap();
     let project = persistence::load(&destination).unwrap();
@@ -264,8 +263,11 @@ fn gh_binary_extension_is_refused_before_inspection_or_conversion() {
     let temp = Temp::new();
     let destination = temp.path("project.morph");
     let report = temp.path("inspection.json");
-    // Deliberate negative probes, NOT valid Grasshopper binary archives.
+    // A licensed upstream sample plus two deliberate invalid-format probes.
+    // Only the extension refusal is tested, not binary archive validity or evaluation.
+    assert_eq!(REAL_GH.len(), 3275);
     for (name, bytes) in [
+        ("sum.gh", REAL_GH),
         ("renamed.gh", CHAIN),
         ("opaque.GH", &[0, 255, 1, 128][..]),
     ] {

@@ -11,7 +11,7 @@ Reviewed changed-file lists of #857 (GHX parser), #1123 (reviewed endpoints), #1
 - Original XML archives: see [fixture manifest](../../tests/fixtures/ghx-import-audit/README.md). Positive numeric cases test actual native input keys, source node identity, port indices, ordered fan-in, and independent arithmetic.
 - Unknown component intentionally has a standard-looking display name, a nonzero library GUID, and two distinct output instance GUIDs. The report must retain both lanes in archived source order, plus the unresolved source. Conversion must refuse rather than route an unknown output to primary.
 - Missing explicit default and missing pivot: mapped candidates are not a success metric. Refusal preserves existing destination and input files. Successful scalar native save/load uses the existing codec without changing it.
-- Binary .gh: negative extension-boundary checks only. No binary decoder on audited main, no genuine .gh capture, and no Rhino/Grasshopper runtime validation. GHX export and real multi-output conversion are not verified.
+- Binary .gh: negative extension-boundary checks using an actual MIT-licensed upstream small A+B sample from RustHopper (see [provenance](../../tests/fixtures/ghx-import-audit/external/PROVENANCE.md)), plus two deliberate invalid-format probes. No binary decoder on audited main, and no Rhino/Grasshopper runtime validation. GHX export and real multi-output conversion are not verified.
 
 ## Separately classified codec reproduction
 
