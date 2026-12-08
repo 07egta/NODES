@@ -6302,6 +6302,7 @@ pub(crate) fn parameter_track<'a>(
         response.on_hover_ui(|ui| {
             ui.label(format!("スライダー範囲: {} ～ {}", range.0, range.1));
             ui.label(format!("刻み: {}", spec.step));
+            ui.label(if spec.integer { "整数モード" } else { "小数モード" });
             ui.label(format!("入力の上下限: {} ～ {}", spec.min, spec.max));
             ui.label("表示範囲外の値は数値欄から直接入力できます。");
         })
@@ -6366,11 +6367,7 @@ pub(crate) fn friendly_range(key: &str, min: f64, max: f64, value: f64) -> (f64,
     let high = hi.max(value).clamp(min, max);
     // A Number may inherit a narrow downstream contract while retaining a
     // previously loaded out-of-range value. Its track must remain usable.
-    if low < high {
-        (low, high)
-    } else {
-        (min, max)
-    }
+    if low < high { (low, high) } else { (min, max) }
 }
 
 #[cfg(test)]

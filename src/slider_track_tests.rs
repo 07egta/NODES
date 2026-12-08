@@ -181,10 +181,7 @@ fn slider_friendly_range_respects_narrow_inherited_bounds() {
         super::friendly_range("value", -900., -500., 1.),
         (-900., -500.)
     );
-    assert_eq!(
-        super::friendly_range("value", 500., 900., 1.),
-        (500., 900.)
-    );
+    assert_eq!(super::friendly_range("value", 500., 900., 1.), (500., 900.));
     assert_eq!(super::friendly_range("value", 2., 2., 5.), (2., 2.));
 }
 
@@ -279,6 +276,66 @@ fn slider_number_inherits_fractional_contract_without_rewriting_idle_value() {
         let node = f.project.graph.node(f.id).unwrap();
         assert!(!node.params.contains_key("wall"));
         assert_eq!(f.project.graph.node(shell), original.node(shell));
+        f.project.graph.validate().unwrap();
+    }
+}
+
+#[test]
+fn slider_number_track_follows_live_integer_and_decimal_contracts() {
+    for surface in [Surface::Canvas(1.), Surface::Inspector] {
+        let mut f = Fixture::new(surface, NodeKind::Number, 0, 1000.);
+        let sphere = f
+            .project
+            .graph
+            .add(NodeKind::Sphere, [420., 40.])
+            .unwrap();
+        f.project.graph.connect(f.id, sphere, "radius").unwrap();
+        let track = f.start();
+        let y = track.center().y;
+        let left = egui::pos2(track.left() - 40., y);
+        let right = egui::pos2(track.right() + 40., y);
+        f.frame(vec![Event::PointerMoved(left)]);
+        assert_eq!(f.value(), 0.1);
+        f.frame(vec![Event::PointerMoved(track.center())]);
+        assert!(f.value() > 0.1 && f.value() < 1000.);
+        assert_tick(f.value(), 0.5);
+        f.frame(vec![Event::PointerMoved(right)]);
+        assert_eq!(f.value(), 1000.);
+        f.frame(vec![button(right, false)]);
+
+        f.project.graph.disconnect(sphere, "radius");
+        f.project.graph.connect(f.id, sphere, "segments").unwrap();
+        let rewired = f.project.graph.clone();
+        f.frame(vec![]);
+        assert_eq!(f.project.graph, rewired, "{surface:?}: idle rewire");
+        let track = f.start();
+        let y = track.center().y;
+        let left = egui::pos2(track.left() - 40., y);
+        let right = egui::pos2(track.right() + 40., y);
+        f.frame(vec![Event::PointerMoved(left)]);
+        assert_eq!(f.value(), 8.);
+        f.frame(vec![Event::PointerMoved(track.center())]);
+        assert!(f.value() > 8. && f.value() < 192.);
+        assert_tick(f.value(), 1.);
+        f.frame(vec![Event::PointerMoved(right)]);
+        assert_eq!(f.value(), 192.);
+        f.frame(vec![button(right, false)]);
+        assert_eq!(f.project.graph.node(sphere), rewired.node(sphere));
+
+        f.project.graph.disconnect(sphere, "segments");
+        let disconnected = f.project.graph.clone();
+        f.frame(vec![]);
+        assert_eq!(f.project.graph, disconnected);
+        let track = f.start();
+        let left = egui::pos2(track.left() - 40., track.center().y);
+        f.frame(vec![Event::PointerMoved(left)]);
+        assert_eq!(f.value(), -100.);
+        f.frame(vec![Event::PointerMoved(track.center())]);
+        assert!(f.value() > -100. && f.value() < 192.);
+        assert_tick(f.value(), 0.1);
+        let center = track.center();
+        f.frame(vec![button(center, false)]);
+        assert_eq!(f.project.graph.node(sphere), disconnected.node(sphere));
         f.project.graph.validate().unwrap();
     }
 }
