@@ -1,49 +1,85 @@
-# Single-output list parity
+# List operation parity and Split List boundaries
 
 Base audit: `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5`.
 This is a narrow correctness alternative to the overlapping, broader #1003
 draft, not a prerequisite to merge both implementations. Reconcile its
 `src/gh_nodes.rs` hunks explicitly if the performance work is retained.
-Dispatch, Split List, output-port contracts, shared tree matching and
-serialization format are out of scope.
+Dispatch, Partition List, Shift List behavior, output-port registration,
+evaluator Data Tree matching and serialization format are unchanged by this
+increment.
 
 ## Public references
 
-- https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/
-- https://modelab.gitbooks.io/grasshopper-primer/content/1-foundations/1-4/6_list-management.html
-- https://discourse.mcneel.com/t/shift-list-reversal/194319
-- https://grasshopperdocs.com/components/grasshoppersets/listItem.html
-- https://grasshopperdocs.com/components/grasshoppersets/subList.html
-- https://grasshopperdocs.com/components/grasshoppersets/reverseList.html
-- https://grasshopperdocs.com/components/grasshoppersets/listLength.html
+- [Reverse List](https://grasshopperdocs.com/components/grasshoppersets/reverseList.html)
+- [List Length](https://grasshopperdocs.com/components/grasshoppersets/listLength.html)
+- [Sub List](https://grasshopperdocs.com/components/grasshoppersets/subList.html)
+- [Split List](https://grasshopperdocs.com/components/grasshoppersets/splitList.html)
+- [Rhino developer guide: Grasshopper list operations](https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/)
+- [GH1 integer input type](https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.types.gh-integer/)
+- [McNeel discussion: negative Split List indices](https://discourse.mcneel.com/t/wish-negative-index-input-for-split-list/92605)
 
-Positive Shift removes/moves the first items to the end; negative Shift
-removes/moves the last items to the beginning. With wrap, use modulo branch
-length. Reverse keeps generic payloads intact; Length is the item count.
-List Item wraps negative indices only when wrap is enabled. Unwrapped
-invalid indices return an explicit NODES error (not a GH Null).
+## Reverse List and List Length
 
-GH Sub List uses an index Domain, wrap, and separate List/Index outputs.
-NODES retains its existing start/count representation and List-only output;
-the optional wrap setting is appended with default false to preserve old
-projects. A nonwrapped request intersects [start, start+count) with the
-valid index range; wrapped requests may repeat indices. Negative starts,
-empty branches, zero count, and oversized counts are tested. Exact GH
-behavior for reversed/fractional domains, Null, and invalid-index warnings
-requires a live GH comparison; these are not asserted as parity. Strict
-integer input and the existing graph item limit are NODES safety choices.
-Valid existing nonnegative integer start/count inputs are unchanged.
+Reverse List reverses the order while preserving the generic payloads.
+List Length returns the number of items in each evaluated branch; an empty
+branch has length zero. Fixed expected values cover empty, singleton, mixed
+Number/Point payloads, and saved-graph sparse/empty branch preservation.
+No geometry or Data Tree matching implementation is changed.
 
-The earlier #1003 proposal clamps negative unwrapped starts before adding
-count. This narrow alternative clips the requested interval instead, which
-avoids including positions the caller did not request. This is an explicit
-NODES choice, not a certified GH1 result.
+## Sub List
+
+GH1 Sub List exposes List, Domain and Wrap inputs, and List plus Index
+outputs. NODES intentionally retains its established start/count interface
+and one List output; this PR adds an optional Wrap input with default false.
+Nonwrapped extraction intersects the requested half-open interval
+[start, start+count) with the valid list range. Wrapped extraction uses
+Euclidean index wrapping and is bounded by MAX_ITEMS. Negative starts,
+empty/singleton lists, zero count, oversized counts and non-finite/fractional
+settings have independent expected-value tests.
+
+This is not a claim of full GH1 parity: Domain endpoints/reversed domains,
+the separate Index output, Null propagation and exact GH warnings remain
+unverified. These require the missing native Domain/multi-output contracts
+or a live GH oracle.
+
+## Split List
+
+GH1 Split List accepts a generic List and an integer index. Output A contains
+items before the index; output B begins with the item at the index. Thus
+index 0 produces empty A/full B, index equal to the list length produces
+full A/empty B, and an index beyond the list length produces the same
+saturated partition.
+
+Current main has two legacy one-output aliases, SetSplitHead and SetSplitTail,
+rather than one graph-routable A/B component. This increment validates their
+index as a nonnegative, finite, integral GH1 Int32 value before conversion.
+Negative, fractional, non-finite, missing, non-number and above-Int32 values
+return an error instead of silently saturating during an `as usize` cast.
+An index at or beyond the branch length is safely clamped by the existing
+`data_tree::split_list` helper. The helper preserves item order and payloads.
+No wrap behavior is added to Split List.
+
+The grouped A/B node-local adapter and its sparse/empty-branch fixtures are
+already staged in [#1119](https://github.com/07egta/NODES/pull/1119); it is
+not yet graph-routable on main. This PR does not add output-port routing or
+change evaluator Data Tree matching. The exact GH1 negative-index diagnostic
+and implicit numeric-cast behavior are not certified; rejection is the
+explicit NODES safety policy.
+
+## Overlapping work
+
+- #1003 is the broader performance alternative and touches the same list
+  implementation area. Do not merge #1003 and this PR without reconciling
+  their `src/gh_nodes.rs` and list-operation changes.
+- #1119 owns the grouped Split List A/B adapter. Keep its graph/evaluator
+  integration separate; this PR covers the existing single-output aliases.
 
 ## Verification
 
 Fixed expected values (not copied from the implementation) in
-`tests/single_output_list_parity.rs` exercise the public adapter and
-saved-graph evaluation. The normal Check workflow runs all targets.
+`tests/single_output_list_parity.rs` and
+`tests/split_list_boundary_contract.rs` exercise the public adapters and
+saved-graph branch paths. The normal Check workflow runs all targets.
 Run:
 
 ```sh
@@ -51,6 +87,7 @@ cargo fmt --all -- --check
 cargo check --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked --test single_output_list_parity
+cargo test --locked --test split_list_boundary_contract
 cargo test --all-targets --locked
 ```
 
