@@ -38,12 +38,16 @@ pub fn create_set_outputs(tree: &Tree, stop: &dyn Fn() -> bool) -> Result<[Tree;
 }
 
 /// Paths are topology metadata, not a fabricated runtime Value::Path.
-/// Length and path arrays share order; the number of paths includes empty ones.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TreeStatisticsOutputs {
+    /// GH1 C: number of branches, including explicit empty branches.
+    pub branch_count: usize,
+    /// Total item slots across all branches; NODES-only summary metadata.
+    pub item_count: usize,
+    /// Original paths in lexicographic BTreeMap order.
     pub paths: Vec<Path>,
+    /// Item count for each corresponding path.
     pub lengths: Vec<usize>,
-    pub count: usize,
 }
 
 pub fn tree_statistics_outputs(
@@ -52,14 +56,28 @@ pub fn tree_statistics_outputs(
 ) -> Result<TreeStatisticsOutputs, String> {
     cancelled(stop)?;
     data_tree::validate_topology(tree)?;
-    let stats = data_tree::statistics(tree);
-    let count = stats.len();
-    let (paths, lengths) = stats.into_iter().unzip();
+
+    // Avoid an intermediate Vec<(Path, usize)>: reserve the two result arrays
+    // once and clone each source path exactly once. Cancellation is checked
+    // during the scan so large trees do not become one uninterruptible copy.
+    let branch_count = tree.branches.len();
+    let mut paths = Vec::with_capacity(branch_count);
+    let mut lengths = Vec::with_capacity(branch_count);
+    let mut item_count = 0usize;
+    for (path, items) in &tree.branches {
+        cancelled(stop)?;
+        item_count = item_count
+            .checked_add(items.len())
+            .ok_or_else(|| "データツリーの要素数が上限を超えました。".to_owned())?;
+        paths.push(path.clone());
+        lengths.push(items.len());
+    }
     cancelled(stop)?;
     Ok(TreeStatisticsOutputs {
+        branch_count,
+        item_count,
         paths,
         lengths,
-        count,
     })
 }
 
