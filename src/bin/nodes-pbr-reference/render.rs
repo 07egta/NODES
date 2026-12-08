@@ -56,6 +56,10 @@ fn coordinate_ok(p: V) -> bool {
 }
 
 impl SurfaceFactors {
+    pub fn validate(self) -> Result<(), String> {
+        self.compile().map(|_| ())
+    }
+
     fn compile(self) -> Result<Material, String> {
         if !color_ok(self.base_color)
             || !color_ok(self.emission_color)
@@ -170,6 +174,7 @@ struct Triangle {
     e1: V,
     e2: V,
     normal: V,
+    area_twice: f64,
     material: Material,
 }
 
@@ -203,12 +208,14 @@ impl Scene {
             };
             let e1 = sub(b, a);
             let e2 = sub(c, a);
-            let normal = unit(cross(e1, e2)).ok_or("Degenerate triangle.")?;
+            let cross_product = cross(e1, e2);
+            let normal = unit(cross_product).ok_or("Degenerate triangle.")?;
             staged.push(Triangle {
                 a,
                 e1,
                 e2,
                 normal,
+                area_twice: dot(cross_product, cross_product).sqrt(),
                 material,
             });
         }
@@ -223,6 +230,10 @@ impl Scene {
         self.triangles.len()
     }
 
+    pub fn scene_payload_bytes(&self) -> usize {
+        self.triangles.capacity() * std::mem::size_of::<Triangle>()
+    }
+
     fn hit(&self, ray: Ray, skip: Option<usize>) -> Option<Hit> {
         let mut nearest = f64::INFINITY;
         let mut hit = None;
@@ -232,8 +243,7 @@ impl Scene {
             }
             let p = cross(ray.dir, tri.e2);
             let det = dot(tri.e1, p);
-            let area = dot(cross(tri.e1, tri.e2), tri.normal);
-            if det.abs() <= 1.0e-12 * area {
+            if det.abs() <= 1.0e-12 * tri.area_twice {
                 continue;
             }
             let offset = sub(ray.origin, tri.a);
@@ -298,6 +308,10 @@ struct Setup {
 }
 
 impl Options {
+    pub fn validate(self) -> Result<(), String> {
+        self.setup(1).map(|_| ())
+    }
+
     fn setup(self, triangles: usize) -> Result<Setup, String> {
         if self.width == 0
             || self.height == 0
@@ -326,7 +340,9 @@ impl Options {
             * triangles as u64
             * passes;
         if tests > MAX_TESTS {
-            return Err("Reference intersection work limit exceeded; reduce scene or samples.".into());
+            return Err(
+                "Reference intersection work limit exceeded; reduce scene or samples.".into(),
+            );
         }
         let forward = unit(sub(self.target, self.eye)).ok_or("Camera eye equals target.")?;
         let up_hint = unit(self.up).ok_or("Invalid camera up vector.")?;
@@ -367,10 +383,7 @@ fn ggx(hit: Hit, light: V) -> V {
     let g1 = |x: f64| 2.0 * x / (x + (a2 + (1.0 - a2) * x * x).sqrt());
     let f = fresnel(m.f0, dot(v, h));
     let specular = scale(f, d * g1(nl) * g1(nv) / (4.0 * nl * nv));
-    let diffuse = scale(
-        mul(m.base, f.map(|c| 1.0 - c)),
-        (1.0 - m.metal) / PI,
-    );
+    let diffuse = scale(mul(m.base, f.map(|c| 1.0 - c)), (1.0 - m.metal) / PI);
     scale(add(diffuse, specular), nl)
 }
 
@@ -431,7 +444,7 @@ fn shade(scene: &Scene, hit: Hit, setup: &Setup, options: Options, seed: u64) ->
         let weight = scale(mul(m.base, m.f0.map(|x| 1.0 - x)), 1.0 - m.metal);
         result = add(result, mul(weight, incoming));
     }
-    if options.reflection {
+    if options.reflection && m.rough < 1.0 {
         // Intentionally approximate single mirror ray with roughness fade;
         // not a GGX indirect integral or a physically exact glossy reflection.
         let nv = dot(hit.normal, hit.view).clamp(0.0, 1.0);
@@ -448,7 +461,11 @@ fn encode(x: f64, exposure: f64) -> u8 {
     (255.0 * linear_to_srgb(exposed / (1.0 + exposed))).round() as u8
 }
 
-pub fn render(scene: &Scene, options: Options, cancel: impl Fn() -> bool) -> Result<Vec<u8>, String> {
+pub fn render(
+    scene: &Scene,
+    options: Options,
+    cancel: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     if scene.triangles.is_empty() {
         return Err("No renderable triangles.".into());
     }
