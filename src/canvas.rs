@@ -37,7 +37,7 @@ pub(crate) struct CoordinateIntent {
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
-    /// How faint wires that do not touch the selection are drawn (display only).
+    /// How wires that do not touch the selection are displayed (display only).
     pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
@@ -1291,7 +1291,9 @@ impl GraphCanvas {
                     display_key.push_str(nodes::data_tree::WIRE_PREFIX);
                     display_key.push_str(key);
                     let display = n.params.get(display_key.as_str()).copied().unwrap_or(0.);
-                    if display == 2. && !selected {
+                    // Visibility also gates the existing hover/midpoint targets.
+                    // Fanout was already counted above; hidden wires remain connected.
+                    if !self.wire_focus.shows_wire(display, any_selected, selected) {
                         continue;
                     }
                     let color = if theme::is_melt() {
@@ -3179,6 +3181,8 @@ pub enum WireFocus {
     Faint,
     /// The rest are drawn very faintly.
     Fainter,
+    /// Hide unrelated wires until the selection is cleared.
+    SelectedOnly,
 }
 
 impl WireFocus {
@@ -3188,6 +3192,7 @@ impl WireFocus {
             "off" => Some(Self::Off),
             "faint" => Some(Self::Faint),
             "fainter" => Some(Self::Fainter),
+            "selected_only" => Some(Self::SelectedOnly),
             _ => None,
         }
     }
@@ -3197,7 +3202,14 @@ impl WireFocus {
             Self::Off => "off",
             Self::Faint => "faint",
             Self::Fainter => "fainter",
+            Self::SelectedOnly => "selected_only",
         }
+    }
+
+    /// A selected endpoint reveals even a per-input hidden wire. Without a
+    /// selection, the individual input's display preference still applies.
+    fn shows_wire(self, display: f64, any_selected: bool, related: bool) -> bool {
+        related || (display != 2. && (!any_selected || self != Self::SelectedOnly))
     }
 
     /// Multiplier on the alpha of a wire that does not touch the selection.
@@ -3206,6 +3218,7 @@ impl WireFocus {
             Self::Off => 1.,
             Self::Faint => 0.35,
             Self::Fainter => 0.12,
+            Self::SelectedOnly => 0.,
         }
     }
 }
@@ -3485,9 +3498,155 @@ mod premium_tests {
         assert_eq!(WireFocus::default(), WireFocus::Faint);
         assert_eq!(WireFocus::parse(" fainter "), Some(WireFocus::Fainter));
         assert_eq!(WireFocus::parse("loud"), None);
-        for mode in [WireFocus::Off, WireFocus::Faint, WireFocus::Fainter] {
+        for mode in [
+            WireFocus::Off,
+            WireFocus::Faint,
+            WireFocus::Fainter,
+            WireFocus::SelectedOnly,
+        ] {
             assert_eq!(WireFocus::parse(mode.setting()), Some(mode));
         }
+    }
+
+    #[test]
+    fn selected_only_wire_focus_preserves_connections_and_evaluation() {
+        use nodes::model::Value;
+
+        fn has_wire(shape: &Shape, a: Pos2, b: Pos2) -> bool {
+            match shape {
+                Shape::CubicBezier(curve) => curve.points[0] == a && curve.points[3] == b,
+                Shape::Vec(shapes) => shapes.iter().any(|shape| has_wire(shape, a, b)),
+                _ => false,
+            }
+        }
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let b = graph.add(NodeKind::Add, [330., 40.]).unwrap();
+        let c = graph.add(NodeKind::Add, [630., 40.]).unwrap();
+        let d = graph.add(NodeKind::Number, [30., 300.]).unwrap();
+        let e = graph.add(NodeKind::Add, [330., 300.]).unwrap();
+        for (id, key, value) in [
+            (a, "value", 3.),
+            (b, "b", 4.),
+            (c, "b", 5.),
+            (d, "value", 11.),
+            (e, "b", 2.),
+        ] {
+            graph.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        for (from, to) in [(a, b), (b, c), (d, e)] {
+            graph.connect(from, to, "a").unwrap();
+        }
+        let all_visible = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+
+        // The existing per-input hidden and faint preferences are independent
+        // of the global focus setting and must never remove an input value.
+        let key = format!("{}a", nodes::data_tree::WIRE_PREFIX);
+        graph.node_mut(c).unwrap().params.insert(key.clone(), 2.);
+        graph.node_mut(e).unwrap().params.insert(key, 1.);
+        let mut evaluator = nodes::engine::Evaluator::default();
+        let baseline = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(baseline.outputs, all_visible.outputs);
+        for (id, expected) in [(b, 7.), (c, 12.), (e, 13.)] {
+            let tree = baseline.outputs[&id].as_ref().unwrap();
+            assert_eq!(tree.item_count(), 1);
+            assert_eq!(
+                tree.branches.values().flatten().next(),
+                Some(&Value::Number(expected))
+            );
+        }
+
+        let mut project = Project::new("wire focus fixture", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let before = serde_json::to_vec(&project).unwrap();
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        for (mode, selection, expected) in [
+            (WireFocus::Off, vec![], [true, false, true]),
+            (WireFocus::Faint, vec![b], [true, true, true]),
+            (WireFocus::Fainter, vec![b], [true, true, true]),
+            (WireFocus::SelectedOnly, vec![b], [true, true, false]),
+            (WireFocus::SelectedOnly, vec![a], [true, false, false]),
+            (WireFocus::SelectedOnly, vec![e], [false, false, true]),
+            (WireFocus::SelectedOnly, vec![a, e], [true, false, true]),
+            (WireFocus::SelectedOnly, vec![c], [false, true, false]),
+            (WireFocus::SelectedOnly, vec![], [true, false, true]),
+            (WireFocus::Off, vec![b], [true, true, true]),
+        ] {
+            canvas.wire_focus = WireFocus::parse(mode.setting()).unwrap();
+            canvas.selected = selection.into_iter().collect();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 650.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let outcome = canvas.show(ui, &mut project, Some(&baseline), false);
+                        assert!(outcome.error.is_none());
+                    });
+                },
+            );
+            let rect = canvas.last_rect.unwrap();
+            for ((from, to), visible) in [(a, b), (b, c), (d, e)].into_iter().zip(expected) {
+                let start = output_pos(
+                    project.graph.node(from).unwrap(),
+                    rect,
+                    project.pan,
+                    project.zoom,
+                );
+                let end = input_pos(
+                    project.graph.node(to).unwrap(),
+                    0,
+                    rect,
+                    project.pan,
+                    project.zoom,
+                );
+                assert_eq!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| has_wire(&shape.shape, start, end)),
+                    visible,
+                    "{mode:?}: {from} -> {to}, selection {:?}",
+                    canvas.selected
+                );
+            }
+            assert_eq!(serde_json::to_vec(&project).unwrap(), before);
+            let result = evaluator.evaluate(&project.graph, &|| false);
+            assert_eq!(result.outputs, baseline.outputs);
+            assert_eq!(result.computed, 0, "focus must not invalidate evaluation");
+        }
+
+        // A click on an unrelated, hidden midpoint must not insert a reroute.
+        // It is empty canvas until selection is cleared and the wire reappears.
+        canvas.wire_focus = WireFocus::SelectedOnly;
+        canvas.select_only(b);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let start = output_pos(
+            project.graph.node(d).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        let end = input_pos(
+            project.graph.node(e).unwrap(),
+            0,
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            start.lerp(end, 0.5),
+            egui::PointerButton::Primary,
+            false,
+        );
+        assert!(canvas.probe_source.is_none());
+        assert_eq!(serde_json::to_vec(&project).unwrap(), before);
     }
 
     #[test]
