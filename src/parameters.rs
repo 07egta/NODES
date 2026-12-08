@@ -3,7 +3,7 @@
 //! A table is applied to existing Number nodes as one validated graph edit.
 
 use crate::expr::{self, Expr, Func, Op};
-use crate::model::{Graph, NodeId, NodeKind};
+use crate::model::{DataType, Graph, NodeId, NodeKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,21 +23,71 @@ pub enum Unit {
     Inch,
     Rad,
     Deg,
+    Mm2,
+    Cm2,
+    M2,
+    Inch2,
+    Mm3,
+    Cm3,
+    M3,
+    Inch3,
+    Ms,
+    S,
+    Min,
+    H,
+    G,
+    Kg,
+    Newton,
+    Kilonewton,
+    MmPerS,
+    MPerS,
+    MmPerS2,
+    MPerS2,
 }
 
+/// Integer powers of the independent bases: length, angle, time, mass.
+/// Angle is tracked separately (rather than SI's dimensionless convention)
+/// to catch accidental degree/radian and length/angle connections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Dimension(i16, i16);
+struct Dimension([i16; 4]);
 
-const SCALAR: Dimension = Dimension(0, 0);
-const LENGTH: Dimension = Dimension(1, 0);
-const ANGLE: Dimension = Dimension(0, 1);
+const SCALAR: Dimension = Dimension([0, 0, 0, 0]);
+const LENGTH: Dimension = Dimension([1, 0, 0, 0]);
+const ANGLE: Dimension = Dimension([0, 1, 0, 0]);
+const TIME: Dimension = Dimension([0, 0, 1, 0]);
+const MASS: Dimension = Dimension([0, 0, 0, 1]);
+const AREA: Dimension = Dimension([2, 0, 0, 0]);
+const VOLUME: Dimension = Dimension([3, 0, 0, 0]);
+const VELOCITY: Dimension = Dimension([1, 0, -1, 0]);
+const ACCELERATION: Dimension = Dimension([1, 0, -2, 0]);
+const FORCE: Dimension = Dimension([1, 0, -2, 1]);
 
 impl Dimension {
     fn checked(self) -> Result<Self, String> {
-        if self.0.abs() <= 32 && self.1.abs() <= 32 {
+        if self.0.iter().all(|power| (-32..=32).contains(power)) {
             Ok(self)
         } else {
             Err("式の単位の指数が大きすぎます。".into())
+        }
+    }
+
+    fn product(self, rhs: Self) -> Result<Self, String> {
+        Self(std::array::from_fn(|i| self.0[i] + rhs.0[i])).checked()
+    }
+
+    fn quotient(self, rhs: Self) -> Result<Self, String> {
+        Self(std::array::from_fn(|i| self.0[i] - rhs.0[i])).checked()
+    }
+
+    fn power(self, exponent: i16) -> Result<Self, String> {
+        Self(self.0.map(|power| power * exponent)).checked()
+    }
+
+    fn root(self) -> Result<Self, String> {
+        if self.0.iter().all(|power| power % 2 == 0) {
+            Ok(Self(self.0.map(|power| power / 2)))
+        } else {
+            Err("平方根で単位の指数を半分にできません。".into())
         }
     }
 }
@@ -48,17 +98,80 @@ impl Unit {
             Self::Scalar => SCALAR,
             Self::Mm | Self::Cm | Self::M | Self::Inch => LENGTH,
             Self::Rad | Self::Deg => ANGLE,
+            Self::Mm2 | Self::Cm2 | Self::M2 | Self::Inch2 => AREA,
+            Self::Mm3 | Self::Cm3 | Self::M3 | Self::Inch3 => VOLUME,
+            Self::Ms | Self::S | Self::Min | Self::H => TIME,
+            Self::G | Self::Kg => MASS,
+            Self::Newton | Self::Kilonewton => FORCE,
+            Self::MmPerS | Self::MPerS => VELOCITY,
+            Self::MmPerS2 | Self::MPerS2 => ACCELERATION,
         }
     }
 
+    /// Exponents in the order [length, angle, time, mass].
+    pub fn dimension_exponents(self) -> [i16; 4] {
+        self.dimension().0
+    }
+
+    // Canonical bases are mm, rad, s, kg. In particular, N = 1000
+    // kg*mm/s^2, not 1. Geometry coordinates and GH conventions are unchanged.
     fn scale(self) -> f64 {
         match self {
-            Self::Scalar | Self::Mm | Self::Rad => 1.0,
+            Self::Scalar
+            | Self::Mm
+            | Self::Rad
+            | Self::Mm2
+            | Self::Mm3
+            | Self::S
+            | Self::Kg
+            | Self::MmPerS
+            | Self::MmPerS2 => 1.0,
             Self::Cm => 10.0,
-            Self::M => 1000.0,
+            Self::M | Self::Cm3 | Self::Newton | Self::MPerS | Self::MPerS2 => 1000.0,
             Self::Inch => 25.4,
             Self::Deg => std::f64::consts::PI / 180.0,
+            Self::Cm2 => 100.0,
+            Self::M2 | Self::Kilonewton => 1_000_000.0,
+            Self::Inch2 => 645.16,
+            Self::M3 => 1_000_000_000.0,
+            Self::Inch3 => 16_387.064,
+            Self::Ms | Self::G => 0.001,
+            Self::Min => 60.0,
+            Self::H => 3600.0,
         }
+    }
+
+    fn suffix(name: &str) -> Option<Self> {
+        Some(match name {
+            "mm" => Self::Mm,
+            "cm" => Self::Cm,
+            "m" => Self::M,
+            "in" | "inch" => Self::Inch,
+            "rad" | "radian" => Self::Rad,
+            "deg" | "degree" => Self::Deg,
+            "mm2" | "mm²" => Self::Mm2,
+            "cm2" | "cm²" => Self::Cm2,
+            "m2" | "m²" => Self::M2,
+            "in2" | "inch2" | "in²" => Self::Inch2,
+            "mm3" | "mm³" => Self::Mm3,
+            "cm3" | "cm³" => Self::Cm3,
+            "m3" | "m³" => Self::M3,
+            "in3" | "inch3" | "in³" => Self::Inch3,
+            "ms" => Self::Ms,
+            "s" => Self::S,
+            "min" => Self::Min,
+            "h" => Self::H,
+            "g" => Self::G,
+            "kg" => Self::Kg,
+            "n" | "newton" => Self::Newton,
+            "kn" | "kilonewton" => Self::Kilonewton,
+            // A compound expression such as 2m/1s is also accepted.
+            "mm_per_s" => Self::MmPerS,
+            "m_per_s" => Self::MPerS,
+            "mm_per_s2" => Self::MmPerS2,
+            "m_per_s2" => Self::MPerS2,
+            _ => return None,
+        })
     }
 
     fn canonical(self, value: f64) -> Result<f64, String> {
@@ -123,7 +236,7 @@ pub struct ResolvedParameter {
     pub unit: Unit,
     /// Value in the parameter's declared unit.
     pub value: f64,
-    /// All lengths in mm and angles in radians.
+    /// Canonical value in powers of mm, rad, s and kg.
     canonical: f64,
 }
 
@@ -138,6 +251,74 @@ impl ResolvedParameter {
             unit.display(self.canonical)
         }
     }
+}
+
+/// A wire transfers raw numbers; same dimension alone is not sufficient.
+/// Missing metadata is deliberately distinct from an explicitly scalar unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireUnitStatus {
+    Exact,
+    Unspecified,
+    RequiresConversion,
+    Incompatible,
+}
+
+pub fn check_wire_units(source: Option<Unit>, target: Option<Unit>) -> WireUnitStatus {
+    match (source, target) {
+        (Some(a), Some(b)) if a == b => WireUnitStatus::Exact,
+        (Some(a), Some(b)) if a.dimension() == b.dimension() => WireUnitStatus::RequiresConversion,
+        (Some(_), Some(_)) => WireUnitStatus::Incompatible,
+        _ => WireUnitStatus::Unspecified,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireUnitDiagnostic {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub input: String,
+    pub source_unit: Unit,
+    pub target_unit: Option<Unit>,
+    pub status: WireUnitStatus,
+}
+
+fn require_exact_unit(source: Unit, target: Unit) -> Result<(), String> {
+    match check_wire_units(Some(source), Some(target)) {
+        WireUnitStatus::Exact => Ok(()),
+        WireUnitStatus::RequiresConversion => {
+            Err(format!("単位 {source:?} → {target:?} は明示変換が必要です。"))
+        }
+        _ => Err(format!("単位 {source:?} → {target:?} は次元が異なります。")),
+    }
+}
+
+/// Guard an explicitly typed numeric connection before editing the graph.
+/// No implicit scaling is performed; the ordinary legacy connect API is unchanged.
+pub fn connect_numeric_with_units(
+    graph: &mut Graph,
+    from: NodeId,
+    to: NodeId,
+    input: &str,
+    source: Unit,
+    target: Unit,
+) -> Result<(), String> {
+    require_exact_unit(source, target)?;
+    let output = graph.node(from).ok_or("接続元が見つかりません。")?;
+    if output.kind.spec().output != DataType::Number {
+        return Err("単位付き接続には数値出力が必要です。".into());
+    }
+    let node = graph.node(to).ok_or("接続先が見つかりません。")?;
+    let key = node.kind.canonical_input_key(input);
+    if !node
+        .kind
+        .spec()
+        .inputs
+        .iter()
+        .any(|spec| spec.key == key && spec.kind == DataType::Number)
+    {
+        return Err("単位付き接続には数値入力が必要です。".into());
+    }
+    graph.connect(from, to, input)
 }
 
 fn valid_name(name: &str) -> bool {
@@ -178,24 +359,15 @@ pub fn parse_numeric_input(text: &str, target: Unit) -> Result<f64, String> {
         };
     }
     let expression = expr::parse_with_literal_units(&normalized, |name| {
-        let unit = match name {
-            "mm" => Unit::Mm,
-            "cm" => Unit::Cm,
-            "m" => Unit::M,
-            "in" | "inch" => Unit::Inch,
-            "rad" => Unit::Rad,
-            "deg" => Unit::Deg,
-            _ => return None,
-        };
-        let index = if unit.dimension() == LENGTH { 0 } else { 1 };
-        Some((index, unit.scale()))
+        let unit = Unit::suffix(name)?;
+        Some((unit.dimension_exponents(), unit.scale()))
     })?;
     if !has_variable(&expression) {
         return expression.eval([0.0; 4]);
     }
-    let actual = expression_dimension(&expression, &[LENGTH, ANGLE])?;
+    let actual = expression_dimension(&expression, &[LENGTH, ANGLE, TIME, MASS])?;
     same_dimension(actual, target.dimension())?;
-    target.display(expression.eval([1.0, 1.0, 0.0, 0.0])?)
+    target.display(expression.eval([1.0; 4])?)
 }
 
 struct Formula {
@@ -285,8 +457,8 @@ fn expression_dimension(expression: &Expr, vars: &[Dimension]) -> Result<Dimensi
             let b = expression_dimension(right, vars)?;
             match op {
                 Op::Add | Op::Sub | Op::Rem => same_dimension(a, b),
-                Op::Mul => Dimension(a.0 + b.0, a.1 + b.1).checked(),
-                Op::Div => Dimension(a.0 - b.0, a.1 - b.1).checked(),
+                Op::Mul => a.product(b),
+                Op::Div => a.quotient(b),
                 Op::Pow => {
                     same_dimension(b, SCALAR)?;
                     if a == SCALAR {
@@ -294,7 +466,7 @@ fn expression_dimension(expression: &Expr, vars: &[Dimension]) -> Result<Dimensi
                     }
                     let exponent = literal_exponent(right)
                         .ok_or("単位付きのべき乗には -16〜16 の整数定数を指定してください。")?;
-                    Dimension(a.0 * exponent, a.1 * exponent).checked()
+                    a.power(exponent)
                 }
             }
         }
@@ -307,11 +479,7 @@ fn expression_dimension(expression: &Expr, vars: &[Dimension]) -> Result<Dimensi
                 let second = args.get(1).ok_or("関数の引数が足りません。")?;
                 same_dimension(a, expression_dimension(second, vars)?)
             } else if matches!(func, Func::Sqrt) {
-                if a.0 % 2 == 0 && a.1 % 2 == 0 {
-                    Ok(Dimension(a.0 / 2, a.1 / 2))
-                } else {
-                    Err("平方根で単位の指数を半分にできません。".into())
-                }
+                a.root()
             } else if matches!(func, Func::Sin | Func::Cos | Func::Tan) {
                 if a == ANGLE || a == SCALAR {
                     Ok(SCALAR)
@@ -453,6 +621,83 @@ impl ParameterTable {
             return Err(CANCELLED.into());
         }
         Ok(result)
+    }
+
+    /// Audit direct outgoing wires from explicitly unit-bound Number nodes.
+    /// The expected units are caller-declared, not guessed from names or labels.
+    /// Unknown targets are reported as unspecified, never as verified scalar.
+    pub fn audit_bound_connections(
+        &self,
+        graph: &Graph,
+        expected: &BTreeMap<(NodeId, String), Unit>,
+    ) -> Result<Vec<WireUnitDiagnostic>, String> {
+        self.check_limits()?;
+        graph.validate()?;
+        let mut sources = BTreeMap::new();
+        for binding in &self.bindings {
+            let node = graph.node(binding.node_id).ok_or("接続元が見つかりません。")?;
+            if node.kind != NodeKind::Number
+                || node.name != binding.node_name
+                || node.off
+                || node.baked.is_some()
+                || node.inputs.contains_key("value")
+            {
+                return Err(format!("ノード {} の単位割り当てが無効です。", node.id));
+            }
+            if sources.insert(node.id, binding.unit).is_some() {
+                return Err(format!("ノード {} の単位割り当てが重複しています。", node.id));
+            }
+        }
+        for (id, key) in expected.keys() {
+            let node = graph.node(*id).ok_or("接続先が見つかりません。")?;
+            if !node
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .any(|spec| spec.key == key && spec.kind == DataType::Number)
+            {
+                return Err(format!("ノード {id} の数値入力 {key} が見つかりません。"));
+            }
+        }
+        let mut diagnostics = Vec::new();
+        for node in &graph.nodes {
+            for (key, from) in &node.inputs {
+                if let Some(&source_unit) = sources.get(from) {
+                    let target_unit = expected.get(&(node.id, key.clone())).copied();
+                    diagnostics.push(WireUnitDiagnostic {
+                        from: *from,
+                        to: node.id,
+                        input: key.clone(),
+                        source_unit,
+                        target_unit,
+                        status: check_wire_units(Some(source_unit), target_unit),
+                    });
+                }
+            }
+        }
+        diagnostics.sort_by(|a, b| (a.to, &a.input, a.from).cmp(&(b.to, &b.input, b.from)));
+        Ok(diagnostics)
+    }
+
+    /// Opt-in checked application. Reject declared unit mismatches atomically.
+    /// Untagged legacy targets remain usable; inspect the audit for coverage.
+    pub fn apply_to_graph_checked(
+        &self,
+        graph: &mut Graph,
+        expected: &BTreeMap<(NodeId, String), Unit>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<BTreeMap<String, ResolvedParameter>, String> {
+        for wire in self.audit_bound_connections(graph, expected)? {
+            if cancel() {
+                return Err(CANCELLED.into());
+            }
+            if let Some(target) = wire.target_unit {
+                require_exact_unit(wire.source_unit, target)
+                    .map_err(|e| format!("{} → {}:{}: {e}", wire.from, wire.to, wire.input))?;
+            }
+        }
+        self.apply_to_graph(graph, cancel)
     }
 
     /// Update only named Number nodes; never overwrite a wire or a different
