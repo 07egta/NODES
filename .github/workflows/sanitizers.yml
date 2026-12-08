@@ -50,6 +50,7 @@ jobs:
     env:
       TARGET: x86_64-unknown-linux-gnu
       RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }}
+      RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }}
       CC: clang
       CXX: clang++
       CFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g
@@ -108,7 +109,11 @@ jobs:
       - name: Test the complete workspace with the selected sanitizer
         run: |
           set -euo pipefail
-          cargo test -Zbuild-std --target "$TARGET" --workspace --all-targets --locked -- --test-threads=1 2>&1 | tee sanitizer-evidence/workspace-tests.log
+          if [ "${{ matrix.sanitizer }}" = "leak" ]; then
+            cargo test --target "$TARGET" --workspace --all-targets --locked -- --test-threads=1 2>&1 | tee sanitizer-evidence/workspace-tests.log
+          else
+            cargo test -Zbuild-std --target "$TARGET" --workspace --all-targets --locked -- --test-threads=1 2>&1 | tee sanitizer-evidence/workspace-tests.log
+          fi
 
       - name: Upload exact-SHA sanitizer evidence
         if: always()
