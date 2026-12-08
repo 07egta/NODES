@@ -118,15 +118,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounds_keep_canvas_space_and_never_invert() {
-        for available in [0., 30., 110., 120., 180., 300., 850., 1600., f32::NAN] {
-            for bounds in [library(available), workspace(available)] {
-                assert!(bounds.min >= 0.);
-                assert!(bounds.max >= bounds.min);
-                assert!(bounds.max <= (available - CANVAS_RESERVE).max(0.).min(850.)
-                    || !available.is_finite());
-                assert!((bounds.min..=bounds.max).contains(&bounds.initial));
-            }
+    fn screen_size_fixtures() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sidebar_screen_sizes.json"
+        ))
+        .expect("fixture JSON");
+        for case in cases.as_array().expect("fixture array") {
+            let width = case["screen_px"].as_f64().unwrap() as f32
+                / case["pixels_per_point"].as_f64().unwrap() as f32;
+            let layout = case["panel"].as_str().unwrap();
+            let bounds = if layout == "library" {
+                library(width)
+            } else {
+                workspace(width)
+            };
+            let expected = &case["expected"];
+            let check = |field: &str, actual: f32| {
+                let want = expected[field].as_f64().unwrap() as f32;
+                assert!(
+                    (actual - want).abs() < 0.01,
+                    "{}: {} actual={} expected={}",
+                    case["id"], field, actual, want
+                );
+            };
+            check("min", bounds.min);
+            check("max", bounds.max);
+            check("initial", bounds.initial);
+            assert!(bounds.min <= bounds.initial && bounds.initial <= bounds.max);
+            assert!(bounds.max <= (width - CANVAS_RESERVE).max(0.0));
         }
+    }
+
+    #[test]
+    fn hide_show_restores_native_panel_state_without_resizing_other_panels() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("library");
+        let right = egui::Id::new("workspace");
+        let initial = egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260., 300.)),
+        };
+        let right_state = egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::pos2(900., 0.), egui::vec2(300., 300.)),
+        };
+        ctx.data_mut(|data| {
+            data.insert_persisted(id, initial);
+            data.insert_persisted(right, right_state);
+        });
+        let mut widths = SidebarWidths::default();
+        widths.prepare(&ctx, "library", library(1200.));
+        widths.hidden("library");
+        // egui temporarily writes a narrower panel during window shrink.
+        let shrunk = egui::containers::panel::PanelState {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(140., 300.)),
+        };
+        ctx.data_mut(|data| data.insert_persisted(id, shrunk));
+        widths.prepare(&ctx, "library", library(400.));
+        // After returning to a wide window, the user's 260-point drag resumes.
+        widths.prepare(&ctx, "library", library(1200.));
+        let got = egui::containers::panel::PanelState::load(&ctx, id).unwrap();
+        assert_eq!(got.size().x, 260.);
+        assert_eq!(
+            egui::containers::panel::PanelState::load(&ctx, right).unwrap().rect,
+            right_state.rect
+        );
     }
 }
