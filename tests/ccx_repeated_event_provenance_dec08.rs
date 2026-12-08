@@ -46,6 +46,14 @@ fn polyline(points: &[P]) -> Value {
     }))
 }
 
+fn lerp(a: P, b: P, t: f64) -> P {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
 fn point_values(values: Vec<Value>) -> Vec<P> {
     values
         .into_iter()
@@ -90,6 +98,26 @@ fn legacy_ccx_collapses_distinct_parameter_events_at_the_same_point() {
         ]
     );
 
+    // Verify the independent event parameter pairs against both piecewise
+    // linear definitions; these are oracle parameters, not NODES outputs.
+    for event in &fixture.events {
+        let a_local = (event.t_a - fixture.a.domain[0])
+            / (fixture.a.domain[1] - fixture.a.domain[0]);
+        let b_local = event.t_b - event.b_span as f64;
+        let point_a = lerp(
+            fixture.a.points[event.a_span],
+            fixture.a.points[event.a_span + 1],
+            a_local,
+        );
+        let point_b = lerp(
+            fixture.b.points[event.b_span],
+            fixture.b.points[event.b_span + 1],
+            b_local,
+        );
+        assert_points(&[event.point], &[point_a]);
+        assert_points(&[event.point], &[point_b]);
+    }
+
     let origin_visits = fixture
         .events
         .iter()
@@ -110,7 +138,9 @@ fn legacy_ccx_collapses_distinct_parameter_events_at_the_same_point() {
 
     let a = polyline(&fixture.a.points);
     let b = polyline(&fixture.b.points);
-    let actual = point_values(nurbs_nodes::run(K::ExactCurveCurve, &[&a, &b], &|| false).unwrap());
+    let actual = point_values(
+        nurbs_nodes::run(K::ExactCurveCurve, &[&a, &b], &|| false).unwrap(),
+    );
 
     // This assertion records the current legacy behavior. It is not a claim
     // that two points are a complete representation of the three events.
