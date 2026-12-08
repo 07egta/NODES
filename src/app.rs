@@ -22,7 +22,7 @@ use nodes::{
     gcode,
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
-    persistence::{self, History, Project},
+    persistence::{self, Project},
     templates,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+#[path = "session_history.rs"]
+mod session_history;
+use session_history::{Action as HistoryAction, SessionHistory as History};
 
 struct ComputeRequest {
     revision: u64,
@@ -1774,7 +1777,38 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
+    // An open pointer gesture is not on the history stack until release.
+    // Compare against its start, not its most recent intermediate frame.
+    fn pending_history_edit(&self) -> bool {
+        if self.suppress_history {
+            return false;
+        }
+        let before = self
+            .edits
+            .gesture
+            .as_ref()
+            .and_then(|gesture| gesture.before.as_ref())
+            .unwrap_or(&self.edits.previous);
+        document_changed(before, &self.project)
+    }
+    fn can_undo_edit(&self) -> bool {
+        self.history.can_undo() || self.pending_history_edit()
+    }
+    fn can_redo_edit(&self) -> bool {
+        self.history.can_redo() && !self.pending_history_edit()
+    }
     fn undo(&mut self, ctx: &egui::Context) {
+        // Seal an in-progress edit as one entry before traversing history.
+        // Otherwise Ctrl+Z can skip that edit and restore an older snapshot.
+        let mut recalculate = false;
+        if self.pending_history_edit() {
+            let (edited, needs_compute) =
+                self.edits
+                    .finish(&self.project, false, false, &mut self.history);
+            self.dirty |= edited;
+            recalculate = needs_compute;
+        }
+        let name = self.history.undo_name();
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
@@ -1783,9 +1817,17 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
             self.cage_edit = Default::default();
+            self.notify(format!("{name}を取り消しました。"), false);
+        } else if recalculate {
+            self.queue_compute();
         }
     }
     fn redo(&mut self, ctx: &egui::Context) {
+        // A pending edit must not be overwritten by a stale redo.
+        if self.pending_history_edit() {
+            return;
+        }
+        let name = self.history.redo_name();
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
             self.suppress_history = true;
@@ -1794,8 +1836,59 @@ impl NodesApp {
             self.canvas.restore_graph(&self.project.graph);
             self.wire_source = None;
             self.cage_edit = Default::default();
+            self.notify(format!("{name}をやり直しました。"), false);
         }
     }
+
+    /// Runs after the frame's edit tracker has committed, so the timeline
+    /// never jumps across an uncommitted drag. Restore once, not once per step.
+    fn history_window(&mut self, ctx: &egui::Context) {
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.pending_history_edit()
+            || self
+                .edits
+                .gesture
+                .as_ref()
+                .is_some_and(|gesture| gesture.before.is_some())
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            return;
+        }
+        let Some(action) = self.history.show(ctx, &self.project) else {
+            return;
+        };
+        let changed = match action {
+            HistoryAction::Jump(index) => self.history.jump(&mut self.project, index),
+            HistoryAction::Fork(index) => match self.history.fork(&mut self.project, index) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    self.notify(error, true);
+                    return;
+                }
+            },
+        };
+        if changed {
+            crate::gcode_ui::script_graph_restored(
+                ctx,
+                &self.edits.previous.graph,
+                &self.project.graph,
+            );
+            self.suppress_history = true;
+            self.edits
+                .finish(&self.project, false, true, &mut self.history);
+            self.dirty = true;
+            self.queue_compute();
+            self.canvas.restore_graph(&self.project.graph);
+            self.wire_source = None;
+            self.cage_edit = Default::default();
+            self.notify("設計履歴の状態に移動しました。", false);
+            ctx.request_repaint();
+        }
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
         let wants = ctx.wants_keyboard_input();
         let save_shortcut = if ctx.input_mut(|i| {
@@ -2096,7 +2189,7 @@ impl NodesApp {
                         ui.menu_button("編集", |ui| {
                             if ui
                                 .add_enabled(
-                                    self.history.can_undo(),
+                                    self.can_undo_edit(),
                                     egui::Button::new("元に戻す  Ctrl+Z"),
                                 )
                                 .clicked()
@@ -2106,12 +2199,16 @@ impl NodesApp {
                             }
                             if ui
                                 .add_enabled(
-                                    self.history.can_redo(),
+                                    self.can_redo_edit(),
                                     egui::Button::new("やり直す  Ctrl+Y"),
                                 )
                                 .clicked()
                             {
                                 self.redo(ctx);
+                                ui.close();
+                            }
+                            if ui.button("編集履歴・設計案…").clicked() {
+                                self.history.open = true;
                                 ui.close();
                             }
                             ui.separator();
@@ -3477,14 +3574,14 @@ impl NodesApp {
                                 self.repeat_last_add();
                             }
                             if ui
-                                .add_enabled(self.history.can_undo(), egui::Button::new("↩"))
+                                .add_enabled(self.can_undo_edit(), egui::Button::new("↩"))
                                 .on_hover_text("元に戻す · Ctrl+Z")
                                 .clicked()
                             {
                                 self.undo(ctx);
                             }
                             if ui
-                                .add_enabled(self.history.can_redo(), egui::Button::new("↪"))
+                                .add_enabled(self.can_redo_edit(), egui::Button::new("↪"))
                                 .on_hover_text("やり直す · Ctrl+Y")
                                 .clicked()
                             {
@@ -3938,8 +4035,8 @@ impl NodesApp {
                     .is_some_and(Result::is_ok)
         });
         AppCommandContext {
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
+            can_undo: self.can_undo_edit(),
+            can_redo: self.can_redo_edit(),
             has_selection: !self.canvas.selected.is_empty(),
             stale: self.stale(),
             step_export_ready,
@@ -4658,6 +4755,7 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
+        self.history_window(ctx);
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
@@ -5038,7 +5136,7 @@ impl EditTracker {
                         gesture.before = Some(before);
                     }
                 } else {
-                    history.checkpoint_owned(before);
+                    history.record_edit(before, project, None);
                 }
             }
         }
@@ -5046,17 +5144,14 @@ impl EditTracker {
             && let Some(before) = self.gesture.take().and_then(|g| g.before)
             && document_changed(&before, project)
         {
-            history.checkpoint_owned(before);
+            history.record_edit(before, project, None);
         }
         (edited, recalculate)
     }
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name
-        || a.graph != b.graph
-        || a.controls != b.controls
-        || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    !persistence::same_history_document(a, b)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
@@ -5411,6 +5506,100 @@ mod export_3dm_project_drop_tests {
         frame(&mut app, None);
         assert!(app.pending_3dm_export.is_none());
         assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
+    }
+}
+
+#[cfg(test)]
+mod history_navigation_tests {
+    use super::*;
+
+    fn fixture() -> (egui::Context, NodesApp, NodeId) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Number, [10., 20.]).unwrap();
+        app.project = Project::new("history gesture", graph);
+        app.edits = EditTracker::new(&app.project);
+        (ctx, app, id)
+    }
+
+    fn finish_restore(app: &mut NodesApp) {
+        assert!(app.suppress_history);
+        assert_eq!(
+            app.edits
+                .finish(&app.project, false, true, &mut app.history),
+            (false, false)
+        );
+        app.suppress_history = false;
+    }
+
+    #[test]
+    fn undo_during_first_drag_restores_start_and_redo_restores_final_position() {
+        let (ctx, mut app, id) = fixture();
+        let before = app.project.clone();
+        app.edits.begin(&app.project, true);
+        app.project.graph.node_mut(id).unwrap().position = [30., 40.];
+        assert_eq!(
+            app.edits
+                .finish(&app.project, true, false, &mut app.history),
+            (true, false)
+        );
+        assert!(!app.history.can_undo());
+        assert!(app.can_undo_edit());
+
+        app.edits.begin(&app.project, false);
+        app.project.graph.node_mut(id).unwrap().position = [50., 60.];
+        let after = app.project.clone();
+        app.undo(&ctx);
+        assert_eq!(app.project, before);
+        assert!(!app.history.can_undo());
+        assert!(app.can_redo_edit());
+        finish_restore(&mut app);
+
+        app.redo(&ctx);
+        assert_eq!(app.project, after);
+        assert!(!app.history.can_redo());
+        finish_restore(&mut app);
+    }
+
+    #[test]
+    fn pending_edit_blocks_stale_redo_without_splitting_the_gesture() {
+        let (ctx, mut app, id) = fixture();
+        let initial = app.project.clone();
+        app.history.checkpoint(&initial);
+        app.project.graph.node_mut(id).unwrap().position = [80., 90.];
+        app.edits = EditTracker::new(&app.project);
+        app.undo(&ctx);
+        finish_restore(&mut app);
+        assert_eq!(app.project, initial);
+        assert!(app.can_redo_edit());
+
+        app.edits.begin(&app.project, true);
+        app.project.graph.node_mut(id).unwrap().position = [21., 22.];
+        assert_eq!(
+            app.edits
+                .finish(&app.project, true, false, &mut app.history),
+            (true, false)
+        );
+        let intermediate = app.project.clone();
+        assert!(!app.can_redo_edit());
+        app.redo(&ctx);
+        assert_eq!(app.project, intermediate);
+        assert!(app.history.can_redo());
+
+        app.edits.begin(&app.project, false);
+        app.project.graph.node_mut(id).unwrap().position = [31., 32.];
+        let final_edit = app.project.clone();
+        app.edits
+            .finish(&app.project, false, false, &mut app.history);
+        assert!(!app.history.can_redo());
+        app.undo(&ctx);
+        assert_eq!(app.project, initial);
+        assert!(!app.history.can_undo());
+        finish_restore(&mut app);
+        app.redo(&ctx);
+        assert_eq!(app.project, final_edit);
     }
 }
 
