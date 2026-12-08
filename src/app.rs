@@ -4377,6 +4377,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
+                    self.close_unaccepted_import_picker();
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -5448,10 +5449,8 @@ mod import_relink_target_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "nodes-relink-{}-{stamp}",
-                std::process::id()
-            ));
+            let name = format!("nodes-relink-{}-{stamp}", std::process::id());
+            let path = std::env::temp_dir().join(name);
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
@@ -5524,8 +5523,8 @@ mod import_relink_target_tests {
         assert!(app.import_target.is_none());
         assert!(app.dirty);
         assert_eq!(app.project.graph, expected);
-        let mesh = nodes::import::read_file(&expected.node(id).unwrap().script, &|| false)
-            .unwrap();
+        let script = &expected.node(id).unwrap().script;
+        let mesh = nodes::import::read_file(script, &|| false).unwrap();
         assert_eq!(mesh.triangles.len(), 1);
 
         let saved = scratch.0.join("再指定.morph");
@@ -5549,6 +5548,13 @@ mod import_relink_target_tests {
         ));
         picker_frame(&mut app, &ctx, vec![]);
         picker_frame(&mut app, &ctx, vec![]);
+        // A nonexistent replacement must not consume the target or edit the graph.
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, true)]);
+        assert!(app.file_picker.is_some());
+        assert_eq!(app.import_target, Some(id));
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, false)]);
         picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, false)]);
         picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, true)]);
         assert!(app.file_picker.is_none());
@@ -5574,7 +5580,8 @@ mod import_relink_target_tests {
             scratch.0.clone(),
             String::new(),
         ));
-        app.perform(PendingAction::Open(scratch.0.join("存在しない.morph")), &ctx);
+        let missing = scratch.0.join("存在しない.morph");
+        app.perform(PendingAction::Open(missing), &ctx);
         assert!(app.file_picker.is_some());
         assert_eq!(app.import_target, Some(id));
         assert_eq!(app.project.graph, before);
