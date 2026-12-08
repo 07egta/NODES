@@ -708,6 +708,7 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            crate::text_ui::clear_panel_editor(ctx);
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -3611,6 +3612,7 @@ impl NodesApp {
         } else if let Some(path) = selected {
             match persistence::load(&path) {
                 Ok(recovery) => {
+                    crate::text_ui::clear_panel_editor(ctx);
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
