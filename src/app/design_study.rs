@@ -86,9 +86,10 @@ impl StudyWindow {
             .show(ctx, |ui| {
                 ui.label("候補は同じグラフの編集可能な数値差分のみ。評価結果は記録時のものです。");
                 ui.label("サムネイル: 個別に正規化したXY点サンプル。縮尺・形状精度は保証しません。");
-                self.gallery(ui, project, evaluation, selected);
+                let adopted_variant = self.gallery(ui, project, evaluation, selected);
                 ui.separator();
-                self.timeline(ui, project, selected);
+                let adopted_frame = self.timeline(ui, project, selected);
+                let evaluation = evaluation.filter(|_| !adopted_variant && !adopted_frame);
                 ui.separator();
                 ui.heading("設計解説書（オフライン）");
                 ui.checkbox(&mut self.report_numbers, "数値パラメータと単一数値結果を含む");
@@ -103,10 +104,12 @@ impl StudyWindow {
                         self.status = "Markdownをクリップボードへコピーしました".into();
                     }
                     if ui.button("HTMLをコピー").clicked() {
-                        let markdown =
-                            design_study::report_markdown(project, evaluation, self.report_numbers);
-                        ctx.copy_text(design_study::report_html(&markdown));
-                        self.status = "HTML（接続図はMermaidソース）をコピーしました".into();
+                        ctx.copy_text(design_study::report_html(
+                            project,
+                            evaluation,
+                            self.report_numbers,
+                        ));
+                        self.status = "HTML（オフラインSVG接続図付き）をコピーしました".into();
                     }
                 });
                 ui.separator();
@@ -158,7 +161,8 @@ impl StudyWindow {
         project: &mut Project,
         evaluation: Option<&Evaluation>,
         selected: Option<NodeId>,
-    ) {
+    ) -> bool {
+        let mut adopted = false;
         ui.heading("バリエーション");
         let empty = self.study.gallery.candidates().is_empty();
         ui.add_enabled_ui(empty, |ui| {
@@ -246,6 +250,7 @@ impl StudyWindow {
                 1 => self.study.gallery.duplicate(index),
                 _ => self.study.gallery.remove(index),
             };
+            adopted = action == 0 && result.is_ok();
             self.comparison = None;
             self.status(result, "候補操作完了（作品への採用は Ctrl+Z で戻せます）");
         }
@@ -273,9 +278,16 @@ impl StudyWindow {
                 });
             }
         }
+        adopted
     }
 
-    fn timeline(&mut self, ui: &mut egui::Ui, project: &mut Project, selected: Option<NodeId>) {
+    fn timeline(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &mut Project,
+        selected: Option<NodeId>,
+    ) -> bool {
+        let mut adopted = false;
         ui.heading("固定フレーム・キーフレーム");
         ui.label("基準作品のスナップショットを使用。スクラブは作品を変更しません。");
         ui.horizontal(|ui| {
@@ -295,12 +307,62 @@ impl StudyWindow {
             }
         });
         let Some(timeline) = &mut self.study.timeline else {
-            return;
+            return false;
         };
         self.frame = self.frame.min(timeline.end());
         ui.add(egui::Slider::new(&mut self.frame, 0..=timeline.end()).text("フレーム"));
         if let Ok(seconds) = timeline.frame_seconds(self.frame) {
-            ui.label(format!("時刻: {seconds:.6} 秒（固定step）"));
+            ui.label(format!(
+                "時刻: {seconds:.6} 秒（{} FPS / 最終フレーム {}）",
+                timeline.fps(),
+                timeline.end()
+            ));
+        }
+        match timeline.track_summary(self.frame) {
+            Ok(tracks) => {
+                egui::ScrollArea::vertical()
+                    .id_salt("study_keyframes")
+                    .max_height(160.)
+                    .show(ui, |ui| {
+                        for track in tracks {
+                            ui.horizontal(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(160., 24.),
+                                    egui::Sense::hover(),
+                                );
+                                let painter = ui.painter_at(rect);
+                                let x = |frame: u32| {
+                                    rect.left() + rect.width() * frame as f32
+                                        / timeline.end().max(1) as f32
+                                };
+                                let mid = rect.center().y;
+                                let color = ui.visuals().text_color();
+                                let cursor = ui.visuals().selection.stroke.color;
+                                painter.line_segment(
+                                    [egui::pos2(rect.left(), mid), egui::pos2(rect.right(), mid)],
+                                    egui::Stroke::new(1., color),
+                                );
+                                for key in track.frames {
+                                    painter.circle_filled(egui::pos2(x(key), mid), 3., color);
+                                }
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(x(self.frame), rect.top()),
+                                        egui::pos2(x(self.frame), rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(2., cursor),
+                                );
+                                ui.label(format!(
+                                    "#{} {}: {} ({:?})",
+                                    track.node, track.key, track.value, track.interpolation
+                                ));
+                            });
+                        }
+                    });
+            }
+            Err(error) => {
+                ui.label(error);
+            }
         }
         ui.horizontal(|ui| {
             ui.label("ノードID");
@@ -331,6 +393,12 @@ impl StudyWindow {
                     Err(error) => error,
                 };
             }
+            if ui.button("このキーを削除").clicked() {
+                self.status = match timeline.remove_key(self.target, &self.key, self.frame) {
+                    Ok(()) => "キーフレームを削除しました".into(),
+                    Err(error) => error,
+                };
+            }
         });
         ui.horizontal(|ui| {
             if ui.button("時刻の数値を確認").clicked() {
@@ -345,12 +413,16 @@ impl StudyWindow {
             }
             if ui.button("フレームの数値を採用").clicked() {
                 self.status = match timeline.adopt(self.frame, project) {
-                    Ok(()) => "採用しました（Ctrl+Z で戻せます）".into(),
+                    Ok(()) => {
+                        adopted = true;
+                        "採用しました（Ctrl+Z で戻せます）".into()
+                    }
                     Err(error) => error,
                 };
             }
         });
         ui.label("実時間の自動再生は別担当のタイマー輸送制御と統合が必要です。");
+        adopted
     }
 }
 

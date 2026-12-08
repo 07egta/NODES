@@ -4590,6 +4590,8 @@ impl eframe::App for NodesApp {
             && self.external_open_failure.is_none()
             && self.file_picker.is_none()
             && !self.replaced_document_this_frame
+            && !self.suppress_history
+            && !ctx.input(|i| i.viewport().close_requested())
         {
             let current = !self.stale()
                 && self.in_flight.is_none()

@@ -222,7 +222,9 @@ impl Gallery {
             if self.metrics != metrics {
                 return Err("比較条件を変更するには候補を消去してください".into());
             }
-            parameter_candidate(&project.graph, &first.project()?.graph)?;
+            let source = first.project()?;
+            parameter_candidate(&source.graph, &project.graph)?;
+            parameter_candidate(&project.graph, &source.graph)?;
         }
         for id in [
             metrics.objective,
@@ -296,6 +298,7 @@ impl Gallery {
     pub fn order(&self, descending: bool, feasible_only: bool) -> Vec<usize> {
         let eligible = |c: &Candidate| {
             c.complete()
+                && (self.metrics.objective.is_none() || c.objective.is_some())
                 && (self.metrics.constraint.is_none()
                     || c.constraint_violated(self.metrics) == Some(false))
         };
@@ -358,6 +361,7 @@ impl Gallery {
                 return Err("候補の計算記録が無効です".into());
             }
             if let Some(base) = &first {
+                parameter_candidate(base, &p.graph)?;
                 parameter_candidate(&p.graph, base)?;
             } else {
                 first = Some(p.graph);
@@ -408,6 +412,15 @@ impl Track {
     }
 }
 
+/// Small read-only UI view; no graph decode or evaluation on scrub.
+pub struct TrackSummary {
+    pub node: NodeId,
+    pub key: String,
+    pub interpolation: Interpolation,
+    pub frames: Vec<u32>,
+    pub value: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Timeline {
@@ -431,6 +444,41 @@ impl Timeline {
 
     pub fn end(&self) -> u32 {
         self.end
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    pub fn track_summary(&self, frame: u32) -> Result<Vec<TrackSummary>, String> {
+        self.frame_seconds(frame)?;
+        if self.tracks.len() > MAX_TRACKS
+            || self.tracks.iter().map(|t| t.keys.len()).sum::<usize>() > MAX_KEYS
+        {
+            return Err("キーフレームの上限を超えています".into());
+        }
+        self.tracks
+            .iter()
+            .map(|track| {
+                if track.keys.is_empty()
+                    || track.keys.windows(2).any(|w| w[0].frame >= w[1].frame)
+                    || track.keys.iter().any(|k| k.frame > self.end || !k.value.is_finite())
+                {
+                    return Err("無効なキーフレームです".into());
+                }
+                let value = track.sample(frame);
+                if !value.is_finite() {
+                    return Err("補間結果が数値の範囲外です".into());
+                }
+                Ok(TrackSummary {
+                    node: track.node,
+                    key: track.key.clone(),
+                    interpolation: track.interpolation,
+                    frames: track.keys.iter().map(|k| k.frame).collect(),
+                    value,
+                })
+            })
+            .collect()
     }
 
     pub fn frame_seconds(&self, frame: u32) -> Result<f64, String> {
@@ -494,6 +542,29 @@ impl Timeline {
                 interpolation,
                 keys: vec![Key { frame, value }],
             });
+        }
+        candidate.validate()?;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Remove one exact key; remove an empty track without touching the graph.
+    pub fn remove_key(&mut self, node: NodeId, key: &str, frame: u32) -> Result<(), String> {
+        self.frame_seconds(frame)?;
+        let mut candidate = self.clone();
+        let index = candidate
+            .tracks
+            .iter()
+            .position(|t| t.node == node && t.key == key)
+            .ok_or("トラックがありません")?;
+        let track = &mut candidate.tracks[index];
+        let index_key = track
+            .keys
+            .binary_search_by_key(&frame, |k| k.frame)
+            .map_err(|_| "このフレームにキーがありません")?;
+        track.keys.remove(index_key);
+        if track.keys.is_empty() {
+            candidate.tracks.remove(index);
         }
         candidate.validate()?;
         *self = candidate;
@@ -617,6 +688,13 @@ impl Study {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".nodesstudy.json"))
+        {
+            return Err("比較ファイル名は .nodesstudy.json を使用してください".into());
+        }
         persistence::save_bytes_atomic(path, &self.encode()?)
     }
 
@@ -741,15 +819,87 @@ pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbe
     text
 }
 
-/// Safe standalone HTML text export. Mermaid source is deliberately inert
-/// here (no CDN, scripts, external rendering, or network).
-pub fn report_html(markdown: &str) -> String {
-    let escaped = markdown
-        .replace('&', "&amp;")
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Offline static diagram for the first 64 stable IDs. The document includes
+/// the fuller Markdown diagram and details separately; no user text is used.
+fn report_svg(project: &Project) -> String {
+    const LIMIT: usize = 64;
+    const COLUMNS: usize = 4;
+    let mut nodes: Vec<_> = project.graph.nodes.iter().collect();
+    nodes.sort_by_key(|n| n.id);
+    let count = nodes.len();
+    nodes.truncate(LIMIT);
+    let height = nodes.len().div_ceil(COLUMNS).max(1) * 90 + 20;
+    let positions: std::collections::BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id, (20 + i % COLUMNS * 200, 20 + i / COLUMNS * 90)))
+        .collect();
+    let mut svg = format!(
+        "<svg role=\"img\" aria-label=\"設計グラフの明示接続\" \
+         xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 820 {height}\" \
+         style=\"width:100%;max-width:1000px;height:auto;background:#fff\">\
+         <defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" \
+         markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\">\
+         <path d=\"M0 0L10 5L0 10Z\" fill=\"#53677b\"/></marker></defs>"
+    );
+    for n in &nodes {
+        let (x, y) = positions[&n.id];
+        for spec in n.kind.spec().inputs {
+            if let Some(&(sx, sy)) = n.inputs.get(spec.key).and_then(|id| positions.get(id)) {
+                let _ = write!(
+                    svg,
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{x}\" y2=\"{}\" \
+                     stroke=\"#53677b\" stroke-width=\"1.5\" marker-end=\"url(#arrow)\"/>",
+                    sx + 160,
+                    sy + 25,
+                    y + 25
+                );
+            }
+        }
+    }
+    for n in nodes {
+        let (x, y) = positions[&n.id];
+        let label: String = n.kind.spec().label.chars().take(12).collect();
+        let label = escape_html(&label);
+        let _ = write!(
+            svg,
+            "<rect x=\"{x}\" y=\"{y}\" width=\"160\" height=\"50\" rx=\"6\" \
+             fill=\"#e8eef4\" stroke=\"#53677b\"/>\
+             <text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"#1a2c3d\">#{}</text>\
+             <text x=\"{}\" y=\"{}\" font-size=\"12\" fill=\"#1a2c3d\">{label}</text>",
+            x + 8,
+            y + 18,
+            n.id,
+            x + 8,
+            y + 35
+        );
+    }
+    svg.push_str("</svg>");
+    if count > LIMIT {
+        let _ = write!(svg, "<p>接続図は先頭{LIMIT}ノードのみ表示。</p>");
+    }
+    svg
+}
+
+/// Standalone HTML: an inert, actual SVG and escaped report text. No script,
+/// CDN, external rendering, network, user-provided name, or raw diagnostics.
+pub fn report_html(
+    project: &Project,
+    evaluation: Option<&Evaluation>,
+    numbers: bool,
+) -> String {
+    let report = escape_html(&report_markdown(project, evaluation, numbers));
+    let diagram = report_svg(project);
     format!(
         "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>NODES 設計グラフ解説</title>\
-         <body><pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{escaped}</pre></body></html>"
+         <body><main><h1>NODES 設計グラフ解説</h1><h2>明示接続図</h2>{diagram}\
+         <pre style=\"white-space:pre-wrap;overflow-wrap:anywhere\">{report}</pre></main></body></html>"
     )
 }

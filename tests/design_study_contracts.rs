@@ -240,5 +240,57 @@ fn report_matches_connections_formulas_units_errors_without_user_data() {
     assert!(public.contains("12345.125"));
     assert_eq!(public, report_markdown(&project, Some(&result), true));
     assert!(report_markdown(&project, None, false).contains("未評価"));
-    assert!(report_html("<script>&").contains("&lt;script&gt;&amp;"));
+    let html = report_html(&project, Some(&result), false);
+    assert!(html.contains("<svg"));
+    assert!(html.contains("<line"));
+    assert!(!html.contains("secret"));
+    assert!(!html.contains("12345.125"));
+    assert_eq!(html, report_html(&project, Some(&result), false));
+}
+
+#[test]
+fn scrub_summary_and_remove_keys_preserve_original_and_reject_unknown_objectives() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let range = graph.add(NodeKind::Range, [0., 0.]).unwrap();
+    let mut project = Project::new("study", graph);
+    set(&mut project, range, "count", 3.);
+    let original = persistence::encode_normal_copy(&project).unwrap();
+    let mut timeline = Timeline::new(&project, 24, 10).unwrap();
+    timeline
+        .record(number, "value", 0, 1., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(number, "value", 10, 11., Interpolation::Linear)
+        .unwrap();
+    let summary = timeline.track_summary(5).unwrap();
+    assert_eq!(summary[0].frames, vec![0, 10]);
+    assert_eq!(summary[0].value, 6.);
+    assert_eq!(timeline.fps(), 24);
+    assert!(timeline.remove_key(number, "value", 5).is_err());
+    timeline.remove_key(number, "value", 10).unwrap();
+    assert_eq!(timeline.track_summary(5).unwrap()[0].value, 1.);
+    timeline.remove_key(number, "value", 0).unwrap();
+    assert!(timeline.track_summary(5).unwrap().is_empty());
+    assert_eq!(original, persistence::encode_normal_copy(&project).unwrap());
+
+    let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
+    assert!(evaluation.outputs[&range].is_ok());
+    assert!(evaluation.outputs[&range].as_ref().unwrap().item_count() > 1);
+    let mut study = Study::default();
+    study
+        .gallery
+        .capture(
+            &project,
+            &evaluation,
+            Metrics {
+                objective: Some(range),
+                constraint: None,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(study.gallery.candidates()[0].objective, None);
+    assert!(study.gallery.order(false, true).is_empty());
+    assert_eq!(study.gallery.order(false, false), vec![0]);
 }
