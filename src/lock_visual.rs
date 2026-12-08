@@ -72,7 +72,11 @@ pub(crate) fn paint_value_lock(
         stroke,
         egui::StrokeKind::Inside,
     );
-    painter.circle_filled(at + egui::vec2(0., 3.) * zoom, (1.1 * zoom).max(0.5), ink);
+    painter.circle_filled(
+        at + egui::vec2(0., 3.) * zoom,
+        (1.1 * zoom).max(0.5),
+        ink,
+    );
 }
 
 #[cfg(test)]
@@ -142,7 +146,13 @@ mod tests {
     #[test]
     fn dark_and_light_glyph_have_theme_ink_and_draw_only_when_fixed() {
         let (graph, _, [a, b, _]) = fixture();
-        for mode in [Mode::Dark, Mode::Light, Mode::Melt, Mode::Oled, Mode::HighContrast] {
+        for mode in [
+            Mode::Dark,
+            Mode::Light,
+            Mode::Melt,
+            Mode::Oled,
+            Mode::HighContrast,
+        ] {
             theme::set_mode(mode);
             let paint_for = |id| {
                 let ctx = egui::Context::default();
