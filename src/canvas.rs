@@ -2849,7 +2849,10 @@ fn show_probe_result(ui: &mut egui::Ui, evaluation: Option<&Evaluation>, stale: 
     match evaluation.and_then(|evaluation| evaluation.outputs.get(&id)) {
         Some(Ok(tree)) => data_view::show_probe(ui, tree),
         Some(Err(message)) => {
-            ui.colored_label(theme::error(), format!("評価エラー: {}", short(message, 96)));
+            ui.colored_label(
+                theme::error(),
+                format!("評価エラー: {}", short(message, 96)),
+            );
         }
         None => {
             ui.label(theme::small("未計算"));
