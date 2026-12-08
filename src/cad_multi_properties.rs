@@ -97,18 +97,18 @@ pub(crate) fn show(ui: &mut eframe::egui::Ui, graph: &Graph, selected: &BTreeSet
         eframe::egui::Grid::new("cad_multi_properties")
             .striped(true)
             .show(ui, |ui| {
-            for (key, state) in rows {
-                ui.label(key);
-                let label = state.label();
-                ui.label(&label).on_hover_text(match state {
-                    DisplayValue::Common(_) => "選択したすべてのオブジェクトで共通",
-                    DisplayValue::Mixed => "選択したオブジェクト間で値が異なります",
-                    DisplayValue::Missing => "選択したオブジェクトにこの属性がありません",
-                    DisplayValue::Partial(_, _) => "一部のオブジェクトにはこの属性がありません",
-                });
-                ui.end_row();
-            }
-        });
+                for (key, state) in rows {
+                    ui.label(key);
+                    let label = state.label();
+                    ui.label(&label).on_hover_text(match state {
+                        DisplayValue::Common(_) => "選択したすべてのオブジェクトで共通",
+                        DisplayValue::Mixed => "選択したオブジェクト間で値が異なります",
+                        DisplayValue::Missing => "選択したオブジェクトにこの属性がありません",
+                        DisplayValue::Partial(_, _) => "一部のオブジェクトにはこの属性がありません",
+                    });
+                    ui.end_row();
+                }
+            });
     });
 }
 
@@ -119,27 +119,46 @@ mod tests {
 
     fn fixture(kinds: &[NodeKind]) -> (Graph, BTreeSet<NodeId>) {
         let mut graph = Graph::default();
-        let ids = kinds.iter().map(|kind| graph.add(*kind, [0., 0.]).unwrap()).collect();
+        let ids = kinds
+            .iter()
+            .map(|kind| graph.add(*kind, [0., 0.]).unwrap())
+            .collect();
         (graph, ids)
     }
     fn state(graph: &Graph, selected: &BTreeSet<NodeId>, key: &str) -> DisplayValue {
-        selected_properties(graph, selected).into_iter().find(|(name, _)| *name == key).unwrap().1
+        selected_properties(graph, selected)
+            .into_iter()
+            .find(|(name, _)| *name == key)
+            .unwrap()
+            .1
     }
     #[test]
     fn common_and_mixed_values_use_existing_graph_properties() {
         let (mut graph, ids) = fixture(&[NodeKind::Number, NodeKind::Number]);
-        assert_eq!(state(&graph, &ids, "種類"), DisplayValue::Common("数値".into()));
-        assert!(matches!(state(&graph, &ids, "value"), DisplayValue::Common(_)));
+        assert_eq!(
+            state(&graph, &ids, "種類"),
+            DisplayValue::Common("数値".into())
+        );
+        assert!(matches!(
+            state(&graph, &ids, "value"),
+            DisplayValue::Common(_)
+        ));
         let second = *ids.iter().next_back().unwrap();
         graph.node_mut(second).unwrap().params.insert("value".into(), 19.);
         assert_eq!(state(&graph, &ids, "value"), DisplayValue::Mixed);
-        assert_eq!(state(&graph, &ids, "有効状態"), DisplayValue::Common("有効".into()));
+        assert_eq!(
+            state(&graph, &ids, "有効状態"),
+            DisplayValue::Common("有効".into())
+        );
     }
     #[test]
     fn missing_attribute_and_different_kinds_are_distinguished() {
         let (graph, ids) = fixture(&[NodeKind::Number, NodeKind::Box]);
         assert_eq!(state(&graph, &ids, "種類"), DisplayValue::Mixed);
-        assert_eq!(state(&graph, &ids, "value"), DisplayValue::Partial(1, 2));
+        assert_eq!(
+            state(&graph, &ids, "value"),
+            DisplayValue::Partial(1, 2)
+        );
     }
     #[test]
     fn selection_cleared_or_single_selected_has_no_bulk_properties() {
@@ -156,7 +175,10 @@ mod tests {
         assert!(!selected_properties(&graph, &ids).is_empty());
         assert_eq!(graph, before);
         graph.nodes[0].preview = false;
-        assert_eq!(state(&graph, &ids, "3Dプレビュー"), DisplayValue::Mixed);
+        assert_eq!(
+            state(&graph, &ids, "3Dプレビュー"),
+            DisplayValue::Mixed
+        );
         ids.insert(u64::MAX);
         assert_eq!(state(&graph, &ids, "3Dプレビュー"), DisplayValue::Mixed);
     }
