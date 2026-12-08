@@ -27,7 +27,7 @@
 
 - 保存先は %LOCALAPPDATA%\Programs\NODES-Portable\development と stable の別ディレクトリ。作品や既存設定、レジストリ、OpenCode 設定は変更しません。
 - ZIP を読み取り専用ハンドルでハッシュ確認して同じバイトを新規ステージへ展開。ファイル数・サイズ制限、危険な相対パスや reparse point、重複、余分なファイル、manifest と各ファイルの SHA-256 を検証します。
-- GUI エントリポイントの headless 起動、CLI catalog、agent がある場合は --empty/EOF を検査し、成功時だけ別スロットへ移動。current.json を同一ボリューム内で置換します。更新時の上書きや自動削除なし。ロールバックも旧スロットを再検証してから切り替えます。
+- GUI エントリポイントの headless 起動、CLI catalog、agent がある場合は --empty/EOF と legacy MCP の initialize / tools/list を検査し、成功時だけ別スロットへ移動。current.json を同一ボリューム内で置換します。更新時の上書きや自動削除なし。ロールバックも旧スロットを再検証してから切り替えます。
 - Status が現在の NODES.exe、nodes-cli.exe、nodes-agent.exe の絶対パス、PE import 一覧を返します。agent 未統合時は null。更新後の絶対パスは変わるため、外部クライアントの登録はユーザーが明示的に更新します。旧版スロットのパスは残ります。アンインストール時は外部クライアントの設定を解除してから行ってください。
 - 同一ユーザー権限の悪意あるプロセス、署名者の鍵侵害、停電・ファイルシステム障害までを完全に防御するものではありません。スロット移動後に current.json 置換に失敗した場合、既存ポインターを維持し未参照スロットを残します。自動で他のファイルを消さず、状態を確認して対応してください。
 - 旧版への切り戻しは実行ファイルの切替です。新バージョンで編集して保存した作品の後方互換性や共有 GUI 設定の復元は別途確認が必要です。作品は別名バックアップしてください。
@@ -64,3 +64,12 @@ Windows の動的 CRT 版は既存 docs/WINDOWS_RUNTIME.md の VC++ 再頒布条
 - ポータブル更新はステージでの検査だけでなく、移動後の最終スロットでもファイルハッシュと起動を再検査してから current.json を切り替える。起動時の作業ディレクトリは配布先と異なる一時領域。
 - ポインター置換失敗で残った未参照スロットは、同一の信頼済み ZIP を改めて展開し、manifest ハッシュと全ファイルを照合できる場合に限り再利用できる。上書きや削除はしない。現行/直前スロットの再インストールは拒否。CI に改ざん拒否、再試行、再ロールバックを追加。
 - 旧 HEAD `efd9af05fd6176f0b5d471ddd18a94b84ae31f4b` の Check 47844628512、Windows 47844628890、macOS 47844628708 は成功。Windows の artifact 16074914193 は PR 合成 SHA `7b82879a9b09c97e550b45c7b9e7652f41871178` の候補。新 HEAD の検証とは区別する。main `1daf5712ac431d53aad5bdc8fa8db1e64cde10f5` を取り込み、旧 base からの変更と配布担当10ファイルが非重複であることを比較した。
+
+## 2026-12-08 更新起動ゲート追試
+
+- 旧 head `03b0a944ba369a3f908b8817368bae97fad469a9` の Check 47938198535 (Linux fmt/check/strict Clippy/test と Windows test/build)、Windows distribution 47938198472、macOS arm64 47938198364 は成功を再取得した。新しい差分の CI とは区別する。
+- 最新 main `29305e2b9b9015ac1143966cab004438eed03623` までの差分は AGENTS.md と docs/PRODUCT_DIRECTION.md のみ。配布担当と非重複。
+- ポータブル更新の明示起動ゲートも Windows/System32 のみの子 PATH を使用し、呼出元 PATH を復元する。Python は既存 CI fixture だけで使い、通常起動と手動更新に追加しない。
+- agent がある場合は空入力の EOF に加え、legacy MCP 2025-11-25 の initialize、通知、tools/list の JSONL 応答を検査する。2応答以外、ID不一致、空・重複ツール、異常 schema を拒否する。stage / 最終 slot / rollback に同じゲートを適用する。実クライアントの相互運用性全体を保証しない。
+- Rust 製合成 agent を実 ZIP に組み込み、PE inventory、payload/ZIP hash を再生成して正例と silent / wrong-id / duplicate / extra stdout の負例を CI で検証する。Windows/System32 の PATH と別 CWD、旧 current.json と呼出元 PATH の保持を確認する。合成 agent であり本物の nodes-agent の統合ではない。
+- ローカル cargo/rustc/pwsh 不在、直接 clone DNS 不通。新しい PowerShell/Rust fixture は対象 head の Windows CI での実行待ち。#1162、#870、正式署名済み stable と異版間移行、実機 GUI/GPU/OpenCode は引き続き未達。

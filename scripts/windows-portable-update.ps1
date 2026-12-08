@@ -213,20 +213,73 @@ function Test-CatalogValue($Left, $Right, [int]$Depth = 0) {
     }
     return [object]::Equals($Left, $Right)
 }
+# Runtime update gate mirrors the existing build-time legacy MCP smoke without
+# requiring Python, Node.js, networking, or an external AI client.
+function Assert-AgentProtocolOutput([string]$Path) {
+    try {
+        $raw = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))
+        $lines = @($raw -split '\r?\n')
+        if ($lines.Count -ne 3 -or $lines[2] -cne '' -or
+            $lines[0].Length -gt 1MB -or $lines[1].Length -gt 1MB) { throw 'Expected two newline-terminated responses' }
+        $replies = @($lines[0] | ConvertFrom-Json -ErrorAction Stop)
+        $replies += @($lines[1] | ConvertFrom-Json -ErrorAction Stop)
+        if ($replies.Count -ne 2) { throw 'Invalid response count' }
+        for ($i = 0; $i -lt 2; $i++) {
+            $reply = $replies[$i]
+            $id = @('init','list')[$i]
+            if ($reply -isnot [pscustomobject] -or $reply.jsonrpc -cne '2.0' -or
+                $reply.id -cne $id -or $null -ne $reply.PSObject.Properties['error'] -or
+                $reply.result -isnot [pscustomobject]) { throw 'Invalid JSON-RPC response' }
+        }
+        $init = $replies[0].result
+        if ($init.protocolVersion -cne '2025-11-25' -or
+            $init.serverInfo -isnot [pscustomobject] -or
+            $init.capabilities -isnot [pscustomobject]) { throw 'Invalid initialize response' }
+        $tools = $replies[1].result.tools
+        if ($tools -isnot [array] -or $tools.Count -eq 0) { throw 'Empty or invalid tools/list' }
+        $names = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($tool in $tools) {
+            if ($tool -isnot [pscustomobject] -or $tool.name -isnot [string] -or
+                [string]::IsNullOrWhiteSpace($tool.name) -or $tool.inputSchema -isnot [pscustomobject] -or
+                -not $names.Add($tool.name)) { throw 'Invalid or duplicate tool' }
+        }
+    } catch { throw "Agent protocol probe rejected: $($_.Exception.Message)" }
+}
 function Test-Launch([string]$Directory, [bool]$Agent) {
     $scratch = Join-Path $root ('.probe-' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($scratch) | Out-Null
     try {
-        $cases = @(@{name='NODES.exe'; arg='--node-catalog'}, @{name='nodes-cli.exe'; arg='catalog'})
-        if ($Agent) { $cases += @{name='nodes-agent.exe'; arg='--empty'} }
         $empty = Join-Path $scratch 'empty.txt'
         [IO.File]::WriteAllBytes($empty, [byte[]]@())
+        $cases = @(@{name='NODES.exe'; arg='--node-catalog'; probe='gui'; input=$empty},
+                   @{name='nodes-cli.exe'; arg='catalog'; probe='cli'; input=$empty})
+        if ($Agent) {
+            $protocolInput = Join-Path $scratch 'agent-protocol.jsonl'
+            $requests = @(
+                '{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"nodes-portable-update","version":"1"}}}',
+                '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+                '{"jsonrpc":"2.0","id":"list","method":"tools/list"}'
+            )
+            [IO.File]::WriteAllText($protocolInput, (($requests -join [char]10) + [char]10), [Text.UTF8Encoding]::new($false))
+            $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='eof'; input=$empty}
+            $cases += @{name='nodes-agent.exe'; arg='--empty'; probe='protocol'; input=$protocolInput}
+        }
+        # Like packaged_smoke.py, do not let developer runtimes mask missing
+        # dependencies. Restore the caller's PATH even if process creation fails.
+        $systemRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\')
+        $system32 = Join-Path $systemRoot 'System32'
+        if (-not (Test-Path -LiteralPath $system32 -PathType Container)) { throw 'Invalid Windows system directory' }
+        $systemPath = "$system32;$systemRoot"
         $guiCatalog = $null
         foreach ($case in $cases) {
             $exe = Join-Path $Directory $case.name
-            $stdout = Join-Path $scratch ($case.name + '.out')
-            $stderr = Join-Path $scratch ($case.name + '.err')
-            $process = Start-Process -FilePath $exe -ArgumentList $case.arg -WorkingDirectory $scratch -RedirectStandardInput $empty -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $stdout = Join-Path $scratch ($case.probe + '.out')
+            $stderr = Join-Path $scratch ($case.probe + '.err')
+            $callerPath = $env:PATH
+            try {
+                $env:PATH = $systemPath
+                $process = Start-Process -FilePath $exe -ArgumentList $case.arg -WorkingDirectory $scratch -RedirectStandardInput $case.input -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            } finally { $env:PATH = $callerPath }
             try {
                 if (-not $process.WaitForExit(40000)) { $process.Kill(); $process.WaitForExit(); throw "Startup timeout: $exe" }
                 if ($process.ExitCode -ne 0) { throw "Startup failed: $exe (exit $($process.ExitCode)); check runtime dependencies" }
@@ -250,8 +303,10 @@ function Test-Launch([string]$Directory, [bool]$Agent) {
                         $cliCatalog = $response.result.catalog
                     } catch { throw 'Invalid CLI catalog response' }
                     if (-not (Test-CatalogValue $guiCatalog $cliCatalog)) { throw 'GUI/CLI catalog mismatch' }
-                } elseif ($case.name -eq 'nodes-agent.exe' -and (Get-Item -LiteralPath $stdout).Length -ne 0) {
+                } elseif ($case.probe -eq 'eof' -and (Get-Item -LiteralPath $stdout).Length -ne 0) {
                     throw 'Agent emitted unexpected stdout at EOF'
+                } elseif ($case.probe -eq 'protocol') {
+                    Assert-AgentProtocolOutput $stdout
                 }
             } finally { $process.Dispose() }
         }
