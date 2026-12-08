@@ -6,7 +6,7 @@ use eframe::egui::epaint::{RectShape, TessellationOptions, Tessellator};
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 use nodes::{
     annotations::{self, GROUP_COLORS, MAX_GROUP_NAME_BYTES, MAX_NOTE_BYTES},
-    cad_parameter_reference::{is_cad_input, set_cad_input},
+    cad_parameter_reference::{assign, supports},
     cad_scene::ObjectId,
     engine::Evaluation,
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind},
@@ -34,6 +34,14 @@ pub(crate) struct CoordinateIntent {
     epoch: u64,
     requires_selection: bool,
     pub(crate) keyboard: bool,
+}
+
+#[derive(Clone, Copy)]
+struct CadInputIntent {
+    target: NodeId,
+    key: &'static str,
+    object: ObjectId,
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -927,6 +935,22 @@ impl GraphCanvas {
         insert_point_coordinates(graph, action.source).map(Some)
     }
 
+    fn commit_cad_input(
+        &self,
+        project: &mut Project,
+        action: CadInputIntent,
+    ) -> Result<Option<NodeId>, String> {
+        if action.epoch != self.wire_menu_epoch {
+            return Ok(None);
+        }
+        if project.graph.node(action.target).is_some_and(|node| node.off) {
+            return Err("無効なノードには CAD 参照を設定できません。".into());
+        }
+        assign(project, action.target, action.key, Some(action.object), &|| {
+            false
+        })
+    }
+
     pub(crate) fn show_with_coordinate_keys(
         &mut self,
         ui: &mut egui::Ui,
@@ -1262,7 +1286,7 @@ impl GraphCanvas {
         let mut to_disconnect = None;
         let mut to_disconnect_wire: Option<(NodeId, String)> = None;
         let mut to_disconnect_all = None;
-        let mut to_reference: Option<(NodeId, &'static str, ObjectId)> = None;
+        let mut to_reference: Option<CadInputIntent> = None;
         // Count every connection, including hidden and off-screen wires.
         let mut output_fanout: HashMap<NodeId, usize> = HashMap::new();
         let mut to_insert: Option<(NodeId, NodeId, String, Pos2)> = None;
@@ -1916,7 +1940,7 @@ impl GraphCanvas {
                         ip,
                         egui::vec2((22. * p.zoom).max(12.), (24. * p.zoom).max(12.)),
                     ),
-                    if is_cad_input(spec.kind) {
+                    if supports(spec.kind) {
                         Id::new(("in", n.id, spec.key, self.wire_menu_epoch))
                     } else {
                         Id::new(("in", n.id, spec.key))
@@ -1939,12 +1963,9 @@ impl GraphCanvas {
                     // Right-click menu, like Grasshopper's parameter menu.
                     let mut cut = false;
                     pr.context_menu(|ui| {
-                        if is_cad_input(spec.kind) && n.baked.is_none() && !n.off {
+                        if supports(spec.kind) && !linked && n.baked.is_none() && !n.off {
                             ui.menu_button("CAD オブジェクトを参照…", |ui| {
                                 ui.label(format!("要求型: {}", spec.kind.label()));
-                                if linked {
-                                    ui.label("入力の配線を置き換えます（元ノードは保持）。");
-                                }
                                 ui.label("形状は明示更新の参照スナップショットです。");
                                 if p.cad_scene.objects().is_empty() {
                                     ui.label("作品に CAD オブジェクトがありません。");
@@ -1967,7 +1988,12 @@ impl GraphCanvas {
                                                 ui_polish::one_line(name, 32)
                                             );
                                             if ui.button(label).clicked() {
-                                                to_reference = Some((n.id, spec.key, id));
+                                                to_reference = Some(CadInputIntent {
+                                                    target: n.id,
+                                                    key: spec.key,
+                                                    object: id,
+                                                    epoch: self.wire_menu_epoch,
+                                                });
                                                 ui.close();
                                             }
                                         }
@@ -2522,8 +2548,8 @@ impl GraphCanvas {
         if !seen_keyboard_popup {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
-        if let Some((node, key, object)) = to_reference {
-            match set_cad_input(p, node, key, Some(object), &|| false) {
+        if let Some(action) = to_reference {
+            match self.commit_cad_input(p, action) {
                 Ok(Some(_)) => {
                     self.connecting = None;
                     self.wire_drag = false;
@@ -5361,6 +5387,10 @@ mod premium_tests {
         assert!(!std::sync::Arc::ptr_eq(&moved, &minimap_mesh(&canvas)));
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_cad_reference_tests.rs"]
+mod cad_reference_menu_tests;
 
 #[cfg(test)]
 mod output_port_menu_tests {

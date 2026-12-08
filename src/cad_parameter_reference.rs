@@ -1,13 +1,12 @@
-//! UI operation adapter for assigning an existing document CAD object to a
-//! typed graph input. The scene's reference and Bake contracts remain unchanged.
+//! Inspector operation for binding a document CAD object to a typed input.
+//! The existing scene owns the snapshot and refresh/detach semantics.
+
 use crate::cad_scene::ObjectId;
-use crate::engine::cancelled;
-use crate::model::{DataType, NodeId};
+use crate::model::{DataType, NodeId, valid_position};
 use crate::persistence::Project;
 
-/// Only existing geometry input contracts are exposed by the selection menu.
-/// Solid is not included: CadScene does not store Value::Solid.
-pub fn is_cad_input(kind: DataType) -> bool {
+/// Only explicit geometric inputs; do not guess the type of an Any input.
+pub fn supports(kind: DataType) -> bool {
     matches!(
         kind,
         DataType::Point
@@ -21,52 +20,56 @@ pub fn is_cad_input(kind: DataType) -> bool {
     )
 }
 
-/// Select one object, or cancel with None. A successful selection creates an
-/// ordinary scene-backed reference Reroute and connects the existing input.
-/// The old source is deliberately retained (it can have other consumers).
-/// Missing objects, incompatible types, cycles and cancellation leave the
-/// entire project, including ID allocation, unchanged.
-pub fn set_cad_input(
+/// A cancelled picker is a no-op. A confirmed selection creates one ordinary
+/// CAD snapshot Reroute and connects it to the original, empty typed input.
+/// Both changes are committed together, never replacing an existing wire.
+pub fn assign(
     project: &mut Project,
     target: NodeId,
-    key: &str,
+    input: &str,
     selected: Option<ObjectId>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Option<NodeId>, String> {
-    let Some(id) = selected else {
+    let Some(object) = selected else {
         return Ok(None);
     };
-    cancelled(cancel)?;
-    let node = project.graph.node(target).ok_or("接続先が見つかりません。")?;
-    if node.off || node.baked.is_some() {
-        return Err("無効または固定中のノードには参照を設定できません。".into());
-    }
-    let input = node
+    crate::engine::cancelled(cancel)?;
+    let node = project.graph.node(target).ok_or("参照設定先がありません。")?;
+    let port = node
         .kind
         .spec()
         .inputs
         .iter()
-        .find(|input| input.key == key && is_cad_input(input.kind))
-        .ok_or("CAD 参照を設定できる入力が見つかりません。")?;
-    let object = project
+        .find(|port| port.key == input && supports(port.kind))
+        .ok_or("CAD 参照を設定できる形状入力がありません。")?;
+    if node.baked.is_some() {
+        return Err("固定中の入力です。先に固定を解除してください。".into());
+    }
+    if node.inputs.contains_key(input) {
+        return Err("入力は接続済みです。先に配線を切断してください。".into());
+    }
+    let expected = port.kind;
+    let actual = project
         .cad_scene
-        .get(id)
-        .ok_or("選択した CAD オブジェクトが見つかりません。")?;
-    // Do not use Reroute's Any output as a type check. Check the actual
-    // stored value and preserve the existing typed input contract.
-    let actual = object.local_value(cancel)?.kind();
-    if !input.kind.accepts(actual) {
+        .get(object)
+        .ok_or("選択した CAD オブジェクトが存在しません。")?
+        .world_value(cancel)?
+        .kind();
+    if !expected.accepts(actual) {
         return Err(format!(
-            "{} に {} を参照設定できません。",
-            input.kind.label(),
+            "{} 入力に {} の CAD オブジェクトは設定できません。",
+            expected.label(),
             actual.label()
         ));
     }
-    let position = [(node.position[0] - 60.).clamp(-1e6, 1e6), node.position[1]];
+    let mut position = [node.position[0] - 180., node.position[1]];
+    if !valid_position(position) {
+        position = node.position;
+    }
     let mut candidate = project.clone();
-    let reference = candidate.cad_reference(id, position, cancel)?;
-    candidate.cad_connect(reference, target, key)?;
-    cancelled(cancel)?;
+    let reference = candidate.cad_reference(object, position, cancel)?;
+    candidate.cad_connect(reference, target, input)?;
+    crate::engine::cancelled(cancel)?;
     *project = candidate;
     Ok(Some(reference))
 }
