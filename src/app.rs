@@ -791,22 +791,26 @@ impl NodesApp {
         }
     }
     fn save(&mut self, save_as: bool) -> bool {
-        // Recheck on a save request: permissions/sharing may have changed
-        // since opening. Keep protection sticky until a different file is used.
-        if !self.source_read_only
-            && self.file_path.as_deref().is_some_and(readonly_project::protected)
-        {
-            self.source_read_only = true;
-        }
-        if save_as || self.source_read_only || self.file_path.is_none() {
-            let suffix = if self.source_read_only { "-copy" } else { "" };
+        // An initially protected source remains protected for this session.
+        // A later, transient denial redirects this attempt without preventing
+        // an ordinary save retry once the original writable file is unlocked.
+        let needs_copy = self.source_read_only
+            || self
+                .file_path
+                .as_deref()
+                .is_some_and(readonly_project::protected);
+        if save_as || needs_copy || self.file_path.is_none() {
+            let suffix = if needs_copy { "-copy" } else { "" };
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
                 self.start_directory(),
                 format!("{}{suffix}.morph", safe_name(&self.project.name)),
             ));
-            if self.source_read_only && !save_as {
-                self.notify("元作品は読み取り専用です。別の名前で保存してください。", true);
+            if needs_copy && !save_as {
+                self.notify(
+                    "元作品は読み取り専用か使用中です。別の名前で保存してください。",
+                    true,
+                );
             }
             return false;
         }
@@ -820,12 +824,11 @@ impl NodesApp {
             .file_path
             .as_deref()
             .is_some_and(|source| readonly_project::same_source(source, &path));
-        let protected = readonly_project::protected(&path);
-        if is_source && protected {
-            self.source_read_only = true;
-        }
-        if protected || (is_source && self.source_read_only) {
-            self.notify("保存先は読み取り専用か使用中です。別の名前で保存してください。", true);
+        if readonly_project::protected(&path) || (is_source && self.source_read_only) {
+            self.notify(
+                "保存先は読み取り専用か使用中です。別の名前で保存してください。",
+                true,
+            );
             return false;
         }
         match persistence::save_with_backup(&path, &self.project) {
