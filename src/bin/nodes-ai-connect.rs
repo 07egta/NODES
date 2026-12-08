@@ -47,6 +47,7 @@ struct Setup {
     client_exe: String,
     detected: Vec<PathBuf>,
     plan: Option<files::Plan>,
+    destination_snapshot: Option<(PathBuf, config::DestinationView)>,
     approved: bool,
     trust_probe: bool,
     checking: Option<Receiver<Result<String, String>>>,
@@ -66,6 +67,7 @@ impl Default for Setup {
             client_exe: String::new(),
             detected: Vec::new(),
             plan: None,
+            destination_snapshot: None,
             approved: false,
             trust_probe: false,
             checking: None,
@@ -91,6 +93,7 @@ impl Setup {
 
     fn invalidate(&mut self) {
         self.plan = None;
+        self.destination_snapshot = None;
         self.approved = false;
         self.trust_probe = false;
     }
@@ -164,6 +167,7 @@ impl Setup {
             return;
         }
         self.approved = false;
+        self.destination_snapshot = None;
         let Some(plan) = self.plan.take() else {
             return;
         };
@@ -267,11 +271,33 @@ impl Setup {
         match self.target() {
             Ok(path) => {
                 ui.monospace(path.display().to_string());
+                if ui.button("既存設定の接続先を確認（読み取りのみ）").clicked() {
+                    let view = files::destination(&path, self.client);
+                    self.destination_snapshot = Some((path.clone(), view));
+                }
+                ui.label("NODES MCP 接続先（選択した設定ファイルの確認結果）");
+                if let Some((_, view)) = self
+                    .destination_snapshot
+                    .as_ref()
+                    .filter(|(checked, _)| checked == &path)
+                {
+                    ui.label(view.label());
+                    if view.disabled() {
+                        ui.label("選択したファイルでは無効設定です。実際の接続状態は未確認です。");
+                    }
+                } else {
+                    self.destination_snapshot = None;
+                    ui.label("未確認：設定ファイルを読み取って確認してください。");
+                }
             }
             Err(e) => {
+                self.destination_snapshot = None;
                 ui.label(e);
+                ui.label("NODES MCP 接続先：不明（設定先を特定できません）");
             }
         }
+        ui.label("表示は確認時点の設定で、実際に接続中の相手や有効な設定を保証しません。設定変更後は再確認してください。");
+        ui.label(config::DESTINATION_DATA_NOTICE);
         ui.label("別の設定スコープ、親フォルダーの .opencode、管理者ポリシーが優先される場合があります。クライアントを閉じ、同名の nodes が別設定にないことを確認してください。");
 
         ui.separator();
@@ -395,7 +421,7 @@ impl eframe::App for Setup {
         self.poll_check(ctx);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("NODES 外部 AI 接続（試験版）");
-            ui.label("ローカル stdio MCP・既定はプロジェクト単位。MCP サーバーや CAD 本体は変更しません。");
+            ui.label("新規登録はローカル stdio MCP・既定はプロジェクト単位。既存設定は下で確認できます。MCP サーバーや CAD 本体は変更しません。");
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_enabled_ui(self.checking.is_none(), |ui| {
                     self.form(ui, ctx);
