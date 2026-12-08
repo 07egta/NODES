@@ -114,7 +114,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PointToPolar => node_spec!(
             "点を極座標へ変換",
             "数値",
-            "原点を中心に、点の方位角 [0, 2π)・仰角・原点からの距離（ラジアン）をこの順に返します。方位角は X 軸から反時計回り。",
+            "世界座標の原点と XY 平面を基準に、方位角 [0, 2π)・仰角 [-π/2, π/2]・原点からの距離をこの順に返します。角度はラジアンで、方位角は +X 軸から +Y 方向へ反時計回りです。原点と Z 軸上では方位角を 0 に正規化します。",
             "to polar point spherical coordinates 球面座標 方位角 仰角",
             D::Number,
             [g("point", "点", D::Point)]
@@ -648,16 +648,24 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let p = pt(a, 0)?;
             let horizontal = p[0].hypot(p[1]);
             let radius = horizontal.hypot(p[2]);
+            if !radius.is_finite() {
+                return Err("点の距離が数値の範囲を超えています。".into());
+            }
             let azimuth = if horizontal == 0. {
                 0.
             } else {
                 let angle = p[1].atan2(p[0]).rem_euclid(TAU);
-                if angle >= TAU { 0. } else { angle }
+                if angle == 0. || angle >= TAU {
+                    0.
+                } else {
+                    angle
+                }
             };
             let elevation = if radius == 0. {
                 0.
             } else {
-                p[2].atan2(horizontal)
+                let angle = p[2].atan2(horizontal);
+                if angle == 0. { 0. } else { angle }
             };
             Ok([azimuth, elevation, radius].map(Value::Number).to_vec())
         }
@@ -1118,6 +1126,9 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
 }
 
 fn coordinate_axes(mask: f64) -> Result<&'static [usize], String> {
+    if !mask.is_finite() || mask.fract() != 0. || !(1.0..=321.0).contains(&mask) {
+        return Err("座標順序には 1 (X)、2 (Y)、3 (Z) を重複なしで指定してください。".into());
+    }
     let axes: &[usize] = match mask as u16 {
         1 => &[0],
         2 => &[1],
@@ -1236,6 +1247,9 @@ pub fn run_list(
                 let Value::Point(p) = value else {
                     return Err("点のリストを接続してください。".into());
                 };
+                if !finite_point(*p) {
+                    return Err("点の座標が無効です。".into());
+                }
                 out.extend(axes.iter().map(|&axis| Value::Number(p[axis])));
             }
             Ok(out)
