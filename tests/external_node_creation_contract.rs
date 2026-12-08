@@ -4,7 +4,7 @@
 use nodes::graph_api;
 use nodes::model::{Graph, NodeKind};
 use nodes::persistence::{self, Project};
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -73,9 +73,7 @@ fn api_add_reroute_keeps_empty_defaults_and_nonpreview_gui_model() {
     assert_eq!(aliases.get("relay"), Some(&0));
 
     let mut gui_model = Graph::default();
-    let id = gui_model
-        .add(NodeKind::Reroute, [-42.25, 16.5])
-        .unwrap();
+    let id = gui_model.add(NodeKind::Reroute, [-42.25, 16.5]).unwrap();
     assert_eq!(id, 0);
     let node = api_model.node(id).unwrap();
     assert_eq!(node.position, [-42.25, 16.5]);
@@ -114,7 +112,8 @@ fn unknown_node_kind_rejects_whole_request_before_creating_or_saving() {
     graph.add(NodeKind::Number, [3.0, 4.0]).unwrap();
     persistence::save(&source, &Project::new("unchanged", graph)).unwrap();
     let before = fs::read(&source).unwrap();
-    fs::write(&destination, &before).unwrap();
+    let destination_before = b"existing destination must not change";
+    fs::write(&destination, destination_before).unwrap();
 
     // The first edit is valid. The second is not an enum variant (distinct
     // from a recognized but capability-blocked kind such as Script).
@@ -126,11 +125,15 @@ fn unknown_node_kind_rejects_whole_request_before_creating_or_saving() {
         ]}"#,
     )
     .unwrap();
+    let request_before = fs::read(&request).unwrap();
     assert_unknown_kind("apply", &[&source, &request, &destination]);
+    assert_eq!(fs::read(&destination).unwrap(), destination_before);
     assert_unknown_kind("apply", &[&source, &request, &source]);
+    assert_eq!(fs::read(&source).unwrap(), before);
     assert_unknown_kind("build", &[&request, &destination]);
     assert_unknown_kind("build", &[&request, &absent]);
     assert_eq!(fs::read(&source).unwrap(), before);
-    assert_eq!(fs::read(&destination).unwrap(), before);
+    assert_eq!(fs::read(&destination).unwrap(), destination_before);
+    assert_eq!(fs::read(&request).unwrap(), request_before);
     assert!(!absent.exists());
 }
