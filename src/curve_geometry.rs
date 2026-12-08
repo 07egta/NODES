@@ -1743,8 +1743,17 @@ impl CurveGeometry {
                 let [lo, hi] = [span[0], span[1]];
                 let width = hi - lo;
                 if width < subdivisions as f64 / 128. {
-                    for i in 1..subdivisions {
-                        let t = lo + width * (i as f64 / subdivisions as f64);
+                    // A short quadratic can have two nearby distance minima.
+                    // Three interior seeds can bracket only the worse basin.
+                    // Add four more only when even one global grid interval
+                    // is wider than this span; other degrees retain their grid.
+                    let local_subdivisions = if subdivisions == 4 && width < 1. / 128. {
+                        8
+                    } else {
+                        subdivisions
+                    };
+                    for i in 1..local_subdivisions {
+                        let t = lo + width * (i as f64 / local_subdivisions as f64);
                         if lo < t && t < hi {
                             extra.push(t);
                         }
