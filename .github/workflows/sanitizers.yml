@@ -1,0 +1,116 @@
+name: Sanitizer audit
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/sanitizers.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "crates/**"
+      - "vendor/**"
+      - "tests/sanitizer_probes/**"
+      - "scripts/run_sanitizer_probe.sh"
+      - "docs/development/SANITIZERS.md"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sanitizers.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src/**"
+      - "crates/**"
+      - "vendor/**"
+      - "tests/sanitizer_probes/**"
+      - "scripts/run_sanitizer_probe.sh"
+      - "docs/development/SANITIZERS.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizer-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  sanitizer:
+    name: ${{ matrix.sanitizer }} / ubuntu-24.04 x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        sanitizer: [address, leak, thread]
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }} -Zexternal-clangrt -Cforce-frame-pointers=yes -Clink-arg=-fsanitize=${{ matrix.sanitizer }}
+      CC: clang
+      CXX: clang++
+      CFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g
+      CXXFLAGS: -fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer -g -pthread
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang++
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/sanitizers/${{ matrix.sanitizer }}
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 2
+      RUST_BACKTRACE: 1
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1
+      LSAN_OPTIONS: exitcode=23:report_objects=1
+      TSAN_OPTIONS: halt_on_error=1:exitcode=66:history_size=7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust nightly and source
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: nightly-2026-12-07
+          components: rust-src
+
+      - name: Install Clang and Linux desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang llvm pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+
+      - name: Record exact source and toolchains
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p sanitizer-evidence
+          symbolizer="$(command -v llvm-symbolizer || command -v llvm-symbolizer-18)"
+          echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
+          {
+            echo "source_sha=$GITHUB_SHA"
+            echo "target=$TARGET"
+            echo "rust_toolchain=$(rustup show active-toolchain)"
+            rustc --version --verbose
+            cargo --version
+            clang --version
+            clang++ --version
+            "$symbolizer" --version
+            rustup component list --installed
+          } | tee sanitizer-evidence/environment.txt
+
+      - name: Verify sanitizer negative controls (Rust and C++ FFI)
+        run: scripts/run_sanitizer_probe.sh "${{ matrix.sanitizer }}"
+
+      - name: Test the complete workspace with the selected sanitizer
+        run: |
+          set -euo pipefail
+          cargo test -Zbuild-std --target "$TARGET" --workspace --all-targets --locked -- --test-threads=1 2>&1 | tee sanitizer-evidence/workspace-tests.log
+
+      - name: Upload exact-SHA sanitizer evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}-${{ github.sha }}
+          path: sanitizer-evidence/
+          if-no-files-found: warn
+          retention-days: 30
