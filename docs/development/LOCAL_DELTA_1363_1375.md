@@ -23,6 +23,10 @@ Base: 29305e2b9b9015ac1143966cab004438eed03623.
   tessellation, persistent B-rep IDs or general local Boolean updates.
   Full mesh validation and change discovery are still O(V+F); cache memory is
   O(V+F). This is an explicit reusable API, not yet wired into the renderer.
+- NurbsSampleCache reuses fixed native-parameter sample points for nonperiodic
+  curves under control-coordinate-only edits, preserving scalar de Boor arithmetic.
+  All weights, knots, degree and sample parameters are immutable for the cache.
+  Adaptive tessellation and surface normals remain separate.
 
 ## Related PRs
 
@@ -41,5 +45,8 @@ cargo test --release --locked --test local_delta_regressions -- --ignored --noca
 
 The ignored fixture prints p50/p95 and recomputation counts at several edit
 sizes, checks full-result equality and bitwise mesh-normal equivalence.
-It compares implementations within one build, not a paired base/head
-measurement. No measured speedup or peak RSS is claimed without actual runs.
+The candidate fixture compares implementations in one build. The dedicated
+local-delta workflow copies only the baseline-compatible fixture into the exact
+base checkout, measures the two releases on one runner, verifies exact source
+SHAs, and uploads timings and test-process peak RSS on Linux (not on Windows).
+No measured speedup or peak RSS is claimed without actual runs.
