@@ -249,7 +249,9 @@ fn observed_states_and_stable_unchanged_payloads() {
         }
     }
 
-    let narrow = eval.evaluate(&plan, &[sink_a], &fixture, &|| false).unwrap();
+    let narrow = eval
+        .evaluate(&plan, &[sink_a], &fixture, &|| false)
+        .unwrap();
     assert_eq!((narrow.computed_nodes, narrow.cache_hits), (0, 2));
     assert_eq!(
         narrow.observe(&plan, &BTreeSet::from([sink_a]), b),
