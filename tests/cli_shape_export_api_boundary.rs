@@ -154,10 +154,8 @@ fn assert_export(report: &Json, file: &Path, argument: &Path, multiple: bool) {
     assert!(file.is_file(), "success must produce a regular file");
     let bytes = fs::read(file).unwrap();
     assert_eq!(bytes.len(), 84 + 50 * facets as usize);
-    assert_eq!(
-        u32::from_le_bytes(bytes[80..84].try_into().unwrap()),
-        facets
-    );
+    let stored_facets = u32::from_le_bytes(bytes[80..84].try_into().unwrap());
+    assert_eq!(stored_facets, facets);
     let mut small = 0;
     let mut large = 0;
     for facet in bytes[84..].chunks_exact(50) {
@@ -334,4 +332,48 @@ fn windows_exclusive_handle_denies_replacement_and_retry_succeeds() {
     assert_export(&result, &destination, &destination, false);
     assert_eq!(entries(&fixture.0), before);
     assert_eq!(fs::read(source).unwrap(), source_before);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_denied_parent_preserves_destination_and_creates_no_output() {
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let source = build_project(&fixture, "source", false);
+    let source_before = fs::read(&source).unwrap();
+    let directory = fixture.path("denied");
+    fs::create_dir(&directory).unwrap();
+    let existing = directory.join("existing.stl");
+    let fresh = directory.join("fresh.stl");
+    fs::write(&existing, b"existing bytes").unwrap();
+    let restore = RestorePermissions {
+        path: &directory,
+        permissions: fs::metadata(&directory).unwrap().permissions(),
+    };
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = directory.join("permission-probe");
+    let probe_result = fs::OpenOptions::new().write(true).create_new(true).open(&probe);
+    match probe_result {
+        Ok(file) => {
+            // Root or a privileged runner can bypass mode bits. Never count
+            // that environment as an observed permission-denial case.
+            drop(file);
+            drop(restore);
+            fs::remove_file(probe).unwrap();
+            eprintln!("Permission-denial case not exercised: privileged runner");
+            return;
+        }
+        Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied),
+    }
+    let before = entries(&directory);
+    for path in [&existing, &fresh] {
+        failure(&fixture.0, "export-stl", &[&source, path], 1, "export_failed");
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"existing bytes");
+    assert!(!fresh.exists());
+    assert_eq!(entries(&directory), before);
+    assert_eq!(fs::read(source).unwrap(), source_before);
+    drop(restore);
 }
