@@ -1,6 +1,6 @@
 //! Headless common UI DPI fixtures. OS scale is supplied by eframe/winit;
 //! user zoom is independent and must never be applied twice.
-use eframe::egui::{self, pos2, vec2, CentralPanel, Context, FontId, Pos2, RawInput, Rect, TextStyle};
+use eframe::egui::{self, vec2, CentralPanel, Context, Pos2, RawInput, Rect};
 
 const OS_DPI_SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
 const PHYSICAL_VIEWPORT: egui::Vec2 = vec2(1600.0, 1200.0);
