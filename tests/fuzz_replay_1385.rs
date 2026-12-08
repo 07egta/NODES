@@ -33,7 +33,9 @@ fn valid_seeds_enter_real_parsers_and_structured_oracles() {
     let project = include_bytes!("../fuzz/seeds/morph/minimal.json");
     assert!(persistence::decode_project(project).is_ok());
     cases::morph(project);
-    cases::morph(include_bytes!("../fuzz/seeds/morph/tagged.json"));
+    let tagged = include_bytes!("../fuzz/seeds/morph/tagged.json");
+    assert!(nodes::multi_port::PortProject::decode(tagged).is_ok());
+    cases::morph(tagged);
     let part = include_bytes!("../fuzz/seeds/morphpart/number.json");
     assert!(cluster::parse_part(part).is_ok());
     cases::morphpart(part);
@@ -43,7 +45,10 @@ fn valid_seeds_enter_real_parsers_and_structured_oracles() {
     let stl = include_bytes!("../fuzz/seeds/stl/triangle.stl");
     assert!(import::parse_stl(stl, &|| false).is_ok());
     cases::stl(stl);
-    cases::graph_request(include_bytes!("../fuzz/seeds/graph_request/add.json"));
+    let request = include_bytes!("../fuzz/seeds/graph_request/add.json");
+    let parsed = nodes::graph_api::parse_request(request).unwrap();
+    assert!(nodes::graph_api::build(&parsed).is_ok());
+    cases::graph_request(request);
     cases::graph_edit(&[0, 0, 0, 0, 0, 1, 2, 0, 0, 2, 0, 0]);
     cases::data_tree(&[1, 0, 0, 0, 4, 2, 1, 1, 0, 7]);
     cases::geometry(&[0; 96]);

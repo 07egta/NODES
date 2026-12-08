@@ -110,9 +110,8 @@ pub fn graph_edit(data: &[u8]) {
                 let node = (b[1] % 8).to_string();
                 let from = (b[2] % 8).to_string();
                 let input = ["a", "b", "value", "missing"][usize::from(b[3] % 4)].to_owned();
-                let value = f64::from(f32::from_bits(u32::from_le_bytes([
-                    b[2], b[3], b[4], b[5],
-                ])));
+                let bits = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
+                let value = f64::from(f32::from_bits(bits));
                 match b[0] % 7 {
                     0 => Edit::Add {
                         alias: format!("n{index}_{slot}"),
@@ -168,7 +167,7 @@ pub fn data_tree(data: &[u8]) {
     if let Ok(flat) = data_tree::flatten(&tree) {
         assert!(valid);
         let expected: Vec<_> = tree.branches.values().flatten().cloned().collect();
-        assert_eq!(flat.branches[&vec![0]], expected);
+        assert_eq!(flat.branches.get(&[0][..]).unwrap(), &expected);
     }
     if let Ok(reversed) = data_tree::reverse(&tree) {
         assert!(valid);
@@ -249,7 +248,8 @@ pub fn numeric(data: &[u8]) {
 
 pub fn multi_port(data: &[u8]) {
     let xyz: [f64; 3] = std::array::from_fn(|i| {
-        f64::from(word(data.get(i * 2..).unwrap_or_default()) as i16)
+        let bits = word(data.get(i * 2..).unwrap_or_default()) as i16;
+        f64::from(bits)
     });
     let mut graph = Graph::default();
     let point = graph.add(NodeKind::Point, [0.; 2]).unwrap();

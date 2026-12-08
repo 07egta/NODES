@@ -36,12 +36,12 @@ python3 fuzz/campaign.py --seconds 15 --seed 1385
 python3 fuzz/campaign.py --seconds 600 --seed 1385 --output fuzz/campaign-long
 ```
 
-1ターゲットのみなら `--target numeric`。既存結果の上書きは禁止し、別のoutputを使用する。CIはPRのhead SHAを明示checkoutして短時間smokeを実施、workflow_dispatchは120/600秒も選択できる（workflowのdefault branch登録後に利用可能）。標準 `cargo test --locked --test fuzz_replay_1385` はnightly/libFuzzerなしで動作する設計。WindowsでのASan fuzzは未検証。Linux/Windowsの通常Checkは維持。
+1ターゲットのみなら `--target numeric`。既存結果の上書きは禁止し、別のoutputを使用する。CIはPRのhead SHAを明示checkoutして短時間smokeを実施。専用ブランチ `qa/issue-1385-coverage-fuzz` のpushのみ長時間campaignを起動し、PR smokeとは別のconcurrency groupにする。workflow_dispatchは120/600秒も選択できる（workflowのdefault branch登録後に利用可能）。標準 `cargo test --locked --test fuzz_replay_1385` はnightly/libFuzzerなしで動作する設計。WindowsでのASan fuzzは未検証。Linux/Windowsの通常Checkは維持。
 
 ## 予算と証跡
 - seed固定、最大入力64 KiB、単一process、ASan（cargo-fuzz default）、入力ごと5秒、RSS 2048 MiB、単一malloc 512 MiB。外側のprocess group deadlineは各targetの予算+90秒。RSS監視はサンプリングであり、厳密な全allocation計測やOS全体メモリ上限ではない。ASanの仮想アドレス量と実RSSを混同しない。
-- 15秒 x 12のPR smoke（計180秒のfuzz予算）、120秒/600秒 x 12の手動campaign。ビルド・seed処理・最小化を含む壁時間は別。
-- `environment.json` (SHA/環境/予算)、`seeds.json` (SHA-256/出典/サイズ)、各targetのlog・result.json・corpus・artifacts、summary.jsonを保存。coverageはlibFuzzerのcov/ft値であり行coverage率ではない。終了コード0だけでなくDONE/非ゼロcoverage・実行件数を要求。エラー・外側timeout・統計欠落は失敗扱い。時間ベースの実行件数やスレッド依存の完全決定性は保証しない。
+- 15秒 x 12のPR smoke（計180秒のfuzz予算）、専用ブランチpushの600秒 x 12（計7200秒のfuzz予算）と120秒/600秒 x 12の手動campaign。ビルド・seed処理・最小化を含む壁時間は別。
+- `environment.json` (SHA/環境/予算)、`seeds.json` (SHA-256/出典/サイズ)、各targetのlog・result.json・corpus・artifacts、summary.jsonを保存。coverageはlibFuzzerのcov/ft値であり行coverage率ではない。終了コード0だけでなくDONE/非ゼロcov・ft・実行件数・peak RSSを要求。`failure_kinds` にpanic/ASan/timeout/OOM/不完全な統計等を分類する。エラー・外側timeout・統計欠落は失敗扱い。時間ベースの実行件数やスレッド依存の完全決定性は保証しない。
 - corpusは自作の最小seed、既存repo fixture/exampleのみ。同一byte列をSHA-256で重複排除し、元の出典は残す。既存3DM/STEPの由来は各fixture/testの注記を参照。外部データは取得しない。
 - ASan/timeout/OOM/崩れたoracleは非ゼロ終了とartifact、raw logに残す。ホストkill等でartifactが生成されない場合も未完了を明示。最初のcrash artifactのtminを最大60秒試行、成功未確認なら原本を維持。byte同一重複排除は同一原因の証明ではない。
 
@@ -62,3 +62,5 @@ cargo fuzz coverage "$T" fuzz/corpus/"$T"
 - root workspaceのlocal patchを明示的に再設定。root lockをseedとして独立lockを解決し、CIで解決後lock・宣言license inventory・SHA256を保存し変更を検出する。fuzz lock自体はまだ生成/固定済みではないため初回resolveの完全再現性・全推移依存の実ライセンス監査は未完了。既存製品lockは変更しない。
 - 任意長(64 KiB超〜各製品上限)・OBJ/3MF/IGES・すべての幾何カーネル/複数出力ノード・WindowsネイティブASan・長時間campaignは本初期段階の対象外または未実行。さらに広げる場合は個別targetとseed・実測を追加。
 - この環境の直接GitはDNS失敗、Cargo/rustc未搭載。Rustのfmt/build/test/fuzzをローカルで実行したとは記録しない。PRのhead CIを確認し、合格/未完了/失敗を区別する。Issueは閉じずDraftのまま。
+
+ローカルで実行したドライバー単体検証および独立LLVM/libFuzzerの実測値は [LOCAL_DRIVER_EVIDENCE.md](LOCAL_DRIVER_EVIDENCE.md) を参照。製品のRust Fuzz結果とは区別する。

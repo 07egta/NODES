@@ -102,7 +102,10 @@ def execute(command, log, timeout):
             code = proc.wait(timeout=timeout)
             expired = False
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             code = proc.wait()
             expired = True
     return {"command": command, "exit_code": code, "outer_timeout": expired,
@@ -142,6 +145,36 @@ def artifact_inventory(directory):
     return result
 
 
+def classify(result):
+    kinds = set()
+    if result["outer_timeout"]:
+        kinds.add("outer_timeout")
+    for names in result["artifacts"].values():
+        for name in names:
+            kind = name.split("-", 1)[0]
+            kinds.add(kind if kind in {"crash", "timeout", "oom", "leak"} else "artifact")
+    for line in result["diagnostics"]:
+        if "panicked at" in line:
+            kinds.add("panic")
+        if "AddressSanitizer" in line:
+            kinds.add("asan")
+        if "LeakSanitizer" in line:
+            kinds.add("leak")
+        if "timeout" in line.lower():
+            kinds.add("timeout")
+        if "out-of-memory" in line or "malloc" in line:
+            kinds.add("oom")
+        if "ERROR: libFuzzer:" in line:
+            kinds.add("fuzzer_error")
+    if result["exit_code"] != 0 and not kinds:
+        kinds.add("unclassified_nonzero_exit")
+    if not result["done"] or any(not result[k] for k in (
+        "coverage_edges", "features", "executions", "peak_rss_mb"
+    )):
+        kinds.add("incomplete_statistics")
+    return sorted(kinds)
+
+
 def run_one(target, output, seconds, seed):
     folder = output / target
     folder.mkdir()
@@ -160,11 +193,8 @@ def run_one(target, output, seconds, seed):
     result["seed_count"] = len(seed_manifest)
     result["budget_seconds"] = seconds
     result["artifacts"] = artifact_inventory(artifacts)
-    result["status"] = "pass" if (
-        result["exit_code"] == 0 and not result["outer_timeout"] and result["done"]
-        and (result["coverage_edges"] or 0) > 0 and (result["executions"] or 0) > 0
-        and not result["diagnostics"] and not result["artifacts"]
-    ) else "failed_or_incomplete"
+    result["failure_kinds"] = classify(result)
+    result["status"] = "pass" if not result["failure_kinds"] else "failed_or_incomplete"
     # Only attempt bounded minimization when an actual crash artifact was saved.
     # Keep original bytes and log even if minimization fails or is nondeterministic.
     crash = next((p for p in sorted(artifacts.glob("crash-*")) if p.is_file()), None)
@@ -213,6 +243,17 @@ class DriverTests(unittest.TestCase):
             result = execute([sys.executable, "-c", "raise SystemExit(7)"], path, 2)
             self.assertEqual(result["exit_code"], 7)
             self.assertFalse(result["outer_timeout"])
+
+    def test_failure_classification(self):
+        result = {"outer_timeout": False, "exit_code": 77, "done": False,
+                  "coverage_edges": 1, "features": 2, "executions": 3, "peak_rss_mb": 4,
+                  "artifacts": {"digest": ["crash-a", "oom-b"]},
+                  "diagnostics": ["thread panicked at ...", "ERROR: AddressSanitizer:"]}
+        self.assertEqual(classify(result), ["asan", "crash", "incomplete_statistics", "oom", "panic"])
+        result.update(outer_timeout=True, exit_code=-9, artifacts={}, diagnostics=[])
+        self.assertEqual(classify(result), ["incomplete_statistics", "outer_timeout"])
+        result.update(outer_timeout=False, exit_code=0, done=True)
+        self.assertEqual(classify(result), [])
 
 
 def main():
