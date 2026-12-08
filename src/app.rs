@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod evolution_ui;
 
 struct ComputeRequest {
     revision: u64,
@@ -299,6 +300,7 @@ pub struct NodesApp {
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
+    evolution_panel: evolution_ui::Panel,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -486,6 +488,7 @@ impl NodesApp {
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
+            evolution_panel: evolution_ui::Panel::default(),
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -581,6 +584,7 @@ impl NodesApp {
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.evolution_panel.invalidate();
         // Edits while an evaluation runs only mark the latest revision pending.
         // Publishing here would cancel the running snapshot and starve previews.
         // Document replacement clears `in_flight` before calling this, so its
@@ -3164,6 +3168,25 @@ impl NodesApp {
                     ui.label(theme::small(err));
                 }
             }
+        }
+        if node.kind == NodeKind::OptEvolution {
+            // Also check changes earlier in this frame, before EditTracker
+            // publishes the new revision at the end of update().
+            let current = !self.stale()
+                && !self.replaced_document_this_frame
+                && same_calculation(&self.edits.previous.graph, &self.project.graph);
+            let evaluation = if current {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+            self.evolution_panel.show(
+                ui,
+                &node,
+                &mut self.project.graph,
+                evaluation,
+                self.revision,
+            );
         }
         if node.kind == NodeKind::GraphMapper
             && let Some(n) = self.project.graph.node_mut(id)
