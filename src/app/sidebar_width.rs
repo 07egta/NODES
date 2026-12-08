@@ -167,6 +167,8 @@ mod tests {
         });
         let mut widths = SidebarWidths::default();
         widths.prepare(&ctx, "library", library(1200.));
+        // The next visible frame would observe the user-sized 260 pt width.
+        widths.prepare(&ctx, "library", library(1200.));
         widths.hidden("library");
         // egui temporarily writes a narrower panel during window shrink.
         let shrunk = egui::containers::panel::PanelState {
