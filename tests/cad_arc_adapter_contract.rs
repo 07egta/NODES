@@ -111,6 +111,10 @@ fn oriented_angles_preserve_major_sweeps_and_wrapped_starts() {
         (10., -125.),
         (-710., 155.),
         (755., -155.),
+        (10., 359.),
+        (10., -359.),
+        (20., 0.5),
+        (20., -0.5),
     ] {
         let g = prepare_curve(angular_request(start, sweep));
         assert_arc(&g, start, sweep);
