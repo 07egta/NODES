@@ -1336,3 +1336,8 @@
 - main `2460886f`・PR head `6f246fdf` の署名済み結合 `b1e9c24992814c5c347349ceba0d410ad5eda470`、[Check 48186204664](https://github.com/07egta/NODES/actions/runs/48186204664)。Linux 通常テスト 2,227 件合格、0 件失敗、27 件無視。別枠の参考試験 8 件も合格。Windows はテスト中のため未マージ。
 - [Linux 成果物 16230606958](https://github.com/07egta/NODES/actions/runs/48186204664/artifacts/16230606958) の公開 SHA-256・同梱 BUILD-INFO を検証し、実際の CLI で湾曲境界16通り×25点と保存・再読込、および実際に隙間がある16通りの拒否を確認。
 - さらに許容差 0.125 のちょうど・直下・直上、向き16通り、平行移動2通りを独立検証。境界内64例は保存・再読込後も一致し、境界外32例は日本語エラーで拒否。元ファイル・既存出力を保護し、作業用ファイルを残さないことも確認。4辺から作るサンプル曲面の検証で、厳密曲面全般や Windows 実機の証明ではない。
+
+### 2026-12-09 08:54 JST — エラー原因表示 #524 を現行 main で再検証
+
+- [#524](https://github.com/07egta/NODES/pull/524) と [#586](https://github.com/07egta/NODES/pull/586) は旧ベース `0026bdeb` の [Check 48179672511](https://github.com/07egta/NODES/actions/runs/48179672511)・[48180895760](https://github.com/07egta/NODES/actions/runs/48180895760) で、それぞれ Linux 2,228 件・Windows 2,224 件合格、0 件失敗、27 件無視。Linux 参考試験も各 8 件合格。両候補の固有回帰試験 3 件ずつと、展開後 Windows CLI を確認。Windows ZIP は独立検証で各 1,033 ファイル一致。旧候補・未署名 Windows アプリであり、Windows 11 実機 UI や日本語 IME は検証外。
+- 保護キューが両PRを「候補が最新でない」と保留。先に #524 のみ現行 main `2460886f` へ追従。差分は `src/melt.rs` 1ファイル。PR head `3fd7e243`、署名済み結合 `8898141778dbb13988a2057751f4e58e5bbec0ff` の [Check 48190969205](https://github.com/07egta/NODES/actions/runs/48190969205) 開始。main は変更なし。#586 の差分は別ファイルで、次に現行候補へ更新できることを確認したが、まだブランチは更新していない。
