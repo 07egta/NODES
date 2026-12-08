@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod named_views_ui;
 
 struct ComputeRequest {
     revision: u64,
@@ -307,6 +308,10 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    named_views: crate::named_views::NamedViews,
+    named_view_name: String,
+    selected_named_view: Option<String>,
+    named_views_error: Option<String>,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -473,6 +478,9 @@ impl NodesApp {
         } else {
             Self::workspace_layout_from(&settings, workspace_mode)
         };
+        let (named_views, named_views_error) =
+            crate::named_views::NamedViews::load_for_optional_project(file_path.as_deref());
+        let selected_named_view = named_views.views().first().map(|view| view.name.clone());
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
@@ -493,6 +501,10 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            named_views,
+            named_view_name: String::new(),
+            selected_named_view,
+            named_views_error,
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -801,15 +813,31 @@ impl NodesApp {
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
+                let named_views_error = self.named_views_error.clone().or_else(|| {
+                    self.named_views.save_for_project(&path).err()
+                });
+                if let Some(error) = &named_views_error {
+                    self.named_views_error = Some(error.clone());
+                }
                 self.file_path = Some(path);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
+                let mut warnings = Vec::new();
                 if let Some(slot) = self.recovery_slot.take()
                     && let Err(error) = slot.clear()
                 {
-                    self.notify(format!("作品は保存済みですが、{error}"), true);
-                } else {
+                    warnings.push(error);
+                }
+                if let Some(error) = named_views_error {
+                    warnings.push(format!("名前付きビュー: {error}"));
+                }
+                if warnings.is_empty() {
                     self.notify("作品を保存しました", false);
+                } else {
+                    self.notify(
+                        format!("作品は保存しました。ただし、{}", warnings.join(" / ")),
+                        true,
+                    );
                 }
                 true
             }
@@ -852,6 +880,9 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
+            let (named_views, named_views_error) =
+                crate::named_views::NamedViews::load_for_optional_project(path.as_deref());
+            let selected_named_view = named_views.views().first().map(|view| view.name.clone());
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
@@ -863,6 +894,10 @@ impl NodesApp {
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
+            self.named_views = named_views;
+            self.named_views_error = named_views_error;
+            self.named_view_name.clear();
+            self.selected_named_view = selected_named_view;
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -3398,7 +3433,10 @@ impl NodesApp {
                             egui::Frame::new().inner_margin(8).show(ui, |ui| {
                                 egui::CollapsingHeader::new("ビュー設定")
                                     .default_open(self.workspace_mode != WorkspaceMode::Easy)
-                                    .show(ui, |ui| self.viewport.controls(ui));
+                                    .show(ui, |ui| {
+                                        self.viewport.controls(ui);
+                                        self.named_views_ui(ui);
+                                    });
                                 ui.separator();
                                 self.inspector(ui);
                             });
@@ -4357,6 +4395,10 @@ impl NodesApp {
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
                     self.file_path = None;
+                    self.named_views = crate::named_views::NamedViews::default();
+                    self.named_views_error = None;
+                    self.named_view_name.clear();
+                    self.selected_named_view = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
                     self.clipboard.clear();

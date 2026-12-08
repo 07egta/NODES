@@ -23,6 +23,7 @@ use nodes::persistence::{self, ExportReport};
 use nodes::print_info::{self, Printer};
 use nodes::raster::{Frame, Vertex as RasterVertex};
 
+use crate::named_views::{CameraProjection, CameraState};
 use crate::{theme, ui_polish};
 
 type V3 = [f64; 3];
@@ -34,7 +35,7 @@ const MAX_SEGMENTS: usize = 18_000;
 const MAX_POINTS: usize = 6_000;
 const MAX_VALUES: usize = 50_000;
 const MAX_BOUND_SAMPLES: usize = 200_000;
-const MAX_COORDINATE: f64 = 1.0e14;
+pub(crate) const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
 const MAX_RASTER_PIXELS: usize = 1_500_000;
@@ -44,10 +45,10 @@ const LOD_MIN_TRIANGLES: usize = 100_000;
 const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
-const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
+pub(crate) const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
 const MIN_EYE_DISTANCE_FRACTION: f64 = 0.05;
-const MIN_CAMERA_SPAN: f64 = 1.0e-7;
-const MAX_CAMERA_SPAN: f64 = 1.0e12;
+pub(crate) const MIN_CAMERA_SPAN: f64 = 1.0e-7;
+pub(crate) const MAX_CAMERA_SPAN: f64 = 1.0e12;
 const ZERO_EXTENT_FIT_SPAN: f64 = 1.0;
 
 pub struct PreviewItem {
@@ -1093,6 +1094,42 @@ impl Viewport {
     pub fn clear(&mut self) {
         self.empty_box_press = None;
         self.ensure_scene(&[]);
+    }
+
+    /// Capture the current orbit camera using the viewport's existing camera basis.
+    /// Zoom is the visible model-space span; position is the derived virtual eye.
+    pub fn camera_state(&self) -> CameraState {
+        let (_, _, eye) = self.basis();
+        CameraState {
+            position: add(
+                self.target,
+                mul(eye, self.span * PERSPECTIVE_DISTANCE_SPANS),
+            ),
+            target: self.target,
+            projection: if self.orthographic {
+                CameraProjection::Orthographic
+            } else {
+                CameraProjection::Perspective
+            },
+            zoom: self.span,
+            yaw: self.yaw,
+            pitch: self.pitch,
+        }
+    }
+
+    /// Restore a validated snapshot without rebuilding geometry or changing input/render paths.
+    pub fn restore_camera_state(&mut self, state: CameraState) -> Result<(), String> {
+        state.validate()?;
+        self.yaw = state.yaw;
+        self.pitch = state.pitch;
+        self.target = state.target;
+        self.span = state.zoom;
+        self.orthographic = state.projection == CameraProjection::Orthographic;
+        self.auto_rotate = false;
+        self.first_fit = false;
+        self.fit_requested = false;
+        self.projected = None;
+        Ok(())
     }
 
     pub fn set_view(&mut self, view: &str) {
@@ -4454,3 +4491,6 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod camera_state_tests;

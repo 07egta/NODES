@@ -12,6 +12,7 @@ mod getting_started;
 mod help;
 mod math_mapper_ui;
 mod melt;
+mod named_views;
 mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
