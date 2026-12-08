@@ -5173,9 +5173,7 @@ mod import_path_ui_tests {
     }
 
     #[test]
-    fn picker_cancel_does_not_commit_a_new_import_path() {
-        // The node path is only written by NodesApp::file_dialog on Chosen.
-        // Both explicit cancellation and Escape use PickerEvent::Cancelled.
+    fn picker_cancel_keeps_existing_import_node_unchanged() {
         let dir = Fixture::new("cancel");
         let old = dir.0.join("以前のファイル.stl");
         let mut graph = Graph::default();
@@ -5183,21 +5181,36 @@ mod import_path_ui_tests {
         graph.node_mut(id).unwrap().script = old.to_str().unwrap().into();
         let before = graph.clone();
         let mut picker = FilePicker::new(FileTask::ImportMesh, dir.0.clone(), String::new());
-        // Exercise the picker API without calling the app's Chosen handler.
         let ctx = egui::Context::default();
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(900.0, 700.0),
-                )),
-                ..Default::default()
-            },
-            |ctx| {
-                let _ = picker.show(ctx);
-            },
+        let frame = |events: Vec<egui::Event>, picker: &mut FilePicker| {
+            let mut answer = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| answer = picker.show(ctx),
+            );
+            answer
+        };
+        let _ = frame(vec![], &mut picker);
+        let result = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut picker,
         );
+        assert!(matches!(result, Some(PickerEvent::Cancelled)));
         assert_eq!(graph, before);
+        assert_eq!(graph.node(id).unwrap().script, old.to_str().unwrap());
     }
 }
 
