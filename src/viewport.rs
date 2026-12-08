@@ -2053,9 +2053,9 @@ impl Viewport {
 }
 
 // All dimensions are egui logical points; no physical pixel assumptions.
-const AXIS_OVERLAY_RADIUS: f32 = 42.0;
+const AXIS_OVERLAY_RADIUS: f32 = 46.0;
 const AXIS_RAY_LENGTH: f32 = 22.0;
-const AXIS_LABEL_RADIUS: f32 = 31.0;
+const AXIS_LABEL_RADIUS: f32 = 35.0;
 const AXIS_LABEL_SIZE: f32 = 14.0;
 const AXIS_LABEL_SEPARATION: f32 = 22.0;
 
@@ -2100,7 +2100,9 @@ fn axis_overlay_palette(dark: bool) -> (Color32, [Color32; 3]) {
 
 fn axis_overlay_layout(rect: Rect, camera: Camera) -> Option<AxisOverlayLayout> {
     // Preserve the existing small-viewport suppression and bottom-right anchor.
-    if !(rect.width() >= 250.0 && rect.height() >= 160.0) {
+    let width = rect.width();
+    let height = rect.height();
+    if !width.is_finite() || !height.is_finite() || width < 250.0 || height < 160.0 {
         return None;
     }
     let origin = Pos2::new(rect.max.x - 48.0, rect.max.y - 65.0);
@@ -2170,7 +2172,6 @@ fn axis_overlay_layout(rect: Rect, camera: Camera) -> Option<AxisOverlayLayout> 
     }
     Some(AxisOverlayLayout { origin, marks })
 }
-
 
 /// Coloured toolpath lines of a G-code job (colours follow the パスプレビュー node).
 fn add_gcode(scene: &mut Scene, job: &nodes::gcode_job::GcodeJob, node_id: u64, selected: bool) {
@@ -3665,6 +3666,12 @@ mod rendering_tests {
                                 + bounds.size().length() * 0.5
                                 <= AXIS_OVERLAY_RADIUS
                         );
+                        // The label backing must not cover any projected axis tip.
+                        assert!(
+                            mark.label.distance(overlay.origin)
+                                - bounds.size().length() * 0.5
+                                > AXIS_RAY_LENGTH + 2.8
+                        );
                         for previous in &overlay.marks[..i] {
                             assert!(!bounds.intersects(axis_label_rect(previous.label)));
                         }
@@ -3677,8 +3684,10 @@ mod rendering_tests {
     #[test]
     fn axis_overlay_end_on_and_overlap_are_distinct() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
-        let mut view = Viewport::default();
-        view.pitch = 0.0;
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
         for (yaw, sign) in [(0.0, 1.0), (PI, -1.0)] {
             view.yaw = yaw;
             let overlay = axis_overlay_layout(rect, view.camera(rect)).unwrap();
@@ -3705,6 +3714,22 @@ mod rendering_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn axis_overlay_ignores_pan_zoom_and_projection_mode() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let mut view = Viewport::default();
+        let original = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        view.target = [123.0, -456.0, 789.0];
+        view.span = 1.0;
+        view.orthographic = !view.orthographic;
+        let changed = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+        for (before, after) in original.marks.iter().zip(&changed.marks) {
+            assert_eq!(before.end, after.end);
+            assert_eq!(before.label, after.label);
+            assert_eq!(before.end_on, after.end_on);
+        }
     }
 
     #[test]
@@ -3737,20 +3762,24 @@ mod rendering_tests {
     #[test]
     fn axis_overlay_painter_emits_three_separated_visible_labels() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(250.0, 160.0));
-        let mut view = Viewport::default();
-        view.pitch = 0.0;
+        let mut view = Viewport {
+            pitch: 0.0,
+            ..Viewport::default()
+        };
         let ctx = egui::Context::default();
-        fn collect(shape: &Shape, labels: &mut Vec<(String, Rect)>) {
+        fn collect(shape: &Shape, clip: Rect, labels: &mut Vec<(String, Rect)>) {
             match shape {
                 Shape::Text(text) => {
                     let label = text.galley.text();
                     if matches!(label, "X" | "Y" | "Z") {
-                        labels.push((label.to_owned(), text.visual_bounding_rect()));
+                        let bounds = text.visual_bounding_rect();
+                        assert!(clip.contains(bounds.min) && clip.contains(bounds.max));
+                        labels.push((label.to_owned(), bounds));
                     }
                 }
                 Shape::Vec(shapes) => {
                     for shape in shapes {
-                        collect(shape, labels);
+                        collect(shape, clip, labels);
                     }
                 }
                 _ => {}
@@ -3772,11 +3801,19 @@ mod rendering_tests {
                 );
                 let mut labels = Vec::new();
                 for shape in &output.shapes {
-                    collect(&shape.shape, &mut labels);
+                    collect(&shape.shape, shape.clip_rect, &mut labels);
                 }
                 labels.sort_by(|a, b| a.0.cmp(&b.0));
+                let layout = axis_overlay_layout(rect, view.camera(rect)).unwrap();
+                for ((_, bounds), mark) in labels.iter().zip(&layout.marks) {
+                    let chip = axis_label_rect(mark.label);
+                    assert!(chip.contains(bounds.min) && chip.contains(bounds.max));
+                }
                 assert_eq!(
-                    labels.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+                    labels
+                        .iter()
+                        .map(|(label, _)| label.as_str())
+                        .collect::<Vec<_>>(),
                     ["X", "Y", "Z"]
                 );
                 for (i, (_, bounds)) in labels.iter().enumerate() {
