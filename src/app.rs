@@ -385,6 +385,8 @@ pub struct NodesApp {
     shortcuts_open: bool,
     /// Selected theme (saved in the settings file).
     theme_mode: theme::Mode,
+    /// Disables decorative egui/Melt UI transitions, without changing actions.
+    reduced_motion: bool,
     /// Node shelf: tabs, favourites, and the drag / Space state.
     shelf: node_shelf::Shelf,
     /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
@@ -407,6 +409,8 @@ impl NodesApp {
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
+        let reduced_motion = ui_polish::load_reduced_motion(&settings);
+        theme::set_reduced_motion(&cc.egui_ctx, reduced_motion);
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
@@ -553,6 +557,7 @@ impl NodesApp {
             palette_cursor: 0,
             shortcuts_open: false,
             theme_mode,
+            reduced_motion,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
             command_palette: CommandPalette::default(),
@@ -2241,6 +2246,19 @@ impl NodesApp {
                                 self.canvas.fit_requested = true;
                                 self.fit_preview();
                                 ui.close();
+                            }
+                            if ui.checkbox(&mut self.reduced_motion, "動きを減らす")
+                                .on_hover_text("メニュー・パネル・ボタンの装飾的な動きを省きます。操作結果や3D表示は変えません")
+                                .changed()
+                            {
+                                theme::set_reduced_motion(ctx, self.reduced_motion);
+                                if let Err(error) = ui_polish::save_setting_line(if self.reduced_motion {
+                                    "reduced_motion=on"
+                                } else {
+                                    "reduced_motion=off"
+                                }) {
+                                    self.notify(error, true);
+                                }
                             }
                             ui.menu_button("テーマ", |ui| {
                                 for mode in theme::Mode::ALL {

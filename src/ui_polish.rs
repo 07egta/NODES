@@ -942,6 +942,11 @@ impl SettingsSnapshot {
     }
 }
 
+/// Optional accessibility preference, off for existing installations.
+pub fn load_reduced_motion(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("reduced_motion").as_deref(), Some("on"))
+}
+
 /// Writes one setting using the same transactional path as a batch.
 pub fn save_setting_line(line: &str) -> Result<(), String> {
     save_setting_lines(&[line])

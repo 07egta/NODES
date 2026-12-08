@@ -76,12 +76,15 @@ impl Mode {
 
 #[cfg(not(test))]
 static MODE: AtomicU8 = AtomicU8::new(0);
+#[cfg(not(test))]
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 // Test fixtures create independent egui contexts on parallel harness threads.
 // Their selected palette must not leak into another fixture's token lookups.
 #[cfg(test)]
 thread_local! {
     static MODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static REDUCED_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn set_mode(mode: Mode) {
@@ -490,13 +493,35 @@ fn apply_melt(ctx: &egui::Context) {
 // theme's values. Do not reset user zoom, fonts or other context preferences.
 const SMALL_TEXT_SIZE: f32 = 12.0;
 
+pub fn reduced_motion_enabled() -> bool {
+    #[cfg(not(test))]
+    { REDUCED_MOTION.load(Ordering::Relaxed) }
+    #[cfg(test)]
+    { REDUCED_MOTION.get() }
+}
+
+/// Decorative UI transitions only: does not affect graph or viewport evaluation.
+/// Re-apply the active theme because each theme owns its egui Style.
+pub fn set_reduced_motion(ctx: &egui::Context, enabled: bool) {
+    #[cfg(not(test))]
+    REDUCED_MOTION.store(enabled, Ordering::Relaxed);
+    #[cfg(test)]
+    REDUCED_MOTION.set(enabled);
+    apply_style(ctx);
+}
+
+/// Built-in egui menu, panel and fading widget transitions use this value.
+pub fn decorative_animation_time(seconds: f32) -> f32 {
+    if reduced_motion_enabled() { 0.0 } else { seconds }
+}
+
 fn apply_shared_layout(style: &mut egui::Style) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.interact_size = egui::vec2(40.0, 26.0);
     style.spacing.slider_width = 120.0;
     style.spacing.menu_margin = egui::Margin::same(6);
-    style.animation_time = 0.12;
+    style.animation_time = if reduced_motion_enabled() { 0.0 } else { 0.12 };
     style
         .text_styles
         .insert(TextStyle::Body, FontId::proportional(13.0));
