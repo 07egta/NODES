@@ -1597,17 +1597,27 @@ pub fn write_step(path: &Path, node: &Node, evaluation: &Evaluation) -> Result<u
 }
 
 pub(crate) fn read_3dm_breps(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {
+    read_3dm_breps_with_warnings(path, stop).map(|(tree, _)| tree)
+}
+
+/// Keep existing read notices alongside, not inside, the geometry tree.
+pub(crate) fn read_3dm_breps_with_warnings(
+    path: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Tree, Vec<String>), String> {
     cancelled(stop)?;
-    let bodies = crate::import::read_brep_file(path, stop)?;
-    Ok(Tree {
+    let scene = crate::import::read_brep_scene_file(path, stop)?;
+    let tree = Tree {
         branches: BTreeMap::from([(
             vec![0],
-            bodies
+            scene
+                .breps
                 .into_iter()
                 .map(|body| Value::Brep(Arc::new(body)))
                 .collect(),
         )]),
-    })
+    };
+    Ok((tree, scene.warnings))
 }
 
 pub(crate) fn read_step(path: &str, stop: &dyn Fn() -> bool) -> Result<Tree, String> {

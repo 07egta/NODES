@@ -18,7 +18,7 @@ use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
     annotations, cluster,
     diagnostics::{self, DiagnosticReport},
-    engine::{Evaluation, Evaluator},
+    engine::{Evaluation, Evaluator, ImportReports},
     gcode,
     latest_channel::{self, LatestReceiver, LatestSender},
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod import_result;
 
 struct ComputeRequest {
     revision: u64,
@@ -42,6 +43,7 @@ struct ComputeRequest {
 struct ComputeResult {
     revision: u64,
     evaluation: Evaluation,
+    import_reports: ImportReports,
     diagnostics: DiagnosticReport,
 }
 struct Worker {
@@ -65,9 +67,10 @@ impl Worker {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
-                    let result = evaluator.evaluate(&request.graph, &|| {
-                        revision.load(Ordering::Relaxed) != request.revision
-                    });
+                    let (result, import_reports) =
+                        evaluator.evaluate_with_import_reports(&request.graph, &|| {
+                            revision.load(Ordering::Relaxed) != request.revision
+                        });
                     if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
                         // Derive diagnostics once from the matching graph snapshot, away
                         // from the UI thread. Stop obsolete analysis so a newer edit can
@@ -86,6 +89,7 @@ impl Worker {
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
+                                import_reports,
                                 diagnostics,
                             })
                             .is_err()
@@ -292,6 +296,7 @@ pub struct NodesApp {
     viewport: Viewport,
     worker: Worker,
     evaluation: Option<Evaluation>,
+    import_reports: ImportReports,
     /// Bumped whenever `evaluation` is replaced; keys the preview-item cache.
     evaluation_serial: u64,
     /// Preview items of the last frame, reused while nothing they depend on changed.
@@ -481,6 +486,7 @@ impl NodesApp {
             viewport: Viewport::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
+            import_reports: ImportReports::new(),
             evaluation_serial: 0,
             preview_cache: None,
             diagnostics: None,
@@ -621,6 +627,7 @@ impl NodesApp {
                             primary_busy,
                         );
                         self.evaluation = Some(result.evaluation);
+                        self.import_reports = result.import_reports;
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
                         self.result_revision = result.revision;
@@ -877,6 +884,7 @@ impl NodesApp {
             self.viewport = Viewport::default();
             self.preview_revision = None;
             self.evaluation = None;
+            self.import_reports.clear();
             // The next queue_compute must publish the new revision even though
             // the old document may still have a snapshot in flight.
             self.in_flight = None;
@@ -3175,6 +3183,18 @@ impl NodesApp {
             NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport
         ) {
             self.import_panel(ui, &node);
+            // Inspector edits earlier in this frame have not queued their
+            // revision yet. Never describe the previous file/parameters.
+            let current = !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph);
+            import_result::show(
+                ui,
+                &node,
+                current,
+                self.worker_failed,
+                self.evaluation.as_ref(),
+                &self.import_reports,
+            );
         }
         if node.kind == NodeKind::ExactSketch {
             crate::sketch_ui::editor(ui, &mut self.project.graph, id);
@@ -4370,6 +4390,7 @@ impl NodesApp {
                     self.viewport = Viewport::default();
                     self.preview_revision = None;
                     self.evaluation = None;
+                    self.import_reports.clear();
                     // Do not let the previous document's in-flight revision
                     // block (or be mistaken for) the recovery document's work.
                     self.in_flight = None;

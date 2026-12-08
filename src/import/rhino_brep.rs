@@ -94,6 +94,14 @@ pub fn parse_3dm_breps(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Vec<Br
 
 /// Reads a `.3dm` file from disk and returns its planar B-rep bodies.
 pub fn read_brep_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<BrepValue>, String> {
+    read_brep_scene_file(path, cancel).map(|scene| scene.breps)
+}
+
+/// Same bounded read and decoder, retaining the existing skipped-body notices.
+pub(crate) fn read_brep_scene_file(
+    path: &str,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BrepScene, String> {
     let path = path.trim();
     if path.is_empty() {
         return Err("「ファイルを選ぶ」から .3dm ファイルを指定してください。".into());
@@ -115,7 +123,7 @@ pub fn read_brep_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Vec<BrepV
             file_read_message(error, "3DM ファイル")
         }
     })?;
-    parse_3dm_breps(&bytes, cancel)
+    parse_3dm_brep_scene(&bytes, cancel)
 }
 
 /// One shell of exact planar topology, gathered from the decoded model.

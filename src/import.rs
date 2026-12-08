@@ -11,6 +11,7 @@
 mod rhino;
 mod rhino_brep;
 pub use rhino::parse_3dm;
+pub(crate) use rhino_brep::read_brep_scene_file;
 pub use rhino_brep::{BrepScene, parse_3dm_brep_scene, parse_3dm_breps, read_brep_file};
 
 use crate::engine::{cancelled, cross, length, sub};

@@ -143,10 +143,41 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
             })
 }
 
+/// Existing reader notices for an accepted top-level import. Keep the count exact
+/// and the retained preview bounded; geometry and downstream values are unchanged.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ImportWarningSummary {
+    pub total: usize,
+    pub details: Vec<String>,
+}
+
+impl ImportWarningSummary {
+    fn from_messages(messages: Vec<String>) -> Self {
+        let total = messages.len();
+        let details = messages
+            .into_iter()
+            .take(8)
+            .map(|message| {
+                let mut chars = message.chars();
+                let mut shown: String = chars.by_ref().take(256).collect();
+                if chars.next().is_some() {
+                    shown.push('…');
+                }
+                shown
+            })
+            .collect();
+        Self { total, details }
+    }
+}
+
+pub type ImportReports = BTreeMap<NodeId, Arc<ImportWarningSummary>>;
+type NodeOutcome = (Result<Tree, String>, Option<Arc<ImportWarningSummary>>);
+
 struct Cache {
     key: Key,
     revision: u64,
     result: Result<Tree, String>,
+    import_warnings: Option<Arc<ImportWarningSummary>>,
     weight: usize,
 }
 #[derive(Default)]
@@ -191,8 +222,19 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_with_import_reports(graph, cancel).0
+    }
+
+    /// The report sidecar belongs to this exact evaluation, including cache hits.
+    /// Missing metadata is not proof that a reader produced no warnings.
+    pub fn evaluate_with_import_reports(
+        &mut self,
+        graph: &Graph,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> (Evaluation, ImportReports) {
         let start = Instant::now();
         let mut out = Evaluation::default();
+        let mut reports = ImportReports::new();
         // Latch cancellation: a one-shot callback must not become a cached node error.
         let stopped = AtomicBool::new(false);
         let stop = || {
@@ -204,7 +246,7 @@ impl Evaluator {
         if stop() {
             out.cancelled = true;
             out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-            return out;
+            return (out, reports);
         }
         let order = match graph.topological_nodes() {
             Ok(o) => o,
@@ -214,7 +256,7 @@ impl Evaluator {
                 }
                 out.cancelled = stop();
                 out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-                return out;
+                return (out, reports);
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
@@ -267,7 +309,13 @@ impl Evaluator {
                     .cache
                     .get(&id)
                     .filter(|c| c.key.matches(node, &revisions, &extra, remote))
-                    .map(|c| (c.result.clone(), c.revision, c.weight));
+                    .map(|c| {
+                        (
+                            (c.result.clone(), c.import_warnings.clone()),
+                            c.revision,
+                            c.weight,
+                        )
+                    });
                 let key = if hit.is_some() {
                     None
                 } else {
@@ -305,8 +353,12 @@ impl Evaluator {
                                 break;
                             }
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = evaluate_with_import_report(
+                                graph,
+                                slots[i].node,
+                                outputs,
+                                &stop,
+                            );
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -343,7 +395,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = evaluate_with_import_report(graph, slots[i].node, outputs, &stop);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -355,36 +407,37 @@ impl Evaluator {
                 let phase3 = Instant::now();
                 let id = slot.id;
                 let base = slot.prep + slot.compute;
-                let (result, revision, is_cached, weight) = match (slot.hit, slot.fresh) {
-                    (Some((r, rev, weight)), _) => (r, rev, true, weight),
-                    (None, Some(r)) => {
-                        let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
-                        // A changed input does not necessarily change the output (e.g.
-                        // multiplication by zero). Keep the old dependency revision
-                        // when the complete successful result is exactly unchanged.
-                        // Errors, evicted entries and new geometry remain conservative.
-                        let unchanged = self.cache.get(&id).and_then(|old| {
-                            if old.weight != weight {
-                                return None;
-                            }
-                            match (&old.result, &r) {
-                                (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
-                                _ => None,
-                            }
-                        });
-                        let revision = unchanged.unwrap_or_else(|| {
-                            self.revision = self.revision.wrapping_add(1).max(1);
-                            self.revision
-                        });
-                        (r, revision, false, weight)
-                    }
-                    (None, None) => {
-                        out.cancelled = true;
-                        out.node_timings
-                            .insert(id, NodeTiming::spent(base + phase3.elapsed(), false));
-                        break 'levels;
-                    }
-                };
+                let ((result, import_warnings), revision, is_cached, weight) =
+                    match (slot.hit, slot.fresh) {
+                        (Some((outcome, rev, weight)), _) => (outcome, rev, true, weight),
+                        (None, Some((r, warnings))) => {
+                            let weight = r.as_ref().map(Tree::weight).unwrap_or(0);
+                            // A changed input does not necessarily change the output (e.g.
+                            // multiplication by zero). Keep the old dependency revision
+                            // when the complete successful result is exactly unchanged.
+                            // Errors, evicted entries and new geometry remain conservative.
+                            let unchanged = self.cache.get(&id).and_then(|old| {
+                                if old.weight != weight {
+                                    return None;
+                                }
+                                match (&old.result, &r) {
+                                    (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
+                                    _ => None,
+                                }
+                            });
+                            let revision = unchanged.unwrap_or_else(|| {
+                                self.revision = self.revision.wrapping_add(1).max(1);
+                                self.revision
+                            });
+                            ((r, warnings), revision, false, weight)
+                        }
+                        (None, None) => {
+                            out.cancelled = true;
+                            out.node_timings
+                                .insert(id, NodeTiming::spent(base + phase3.elapsed(), false));
+                            break 'levels;
+                        }
+                    };
                 if is_cached {
                     out.cached += 1;
                 } else {
@@ -420,11 +473,15 @@ impl Evaluator {
                             key,
                             revision,
                             result: result.clone(),
+                            import_warnings: import_warnings.clone(),
                             weight,
                         },
                     );
                 }
                 revisions.insert(id, revision);
+                if let Some(warnings) = import_warnings {
+                    reports.insert(id, warnings);
+                }
                 out.outputs.insert(id, result);
                 out.node_timings
                     .insert(id, NodeTiming::spent(base + phase3.elapsed(), is_cached));
@@ -434,7 +491,7 @@ impl Evaluator {
         // Observe cancellation before returning even when no fresh slot was missing.
         out.cancelled |= stop();
         out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
-        out
+        (out, reports)
     }
 }
 
@@ -449,7 +506,7 @@ const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
 const MAX_LEVEL_BATCH_NODES: usize = MAX_THREADS;
 
 /// A node computed in phase 2: the result (`None` when cancelled) and the time it took.
-type Computed = (Option<Result<Tree, String>>, Duration);
+type Computed = (Option<NodeOutcome>, Duration);
 
 struct Slot<'a> {
     id: NodeId,
@@ -457,8 +514,8 @@ struct Slot<'a> {
     /// Cache key, built only for nodes that are not cache hits.
     key: Option<Key>,
     /// Cached result, its revision and its weight.
-    hit: Option<(Result<Tree, String>, u64, usize)>,
-    fresh: Option<Result<Tree, String>>,
+    hit: Option<(NodeOutcome, u64, usize)>,
+    fresh: Option<NodeOutcome>,
     /// Time spent preparing the cache key, and computing the node.
     prep: Duration,
     compute: Duration,
@@ -579,10 +636,34 @@ pub(crate) fn node_inputs<'a>(
     Ok(inputs)
 }
 
+fn evaluate_with_import_report(
+    graph: &Graph,
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    cancel: &dyn Fn() -> bool,
+) -> NodeOutcome {
+    if node.kind == NodeKind::Exact3dmImport && node.baked.is_none() {
+        let mut report = None;
+        let result = evaluate_node_with_import_report(node, outputs, cancel, Some(&mut report));
+        (result, report)
+    } else {
+        (crate::cluster::evaluate_any(graph, node, outputs, cancel), None)
+    }
+}
+
 pub(crate) fn evaluate_node(
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
     cancel: &dyn Fn() -> bool,
+) -> Result<Tree, String> {
+    evaluate_node_with_import_report(node, outputs, cancel, None)
+}
+
+fn evaluate_node_with_import_report(
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    cancel: &dyn Fn() -> bool,
+    report: Option<&mut Option<Arc<ImportWarningSummary>>>,
 ) -> Result<Tree, String> {
     // A fixed node returns its stored value and never runs its (cut) upstream computation.
     if let Some(baked) = &node.baked {
@@ -640,6 +721,13 @@ pub(crate) fn evaluate_node(
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
     }
     if node.kind == NodeKind::Exact3dmImport {
+        if let Some(report) = report {
+            let (tree, warnings) =
+                crate::nurbs_nodes::read_3dm_breps_with_warnings(&node.script, cancel)?;
+            let tree = checked_tree(tree, cancel)?;
+            *report = Some(Arc::new(ImportWarningSummary::from_messages(warnings)));
+            return Ok(tree);
+        }
         return checked_tree(
             crate::nurbs_nodes::read_3dm_breps(&node.script, cancel)?,
             cancel,
