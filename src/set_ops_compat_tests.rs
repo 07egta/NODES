@@ -101,7 +101,7 @@ fn point_membership_does_not_apply_an_implicit_coordinate_tolerance() {
         ]
     );
     assert!(evaluate(K::SetIntersection, &a, &b).is_empty());
-    assert_eq!(evaluate(K::SetDifference, &a, &b), a);
+    assert_eq!(evaluate(K::SetDifference, &a, &b), vec![a[0].clone()]);
     assert_eq!(
         evaluate(K::SetSymmetricDifference, &a, &b),
         vec![a[0].clone(), b[0].clone()]
