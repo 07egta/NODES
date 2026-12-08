@@ -6,6 +6,8 @@ use nodes::reconstruction::{
     GridRecovery, StrokeFrame, fit_ordered_stroke, fit_organized_grid, prepare_unorganized_scan,
 };
 use nodes::surface_kernel::{ExactSurface, Surface, SurfaceValue};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -29,12 +31,27 @@ fn pen_noise_and_calibrated_corners() {
     assert!((fit.stats.max - 0.04).abs() < 1e-12);
     assert!((fit.stats.rms - 0.04 * (10.0_f64 / 21.).sqrt()).abs() < 1e-12);
     let g = fit.curve.geometry.as_ref().unwrap();
-    assert_eq!(g.as_nurbs().unwrap().control_points(), [[10., 20., 30.], [10., 60., 30.]]);
-    println!("stroke: {:?}, max={}, rms={}", start.elapsed(), fit.stats.max, fit.stats.rms);
+    assert_eq!(
+        g.as_nurbs().unwrap().control_points(),
+        [[10., 20., 30.], [10., 60., 30.]]
+    );
+    println!(
+        "stroke: {:?}, max={}, rms={}",
+        start.elapsed(),
+        fit.stats.max,
+        fit.stats.rms
+    );
 
     let ring = [
-        [0., 0.], [1., 0.], [2., 0.], [2., 1.], [2., 2.],
-        [1., 2.], [0., 2.], [0., 1.], [0., 0.],
+        [0., 0.],
+        [1., 0.],
+        [2., 0.],
+        [2., 1.],
+        [2., 2.],
+        [1., 2.],
+        [0., 2.],
+        [0., 1.],
+        [0., 0.],
     ];
     let fit = fit_ordered_stroke(&ring, frame(), 0.001, true, &|| false).unwrap();
     assert!(fit.curve.closed);
@@ -55,7 +72,9 @@ fn grid(n: usize, m: usize, curved: bool) -> Vec<Option<[f64; 3]>> {
                 let x = i as f64 / (n - 1) as f64;
                 let y = j as f64 / (m - 1) as f64;
                 let z = if curved {
-                    0.3 * x * x + 0.2 * y * y + 0.1 * x * y
+                    0.3 * x * x
+                        + 0.2 * y * y
+                        + 0.1 * x * y
                         + if (i + j) % 2 == 0 { 0.002 } else { -0.002 }
                 } else {
                     2. * x - y
@@ -72,7 +91,10 @@ fn grid_fit_residuals_and_missing_regions() {
         let samples = grid(41, 33, curved);
         let start = Instant::now();
         let GridRecovery::Candidate {
-            surface, residuals, stats, outside_tolerance,
+            surface,
+            residuals,
+            stats,
+            outside_tolerance,
         } = fit_organized_grid(&samples, [41, 33], [6, 5], tolerance, &|| false).unwrap()
         else {
             panic!("expected complete grid");
@@ -80,24 +102,35 @@ fn grid_fit_residuals_and_missing_regions() {
         assert!(outside_tolerance.is_empty());
         assert_eq!(stats.count, samples.len());
         assert!(stats.max <= tolerance);
-        let ExactSurface::Nurbs { nu, nv, pu, pv, .. } = surface.geometry().exact_form().unwrap()
+        let ExactSurface::Nurbs { nu, nv, pu, pv, .. } =
+            surface.geometry().exact_form().unwrap()
         else {
             panic!("expected editable NURBS");
         };
         assert_eq!([nu, nv, pu, pv], [6, 5, 1, 1]);
         for (i, &p) in samples.iter().enumerate() {
             let p = p.unwrap();
-            let q = surface.geometry().evaluate((i / 33) as f64 / 40., (i % 33) as f64 / 32.)
-                .unwrap().point;
+            let q = surface
+                .geometry()
+                .evaluate((i / 33) as f64 / 40., (i % 33) as f64 / 32.)
+                .unwrap()
+                .point;
             let d = p.iter().zip(q).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
             assert!((d - residuals[i]).abs() < 1e-12);
         }
-        println!("grid curved={curved}: {:?}, max={}, rms={}, patches=1", start.elapsed(), stats.max, stats.rms);
+        println!(
+            "grid curved={curved}: {:?}, max={}, rms={}, patches=1",
+            start.elapsed(),
+            stats.max,
+            stats.rms
+        );
     }
     let mut samples = grid(5, 5, true);
     samples[12] = None;
-    let GridRecovery::Missing { missing_indices, unassigned_indices } =
-        fit_organized_grid(&samples, [5, 5], [3, 3], 0.1, &|| false).unwrap()
+    let GridRecovery::Missing {
+        missing_indices,
+        unassigned_indices,
+    } = fit_organized_grid(&samples, [5, 5], [3, 3], 0.1, &|| false).unwrap()
     else {
         panic!("must not fill unseen samples");
     };
@@ -107,8 +140,9 @@ fn grid_fit_residuals_and_missing_regions() {
     assert!(fit_organized_grid(&samples, [5, 5], [3, 3], 0.1, &|| true).is_err());
     assert!(fit_organized_grid(&samples, [usize::MAX, 5], [3, 3], 0.1, &|| false).is_err());
 
-    let GridRecovery::Candidate { outside_tolerance, .. } =
-        fit_organized_grid(&grid(9, 9, true), [9, 9], [2, 2], 0.001, &|| false).unwrap()
+    let GridRecovery::Candidate {
+        outside_tolerance, ..
+    } = fit_organized_grid(&grid(9, 9, true), [9, 9], [2, 2], 0.001, &|| false).unwrap()
     else {
         panic!("expected flagged approximate candidate");
     };
@@ -131,8 +165,15 @@ fn reuse_point_cloud_preprocessing() {
 
 #[test]
 fn native_curve_surface_bake_reload_and_control_edit_undo() {
-    let curve = fit_ordered_stroke(&[[0., 0.], [1., 1.], [2., 0.]], frame(), 0., false, &|| false)
-        .unwrap().curve;
+    let curve = fit_ordered_stroke(
+        &[[0., 0.], [1., 1.], [2., 0.]],
+        frame(),
+        0.,
+        false,
+        &|| false,
+    )
+    .unwrap()
+    .curve;
     let GridRecovery::Candidate { surface, .. } =
         fit_organized_grid(&grid(5, 5, true), [5, 5], [3, 3], 0.1, &|| false).unwrap()
     else {
@@ -166,9 +207,61 @@ fn native_curve_surface_bake_reload_and_control_edit_undo() {
     project.graph.unbake_node(surface_id).unwrap();
     project.graph.bake_node(surface_id, &edited_tree).unwrap();
     let edited_reload = decode_project(&encode_normal_copy(&project).unwrap()).unwrap();
-    assert_eq!(Evaluator::default().evaluate(&edited_reload.graph, &|| false)
-        .outputs[&surface_id].as_ref().unwrap(), &edited_tree);
+    assert_eq!(
+        Evaluator::default()
+            .evaluate(&edited_reload.graph, &|| false)
+            .outputs[&surface_id]
+            .as_ref()
+            .unwrap(),
+        &edited_tree
+    );
     assert!(history.undo(&mut project));
-    assert_eq!(Evaluator::default().evaluate(&project.graph, &|| false)
-        .outputs[&surface_id].as_ref().unwrap(), original_surface);
+    assert_eq!(
+        Evaluator::default()
+            .evaluate(&project.graph, &|| false)
+            .outputs[&surface_id]
+            .as_ref()
+            .unwrap(),
+        original_surface
+    );
+}
+
+fn run_cli(input: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nodes-reconstruct"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn standalone_cli_emits_native_project_only_for_reviewable_candidate() {
+    let output = run_cli(
+        r#"{"kind":"stroke","samples":[[0,0],[1,1],[2,0]],
+        "frame":{"origin":[0,0,0],"x":[1,0,0],"y":[0,1,0],"units_per_sample":2},
+        "closed":false,"tolerance":0.01}"#,
+    );
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["status"], "candidate_requires_review");
+    let project = decode_project(&output.stdout).unwrap();
+    assert_eq!(project.graph.nodes.len(), 1);
+    assert!(project.graph.nodes[0].baked.is_some());
+    let missing = run_cli(
+        r#"{"kind":"grid","samples":[[0,0,0],[0,1,0],null,[1,1,0]],
+        "dimensions":[2,2],"controls":[2,2],"tolerance":0.01}"#,
+    );
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(missing.stdout.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(report["status"], "missing_samples");
+    assert_eq!(report["missing_indices"], serde_json::json!([2]));
 }

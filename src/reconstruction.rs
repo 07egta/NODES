@@ -151,20 +151,20 @@ pub fn fit_ordered_stroke(
         keep[pivot] = true;
         stack = vec![(0, pivot), (pivot, last)];
     }
-    let mut work = 0;
+    let mut work = 0_usize;
     while let Some((a, b)) = stack.pop() {
         cancel(stop)?;
         let mut worst = tolerance;
         let mut split = None;
-        for i in a + 1..b {
+        for (i, &point) in points.iter().enumerate().take(b).skip(a + 1) {
             work += 1;
             if work > MAX_STROKE_WORK {
                 return Err("輪郭近似の計算上限です。短い線に分割してください。".into());
             }
-            if work % 256 == 0 {
+            if work.is_multiple_of(256) {
                 cancel(stop)?;
             }
-            let d = segment_distance(points[i], points[a], points[b]);
+            let d = segment_distance(point, points[a], points[b]);
             if d > worst {
                 worst = d;
                 split = Some(i);
@@ -201,8 +201,9 @@ pub fn fit_ordered_stroke(
     for w in retained_indices.windows(2) {
         let (a, b) = (w[0], w[1]);
         cancel(stop)?;
-        for i in a + 1..b {
-            residuals[i] = segment_distance(points[i], points[a], points[b]);
+        for (residual, &point) in residuals.iter_mut().zip(&points).take(b).skip(a + 1) {
+            cancel(stop)?;
+            *residual = segment_distance(point, points[a], points[b]);
         }
     }
     let stats = point_cloud::deviation_stats(&residuals)?;
