@@ -52,7 +52,10 @@ pub(super) fn try_length(curve: &CurveGeometry) -> Option<f64> {
 // Only skip quadrature when their gap is much smaller than the existing
 // relative tolerance; the midpoint is then within half the geometric gap.
 fn straight_bezier(n: &NurbsCurve) -> Option<f64> {
-    if n.h.len() != n.degree + 1 {
+    if n.h.len() != n.degree + 1
+        || n.knots[..=n.degree].iter().any(|&k| k != 0.)
+        || n.knots[n.degree + 1..].iter().any(|&k| k != 1.)
+    {
         return None;
     }
     let p = |i: usize| super::xyz(n.h[i]);
@@ -295,6 +298,15 @@ mod tests {
             )
             .unwrap(),
         );
+        let unclamped = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![[0.; 3], [1., 0., 0.], [2., 0., 0.]],
+                vec![1.; 3],
+                vec![-2., -1., 0., 1., 2., 3.],
+            )
+            .unwrap(),
+        );
         let skew = CurveGeometry::helix(
             [0.; 3],
             [1., 0., 0.],
@@ -316,6 +328,7 @@ mod tests {
         for c in [
             ellipse,
             weak,
+            unclamped,
             skew,
             spiral,
             arc(24.).subcurve(0.2, 0.8).unwrap(),
