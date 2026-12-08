@@ -114,3 +114,10 @@ path = "fuzz_targets/multi_port.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pipeline_probe"
+path = "fuzz_targets/pipeline_probe.rs"
+test = false
+doc = false
+bench = false
