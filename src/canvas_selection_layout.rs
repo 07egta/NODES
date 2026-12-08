@@ -41,6 +41,10 @@ impl GraphCanvas {
         self.layout_pins.extend(movable);
     }
 
+    pub(crate) fn unpin_layout_selection(&mut self) {
+        self.layout_pins.retain(|id| !self.selected.contains(id));
+    }
+
     pub(crate) fn clear_layout_pins(&mut self) {
         self.layout_pins.clear();
     }
@@ -64,6 +68,10 @@ impl GraphCanvas {
         // all other gesture state in this canvas; no graph or history copy.
         let original = std::mem::replace(&mut self.selected, movable);
         let fits = match command {
+            SelectionLayout::Align(axis, 0) => {
+                self.align_selected(p, axis);
+                true
+            }
             SelectionLayout::Align(axis, edge) => {
                 self.align_selected_edge(p, axis, edge);
                 true
@@ -239,6 +247,24 @@ mod tests {
     }
 
     #[test]
+    fn grid_round_trips_via_existing_history() {
+        let (mut canvas, mut p, _) = fixture();
+        let before = p.clone();
+        let mut history = nodes::persistence::History::default();
+        history.checkpoint(&p);
+        assert!(canvas.run_selection_layout(&mut p, SelectionLayout::Grid));
+        let after = p.clone();
+        assert_ne!(before, after);
+        assert!(history.undo(&mut p));
+        canvas.restore_graph(&p.graph);
+        assert_eq!(p, before);
+        assert_eq!(canvas.layout_pinned_count(&p.graph), 0);
+        assert!(history.redo(&mut p));
+        canvas.restore_graph(&p.graph);
+        assert_eq!(p, after);
+    }
+
+    #[test]
     fn grid_boundary_ties_and_insufficient_movable_selection() {
         let mut g = Graph::default();
         let a = g.add(NodeKind::Number, [1e6, -1e6]).unwrap();
@@ -261,6 +287,13 @@ mod tests {
             assert!(canvas.run_selection_layout(&mut p, cmd));
             assert_eq!(p, before);
         }
+        canvas.select_only(a);
+        canvas.unpin_layout_selection();
+        assert_eq!(canvas.layout_pinned_count(&p.graph), 1);
+        canvas.selected.extend([b, NodeId::MAX]);
+        assert_eq!(canvas.layout_movable_count(&p.graph), 1);
+        assert!(canvas.run_selection_layout(&mut p, SelectionLayout::Grid));
+        assert_eq!(p, before);
         canvas.restore_graph(&p.graph);
         assert_eq!(canvas.layout_pinned_count(&p.graph), 0);
         assert_eq!(canvas.layout_movable_count(&p.graph), 2);

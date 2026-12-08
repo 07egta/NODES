@@ -3506,6 +3506,13 @@ impl NodesApp {
                             }
                             ui.menu_button("整列ほか", |ui| {
                                 let pinned = self.canvas.layout_pinned_count(&self.project.graph);
+                                let selected_live = self
+                                    .project
+                                    .graph
+                                    .nodes
+                                    .iter()
+                                    .filter(|node| self.canvas.selected.contains(&node.id))
+                                    .count();
                                 if ui
                                     .add_enabled(pinned == 0, egui::Button::new("全体を自動整列"))
                                     .on_hover_text("位置固定を解除すると全体を自動整列できます")
@@ -3557,13 +3564,26 @@ impl NodesApp {
                                     }
                                 }
                                 ui.separator();
-                                ui.label(theme::small(format!("整列・配置の位置固定: {pinned}")));
+                                let selected_pinned = selected_live.saturating_sub(n);
+                                ui.label(theme::small(format!(
+                                    "整列・配置の位置固定: {pinned}（選択中 {selected_pinned}）"
+                                )));
                                 if ui
                                     .add_enabled(n > 0, egui::Button::new("選択を位置固定"))
                                     .on_hover_text("整列・配置のみ対象外。ドラッグ可。Undo/Redo・作品切替で解除")
                                     .clicked()
                                 {
                                     self.canvas.pin_layout_selection(&self.project.graph);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        selected_pinned > 0,
+                                        egui::Button::new("選択の位置固定を解除"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.canvas.unpin_layout_selection();
                                     ui.close();
                                 }
                                 if ui

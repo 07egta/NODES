@@ -23,7 +23,7 @@ Grid order: original y, then x, then stable NodeId; columns = ceil(sqrt(count));
 1. Create two Number cards and a Reroute, plus two extra cards. Connect A to B. Select only P; menu 整列ほか → 選択を位置固定. Shift-select A/B/C while retaining P. Verify count and that only movable cards determine alignment/gap targets.
 2. Run each selection command independently, undo or recreate/reset the fixture and re-pin P between operations. Compare positions (world coordinates, not screen pixels); confirm other axis, P, U, wire, input values and selection unchanged.
 3. Repeat at 25%, 100%, 200%, 400% canvas zoom, also different pan. If UI zoom bounds prevent a value, test the nearest available zoom; native fixture covers all four values. Toggle existing 格子に吸着 and repeat explicit grid; command is independent of drag snapping.
-4. Verify all pinned and insufficient live selections disable the relevant commands; full auto-arrange disabled while a live pin exists. Clear all pins to restore normal actions. Undo/Redo and replacement project clear pins to avoid reused IDs. Pins are not saved, do not disable evaluation, and do not stop manual drag or group drag.
+4. Verify all pinned and insufficient live selections disable the relevant commands; full auto-arrange disabled while a live pin exists. Unpin only the selected pins or clear all pins to restore normal actions. Undo/Redo and replacement project clear pins to avoid reused IDs. Pins are not saved, do not disable evaluation, and do not stop manual drag or group drag.
 5. Check undo and redo of grid positions through existing UI history and inspect screenshot on physical Windows. These manual steps are **not yet performed**. Fixed-output (baked) and off nodes are not position locks.
 
 ## Automated
