@@ -13,7 +13,7 @@ use super::{
 use serde::Deserialize;
 use std::cell::Cell;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -63,6 +63,7 @@ pub enum Phase {
     ValidatingProject,
     WritingProject,
     ScanningBinaryStl,
+    ScanningXyz,
     /// Temporary file has been flushed and synced, but NOT published yet.
     Staged,
 }
@@ -132,7 +133,7 @@ impl SourceStamp {
     }
 }
 
-struct ProjectReader<'a> {
+struct ExactReader<'a> {
     inner: &'a mut File,
     expected: u64,
     seen: u64,
@@ -141,16 +142,15 @@ struct ProjectReader<'a> {
     progress: &'a dyn Fn(Progress),
 }
 
-impl Read for ProjectReader<'_> {
+impl Read for ExactReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         check_cancel(self.cancel)?;
         if buffer.is_empty() {
             return Ok(0);
         }
         // Allow one sentinel byte to distinguish exact EOF from growing input.
-        let limit = buffer
-            .len()
-            .min((self.expected - self.seen + 1) as usize);
+        let limit = (buffer.len() as u64)
+            .min((self.expected - self.seen).saturating_add(1)) as usize;
         let n = loop {
             match self.inner.read(&mut buffer[..limit]) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => check_cancel(self.cancel)?,
@@ -180,7 +180,7 @@ fn decode_from_file<T: serde::de::DeserializeOwned>(
     notify(progress, phase, 0, Some(stamp.len));
     serde_json::from_reader(BufReader::with_capacity(
         budget.chunk_bytes,
-        ProjectReader {
+        ExactReader {
             inner: file,
             expected: stamp.len,
             seen: 0,
@@ -465,4 +465,125 @@ pub fn copy_binary_stl(
     result
         .get()
         .ok_or_else(|| "Binary STL の内部結果がありません。".into())
+}
+
+/// Complete, bounded-memory XYZ scan; empty/comment-only files have no bounds.
+/// No point cloud is materialized and units are not inferred.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RawXyzSummary {
+    pub points: u64,
+    pub source_bytes: u64,
+    pub bounds: Option<([f64; 3], [f64; 3])>,
+    /// Configured input + line payload buffers, not process RSS.
+    pub buffer_bytes: usize,
+}
+
+fn scan_xyz_to(
+    path: &Path,
+    budget: IoBudget,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(Progress),
+    sink: &mut dyn Write,
+) -> io::Result<RawXyzSummary> {
+    check_cancel(cancel)?;
+    let (mut file, stamp) = SourceStamp::open(path, budget.max_file_bytes)?;
+    notify(progress, Phase::ScanningXyz, 0, Some(stamp.len));
+    let mut reader = BufReader::with_capacity(
+        budget.chunk_bytes,
+        ExactReader {
+            inner: &mut file,
+            expected: stamp.len,
+            seen: 0,
+            phase: Phase::ScanningXyz,
+            cancel,
+            progress,
+        },
+    );
+    // Limit even a single malformed/no-newline record. One sentinel byte
+    // distinguishes exactly-at-budget from oversized lines.
+    let mut line = Vec::new();
+    line.try_reserve_exact(budget.chunk_bytes + 1)
+        .map_err(io::Error::other)?;
+    let mut points = 0u64;
+    let mut line_number = 0u64;
+    let mut bounds: Option<([f64; 3], [f64; 3])> = None;
+    loop {
+        check_cancel(cancel)?;
+        line.clear();
+        let n = (&mut reader)
+            .take((budget.chunk_bytes + 1) as u64)
+            .read_until(b'\n', &mut line)?;
+        if n == 0 {
+            break;
+        }
+        if n > budget.chunk_bytes {
+            return Err(io::Error::other("XYZ の行が I/O チャンク予算を超えています。"));
+        }
+        line_number += 1;
+        let text = std::str::from_utf8(&line)
+            .map_err(|_| io::Error::other("XYZはUTF-8で保存してください。"))?;
+        if let Some(point) =
+            crate::point_cloud::parse_xyz_line(text, line_number).map_err(io::Error::other)?
+        {
+            points += 1;
+            if let Some((min, max)) = &mut bounds {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(point[axis]);
+                    max[axis] = max[axis].max(point[axis]);
+                }
+            } else {
+                bounds = Some((point, point));
+            }
+        }
+        sink.write_all(&line)?;
+    }
+    drop(reader);
+    stamp.verify(&file)?;
+    check_cancel(cancel)?;
+    Ok(RawXyzSummary {
+        points,
+        source_bytes: stamp.len,
+        bounds,
+        buffer_bytes: 2 * budget.chunk_bytes + 1,
+    })
+}
+
+/// Out-of-core XYZ count/bounds only. The original in-memory decoder's
+/// 128 MiB/1M point cap is unchanged. This inspection has its own file cap
+/// and rejects a line longer than the configured chunk (including newline).
+pub fn scan_xyz(
+    path: &Path,
+    budget: IoBudget,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(Progress),
+) -> Result<RawXyzSummary, String> {
+    scan_xyz_to(path, budget, cancel, progress, &mut io::sink()).map_err(|e| e.to_string())
+}
+
+/// Validate and atomically copy original XYZ bytes, including comments and
+/// line endings. No coordinate reformatting, topology, or partial output.
+pub fn copy_xyz(
+    source: &Path,
+    destination: &Path,
+    budget: IoBudget,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(Progress),
+) -> Result<RawXyzSummary, String> {
+    check_cancel(cancel).map_err(|e| e.to_string())?;
+    let result = Cell::new(None);
+    atomic_write_after_staging(
+        destination,
+        |file| {
+            result.set(Some(scan_xyz_to(source, budget, cancel, progress, file)?));
+            Ok(())
+        },
+        || {
+            let bytes = result.get().map_or(0, |s| s.source_bytes);
+            notify(progress, Phase::Staged, bytes, Some(bytes));
+            check_cancel(cancel).map_err(|e| e.to_string())
+        },
+    )?;
+    result
+        .get()
+        .ok_or_else(|| "XYZ の内部結果がありません。".into())
 }
