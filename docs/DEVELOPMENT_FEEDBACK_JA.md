@@ -1273,3 +1273,8 @@
 
 - [#515](https://github.com/07egta/NODES/pull/515) を [main `0026bde`](https://github.com/07egta/NODES/commit/0026bdeb0f12f2f3a119e5687a5c318912f27807) に統合。IGESの点の整数座標を曲面への参照と誤認して曲面が抜ける不具合を修正。[統合前の厳密な候補CI](https://github.com/07egta/NODES/actions/runs/48164864837) はLinux 2,225件・Windows 2,221件が成功し、Windows ZIPの1,033ファイルと展開後CLIを確認。統合コミットのコード内容は検証候補と一致し、[統合後の検証](https://github.com/07egta/NODES/actions/runs/48175516891) も開始。
 - [#1905](https://github.com/07egta/NODES/pull/1905) は旧mainでLinux・WindowsのCIに合格し、Windows配布物の構成とハッシュを確認。数値修正を変えずに新mainと組み合わせ、[再検証](https://github.com/07egta/NODES/actions/runs/48175938854) を開始した。新候補の検証が終わるまでマージ保留。
+
+### 2026-12-09 07:33（日本時間）
+
+- [#595](https://github.com/07egta/NODES/pull/595) は[旧mainの候補CI](https://github.com/07egta/NODES/actions/runs/48166305434)でLinux 2,226件・Windows 2,222件が合格。Windows配布ZIPの1,033ファイルと展開後CLIまで確認した。同じ修正を現行 `0026bde` に合わせ、[新しい候補CI](https://github.com/07egta/NODES/actions/runs/48177289689)を開始。未マージ。
+- NURBSの [Draft #1288](https://github.com/07egta/NODES/pull/1288) は[旧mainとの候補CI](https://github.com/07egta/NODES/actions/runs/48163099725) で両OSに合格。Windowsの曲線連続性テスト21件、配布ZIPと展開後CLIも確認。Draftは維持し、別々の曲線が許容差付近にあるときの判定は引き続き検証する。
