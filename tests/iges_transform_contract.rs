@@ -27,7 +27,7 @@ fn surface_points(step: &str) -> Vec<[f64; 3]> {
         .filter(|s| s.starts_with('#'))
         .map(|reference| {
             let prefix = format!("{reference}=CARTESIAN_POINT('',(");
-            let coords = step.lines().find_map(|l| l.strip_prefix(&prefix)).unwrap().trim_end_matches("));");
+            let coords = step.lines().find_map(|l| l.strip_prefix(prefix.as_str())).unwrap().trim_end_matches("));");
             let values: Vec<f64> = coords.split(',').map(|s| s.parse().unwrap()).collect();
             values.try_into().unwrap()
         })
@@ -37,7 +37,8 @@ fn surface_points(step: &str) -> Vec<[f64; 3]> {
 #[test]
 fn nested_type124_inch_transform_preserves_rational_surface_carrier() {
     let (step, warnings) = iges_to_step(NESTED).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    // A single sheet is open by design; only that explicit diagnostic is allowed.
+    assert!(warnings.iter().all(|w| w.contains("imported as an open body")), "{warnings:?}");
     let points = surface_points(&step);
     // Parent translation (1,2,3), child Rz(90 deg) + (10,20,0).
     // Physical output is mm; UV parameters and weights are dimensionless.
@@ -64,7 +65,7 @@ fn require_diagnostic(fixture: &str, terms: &[&str]) {
     };
     let lower = diagnostics.to_ascii_lowercase();
     assert!(
-        terms.iter().any(|term| lower.contains(term)),
+        terms.iter().any(|term| lower.contains(*term)),
         "IGES must explicitly diagnose this unsupported/invalid input; diagnostics={diagnostics:?}"
     );
 }
