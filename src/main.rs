@@ -4,6 +4,7 @@ mod cage_edit;
 mod canvas;
 mod command_palette;
 mod control_panel;
+mod control_focus;
 mod data_view;
 mod diagnostics_ui;
 mod file_picker;
