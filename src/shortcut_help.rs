@@ -38,6 +38,15 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
     // by this table. Keep them visible without writing another key registry.
     // Composite gesture descriptions are displayed verbatim, not rebound.
     for (index, (keys, description)) in ui_polish::SHORTCUTS.iter().enumerate() {
+        // Command aliases such as Delete / Backspace and F / Home represent
+        // one action; avoid duplicating them as additional gesture rows.
+        let covered_by_command = match *keys {
+            "Ctrl+Z / Ctrl+Y" | "Delete / Backspace" | "F / Home" => true,
+            _ => false,
+        };
+        if covered_by_command {
+            continue;
+        }
         if *keys == "?" {
             // The active keyboard handler opens node search, not this dialog.
             result.push(ShortcutHelpRow {
@@ -72,7 +81,7 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
     let mut counts = BTreeMap::<String, usize>::new();
     for row in result.iter().filter(|row| row.assigned) {
         // Composite gesture descriptions ("A / B") are not identical chords.
-        if !row.keys.contains(" / ") {
+        if !row.keys.contains(" / ") && !row.keys.contains(" / Ctrl+") {
             *counts.entry(canonical_key(&row.keys)).or_default() += 1;
         }
     }
