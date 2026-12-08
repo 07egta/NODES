@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 fn tree(branches: impl IntoIterator<Item = (Vec<u32>, Vec<Value>)>) -> Tree {
     Tree {
-        branches: branches.into_iter().collect(),\n    }
+        branches: branches.into_iter().collect(),
+    }
 }
 
 fn numbers(count: usize) -> Vec<Value> {
