@@ -26,7 +26,8 @@ fn repeated_through_holes() {
         let elapsed = start.elapsed();
         let mesh = part.triangulation(0.05).to_polygon();
         let expected = width * 3.0 - n as f64;
-        assert!((mesh.volume().abs() - expected).abs() < expected * 1e-5);
-        println!("holes={n} faces={} full_boolean={elapsed:?} volume={expected}", part.face_iter().count());
+        let volume = mesh.volume().abs();
+        assert!((volume - expected).abs() < expected * 1e-5);
+        println!("holes={n} faces={} full_boolean_ns={} volume={volume} expected={expected}", part.face_iter().count(), elapsed.as_nanos());
     }
 }

@@ -152,7 +152,7 @@ fn grid(n: usize, shift: f64) -> Vec<Box3> {
 fn repeated_structure_has_one_candidate_per_face() {
     let a = grid(10_000, 0.0);
     let b = grid(10_000, 0.5);
-    let mut rows = CandidateRows::new(a.into_iter().map(bounds).collect(), b.into_iter().map(bounds).collect(), 0.0);
+    let mut rows = CandidateRows::new(a.into_iter().map(bounds).collect(), b.into_iter().map(bounds).collect(), 0.05);
     for i in 0..10_000 {
         assert_eq!(rows.row(i), &[i]);
     }
@@ -179,7 +179,7 @@ fn real_mesh_interferences_match_exhaustive_search() {
     let a = repeated_meshes([0.0; 3]);
     let b = repeated_meshes([0.5, 0.25, 0.25]);
     let mesh_bounds = |meshes: &[PolygonMesh]| meshes.iter().map(|m| Bounds::from_points(m.positions().iter().map(|p| [p.x, p.y, p.z]))).collect();
-    let mut rows = CandidateRows::new(mesh_bounds(&a), mesh_bounds(&b), 0.0);
+    let mut rows = CandidateRows::new(mesh_bounds(&a), mesh_bounds(&b), 0.05);
     let mut calls = 0;
     let mut hits = 0;
     for (i, m) in a.iter().enumerate() {
@@ -224,7 +224,7 @@ fn measure_candidate_selection() {
         }
         let baseline_time = start.elapsed();
         let start = Instant::now();
-        let mut rows = CandidateRows::new(a.into_iter().map(bounds).collect(), b.into_iter().map(bounds).collect(), 0.0);
+        let mut rows = CandidateRows::new(a.into_iter().map(bounds).collect(), b.into_iter().map(bounds).collect(), 0.05);
         let indexed: usize = (0..n).map(|i| black_box(rows.row(i)).len()).sum();
         let indexed_time = start.elapsed();
         assert_eq!(baseline, indexed);

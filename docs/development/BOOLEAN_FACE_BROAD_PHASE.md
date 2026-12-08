@@ -67,3 +67,17 @@ not the old intersection kernel runtime. Preserve the baseline fixture failure i
   to the initial base; other four PR paths were absent from task-start main.
 - No actual Rust timing or full Boolean execution is available locally. The candidate-count
   estimates above are for the zero-padding model, not end-to-end runtime.
+
+
+## Exact-head qualification follow-up
+
+The dedicated path-filtered Boolean qualification workflow tests the actual PR head, checks the
+kernel test explicitly (the root default-member job is insufficient), and executes the identical
+release-mode full-operation fixture on event base and head. It checks both checkout SHAs and records
+CPU/compiler, three samples per revision with alternating run order, actual and expected volume,
+face count, median/range and ratios. The event base can advance beyond task-start main, so use the
+recorded SHA pair; a failed baseline or incomplete run is not a performance result. Candidate grid,
+real-mesh interference comparison, and selection benchmark now also exercise positive tolerance
+0.05; the exact reference fixture remains valid for those deliberately separated grid spacings.
+The original zero-tolerance randomized reference stays unchanged. No product-code changes in this
+qualification-only follow-up.
