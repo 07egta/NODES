@@ -4,8 +4,9 @@
 
 use std::{
     sync::{
-        Arc, mpsc,
+        Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -15,6 +16,8 @@ use std::{
 // the root workspace. These are this crate's types, not a linked desktop API.
 #[path = "../../../src/compute.rs"]
 pub mod compute;
+pub mod fields;
+pub mod nearest;
 
 pub type Packed = [f32; 4];
 pub type Reference = [f64; 4];
@@ -107,10 +110,10 @@ fn validate(op: Operation, a: &[Packed], b: &[Packed], cancel: &AtomicBool) -> R
     if a.len() > MAX_COUNT {
         return Err(Failure::ResourceLimit);
     }
-    if let Operation::Affine(rows) = op {
-        if rows.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(Failure::InvalidInput);
-        }
+    if let Operation::Affine(rows) = op
+        && rows.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(Failure::InvalidInput);
     }
     for (i, (a, b)) in a.iter().zip(b).enumerate() {
         if i % 256 == 0 {
@@ -147,12 +150,22 @@ pub fn cpu_reference(
         let xyz: [f64; 3] = match op {
             Operation::Add => std::array::from_fn(|j| a[j] + b[j]),
             Operation::Affine(rows) => rows.map(|row| {
-                f64::from(row[0]) * a[0] + f64::from(row[1]) * a[1]
-                    + f64::from(row[2]) * a[2] + f64::from(row[3])
+                f64::from(row[0]) * a[0]
+                    + f64::from(row[1]) * a[1]
+                    + f64::from(row[2]) * a[2]
+                    + f64::from(row[3])
             }),
             Operation::Distance | Operation::SphereSdf => {
                 let d = length(std::array::from_fn(|j| a[j] - b[j]));
-                [if matches!(op, Operation::SphereSdf) { d - b[3] } else { d }, 0.0, 0.0]
+                [
+                    if matches!(op, Operation::SphereSdf) {
+                        d - b[3]
+                    } else {
+                        d
+                    },
+                    0.0,
+                    0.0,
+                ]
             }
             Operation::NormalFromEdges => {
                 let n = [
@@ -161,7 +174,11 @@ pub fn cpu_reference(
                     a[0] * b[1] - a[1] * b[0],
                 ];
                 let norm = length(n);
-                if norm > 0.0 { n.map(|v| v / norm) } else { [0.0; 3] }
+                if norm > 0.0 {
+                    n.map(|v| v / norm)
+                } else {
+                    [0.0; 3]
+                }
             }
         };
         result.push([xyz[0], xyz[1], xyz[2], 0.0]);
@@ -294,10 +311,22 @@ impl GpuEngine {
             label: Some("NODES persistent batch bindings"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: lhs.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: rhs.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: output.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: params.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: lhs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: rhs.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: params.as_entire_binding(),
+                },
             ],
         });
         let validation = pollster::block_on(device.pop_error_scope());
@@ -305,8 +334,20 @@ impl GpuEngine {
         if validation.is_some() || allocation.is_some() || retired.load(Ordering::Acquire) {
             return Err(Failure::DeviceError);
         }
-        Ok(Self { device, queue, pipeline, bindings, lhs, rhs, output, readback, params,
-            capacity, retired, info })
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            bindings,
+            lhs,
+            rhs,
+            output,
+            readback,
+            params,
+            capacity,
+            retired,
+            info,
+        })
     }
 
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
@@ -334,23 +375,42 @@ impl GpuEngine {
         if self.retired.load(Ordering::Acquire) {
             return Err(Failure::DeviceError);
         }
-        let size = a.len() as u64 * 16;
-        self.queue.write_buffer(&self.lhs, 0, bytemuck::cast_slice(a));
-        self.queue.write_buffer(&self.rhs, 0, bytemuck::cast_slice(b));
-        self.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&op.words(a.len())));
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.queue
+            .write_buffer(&self.lhs, 0, bytemuck::cast_slice(a));
+        self.queue
+            .write_buffer(&self.rhs, 0, bytemuck::cast_slice(b));
+        self.submit_batch(a.len(), &op.words(a.len()), cancel)
+    }
+
+    // The scalar-field kernel uploads grid metadata instead of full point arrays.
+    // Both routes share the existing submission, timeout, retirement and readback.
+    // Callers must validate count, cancellation and device state before queue writes.
+    fn submit_batch(
+        &mut self,
+        count: usize,
+        words: &[u32; 16],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Packed>, Failure> {
+        let size = count as u64 * 16;
+        self.queue
+            .write_buffer(&self.params, 0, bytemuck::cast_slice(words));
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bindings, &[]);
-            pass.dispatch_workgroups((a.len() as u32).div_ceil(WORKGROUP), 1, 1);
+            pass.dispatch_workgroups((count as u32).div_ceil(WORKGROUP), 1, 1);
         }
         encoder.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, size);
         // Once uploaded, submit so queue writes do not accumulate across cancelled jobs.
         self.queue.submit([encoder.finish()]);
         let slice = self.readback.slice(0..size);
         let (tx, rx) = mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
         let start = Instant::now();
         let mapped = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -378,7 +438,10 @@ impl GpuEngine {
             return Err(reason);
         }
         let bytes = slice.get_mapped_range();
-        let result: Vec<Packed> = bytes.chunks_exact(16).map(bytemuck::pod_read_unaligned).collect();
+        let result: Vec<Packed> = bytes
+            .as_chunks::<16>().0.iter()
+            .map(bytemuck::pod_read_unaligned)
+            .collect();
         drop(bytes);
         self.readback.unmap();
         check_cancel(cancel)?;
@@ -399,8 +462,10 @@ pub fn execute(
     gpu: Option<&mut GpuEngine>,
     cancel: &AtomicBool,
 ) -> Result<Report, Failure> {
-    if !tolerance.absolute.is_finite() || tolerance.absolute < 0.0
-        || !tolerance.relative.is_finite() || tolerance.relative < 0.0
+    if !tolerance.absolute.is_finite()
+        || tolerance.absolute < 0.0
+        || !tolerance.relative.is_finite()
+        || tolerance.relative < 0.0
     {
         return Err(Failure::InvalidInput);
     }
@@ -430,7 +495,8 @@ pub fn execute(
                     Ok((accepted, error)) => {
                         report.max_abs_error = Some(error);
                         if accepted {
-                            report.values = candidate.into_iter().map(|p| p.map(f64::from)).collect();
+                            report.values =
+                                candidate.into_iter().map(|p| p.map(f64::from)).collect();
                             report.backend = Backend::GpuVerified;
                         } else {
                             report.backend = Backend::CpuFallback(Failure::InvalidOutput);
@@ -459,7 +525,11 @@ impl compute::VectorAccelerator for GpuEngine {
         if lhs.len() != rhs.len() || lhs.len() > self.capacity {
             return Err(E::ResourceLimit);
         }
-        let pack = |xs: &[compute::Vector]| xs.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect::<Vec<_>>();
+        let pack = |xs: &[compute::Vector]| {
+            xs.iter()
+                .map(|p| [p[0], p[1], p[2], 0.0])
+                .collect::<Vec<_>>()
+        };
         let a = pack(lhs);
         let b = pack(rhs);
         self.dispatch(Operation::Add, &a, &b, cancel)
@@ -479,13 +549,20 @@ impl compute::VectorAccelerator for GpuEngine {
 mod tests {
     use super::*;
 
-    const TOL: Tolerance = Tolerance { absolute: 1e-5, relative: 1e-6 };
+    const TOL: Tolerance = Tolerance {
+        absolute: 1e-5,
+        relative: 1e-6,
+    };
 
     #[test]
     fn shader_parses_and_validates_without_gpu() {
         let module = naga::front::wgsl::parse_str(SHADER).expect("WGSL parse");
-        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
-            .validate(&module).expect("WGSL validation");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("WGSL validation");
     }
 
     #[test]
@@ -497,8 +574,10 @@ mod tests {
             (Operation::Add, [3., 4., 0., 0.]),
             (Operation::Distance, [5., 0., 0., 0.]),
             (Operation::SphereSdf, [3., 0., 0., 0.]),
-            (Operation::Affine([[2., 0., 0., 1.], [0., 3., 0., -1.], [0., 0., 1., 5.]]),
-                [7., 11., 5., 0.]),
+            (
+                Operation::Affine([[2., 0., 0., 1.], [0., 3., 0., -1.], [0., 0., 1., 5.]]),
+                [7., 11., 5., 0.],
+            ),
         ];
         for (op, expected) in cases {
             let r = execute(op, &a, &b, TOL, None, &cancel).unwrap();
@@ -506,31 +585,70 @@ mod tests {
             assert_eq!(r.values, vec![expected]);
             assert!(r.gpu_wall.is_none());
         }
-        assert_eq!(cpu_reference(Operation::NormalFromEdges, &[[1., 0., 0., 0.]], &[[0., 1., 0., 0.]], &cancel).unwrap(), vec![[0., 0., 1., 0.]]);
-        assert_eq!(cpu_reference(Operation::NormalFromEdges, &a, &a, &cancel).unwrap(), vec![[0.; 4]]);
+        assert_eq!(
+            cpu_reference(
+                Operation::NormalFromEdges,
+                &[[1., 0., 0., 0.]],
+                &[[0., 1., 0., 0.]],
+                &cancel
+            )
+            .unwrap(),
+            vec![[0., 0., 1., 0.]]
+        );
+        assert_eq!(
+            cpu_reference(Operation::NormalFromEdges, &a, &a, &cancel).unwrap(),
+            vec![[0.; 4]]
+        );
     }
 
     #[test]
     fn invalid_and_cancelled_inputs_are_rejected() {
         let cancel = AtomicBool::new(false);
         let a = [[0.; 4]];
-        assert_eq!(cpu_reference(Operation::Add, &a, &[], &cancel), Err(Failure::InvalidInput));
-        assert_eq!(cpu_reference(Operation::SphereSdf, &a, &[[0., 0., 0., -1.]], &cancel), Err(Failure::InvalidInput));
-        assert_eq!(cpu_reference(Operation::Add, &a, &[[f32::NAN; 4]], &cancel), Err(Failure::InvalidInput));
+        assert_eq!(
+            cpu_reference(Operation::Add, &a, &[], &cancel),
+            Err(Failure::InvalidInput)
+        );
+        assert_eq!(
+            cpu_reference(Operation::SphereSdf, &a, &[[0., 0., 0., -1.]], &cancel),
+            Err(Failure::InvalidInput)
+        );
+        assert_eq!(
+            cpu_reference(Operation::Add, &a, &[[f32::NAN; 4]], &cancel),
+            Err(Failure::InvalidInput)
+        );
         let huge = vec![[0.; 4]; MAX_COUNT + 1];
-        assert_eq!(cpu_reference(Operation::Add, &huge, &huge, &cancel), Err(Failure::ResourceLimit));
+        assert_eq!(
+            cpu_reference(Operation::Add, &huge, &huge, &cancel),
+            Err(Failure::ResourceLimit)
+        );
         cancel.store(true, Ordering::Relaxed);
-        assert_eq!(cpu_reference(Operation::Add, &a, &a, &cancel), Err(Failure::Cancelled));
+        assert_eq!(
+            cpu_reference(Operation::Add, &a, &a, &cancel),
+            Err(Failure::Cancelled)
+        );
     }
 
     #[test]
     fn validation_rejects_wrong_results_and_nan() {
         let cancel = AtomicBool::new(false);
         let reference = [[1., 2., 3., 0.]];
-        assert_eq!(compare(&[[1., 2., 3., 0.]], &reference, TOL, &cancel), Ok((true, 0.)));
-        assert_eq!(compare(&[[2., 2., 3., 0.]], &reference, TOL, &cancel), Ok((false, 1.)));
-        assert_eq!(compare(&[[f32::NAN; 4]], &reference, TOL, &cancel), Err(Failure::InvalidOutput));
-        assert_eq!(compare(&[], &reference, TOL, &cancel), Err(Failure::InvalidOutput));
+        assert_eq!(
+            compare(&[[1., 2., 3., 0.]], &reference, TOL, &cancel),
+            Ok((true, 0.))
+        );
+        assert_eq!(
+            compare(&[[2., 2., 3., 0.]], &reference, TOL, &cancel),
+            Ok((false, 1.))
+        );
+        assert_eq!(
+            compare(&[[f32::NAN; 4]], &reference, TOL, &cancel),
+            Err(Failure::InvalidOutput)
+        );
+        assert_eq!(
+            compare(&[], &reference, TOL, &cancel),
+            Err(Failure::InvalidOutput)
+        );
     }
 
     #[test]
