@@ -2685,6 +2685,31 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baked: Option<Baked>,
 }
+impl Node {
+    /// Checks the mutable, non-wiring fields that topology validation must still
+    /// inspect when an evaluator reuses a previously validated dependency order.
+    pub(crate) fn validate_topology_fields(
+        &self,
+        next_id: NodeId,
+        specs: &[InputSpec],
+    ) -> Result<(), String> {
+        if self.id >= next_id {
+            return Err("次のノード ID が無効です。".into());
+        }
+        if !valid_position(self.position) || self.name.len() > 512 {
+            return Err("ノードの位置または名前が無効です。".into());
+        }
+        for (key, value) in &self.params {
+            if crate::data_tree_nodes::validate_parameter(self.kind, key, *value)? {
+                continue;
+            }
+            if !value.is_finite() || !specs.iter().any(|s| s.key == key && s.default.is_some()) {
+                return Err(format!("「{}」のパラメータが無効です。", self.name));
+            }
+        }
+        Ok(())
+    }
+}
 /// A fixed output. `inputs` are the wires cut at fixing time and restored on unfix; `data`
 /// is the stored tree (JSON, see `baked.rs`). While present the node has no live inputs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3041,22 +3066,8 @@ impl Graph {
         };
         let mut parents: Vec<usize> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
-            if node.id >= self.next_id {
-                return Err("次のノード ID が無効です。".into());
-            }
-            if !valid_position(node.position) || node.name.len() > 512 {
-                return Err("ノードの位置または名前が無効です。".into());
-            }
             let specs = node.kind.spec().inputs;
-            for (key, value) in &node.params {
-                if crate::data_tree_nodes::validate_parameter(node.kind, key, *value)? {
-                    continue;
-                }
-                if !value.is_finite() || !specs.iter().any(|s| s.key == key && s.default.is_some())
-                {
-                    return Err(format!("「{}」のパラメータが無効です。", node.name));
-                }
-            }
+            node.validate_topology_fields(self.next_id, specs)?;
             parents.clear();
             for (key, source) in &node.inputs {
                 let spec = specs
