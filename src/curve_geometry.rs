@@ -9,6 +9,7 @@ use std::{
 
 mod certified_quadratic_length;
 mod high_order;
+mod scalar_quadrature;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -1321,6 +1322,10 @@ impl CurveGeometry {
 
     /// Scalar only; parameter lookup and curve division retain their tables.
     pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
+        let mut work = 0;
+        if let Some(length) = self.try_scalar_quadrature(cancel, &mut work)? {
+            return Ok(length);
+        }
         let previous = self.length_table(cancel).map(|table| table.total());
         stopped(cancel)?;
         // Preserve stronger contradictions and the pre-existing short-clock floor.
