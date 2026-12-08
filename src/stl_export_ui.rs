@@ -164,6 +164,17 @@ impl StlExportUi {
         self.status = None;
     }
 
+    /// Explicit selection-only graph export. Independent CAD objects require
+    /// the separate CAD scene integration (#1134).
+    pub fn open_selected_dialog(&mut self) {
+        self.open_dialog();
+        self.cancel_picker();
+        self.mode = SourceMode::Selected;
+        self.repair = None;
+        self.analysis = None;
+        self.split_overwrite = None;
+    }
+
     /// Open the existing export dialog for the beginner exercise, without writing a file.
     pub fn open_tutorial_stl(&mut self) {
         self.mode = SourceMode::Output;
@@ -1343,5 +1354,90 @@ mod split_overwrite_tests {
             assert!(std::fs::metadata(&second).unwrap().permissions().readonly());
             assert!(!ui.take_output_stl_success());
         }
+    }
+}
+
+
+#[cfg(test)]
+mod selected_export_target_fixtures {
+    use super::*;
+    use nodes::model::Value;
+    use std::sync::Arc;
+
+    fn mesh(x: f64) -> Tree {
+        Tree::single(Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        })))
+    }
+
+    fn sources(selection: Vec<NodeId>, selected: Result<Vec<Tree>, String>) -> StlSources {
+        StlSources {
+            output: Ok(vec![mesh(100.), mesh(200.), mesh(300.)]),
+            selected,
+            selection,
+            output_follows_selection: false,
+            revision: 7,
+            base_name: "selection-fixture".into(),
+            start_dir: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn explicit_selected_mode_excludes_unselected_outputs() {
+        let mut ui = StlExportUi::new();
+        ui.load_settings_from(None);
+        ui.open_selected_dialog();
+        assert!(ui.is_open());
+        assert_eq!(ui.mode, SourceMode::Selected);
+        let one = sources(vec![2], Ok(vec![mesh(2.)]));
+        assert_eq!(ui.prepared(&one).unwrap().0.len(), 1);
+        let key = ui.source_key(&one).unwrap();
+        let many = sources(vec![2, 4], Ok(vec![mesh(2.), mesh(4.)]));
+        assert_eq!(ui.prepared(&many).unwrap().0.len(), 2);
+        assert_ne!(ui.source_key(&many).unwrap(), key);
+        assert_eq!(ui.prepared(&many).unwrap().0[1].vertices[0][0], 4.);
+    }
+
+    #[test]
+    fn empty_selection_cannot_fall_back_to_all_outputs() {
+        let mut ui = StlExportUi::new();
+        ui.load_settings_from(None);
+        ui.open_selected_dialog();
+        let empty = sources(vec![], Err("書き出すノードを選んでください。".into()));
+        assert!(ui.prepared(&empty).is_err());
+        assert!(ui.pick_request(&empty).is_none());
+        assert!(ui.pending_export.is_none());
+        assert!(ui.take_notice().unwrap().1);
+    }
+
+    #[test]
+    fn source_is_not_implicitly_swapped_for_previewed_output() {
+        let mut src = sources(vec![5], Ok(vec![mesh(5.)]));
+        src.output = Ok(vec![mesh(100.)]);
+        let mut ui = StlExportUi::new();
+        ui.load_settings_from(None);
+        ui.open_selected_dialog();
+        assert_eq!(ui.prepared(&src).unwrap().0[0].vertices[0][0], 5.);
+        ui.mode = SourceMode::Output;
+        assert_eq!(ui.prepared(&src).unwrap().0[0].vertices[0][0], 100.);
+    }
+
+    #[test]
+    fn changed_selection_invalidates_pending_picker() {
+        let mut ui = StlExportUi::new();
+        ui.load_settings_from(None);
+        ui.open_selected_dialog();
+        let src = sources(vec![1], Ok(vec![mesh(1.)]));
+        assert!(ui.pick_request(&src).is_some());
+        let changed = sources(vec![2], Ok(vec![mesh(2.)]));
+        let path = std::env::temp_dir().join(format!(
+            "nodes-selection-no-write-{}.stl",
+            std::process::id()
+        ));
+        ui.finish_picker(&changed, &path);
+        assert!(ui.pending_export.is_none());
+        assert!(ui.take_notice().unwrap().1);
+        assert_ne!(ui.source_key(&changed).unwrap(), ui.source_key(&src).unwrap());
     }
 }
