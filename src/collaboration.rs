@@ -57,6 +57,7 @@ pub struct Conflict {
     pub ours_present: bool,
     pub theirs_present: bool,
     pub resolved: Option<Side>,
+    pub requires_source_edit: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,7 +88,9 @@ impl Prepared {
         if persistence::encode_normal_copy(current)? != self.expected_ours {
             return Err("レビュー後に作品が変更されました。再レビューしてください。".into());
         }
-        let candidate = self.candidate.ok_or("未解決の競合または検証エラーがあります。")?;
+        let candidate = self
+            .candidate
+            .ok_or("未解決の競合または検証エラーがあります。")?;
         *current = candidate;
         Ok(())
     }
@@ -117,7 +120,8 @@ fn equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len()
-                && x.iter().all(|(key, value)| y.get(key).is_some_and(|v| equal(value, v)))
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|v| equal(value, v)))
         }
         _ => a == b,
     }
@@ -205,7 +209,14 @@ impl Merge<'_> {
         theirs: Option<&Value>,
         reason: &'static str,
     ) -> Option<Side> {
-        let resolved = self.choices.get(path).copied();
+        // Selecting one colliding identity could silently retarget the other
+        // branch's dependent wires. Repair the source IDs, then review again.
+        let requires_source_edit = reason == "id_collision";
+        let resolved = if requires_source_edit {
+            None
+        } else {
+            self.choices.get(path).copied()
+        };
         if resolved.is_some() {
             self.used.insert(path.into());
         }
@@ -216,6 +227,7 @@ impl Merge<'_> {
             ours_present: ours.is_some(),
             theirs_present: theirs.is_some(),
             resolved,
+            requires_source_edit,
         });
         resolved
     }
@@ -348,9 +360,7 @@ impl Merge<'_> {
             let value = match (b, o, t) {
                 // Sequential allocators can assign one ID to unrelated objects.
                 // Even identical concurrent additions require explicit selection.
-                (None, Some(_), Some(_)) => {
-                    self.leaf(&p, b, o, t, Some("id_collision"))?
-                }
+                (None, Some(_), Some(_)) => self.leaf(&p, b, o, t, Some("id_collision"))?,
                 (Some(b), Some(o), Some(t)) if nodes => {
                     let divergent = !equal(b, o) && !equal(b, t) && !equal(o, t);
                     let structural = ["kind", "cluster", "baked"].iter().any(|key| {
@@ -396,7 +406,9 @@ impl Merge<'_> {
         let mut seen: BTreeSet<_> = ids.iter().copied().collect();
         ids.extend(merged.keys().copied().filter(|id| seen.insert(*id)));
         Ok(Value::Array(
-            ids.into_iter().filter_map(|id| merged.remove(&id)).collect(),
+            ids.into_iter()
+                .filter_map(|id| merged.remove(&id))
+                .collect(),
         ))
     }
 }
@@ -404,7 +416,10 @@ impl Merge<'_> {
 fn indexed(value: &Value) -> Result<BTreeMap<u64, &Value>, String> {
     let mut result = BTreeMap::new();
     for record in value.as_array().ok_or("レコード配列が無効です。")? {
-        let id = record.get("id").and_then(Value::as_u64).ok_or("ID が無効です。")?;
+        let id = record
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or("ID が無効です。")?;
         if result.insert(id, record).is_some() {
             return Err("レコード ID が重複しています。".into());
         }
@@ -415,7 +430,10 @@ fn indexed(value: &Value) -> Result<BTreeMap<u64, &Value>, String> {
 fn order(value: &Value, merged: &BTreeMap<u64, Value>) -> Result<Vec<u64>, String> {
     let mut ids = Vec::new();
     for record in value.as_array().ok_or("レコード配列が無効です。")? {
-        let id = record.get("id").and_then(Value::as_u64).ok_or("ID が無効です。")?;
+        let id = record
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or("ID が無効です。")?;
         if merged.contains_key(&id) {
             ids.push(id);
         }
@@ -425,7 +443,10 @@ fn order(value: &Value, merged: &BTreeMap<u64, Value>) -> Result<Vec<u64>, Strin
 
 fn unchanged_order(base: &[u64], side: &[u64]) -> bool {
     let present: BTreeSet<_> = side.iter().copied().collect();
-    base.iter().copied().filter(|id| present.contains(id)).eq(side.iter().copied())
+    base.iter()
+        .copied()
+        .filter(|id| present.contains(id))
+        .eq(side.iter().copied())
 }
 
 // Merge the two ordering constraints without allocating by raw ID. A cycle
@@ -440,7 +461,10 @@ fn combined_order(a: &[u64], b: &[u64], records: &BTreeMap<u64, Value>) -> Optio
             }
         }
     }
-    let mut ready: BTreeSet<_> = incoming.iter().filter_map(|(&id, &n)| (n == 0).then_some(id)).collect();
+    let mut ready: BTreeSet<_> = incoming
+        .iter()
+        .filter_map(|(&id, &n)| (n == 0).then_some(id))
+        .collect();
     let mut result = Vec::new();
     while let Some(id) = ready.pop_first() {
         result.push(id);
@@ -512,7 +536,11 @@ pub fn prepare(
     }
     let mut validation_error = None;
     let mut candidate = None;
-    if merge.conflicts.iter().all(|conflict| conflict.resolved.is_some()) {
+    if merge
+        .conflicts
+        .iter()
+        .all(|conflict| conflict.resolved.is_some())
+    {
         let checked = serde_json::from_value::<Project>(result)
             .map_err(|e| e.to_string())
             .and_then(|project| {

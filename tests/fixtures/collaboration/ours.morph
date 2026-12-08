@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "name": "collaboration fixture",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "A",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "value": 5
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "B",
+        "position": [
+          30,
+          30
+        ],
+        "params": {
+          "value": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "add",
+        "name": "Add",
+        "position": [
+          60,
+          60
+        ],
+        "params": {
+          "a": 0,
+          "b": 0
+        },
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    32,
+    100
+  ],
+  "zoom": 1
+}
