@@ -513,6 +513,7 @@ impl NodesApp {
             workspace_mode,
             show_workspace: layout.1,
             show_inspector: layout.2,
+            cad_object_selection: BTreeSet::new(),
             focus_mode: false,
             saved_workspace: layout,
             clipboard: Vec::new(),
