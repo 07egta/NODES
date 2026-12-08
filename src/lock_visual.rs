@@ -51,15 +51,18 @@ pub(crate) fn paint_value_lock(
     // and right of the clipped title; at overview LOD this remains visible.
     let at = card_top_left + egui::vec2(161., 20.) * zoom;
     let stroke = Stroke::new((1.7 * zoom).max(0.8), ink);
-    let shackle = [
-        at + egui::vec2(-4.0, -1.5) * zoom,
-        at + egui::vec2(-4.0, -5.0) * zoom,
-        at + egui::vec2(-2.0, -7.0) * zoom,
-        at + egui::vec2(2.0, -7.0) * zoom,
-        at + egui::vec2(4.0, -5.0) * zoom,
-        at + egui::vec2(4.0, -1.5) * zoom,
-    ];
-    painter.add(Shape::line(shackle.to_vec(), stroke));
+    painter.add(Shape::line(
+        [
+            at + egui::vec2(-4.0, -1.5) * zoom,
+            at + egui::vec2(-4.0, -5.0) * zoom,
+            at + egui::vec2(-2.0, -7.0) * zoom,
+            at + egui::vec2(2.0, -7.0) * zoom,
+            at + egui::vec2(4.0, -5.0) * zoom,
+            at + egui::vec2(4.0, -1.5) * zoom,
+        ]
+        .to_vec(),
+        stroke,
+    ));
     painter.rect_stroke(
         egui::Rect::from_center_size(
             at + egui::vec2(0., 3.) * zoom,
