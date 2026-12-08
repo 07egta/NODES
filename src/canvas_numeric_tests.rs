@@ -110,6 +110,143 @@ fn scalar(evaluation: &Evaluation, node: NodeId) -> f64 {
     *value
 }
 
+// Exercise a non-Number card with an actual downstream consumer. The edited
+// input starts either inherited or explicitly overridden; its sibling and the
+// consumer's input must not be rewritten.
+fn numeric_boundary_graph(initial: Option<f64>) -> (Graph, NodeId, NodeId) {
+    let mut graph = Graph::default();
+    let add = graph.add(NodeKind::Add, [40., 40.]).unwrap();
+    let multiply = graph.add(NodeKind::Multiply, [380., 40.]).unwrap();
+    let params = &mut graph.node_mut(add).unwrap().params;
+    if let Some(value) = initial {
+        params.insert("a".into(), value);
+    } else {
+        params.remove("a");
+    }
+    params.insert("b".into(), 3.);
+    graph
+        .node_mut(multiply)
+        .unwrap()
+        .params
+        .insert("b".into(), 2.);
+    graph.connect(add, multiply, "a").unwrap();
+    graph.validate().unwrap();
+    (graph, add, multiply)
+}
+
+#[test]
+fn canvas_numeric_boundary_committed_finite_text_reaches_downstream() {
+    let (graph, add, multiply) = numeric_boundary_graph(None);
+    let mut test = CanvasTest::new(graph, 1.);
+    let mut evaluator = Evaluator::default();
+    assert_eq!(
+        scalar(&evaluator.evaluate(&test.project.graph, &|| false), multiply),
+        6.
+    );
+    for (text, expected, downstream) in [
+        ("-1.25", -1.25, 3.5),
+        (".125", 0.125, 6.25),
+        ("-2.5e-1", -0.25, 5.5),
+        ("+2.5E+1", 25., 56.),
+        ("1e20", 1_000_000., 2_000_006.),
+        ("-1e20", -1_000_000., -1_999_994.),
+    ] {
+        let mut expected_graph = test.project.graph.clone();
+        expected_graph
+            .node_mut(add)
+            .unwrap()
+            .params
+            .insert("a".into(), expected);
+        test.focus_number(add, 0);
+        test.enter(text);
+        assert_eq!(test.project.graph, expected_graph, "{text}");
+        assert!(persistence::same_parameter_bits(
+            &test.project.graph,
+            &expected_graph
+        ));
+        test.project.graph.validate().unwrap();
+
+        let warm = evaluator.evaluate(&test.project.graph, &|| false);
+        let fresh = Evaluator::default().evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&warm, add), expected + 3., "{text}");
+        assert_eq!(scalar(&warm, multiply), downstream, "{text}");
+        assert_eq!(scalar(&fresh, multiply), downstream, "{text}");
+    }
+}
+
+#[test]
+fn canvas_numeric_boundary_rejected_drafts_never_change_graph_or_output() {
+    for initial in [None, Some(7.)] {
+        for cancel in [false, true] {
+            let (graph, add, multiply) = numeric_boundary_graph(initial);
+            let before = graph.clone();
+            let mut test = CanvasTest::new(graph, 1.);
+            let mut evaluator = Evaluator::default();
+            let expected = (initial.unwrap_or(0.) + 3.) * 2.;
+            assert_eq!(
+                scalar(&evaluator.evaluate(&test.project.graph, &|| false), multiply),
+                expected
+            );
+            for text in [
+                "NaN", "inf", "-inf", "Infinity", "-Infinity", "1e309", "-1e309", "1/0",
+                "sqrt(-1)", "1e-", "-", ".",
+            ] {
+                test.focus_number(add, 0);
+                let select_all = egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                };
+                // A single text event models a paste or replacement, not the
+                // separate per-keystroke deferred-commit contract in PR #1638.
+                test.frame(vec![
+                    key(egui::Key::A, true, select_all),
+                    key(egui::Key::A, false, select_all),
+                    egui::Event::Text(text.into()),
+                ]);
+                assert_eq!(test.project.graph, before, "draft: {text}");
+                assert!(persistence::same_parameter_bits(
+                    &test.project.graph,
+                    &before
+                ));
+                assert_eq!(
+                    scalar(&evaluator.evaluate(&test.project.graph, &|| false), multiply),
+                    expected,
+                    "draft: {text}"
+                );
+
+                if cancel {
+                    for pressed in [true, false] {
+                        test.frame(vec![key(
+                            egui::Key::Escape,
+                            pressed,
+                            egui::Modifiers::NONE,
+                        )]);
+                    }
+                    test.frame(vec![]);
+                    assert!(!test.context.wants_keyboard_input());
+                } else {
+                    test.confirm();
+                }
+                assert_eq!(test.project.graph, before, "final: {text}");
+                assert!(persistence::same_parameter_bits(
+                    &test.project.graph,
+                    &before
+                ));
+                assert_eq!(
+                    test.project.graph.node(add).unwrap().params.get("a").copied(),
+                    initial
+                );
+                test.project.graph.validate().unwrap();
+                let warm = evaluator.evaluate(&test.project.graph, &|| false);
+                let fresh = Evaluator::default().evaluate(&test.project.graph, &|| false);
+                assert_eq!(scalar(&warm, multiply), expected, "final: {text}");
+                assert_eq!(scalar(&fresh, multiply), expected, "final: {text}");
+            }
+        }
+    }
+}
+
 #[test]
 fn canvas_number_entry_recalculates_signed_zero_and_supports_undo_redo() {
     let mut graph = Graph::default();
