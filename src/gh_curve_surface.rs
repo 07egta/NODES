@@ -16,6 +16,8 @@ use crate::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+pub mod pcx_output;
+
 type P = [f64; 3];
 type R<T> = Result<T, String>;
 
