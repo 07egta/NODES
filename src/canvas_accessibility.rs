@@ -1449,7 +1449,6 @@ mod tests {
         outcome
     }
 
-
     // Use the same RawInput path as the desktop canvas, not a direct set edit.
     fn click_fold(
         ctx: &egui::Context,
@@ -1467,12 +1466,7 @@ mod tests {
             egui::vec2(WIDTH, 43.) * project.zoom,
         );
         let pos = super::super::fold_button_rect(card, project.zoom).center();
-        pointer_frame(
-            ctx,
-            canvas,
-            project,
-            vec![egui::Event::PointerMoved(pos)],
-        );
+        pointer_frame(ctx, canvas, project, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             let out = pointer_frame(
                 ctx,

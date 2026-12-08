@@ -316,9 +316,7 @@ fn fold_button(
                 "ノードを折りたたむ（接続は保持）"
             })
     });
-    let highlighted = response
-        .as_ref()
-        .is_some_and(|r| r.hovered() || r.has_focus());
+    let highlighted = response.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
     if highlighted {
         painter.rect_filled(rect, 3, theme::line());
     }
@@ -1887,8 +1885,7 @@ impl GraphCanvas {
             ));
             // Do not move the socket anchors during an in-flight wire or pan.
             // Both entry points defer the view change until this frame is done.
-            let can_toggle_fold = !over_map
-                && !pan_active
+            let can_toggle_fold = !pan_active
                 && self.connecting.is_none()
                 && !self.wire_drag
                 && self.dragging.is_none();
@@ -1993,7 +1990,15 @@ impl GraphCanvas {
                 // illegible labels/sliders. Zoom in or Shift+F to edit.
                 continue;
             }
-            if fold_button(ui, &painter, nr, p.zoom, n.id, folded, can_toggle_fold) {
+            if fold_button(
+                ui,
+                &painter,
+                nr,
+                p.zoom,
+                n.id,
+                folded,
+                can_toggle_fold && !over_map,
+            ) {
                 toggle_fold = Some(n.id);
             }
             if selected {
