@@ -1,5 +1,5 @@
 name: Windows UI resource short fixture
-on:
+'on':
   pull_request:
     paths:
       - 'src/ui_resource_fixture_tests.rs'
