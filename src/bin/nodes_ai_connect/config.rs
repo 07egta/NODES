@@ -66,6 +66,7 @@ pub struct Launch {
 impl Launch {
     pub fn validate(&self) -> Result<(), String> {
         if !Path::new(&self.executable).is_absolute()
+            || (cfg!(windows) && self.executable.contains('"'))
             || self.executable.chars().any(char::is_control)
             || self.args.len() > 64
             || self.args.iter().any(|a| a.chars().any(char::is_control))
@@ -147,6 +148,20 @@ pub fn powershell_add(
     global: bool,
 ) -> Result<Option<String>, String> {
     launch.validate()?;
+    // Windows PowerShell 5.1 and legacy/native wrapper modes do not
+    // reliably preserve empty arguments, embedded quotes or trailing
+    // backslashes. Batch wrappers can also reinterpret metacharacters.
+    // Keep the structured JSON/TOML snippet available instead.
+    if std::iter::once(launch.executable.as_str())
+        .chain(launch.args.iter().map(String::as_str))
+        .any(|arg| {
+            arg.is_empty()
+                || arg.ends_with('\\')
+                || arg.contains(['"', '‘', '’', '“', '”', '%', '!', '&', '|', '<', '>', '^'])
+        })
+    {
+        return Ok(None);
+    }
     let mut args = match client {
         Client::OpenCodeV2 => {
             let mut args = vec!["mcp", "add", SERVER_NAME];
@@ -239,8 +254,7 @@ pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit,
         }
         _ => {
             return Err(
-                "同名の異なる設定または編集済みの設定があります。手動で確認してください。"
-                    .into(),
+                "同名の異なる設定または編集済みの設定があります。手動で確認してください。".into(),
             );
         }
     };
@@ -649,8 +663,7 @@ pub fn edit_config(
         };
         if mismatch {
             return Err(
-                "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。"
-                    .into(),
+                "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。".into(),
             );
         }
     }
@@ -957,3 +970,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "config_regression.rs"]
+mod regression;

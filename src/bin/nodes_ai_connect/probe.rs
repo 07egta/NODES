@@ -256,7 +256,9 @@ mod tests {
         assert!(!opencode_connected("warning: nodes connected"));
         assert!(!opencode_connected("✓ nodes connected failed"));
         assert!(!opencode_connected("✗ nodes connected"));
-        assert!(!opencode_connected("✓ nodes connected\n✗ nodes disconnected"));
+        assert!(!opencode_connected(
+            "✓ nodes connected\n✗ nodes disconnected"
+        ));
         assert!(!opencode_connected("✓ nodes con\u{0}nected"));
     }
 

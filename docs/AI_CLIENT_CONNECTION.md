@@ -89,7 +89,7 @@ command = "C:/設計 データ/nodes-agent.exe"
 args = ["--empty"]
 ```
 
-手動 CLI は、先に同名の登録がないことを確認してから使用する。OpenCode V2 と Claude project scope と Codex user scope は PowerShell 用登録コマンドもコピーできる。OpenCode V1 は設定断片を使用する。PowerShell 7 を推奨し、特殊な引数のネイティブ CLI への伝達に不安がある場合は JSON/TOML 断片を使用する。
+手動 CLI は、先に同名の登録がないことを確認してから使用する。OpenCode V2 と Claude project scope と Codex user scope は PowerShell 用登録コマンドもコピーできる。OpenCode V1 は設定断片を使用する。PowerShell 7.3 以降のネイティブ実行ファイルを推奨する。空引数、二重引用符、末尾バックスラッシュ、スマート引用符、一部の cmd メタ文字がある場合は、旧 PowerShell やラッパーで引数が変化し得るためコピー用コマンドを生成しない。JSON/TOML の設定断片を利用する。
 
 - OpenCode: `opencode --version`、`opencode mcp list`、対話画面 `/mcps`。opencode.json と opencode.jsonc が両方ある場合、またはプロジェクト直下と .opencode の両方に設定がある場合は自動変更を拒否する。V2 で .opencode のみに既存ファイルがある場合はそのファイルを使用する。親フォルダーの設定も読み込まれ、.opencode 側が直下の設定より優先されるため、別スコープの同名登録は利用者が確認する。設定先に影響する環境変数、親ディレクトリ、管理者設定の優先順位は公式仕様を確認。
 - Claude Code: `claude mcp get nodes`、`claude mcp list`。Pending approval は対話画面でユーザー自身が承認。手動で解除する場合は `claude mcp --help` で版と scope を確認。
