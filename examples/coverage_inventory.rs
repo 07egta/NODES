@@ -65,6 +65,8 @@ fn inventory(source_revision: Option<&str>) -> Value {
                     "type": spec.output,
                     "connection_encoding": "source_node_id"
                 }],
+                "experimental_outputs": nodes::multi_port::declared_outputs(kind),
+                "experimental_output_scope": "explicit endpoint prototype; not ordinary canvas or GH port order",
                 "registration": if kind == NodeKind::Cluster { "definition_only" } else { "picker" },
                 "branch_matching": if nodes::node_access::uses_ordinal_matching(kind) { "ordinal" } else { "legacy_paths_unless_explicit" },
                 "item_matching_configurable": nodes::node_access::supports_item_matching(kind),
@@ -76,7 +78,7 @@ fn inventory(source_revision: Option<&str>) -> Value {
         })
         .collect();
     json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "source_revision": source_revision,
         "source_revision_provenance": "caller_supplied; does not assert a clean worktree",
         "generator": "examples/coverage_inventory.rs",
@@ -132,6 +134,13 @@ mod tests {
             assert!(ids.insert(row["nodes_id"].as_str().unwrap()));
             assert_eq!(row["compatibility"], "NOT_INFERRED");
             assert_eq!(row["evaluation_status"], "NOT_INFERRED");
+            let ports = row["experimental_outputs"].as_array().unwrap();
+            assert_eq!(ports[0]["id"], 0);
+            assert_eq!(ports[0]["kind"], row["output"]);
+            let mut port_ids = BTreeSet::new();
+            for port in ports {
+                assert!(port_ids.insert(port["id"].as_u64().unwrap()));
+            }
             assert!(!row["description"].as_str().unwrap().is_empty());
             assert!(
                 row["spec_fingerprint"]
