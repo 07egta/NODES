@@ -789,7 +789,7 @@ pub(crate) fn evaluate_node(
                 return Ok(Vec::new());
             }
             let values = if node.kind == NodeKind::Merge {
-                vec![Value::Mesh(Arc::new(merge_meshes(lists[0], cancel)?))]
+                vec![Value::Mesh(merge_meshes(lists[0], cancel)?)]
             } else if node.kind == NodeKind::Loft {
                 let cap = lists
                     .get(1)
@@ -2211,26 +2211,42 @@ pub(crate) fn orient_outward(m: &mut Mesh) {
         }
     }
 }
-fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
-    let mut m = Mesh::default();
+fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
+    // Preflight the same cumulative limits before allocating the combined buffers.
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
     for value in values {
         cancelled(cancel)?;
         let Value::Mesh(part) = value else {
             return Err("メッシュだけを接続してください。".into());
         };
-        checked_size(
-            m.vertices.len().saturating_add(part.vertices.len()),
-            m.triangles.len().saturating_add(part.triangles.len()),
-        )?;
+        vertices = vertices.saturating_add(part.vertices.len());
+        triangles = triangles.saturating_add(part.triangles.len());
+        checked_size(vertices, triangles)?;
+    }
+    // A single part is already the exact immutable result (offset == 0).
+    // The caller still applies the ordinary output weight and mesh validation.
+    if let [Value::Mesh(part)] = values {
+        return Ok(Arc::clone(part));
+    }
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
+    };
+    for value in values {
+        cancelled(cancel)?;
+        let Value::Mesh(part) = value else {
+            return Err("メッシュだけを接続してください。".into());
+        };
         let offset = m.vertices.len() as u32;
-        m.vertices.extend(&part.vertices);
+        m.vertices.extend_from_slice(&part.vertices);
         m.triangles.extend(
             part.triangles
                 .iter()
                 .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
         );
     }
-    Ok(m)
+    Ok(Arc::new(m))
 }
 
 // Ear clipping supports concave profiles; a fan would incorrectly fill star-shaped cutouts.
