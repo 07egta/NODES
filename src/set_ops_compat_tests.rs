@@ -95,11 +95,17 @@ fn point_membership_does_not_apply_an_implicit_coordinate_tolerance() {
 
     assert_eq!(
         evaluate(K::SetUnion, &a, &b),
-        vec![Value::Point([1.0, 0.0, 0.0]), Value::Point([next_after_one, 0.0, 0.0])]
+        vec![
+            Value::Point([1.0, 0.0, 0.0]),
+            Value::Point([next_after_one, 0.0, 0.0]),
+        ]
     );
     assert!(evaluate(K::SetIntersection, &a, &b).is_empty());
     assert_eq!(evaluate(K::SetDifference, &a, &b), a);
-    assert_eq!(evaluate(K::SetSymmetricDifference, &a, &b), vec![a[0].clone(), b[0].clone()]);
+    assert_eq!(
+        evaluate(K::SetSymmetricDifference, &a, &b),
+        vec![a[0].clone(), b[0].clone()]
+    );
     assert_eq!(evaluate(K::SetIsSubset, &a, &b), numbers(&[0.0]));
 }
 
