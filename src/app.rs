@@ -1,7 +1,7 @@
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
-    canvas::{CoordinateIntent, GraphCanvas},
+    canvas::{CoordinateIntent, GraphCanvas, SelectionLayout},
     command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
     control_panel::ControlPanelWindow,
     data_view,
@@ -3505,24 +3505,71 @@ impl NodesApp {
                                 self.canvas.fit_selection_requested = true;
                             }
                             ui.menu_button("整列ほか", |ui| {
-                                if ui.button("全体を自動整列").clicked() {
+                                let (n, locked_selected, locked_total) =
+                                    self.canvas.layout_counts(&self.project.graph);
+                                if ui
+                                    .add_enabled(
+                                        locked_total == 0,
+                                        egui::Button::new("全体を自動整列"),
+                                    )
+                                    .on_disabled_hover_text("整列ロックを解除してから実行してください")
+                                    .clicked()
+                                {
                                     self.canvas.auto_arrange(&mut self.project);
                                     ui.close();
                                 }
+                                ui.label(theme::small(format!(
+                                    "移動対象 {n} · 選択ロック {locked_selected} · 全体ロック {locked_total}"
+                                )));
+                                if ui
+                                    .add_enabled(n > 0, egui::Button::new("選択：整列をロック"))
+                                    .on_hover_text("整列・均等間隔・格子配置のみ除外。保存やドラッグのロックではありません")
+                                    .clicked()
+                                {
+                                    self.canvas
+                                        .set_selected_layout_lock(&self.project.graph, true);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        locked_selected > 0,
+                                        egui::Button::new("選択：整列ロックを解除"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.canvas
+                                        .set_selected_layout_lock(&self.project.graph, false);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        locked_total > 0,
+                                        egui::Button::new("全ての整列ロックを解除"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.canvas.clear_layout_locks();
+                                    ui.close();
+                                }
                                 ui.separator();
-                                let n = self.canvas.selected.len();
                                 if ui
                                     .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
                                     .clicked()
                                 {
-                                    self.canvas.align_selected(&mut self.project, 0);
+                                    self.canvas.apply_selection_layout(
+                                        &mut self.project,
+                                        SelectionLayout::Align { axis: 0, edge: 0 },
+                                    );
                                     ui.close();
                                 }
                                 if ui
                                     .add_enabled(n >= 2, egui::Button::new("選択：上端を揃える"))
                                     .clicked()
                                 {
-                                    self.canvas.align_selected(&mut self.project, 1);
+                                    self.canvas.apply_selection_layout(
+                                        &mut self.project,
+                                        SelectionLayout::Align { axis: 1, edge: 0 },
+                                    );
                                     ui.close();
                                 }
                                 for (label, axis, edge) in [
@@ -3532,10 +3579,9 @@ impl NodesApp {
                                     ("選択：上下の中央を揃える", 1, 1),
                                 ] {
                                     if ui.add_enabled(n >= 2, egui::Button::new(label)).clicked() {
-                                        self.canvas.align_selected_edge(
+                                        self.canvas.apply_selection_layout(
                                             &mut self.project,
-                                            axis,
-                                            edge,
+                                            SelectionLayout::Align { axis, edge },
                                         );
                                         ui.close();
                                     }
@@ -3547,7 +3593,10 @@ impl NodesApp {
                                     )
                                     .clicked()
                                 {
-                                    self.canvas.distribute_selected(&mut self.project, 0);
+                                    self.canvas.apply_selection_layout(
+                                        &mut self.project,
+                                        SelectionLayout::Distribute { axis: 0 },
+                                    );
                                     ui.close();
                                 }
                                 if ui
@@ -3557,7 +3606,21 @@ impl NodesApp {
                                     )
                                     .clicked()
                                 {
-                                    self.canvas.distribute_selected(&mut self.project, 1);
+                                    self.canvas.apply_selection_layout(
+                                        &mut self.project,
+                                        SelectionLayout::Distribute { axis: 1 },
+                                    );
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(n >= 2, egui::Button::new("選択：格子状に配置"))
+                                    .on_hover_text("カード寸法に合わせた格子に移動。選択外のカードは移動しません")
+                                    .clicked()
+                                {
+                                    self.canvas.apply_selection_layout(
+                                        &mut self.project,
+                                        SelectionLayout::Grid,
+                                    );
                                     ui.close();
                                 }
                                 ui.separator();

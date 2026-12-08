@@ -34,9 +34,19 @@ pub(crate) struct CoordinateIntent {
     pub(crate) keyboard: bool,
 }
 
+/// Explicit selection layout commands, independent of view scale and drag snapping.
+#[derive(Clone, Copy)]
+pub(crate) enum SelectionLayout {
+    Align { axis: usize, edge: u8 },
+    Distribute { axis: usize },
+    Grid,
+}
+
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
+    /// Session-only exclusions from explicit arrangement commands, not baked values.
+    layout_locked: BTreeSet<NodeId>,
     /// How faint wires that do not touch the selection are drawn (display only).
     pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
@@ -568,6 +578,8 @@ impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
         self.selected.retain(|id| graph.node(*id).is_some());
+        // Replacement (including history) may reuse IDs for unrelated nodes.
+        self.layout_locked.clear();
         self.connecting = None;
         self.dragging = None;
         self.wire_drag = false;
@@ -698,6 +710,14 @@ impl GraphCanvas {
     }
 
     pub fn auto_arrange(&mut self, p: &mut Project) {
+        // The existing whole-graph algorithm cannot preserve locked obstacles.
+        if p.graph
+            .nodes
+            .iter()
+            .any(|n| self.layout_locked.contains(&n.id))
+        {
+            return;
+        }
         let Ok(order) = p.graph.topological_order() else {
             return;
         };
@@ -783,6 +803,114 @@ impl GraphCanvas {
         }
         self.fit_requested = true;
     }
+    /// Counts live selected movable, live selected locked, and all live locked cards.
+    pub(crate) fn layout_counts(&self, graph: &Graph) -> (usize, usize, usize) {
+        let mut counts = (0, 0, 0);
+        for node in &graph.nodes {
+            let locked = self.layout_locked.contains(&node.id);
+            if locked {
+                counts.2 += 1;
+            }
+            if self.selected.contains(&node.id) {
+                if locked {
+                    counts.1 += 1;
+                } else {
+                    counts.0 += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn set_selected_layout_lock(&mut self, graph: &Graph, locked: bool) {
+        for node in &graph.nodes {
+            if self.selected.contains(&node.id) {
+                if locked {
+                    self.layout_locked.insert(node.id);
+                } else {
+                    self.layout_locked.remove(&node.id);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear_layout_locks(&mut self) {
+        self.layout_locked.clear();
+    }
+
+    /// Delegate existing alignment/distribution to the live movable selection.
+    /// The real selection remains intact, and excluded cards cannot affect anchors.
+    pub(crate) fn apply_selection_layout(&self, p: &mut Project, command: SelectionLayout) {
+        let scoped = Self {
+            selected: p
+                .graph
+                .nodes
+                .iter()
+                .filter(|n| self.selected.contains(&n.id) && !self.layout_locked.contains(&n.id))
+                .map(|n| n.id)
+                .collect(),
+            ..Self::default()
+        };
+        match command {
+            SelectionLayout::Align { axis, edge: 0 } => scoped.align_selected(p, axis),
+            SelectionLayout::Align { axis, edge } => scoped.align_selected_edge(p, axis, edge),
+            SelectionLayout::Distribute { axis } => scoped.distribute_selected(p, axis),
+            SelectionLayout::Grid => scoped.grid_selected(p),
+        }
+    }
+
+    /// Place the movable cards on a world-space lattice, with at least one grid
+    /// unit of clearance between cells. Other cards are not moved or obstacles.
+    fn grid_selected(&self, p: &mut Project) {
+        let mut cards = Vec::new();
+        let mut min = [f64::INFINITY; 2];
+        let mut max_size = [0_f64; 2];
+        for (index, node) in p.graph.nodes.iter().enumerate() {
+            if !self.selected.contains(&node.id) {
+                continue;
+            }
+            if node.position.iter().any(|v| !v.is_finite()) {
+                return;
+            }
+            let size = node_size(node);
+            min[0] = min[0].min(f64::from(node.position[0]));
+            min[1] = min[1].min(f64::from(node.position[1]));
+            max_size[0] = max_size[0].max(f64::from(size.x));
+            max_size[1] = max_size[1].max(f64::from(size.y));
+            cards.push((index, node.id, node.position));
+        }
+        if cards.len() < 2 {
+            return;
+        }
+        // Reading order, with a stable ID tie-break independent of storage order.
+        cards.sort_unstable_by(|a, b| {
+            a.2[1]
+                .total_cmp(&b.2[1])
+                .then(a.2[0].total_cmp(&b.2[0]))
+                .then(a.1.cmp(&b.1))
+        });
+        let root = cards.len().isqrt();
+        let columns = root + usize::from(root * root < cards.len());
+        let rows = cards.len().div_ceil(columns);
+        let grid = f64::from(GRID);
+        let limit = (1e6 / grid).floor() * grid;
+        let step = max_size.map(|size| ((size + grid) / grid).ceil() * grid);
+        let span = [step[0] * (columns - 1) as f64, step[1] * (rows - 1) as f64];
+        if span.iter().any(|&v| v > 2. * limit) {
+            return;
+        }
+        // Shift the entire lattice rather than individually clamping cards.
+        let anchor: [f64; 2] = std::array::from_fn(|axis| {
+            ((min[axis] / grid).round() * grid).clamp(-limit, limit - span[axis])
+        });
+        for (i, (index, _, _)) in cards.into_iter().enumerate() {
+            p.graph.nodes[index].position = [
+                (anchor[0] + (i % columns) as f64 * step[0]) as f32,
+                (anchor[1] + (i / columns) as f64 * step[1]) as f32,
+            ];
+        }
+    }
+
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {
         if axis > 1 || self.selected.len() < 2 {
@@ -3287,6 +3415,10 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 #[path = "canvas_perf.rs"]
 mod perf;
+
+#[cfg(test)]
+#[path = "canvas_selection_grid_tests.rs"]
+mod selection_grid_tests;
 
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
