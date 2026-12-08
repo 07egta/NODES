@@ -64,15 +64,9 @@ fn redact_details(input: &str) -> String {
         .collect()
 }
 
-fn present_reason(reason: &str) -> String {
-    // Do not reveal arbitrary source text in the overview either.
-    let safe = redact_details(reason);
-    safe.lines().next().unwrap_or("").chars().take(160).collect()
-}
-
 impl Failure {
     fn copy_text(&self) -> String {
-        format!("指定された作品を開けませんでした\\n{}\\n{}",
+        format!("指定された作品を開けませんでした\n{}\n{}",
             redact_details(&self.basename), redact_details(&self.reason))
     }
 
@@ -242,7 +236,7 @@ mod tests {
         let failure = Failure {
             basename: "作品.morph".into(),
             reason: format!(
-                "読み込み失敗 token=SECRET password=PASS C:\\\\Users\\\\name\\\\private.morph https://example.test/path foo@example.test {}",
+                "読み込み失敗 token=SECRET password=PASS C:\\Users\\name\\private.morph https://example.test/path foo@example.test {}",
                 "非常に長い診断内容".repeat(300)
             ),
             details_open: std::cell::Cell::new(false),
@@ -267,7 +261,7 @@ mod tests {
 
     #[test]
     fn sanitizer_is_idempotent_and_preserves_safe_japanese() {
-        let original = "不明な形式です\\npassword=SECRET\\nC:\\\\Users\\\\test\\\\file.morph\\n日本語";
+        let original = "不明な形式です\npassword=SECRET\nC:\\Users\\test\\file.morph\n日本語";
         let clean = redact_details(original);
         assert_eq!(redact_details(&clean), clean);
         assert!(!clean.contains("SECRET"));
