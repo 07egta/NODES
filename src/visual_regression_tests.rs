@@ -63,10 +63,10 @@ fn paint(case: VisualCase) -> (egui::FullOutput, Vec<String>) {
     }
     let raw = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(case.width, case.height))),
-        viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(case.ppp), ..Default::default() })).collect(),
         ..Default::default()
     };
     let mut frame = eframe::Frame::_new_kittest();
+    ctx.set_pixels_per_point(case.ppp);
     let _ = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
     let result = ctx.run(raw(), |ctx| eframe::App::update(&mut app, ctx, &mut frame));
     let mut texts = Vec::new();
