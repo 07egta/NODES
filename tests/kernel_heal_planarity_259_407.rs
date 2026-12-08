@@ -1,6 +1,7 @@
 //! Independent public-kernel regression for #259 and #407.
 //! A shallow conical cap must never be relabelled as a Plane during whole-revolve healing.
 use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+use solidcraft_kernel::boolean_checked::has_closed_native_shells;
 use solidcraft_kernel::{Body, measure_volume, revolve_whole};
 use std::f64::consts::TAU;
 
@@ -41,14 +42,15 @@ fn shallow_revolution_is_not_promoted_to_exact_plane() {
         let r0 = 100.0 * scale;
         let r1 = 200.0 * scale;
         let h = 50.0 * scale;
-        let want = TAU
-            * (h * (r1 * r1 - r0 * r0) / 2.0
-                + rise / (r1 - r0)
-                    * ((r1.powi(3) - r0.powi(3)) / 3.0 - r0 * (r1 * r1 - r0 * r0) / 2.0));
+        let width = r1 - r0;
+        let extra = rise * (r0 * width / 2.0 + width * width / 3.0);
+        let want = TAU * (h * (r1 * r1 - r0 * r0) / 2.0 + extra);
         let volume = measure_volume(&curved).expect("enclosed volume");
         // This is a legacy numerical volume check, not an exactness certificate.
         assert!((volume - want).abs() < 1e-3 * want, "{volume} vs {want}");
-        // A full ring is closed and genus one; native topology, not the preview mesh.
+        // Necessary native topological closure, not a display-mesh or Euler certificate.
+        assert!(has_closed_native_shells(&curved));
+        assert!(has_closed_native_shells(&flat));
         assert_eq!(curved.shell_count(), 1);
     }
 }

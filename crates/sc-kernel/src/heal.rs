@@ -430,14 +430,8 @@ fn rational_point(p: mt::Vector4) -> Option<Vec3> {
 const MAX_PLANAR_CONTROL_POINTS: usize = 65_536;
 
 fn controls_on_plane(points: impl IntoIterator<Item = Option<Vec3>>, origin: Vec3, normal: Vec3) -> bool {
-    let mut count = 0;
-    for p in points {
-        count += 1;
-        if count > MAX_PLANAR_CONTROL_POINTS || !p.is_some_and(|p| point_on_plane(p, origin, normal)) {
-            return false;
-        }
-    }
-    count > 0
+    let mut points = points.into_iter().peekable();
+    points.peek().is_some() && points.enumerate().all(|(i, p)| i < MAX_PLANAR_CONTROL_POINTS && p.is_some_and(|p| point_on_plane(p, origin, normal)))
 }
 
 /// A revolution is planar only when the whole profile lies at a single axial height.
@@ -488,6 +482,9 @@ fn planar_support(surface: &mt::Surface, origin: Vec3, normal: Vec3) -> bool {
 /// freeform or tapered face retains its original surface.
 pub(crate) fn planar_surfaces(shell: &mt::Shell, tol: f64) -> Option<mt::Shell> {
     use mt::{BoundedCurve, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+    if !tol.is_finite() || tol < 0.0 {
+        return None;
+    }
     let mut changed = false;
     let mut faces = Vec::new();
     for f in shell.face_iter() {
@@ -531,13 +528,22 @@ pub(crate) fn planar_surfaces(shell: &mt::Shell, tol: f64) -> Option<mt::Shell> 
             continue;
         };
         let o = from_p3(surf.subs(um, vm));
-        if !o.is_finite() || !n.is_finite() || !planar_support(&surf, o, n) || pts.iter().any(|p| !p.is_finite() || (*p - o).dot(n).abs() > tol) {
+        let samples_valid = pts.iter().all(|p| {
+            let residual = (*p - o).dot(n).abs();
+            p.is_finite() && residual.is_finite() && residual <= tol
+        });
+        if !o.is_finite() || !n.is_finite() || !samples_valid || !planar_support(&surf, o, n) {
             faces.push(f.clone());
             continue;
         }
         let u = n.any_perp();
         let w = n.cross(u);
-        let plane = mt::Plane::new(crate::body::p3(o), crate::body::p3(o + u), crate::body::p3(o + w));
+        let (pu, pv) = (o + u, o + w);
+        if !pu.is_finite() || !pv.is_finite() || (pu - o).cross(pv - o).normalized().is_none() {
+            faces.push(f.clone());
+            continue;
+        }
+        let plane = mt::Plane::new(crate::body::p3(o), crate::body::p3(pu), crate::body::p3(pv));
         match mt::Face::try_new(f.absolute_boundaries().clone(), mt::Surface::Plane(plane)) {
             Ok(mut nf) => {
                 if !f.orientation() {
@@ -813,6 +819,17 @@ mod tests {
                 assert_eq!(planar_support(&poly, Vec3::ZERO, Vec3::Z), bump == 0.0);
                 assert_eq!(planar_support(&rational, Vec3::ZERO, Vec3::Z), bump == 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn planar_support_refuses_shallow_revolution_profiles() {
+        for scale in [1e-6, 1.0, 1e6] {
+            let a = mt::Point3::new(scale, 0.0, 0.0);
+            let b = mt::Point3::new(2.0 * scale, 0.0, 0.0);
+            let raised = mt::Point3::new(2.0 * scale, 0.0, scale * 5e-8);
+            assert!(profile_at_constant_height(&mt::Curve::Line(mt::Line(a, b)), Vec3::Z));
+            assert!(!profile_at_constant_height(&mt::Curve::Line(mt::Line(a, raised)), Vec3::Z));
         }
     }
 
