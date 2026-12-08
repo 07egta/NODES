@@ -174,7 +174,7 @@ def asset_row(path, row):
     return {"path": path, "category": kind, **row, "status": status,
             "evidence": evidence, "static_payload_path_expected": static,
             "development_payload_path_expected": dev,
-            "possible_embedded_asset": path.startswith("assets/")}
+            "possible_embedded_asset": path.startswith(("assets/", "src/")) or "/src/" in path}
 
 
 def lock_report(entries):

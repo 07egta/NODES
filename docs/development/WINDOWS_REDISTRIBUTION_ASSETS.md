@@ -51,3 +51,7 @@ Registryの実グラフ・宣言は既存監査で別途再現する（対象fea
 生成 JSON は source SHA、Cargo.lock hash、追跡素材の Git blob、出典状態、想定/実パッケージ候補、配布用コピーの対応を記録する。候補探索はパス/拡張子ベースで、生成物や任意の Rust ソースに埋め込まれた素材の完全検出ではない。CI が緑でも release_ready は false のまま。
 
 追補: `r-efi 6.0.0` は歴史的台帳に MIT OR Apache-2.0 OR LGPL-2.1-or-later と既存 MIT 選択記録があり、GNU 系選択肢が存在することと現在のリンクへの適用は別。smartstring は MPL-2.0+ で、covered source の案内を維持する。実 ZIP 内の追跡済み素材のバイト差分を分類し、未追跡生成物や未確認素材を承認済みと扱わない。
+
+## 基準SHAの機械可読スナップショット
+
+[asset-inventory-29305e2.json](license-evidence/asset-inventory-29305e2.json) は CI を待たず、基準SHAの非 truncated Git tree と実取得した個別ファイルに基づき保存した。候補169件（example 102、fixture 42、media 17、その他 model/data 7、font 1）、うち162件の個別権利状態は未確認。static candidate のコピー対象93件、通常 development のコピー対象126件はパッケージ実行前の想定であり、実ZIPの検証結果ではない。生成アイコンは別行。font と Rhino fixture 3件は実バイトSHA-256を再計算、openNURBSは上流とGit blobを照合した。残りの各素材は追跡 blob ID と出典状態を保持し、公開配布の承認は0件。コード・配布対象・依存に変更が入ったらCIで最新SHAの JSON を再生成する。
