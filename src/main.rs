@@ -256,3 +256,6 @@ fn export_demos(dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod visual_regression_tests;
