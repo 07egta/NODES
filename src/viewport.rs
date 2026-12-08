@@ -349,12 +349,10 @@ impl NamedViews {
             }
         });
 
-        let label = self
-            .selected
-            .and_then(|i| self.entries.get(i))
-            .map_or_else(|| "ビューを選択".into(), |(name, camera)| {
-                format!("{name}（{}）", camera.projection_name())
-            });
+        let label = match self.selected.and_then(|i| self.entries.get(i)) {
+            Some((name, camera)) => format!("{name}（{}）", camera.projection_name()),
+            None => String::from("ビューを選択"),
+        };
         let before = self.selected;
         egui::ComboBox::from_id_salt("named-camera-views")
             .selected_text(label)
@@ -4362,7 +4360,7 @@ mod rendering_tests {
         assert!(views.rename().is_err());
         views.input = "作業用".into();
         views.rename().unwrap();
-        assert_eq!(views.entries[1], ("作業用".into(), other));
+        assert_eq!(views.entries[1], (String::from("作業用"), other));
         let invalid = NamedCamera {
             span: f64::NAN,
             ..camera
@@ -4371,7 +4369,7 @@ mod rendering_tests {
         assert_eq!(views.recall(), Some(other));
 
         views.update(camera).unwrap();
-        assert_eq!(views.entries[0], ("正面".into(), camera));
+        assert_eq!(views.entries[0], (String::from("正面"), camera));
         assert_eq!(views.recall(), Some(camera));
         views.delete().unwrap();
         assert_eq!(views.entries.len(), 1);
@@ -4408,7 +4406,13 @@ mod rendering_tests {
     fn named_views_toolbar_register_recall_update_and_delete() {
         let mut test = BedGridFixture::new();
         test.click("名前付きビュー");
-        test.viewport.named_views.input = "正面".into();
+        // Allow the collapsible body to finish its opening animation.
+        for _ in 0..20 {
+            test.frame(vec![]);
+        }
+        test.click("ビュー名");
+        test.frame(vec![egui::Event::Text("正面".into())]);
+        assert_eq!(test.viewport.named_views.input, "正面");
         let first = NamedCamera::capture(&test.viewport);
         test.click("登録");
         assert_eq!(test.viewport.named_views.recall(), Some(first));
@@ -4416,7 +4420,9 @@ mod rendering_tests {
         test.viewport.orthographic = false;
         test.viewport.span = 80.0;
         let second = NamedCamera::capture(&test.viewport);
-        test.viewport.named_views.input = "詳細".into();
+        test.click("ビュー名");
+        test.frame(vec![egui::Event::Text("詳細".into())]);
+        assert_eq!(test.viewport.named_views.input, "詳細");
         test.click("登録");
         assert_eq!(test.viewport.named_views.entries.len(), 2);
         test.viewport.span = 40.0;
@@ -4433,6 +4439,11 @@ mod rendering_tests {
         assert_eq!(test.viewport.named_views.entries.len(), 1);
         assert!(test.viewport.named_views.recall().is_none());
         assert_eq!(NamedCamera::capture(&test.viewport), updated);
+
+        test.click("ビューを選択");
+        test.click("正面（正投影）");
+        test.click("呼び出し");
+        assert_eq!(NamedCamera::capture(&test.viewport), first);
     }
 
     #[test]
