@@ -37,6 +37,7 @@ Usage:
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
+  nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
@@ -511,7 +512,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" => 2,
+        | "unpack-part" | "vector-add" | "site-analysis" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -659,6 +660,13 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                     .map_err(|message| problem("package_io", message))?;
             }
             Ok(json!({"package": package.info()}))
+        }
+        "site-analysis" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            protect_request(input, destination)?;
+            nodes::site_analysis::export_request(&read_request_bytes(input)?, destination, &|| false)
+                .map_err(|message| problem("site_analysis_failed", message))
         }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),

@@ -74,6 +74,7 @@ pub mod raster;
 pub mod remote_nodes;
 pub mod robust_geometry;
 pub mod scientific;
+pub mod site_analysis;
 pub mod script;
 pub mod sketch_nodes;
 pub mod stl_export;
