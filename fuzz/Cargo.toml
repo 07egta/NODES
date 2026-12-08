@@ -1,0 +1,116 @@
+[package]
+name = "nodes-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+nodes = { path = ".." }
+
+# Deliberately independent: do not add libFuzzer to the production lock/build.
+[workspace]
+members = ["."]
+resolver = "3"
+
+# The root workspace patches do not propagate across this workspace boundary.
+[patch.crates-io]
+cadmpeg-codec-rhino = { path = "../vendor/cadmpeg-codec-rhino" }
+truck-geometry = { path = "../vendor/truck-geometry" }
+truck-shapeops = { path = "../vendor/truck-shapeops" }
+truck-stepio = { path = "../vendor/truck-stepio" }
+truck-meshalgo = { path = "../vendor/truck-meshalgo" }
+matext4cgmath = { path = "../vendor/matext4cgmath" }
+
+[profile.release]
+debug = 1
+lto = false
+codegen-units = 16
+
+[[bin]]
+name = "morph"
+path = "fuzz_targets/morph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "morphpart"
+path = "fuzz_targets/morphpart.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ghx"
+path = "fuzz_targets/ghx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stl"
+path = "fuzz_targets/stl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rhino"
+path = "fuzz_targets/rhino.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "step"
+path = "fuzz_targets/step.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_request"
+path = "fuzz_targets/graph_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graph_edit"
+path = "fuzz_targets/graph_edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "data_tree"
+path = "fuzz_targets/data_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "geometry"
+path = "fuzz_targets/geometry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numeric"
+path = "fuzz_targets/numeric.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multi_port"
+path = "fuzz_targets/multi_port.rs"
+test = false
+doc = false
+bench = false
