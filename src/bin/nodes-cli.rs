@@ -46,7 +46,7 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+convert-ghx, or site-analysis to limit cooperative evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
@@ -518,7 +518,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx" | "site-analysis"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -665,7 +665,10 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let input = Path::new(&arguments[0]);
             let destination = Path::new(&arguments[1]);
             protect_request(input, destination)?;
-            nodes::site_analysis::export_request(&read_request_bytes(input)?, destination, &|| false)
+            let bytes = read_request_bytes(input)?;
+            let start = Instant::now();
+            let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+            nodes::site_analysis::export_request(&bytes, destination, &expired)
                 .map_err(|message| problem("site_analysis_failed", message))
         }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),

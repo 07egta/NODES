@@ -14,6 +14,8 @@ nodes-cli site-analysis examples/site_analysis/plane.json terrain.stl
 Windows PowerShell では Get-Content -Raw で読み、ConvertTo-Json でリクエストを生成できる。
 外部URL・埋め込みファイルパスを解決しない。入力と出力を同一パスにしない。
 出力は既存メッシュライターを使う OBJ（開いた地形も可）または STL（欠損なし、底面必須）。
+`--timeout-ms` を付けると解析ループで協調キャンセルする。ファイル読み書き自体は対象外。
+STLは出力前にf32座標で既存位相監査と正の体積を確認し、頂点丸めの最大誤差と体積をJSONで報告する。
 標高基準と利用条件を入力者が必ず記述し、JSON結果にも保持する。出力JSONには等高線・地物境界・日照サンプル結果を含む。
 既存 .morph、NodeKind、Data Tree、IFC、有限要素、GPU、GUIへの変更はない。
 
@@ -30,7 +32,8 @@ Windows PowerShell では Get-Content -Raw で読み、ConvertTo-Json でリク�
 - GeoJSON: RFC 7946の2D LineString / MultiLineString / Polygon / MultiPolygon、
   Feature / FeatureCollection の境界のみ。穴は別経路。最大1024地物・4096座標。
   旧crs指定・3D座標・日付変更線を横切る未分割経路・欠損や範囲外の点を拒否。
-  標高はDEMから頂点でサンプル。辺の連続ドレープ、面の妥当性・交差検証、属性保存、点/GeometryCollectionは未対応。
+  標高はDEMから頂点でサンプル。APIは既存Curveへの変換も提供する。
+  辺の連続ドレープ、面の妥当性・交差検証、属性保存、点/GeometryCollectionは未対応。
 - 日照: 既存SolarDirectionをUTC秒で呼ぶ（ローカル日時からは既存Date/Timeノードで固定UTC offsetを適用）。
   経度は東正、緯度北正、模型座標は東・北・上。地理CRSでは座標原点の太陽位置を用いる。
   各偶数秒刻み区間の中点の方向を求め、地平線より上のみ既存mesh ray-triangleで遮蔽を検査。

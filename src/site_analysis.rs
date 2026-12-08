@@ -2,10 +2,10 @@
 //! service, datum guessing, or modification to project/node serialization.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::engine::cancelled;
+use crate::engine::{cancelled, validate_mesh};
 use crate::mesh_geometry_checks::ray_triangle;
 use crate::mesh_tools::{edge_map, raw_check};
-use crate::model::{Mesh, NodeKind, Value};
+use crate::model::{Curve, Mesh, NodeKind, Value};
 use crate::stl_export::{OutputFormat, write_bodies};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -246,7 +246,7 @@ impl Dem {
         };
         let mut heights = Vec::with_capacity(count);
         for i in 0..count {
-            if i % 256 == 0 {
+            if i.is_multiple_of(256) {
                 cancelled(stop)?;
             }
             let h = tokens.next().and_then(|s| s.parse::<f64>().ok())
@@ -262,7 +262,13 @@ impl Dem {
         if tokens.next().is_some() {
             return Err("DEMのセル値が宣言数より多くあります。".into());
         }
-        Ok(Self { cols, rows, lower_center, cell, heights })
+        Ok(Self {
+            cols,
+            rows,
+            lower_center,
+            cell,
+            heights,
+        })
     }
 
     pub fn dimensions(&self) -> [usize; 2] {
@@ -313,7 +319,7 @@ impl Dem {
         // Validate even missing positions: CRS mistakes may not be hidden by NoData.
         let mut positions = Vec::with_capacity(self.heights.len());
         for (i, h) in self.heights.iter().enumerate() {
-            if i % 256 == 0 {
+            if i.is_multiple_of(256) {
                 cancelled(stop)?;
             }
             let p = frame.project(self.xy(i), h.unwrap_or(frame.elevation_origin_m))?;
@@ -324,7 +330,7 @@ impl Dem {
         for row in 0..self.rows - 1 {
             for col in 0..self.cols - 1 {
                 let i = row * self.cols + col;
-                if i % 256 == 0 {
+                if i.is_multiple_of(256) {
                     cancelled(stop)?;
                 }
                 let corners = [i, i + self.cols, i + self.cols + 1, i + 1];
@@ -339,10 +345,11 @@ impl Dem {
                 if area(a, b, c) <= 1e-12 || area(a, c, d) <= 1e-12 {
                     return Err("投影したDEMセルが退化または反転しています。".into());
                 }
-                let [a, b, c, d] = corners.map(|j| {
-                    *ids[j].get_or_insert_with(|| {
+                let points = [a, b, c, d];
+                let [a, b, c, d] = std::array::from_fn(|k| {
+                    *ids[corners[k]].get_or_insert_with(|| {
                         let id = mesh.vertices.len() as u32;
-                        mesh.vertices.push(positions[j].expect("validated corners"));
+                        mesh.vertices.push(points[k]);
                         id
                     })
                 });
@@ -370,7 +377,7 @@ fn close_surface(mut mesh: Mesh, base_z: f64, stop: Stop<'_>) -> Result<Mesh, St
     let faces: Vec<_> = mesh.triangles.iter().map(|t| [t[2] + n, t[1] + n, t[0] + n]).collect();
     mesh.triangles.extend(faces);
     for (i, uses) in edges.values().enumerate() {
-        if i % 256 == 0 {
+        if i.is_multiple_of(256) {
             cancelled(stop)?;
         }
         if let [edge] = uses.as_slice() {
@@ -378,7 +385,10 @@ fn close_surface(mut mesh: Mesh, base_z: f64, stop: Stop<'_>) -> Result<Mesh, St
             mesh.triangles.extend([[b, a, a + n], [b, a + n, b + n]]);
         }
     }
-    raw_check(&mesh, stop)?;
+    validate_mesh(&mesh, stop)?;
+    if crate::mesh_fabrication::signed_volume(&mesh, stop)? <= 0. {
+        return Err("閉じた地形模型の体積が正ではありません。".into());
+    }
     Ok(mesh)
 }
 
@@ -392,9 +402,15 @@ pub struct Contour {
 /// Intersect the exact rendered triangles with horizontal planes. Shared-edge
 /// intersections use canonical vertex IDs, and equal-height duplicate edges are
 /// removed. Flat plateaus have no unique contour interior.
-pub fn contours(mesh: &Mesh, frame: &Frame, levels: &[f64], stop: Stop<'_>) -> Result<Vec<Contour>, String> {
+pub fn contours(
+    mesh: &Mesh,
+    frame: &Frame,
+    levels: &[f64],
+    stop: Stop<'_>,
+) -> Result<Vec<Contour>, String> {
     frame.validate()?;
-    raw_check(mesh, stop)?;
+    cancelled(stop)?;
+    validate_mesh(mesh, stop)?;
     if levels.len() > 16 || mesh.triangles.len().saturating_mul(levels.len()) > 2_100_000 {
         return Err("等高線の計算量上限です。".into());
     }
@@ -408,7 +424,7 @@ pub fn contours(mesh: &Mesh, frame: &Frame, levels: &[f64], stop: Stop<'_>) -> R
         let mut keys = BTreeSet::new();
         let mut segments = Vec::new();
         for (i, t) in mesh.triangles.iter().enumerate() {
-            if i % 256 == 0 {
+            if i.is_multiple_of(256) {
                 cancelled(stop)?;
             }
             let mut hits = BTreeMap::new();
@@ -430,17 +446,21 @@ pub fn contours(mesh: &Mesh, frame: &Frame, levels: &[f64], stop: Stop<'_>) -> R
                 hits.insert(key, hit);
             }
             let mut it = hits.into_iter();
-            if let (Some((a, p)), Some((b, q))) = (it.next(), it.next()) {
-                if p != q && keys.insert((a, b)) {
-                    total += 1;
-                    if total > MAX_SEGMENTS {
-                        return Err("等高線の出力上限です。".into());
-                    }
-                    segments.push([p, q]);
+            if let (Some((a, p)), Some((b, q))) = (it.next(), it.next())
+                && p != q
+                && keys.insert((a, b))
+            {
+                total += 1;
+                if total > MAX_SEGMENTS {
+                    return Err("等高線の出力上限です。".into());
                 }
+                segments.push([p, q]);
             }
         }
-        result.push(Contour { elevation_m: level, segments_mm: segments });
+        result.push(Contour {
+            elevation_m: level,
+            segments_mm: segments,
+        });
     }
     Ok(result)
 }
@@ -453,17 +473,30 @@ pub struct FeaturePath {
     pub points_mm: Vec<P>,
 }
 
+impl FeaturePath {
+    /// Convert the sampled path to the existing runtime polyline representation.
+    pub fn curve(&self) -> Curve {
+        Curve {
+            points: self.points_mm.clone(),
+            closed: self.closed,
+            geometry: None,
+        }
+    }
+}
+
 fn path_points(
-    coordinates: &Json, frame: &Frame, dem: &Dem, feature: usize,
-    role: &'static str, paths: &mut Vec<FeaturePath>, count: &mut usize, stop: Stop<'_>,
-) -> Result<(), String> {
+    coordinates: &Json,
+    frame: &Frame,
+    dem: &Dem,
+    feature: usize,
+    role: &'static str,
+    stop: Stop<'_>,
+) -> Result<FeaturePath, String> {
     let positions = coordinates.as_array().ok_or("GeoJSON座標配列がありません。")?;
     let closed = role != "line";
     if positions.len() < if closed { 4 } else { 2 } {
         return Err("GeoJSONの線または環が短すぎます。".into());
     }
-    *count = count.checked_add(positions.len()).filter(|&n| n <= 4096)
-        .ok_or("GeoJSON座標数上限4096です。")?;
     if closed && positions.first() != positions.last() {
         return Err("GeoJSONポリゴンの環が閉じていません。".into());
     }
@@ -489,13 +522,22 @@ fn path_points(
     if closed {
         points.pop();
     }
-    paths.push(FeaturePath { feature, role, closed, points_mm: points });
-    Ok(())
+    Ok(FeaturePath {
+        feature,
+        role,
+        closed,
+        points_mm: points,
+    })
 }
 
 /// RFC 7946 2D lines and polygon boundaries (including holes). Drape only
 /// vertices; segments are straight, not continuously terrain-conforming.
-pub fn geojson_paths(text: &str, frame: &Frame, dem: &Dem, stop: Stop<'_>) -> Result<Vec<FeaturePath>, String> {
+pub fn geojson_paths(
+    text: &str,
+    frame: &Frame,
+    dem: &Dem,
+    stop: Stop<'_>,
+) -> Result<Vec<FeaturePath>, String> {
     cancelled(stop)?;
     frame.validate()?;
     if frame.crs == Crs::LocalMetres || text.len() > MAX_BYTES {
@@ -511,12 +553,15 @@ pub fn geojson_paths(text: &str, frame: &Frame, dem: &Dem, stop: Stop<'_>) -> Re
             if a.len() > 1024 {
                 return Err("GeoJSON地物数上限1024です。".into());
             }
+            if a.iter().any(|f| f["type"] != "Feature") {
+                return Err("FeatureCollectionにはFeatureだけを指定してください。".into());
+            }
             a.iter().collect()
         }
         _ => vec![&root],
     };
     let mut paths = Vec::new();
-    let mut count = 0;
+    let mut count = 0usize;
     for (index, feature) in features.into_iter().enumerate() {
         cancelled(stop)?;
         if feature.get("crs").is_some() {
@@ -527,8 +572,14 @@ pub fn geojson_paths(text: &str, frame: &Frame, dem: &Dem, stop: Stop<'_>) -> Re
             return Err("GeoJSONの旧crs指定は非対応です。".into());
         }
         let c = &geometry["coordinates"];
-        let mut add = |coordinates: &Json, role| {
-            path_points(coordinates, frame, dem, index, role, &mut paths, &mut count, stop)
+        let mut add = |coordinates: &Json, role: &'static str| -> Result<(), String> {
+            let n = coordinates.as_array().ok_or("GeoJSON座標配列がありません。")?.len();
+            count = count
+                .checked_add(n)
+                .filter(|&n| n <= 4096)
+                .ok_or("GeoJSON座標数上限4096です。")?;
+            paths.push(path_points(coordinates, frame, dem, index, role, stop)?);
+            Ok(())
         };
         match geometry["type"].as_str() {
             Some("LineString") => add(c, "line")?,
@@ -580,12 +631,16 @@ pub struct Exposure {
 
 /// Reuse the existing NOAA-style SolarDirection node and triangle ray predicate.
 /// Midpoint sampling; no refraction, irradiance, weather, or certification.
-pub fn solar_exposure(mesh: &Mesh, request: &SolarRequest, stop: Stop<'_>) -> Result<Exposure, String> {
-    raw_check(mesh, stop)?;
+pub fn solar_exposure(
+    mesh: &Mesh,
+    request: &SolarRequest,
+    stop: Stop<'_>,
+) -> Result<Exposure, String> {
+    validate_mesh(mesh, stop)?;
     cancelled(stop)?;
     lon_lat([request.longitude_deg, request.latitude_deg])?;
     if !(2..=3600).contains(&request.step_seconds)
-        || request.step_seconds % 2 != 0
+        || !request.step_seconds.is_multiple_of(2)
         || !(1..=1440).contains(&request.samples)
         || u64::from(request.step_seconds) * u64::from(request.samples) > 86_400
         || mesh.triangles.len().saturating_mul(request.samples as usize) > 4_000_000
@@ -625,7 +680,7 @@ pub fn solar_exposure(mesh: &Mesh, request: &SolarRequest, stop: Stop<'_>) -> Re
         result.daylight_samples += 1;
         let mut blocked = false;
         for (j, face) in mesh.triangles.iter().enumerate() {
-            if j % 256 == 0 {
+            if j.is_multiple_of(256) {
                 cancelled(stop)?;
             }
             let triangle = face.map(|v| mesh.vertices[v as usize]);
@@ -703,6 +758,33 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
     } else {
         surface
     };
+    // Binary STL narrows coordinates to f32. Refuse topology collapse in
+    // those actual stored coordinates before replacing the destination.
+    let mut stl_vertex_error_mm = None;
+    let mut stl_volume_mm3 = None;
+    if format == OutputFormat::StlBinary {
+        let mut quantized = mesh.clone();
+        let mut max_error: f64 = 0.;
+        for (i, p) in quantized.vertices.iter_mut().enumerate() {
+            if i.is_multiple_of(256) {
+                cancelled(stop)?;
+            }
+            let q = p.map(|x| f64::from(x as f32));
+            let error = (q[0] - p[0]).hypot(q[1] - p[1]).hypot(q[2] - p[2]);
+            max_error = max_error.max(error);
+            *p = q;
+        }
+        let audit = crate::mesh_fabrication::audit(&quantized, stop)?;
+        if !audit.closed_oriented() || audit.duplicate_vertices != 0 {
+            return Err("STLの32bit座標丸めで地形模型の位相が破損します。OBJを使用してください。".into());
+        }
+        let volume = crate::mesh_fabrication::signed_volume(&quantized, stop)?;
+        if volume <= 0. {
+            return Err("STLの32bit座標で正の体積を保持できません。".into());
+        }
+        stl_vertex_error_mm = Some(max_error);
+        stl_volume_mm3 = Some(volume);
+    }
     let report = json!({
         "frame": r.frame,
         "model_unit": "mm",
@@ -714,6 +796,8 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
         "vertices": mesh.vertices.len(),
         "triangles": mesh.triangles.len(),
         "base_requested": closed,
+        "stl_max_vertex_rounding_mm": stl_vertex_error_mm,
+        "stl_signed_volume_mm3": stl_volume_mm3,
         "printability_verified": false,
         "contours": contours,
         "feature_paths": features,
@@ -801,6 +885,14 @@ mod tests {
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].points_mm[0][2], 10.);
         assert!(paths[0].points_mm[1][0] > paths[0].points_mm[0][0]);
+        assert!(!paths[0].curve().closed);
+        let polygon = r#"{"type":"Polygon","coordinates":[[[139.001,35.001],[139.009,35.001],[139.009,35.009],[139.001,35.009],[139.001,35.001]],[[139.003,35.003],[139.003,35.007],[139.007,35.007],[139.007,35.003],[139.003,35.003]]]}"#;
+        let rings = geojson_paths(polygon, &frame, &d, &|| false).unwrap();
+        assert_eq!(rings.len(), 2);
+        assert_eq!(rings[0].role, "outer");
+        assert_eq!(rings[1].role, "hole");
+        assert!(rings[1].curve().closed);
+        assert_eq!(rings[1].points_mm.len(), 4);
         assert!(geojson_paths(r#"{"type":"Point","coordinates":[139,35]}"#, &frame, &d, &|| false).is_err());
         assert!(geojson_paths(r#"{"type":"LineString","coordinates":[[139,35,1],[139.005,35.005,1]]}"#, &frame, &d, &|| false).is_err());
     }
@@ -821,5 +913,16 @@ mod tests {
         assert_eq!(blocked.unoccluded_samples, 0);
         assert_eq!(blocked.unoccluded_hours_in_mesh, 0.);
         assert!(solar_exposure(&roof, &r, &|| true).is_err());
+        let degenerate = Mesh {
+            vertices: vec![[0.; 3]],
+            triangles: vec![[0, 0, 0]],
+        };
+        assert!(solar_exposure(&degenerate, &r, &|| false).is_err());
+        let mut night = r.clone();
+        night.start_utc -= 43_200;
+        assert_eq!(
+            solar_exposure(&roof, &night, &|| false).unwrap().daylight_samples,
+            0
+        );
     }
 }
