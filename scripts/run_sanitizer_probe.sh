@@ -101,8 +101,8 @@ run_expected_failure() {
     return 1
   fi
 
-  if ! grep -Fq "$expected" "$log"; then
-    echo "ERROR: $sanitizer exited $status without the expected diagnostic: $expected" >&2
+  if ! grep -Fq "$expected_diagnostic" "$log"; then
+    echo "ERROR: $sanitizer exited $status without the expected diagnostic: $expected_diagnostic" >&2
     cat "$log" >&2
     return 1
   fi
@@ -110,5 +110,22 @@ run_expected_failure() {
   echo "PASS: $sanitizer detected the intentional $label defect (exit $status)" | tee -a "$log"
 }
 
+if [ "$sanitizer" = "address" ]; then
+  rustc \
+    -Zsanitizer=address \
+    -Zexternal-clangrt \
+    -Cdebuginfo=2 \
+    -Cforce-frame-pointers=yes \
+    -Clinker="$cxx" \
+    -Clink-arg=-fsanitize=address \
+    --target "$target" \
+    --edition=2024 \
+    "$root/tests/sanitizer_probes/simd.rs" \
+    -o "$out/simd-probe"
+fi
+
 run_expected_failure rust "$out/rust-probe"
 run_expected_failure native-ffi "$out/native-ffi-probe"
+if [ "$sanitizer" = "address" ]; then
+  run_expected_failure simd "$out/simd-probe" "AddressSanitizer: stack-buffer-overflow"
+fi
