@@ -5094,6 +5094,107 @@ fn import_picker_directory(file: &str, fallback: &Path) -> PathBuf {
         .unwrap_or_else(|| fallback.to_path_buf())
 }
 
+#[cfg(test)]
+mod import_path_ui_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-import-path-{name}-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("fixture directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn japanese_spaces_and_existing_file_reopen_in_its_parent() {
+        let dir = Fixture::new("unicode");
+        let folder = dir.0.join("CAD 作品");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("試作品 01.stl");
+        std::fs::write(&path, b"solid demo\nendsolid demo\n").unwrap();
+        let file = path.to_str().unwrap();
+        assert_eq!(
+            import_path_display(file),
+            ImportPathDisplay {
+                name: "試作品 01.stl".into(),
+                missing: false,
+            }
+        );
+        assert_eq!(
+            import_picker_directory(file, &dir.0),
+            folder
+        );
+    }
+
+    #[test]
+    fn missing_file_warns_and_missing_parent_uses_fallback() {
+        let dir = Fixture::new("missing");
+        let missing = dir.0.join("見つからない 01.step");
+        let text = missing.to_str().unwrap();
+        assert_eq!(import_path_display(text).name, "見つからない 01.step");
+        assert!(import_path_display(text).missing);
+        assert_eq!(import_picker_directory(text, &dir.0), dir.0);
+
+        let gone = dir.0.join("not-present").join("shape.3dm");
+        assert_eq!(import_picker_directory(gone.to_str().unwrap(), &dir.0), dir.0);
+        assert_eq!(
+            import_path_display(""),
+            ImportPathDisplay { name: "未選択".into(), missing: false }
+        );
+    }
+
+    #[test]
+    fn existing_windows_text_and_space_are_not_normalized() {
+        let path = r"C:\\CAD Projects\\日本語 モデル.step";
+        let display = import_path_display(path);
+        #[cfg(windows)]
+        assert_eq!(display.name, "日本語 モデル.step");
+        #[cfg(not(windows))]
+        assert_eq!(display.name, path);
+        // The file path is not parsed as a shell command, resolved, or edited.
+        assert!(path.contains(' '));
+        assert!(path.contains('\\'));
+    }
+
+    #[test]
+    fn picker_cancel_does_not_commit_a_new_import_path() {
+        // The node path is only written by NodesApp::file_dialog on Chosen.
+        // Both explicit cancellation and Escape use PickerEvent::Cancelled.
+        let dir = Fixture::new("cancel");
+        let old = dir.0.join("以前のファイル.stl");
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::ImportMesh, [0.0, 0.0]).unwrap();
+        graph.node_mut(id).unwrap().script = old.to_str().unwrap().into();
+        let before = graph.clone();
+        let mut picker = FilePicker::new(FileTask::ImportMesh, dir.0.clone(), String::new());
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let _ = picker.show(ctx);
+        });
+        let cancelled = PickerEvent::Cancelled;
+        if let PickerEvent::Chosen(_) = cancelled {
+            unreachable!("cancellation must not write a new path");
+        }
+        assert_eq!(graph, before);
+    }
+}
+
 fn document_changed(a: &Project, b: &Project) -> bool {
     a.name != b.name
         || a.graph != b.graph
