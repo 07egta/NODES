@@ -83,8 +83,10 @@ impl CardLayout {
         let entries = &self.entries;
         let bounds = |index: usize| {
             let entry = &entries[index];
-            let bounds =
-                Rect::from_min_size(to_screen(entry.position, rect, pan, zoom), entry.size * zoom);
+            let bounds = Rect::from_min_size(
+                to_screen(entry.position, rect, pan, zoom),
+                entry.size * zoom,
+            );
             bounds
                 .expand(CARD_MARGIN)
                 .intersects(rect)
