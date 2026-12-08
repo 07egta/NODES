@@ -263,3 +263,99 @@ fn rhino_archive_80_curved_torus_imports_as_a_closed_exact_solid() {
     assert_measured_close(measured.volume, 789.5683520871484, "torus volume");
     assert_bbox(torus, [-12.0, -12.0, -2.0], [12.0, 12.0, 2.0]);
 }
+
+/// Test framing only: keep the original Rhino-authored B-rep records byte for byte,
+/// but insert synthetic archive-90 tables. This is not a Rhino-authored archive 90.
+fn with_v9_planar_metadata(fixture: &[u8], version: u64, nonempty: bool) -> Vec<u8> {
+    const HEADER: usize = 32;
+    const CHUNK: usize = 12;
+    const SHORT: u32 = 0x8000_0000;
+    const CRC: u32 = 0x0000_8000;
+    const INSTANCE_DEFINITIONS: u32 = 0x1000_0021;
+    const OBJECTS: u32 = 0x1000_0013;
+    const EOF: u32 = 0x0000_7fff;
+
+    assert_eq!(&fixture[24..HEADER], b"      80");
+    let mut at = HEADER;
+    let mut insert_at = None;
+    let mut eof_at = None;
+    while at < fixture.len() {
+        let kind = u32::from_le_bytes(fixture[at..at + 4].try_into().unwrap());
+        let value = i64::from_le_bytes(fixture[at + 4..at + CHUNK].try_into().unwrap());
+        let body = if kind & SHORT != 0 || value < 0 {
+            0
+        } else {
+            usize::try_from(value).unwrap()
+        };
+        if matches!(kind & !CRC, INSTANCE_DEFINITIONS | OBJECTS) {
+            insert_at.get_or_insert(at);
+        }
+        if kind == EOF {
+            assert_eq!(body, 8);
+            assert_eq!(at + CHUNK + body, fixture.len());
+            eof_at = Some(at);
+        }
+        at += CHUNK + body;
+    }
+    let insert_at = insert_at.expect("fixture contains an object table");
+    let eof_at = eof_at.expect("fixture ends in EOF");
+    assert_eq!(at, fixture.len());
+
+    let mut archive = fixture[..insert_at].to_vec();
+    archive[24..HEADER].copy_from_slice(format!("{version:>8}").as_bytes());
+    for kind in [0x1000_0027_u32, 0x1000_0028, 0x1000_0029] {
+        let record = nonempty && kind == 0x1000_0027;
+        let length = if record { 28_i64 } else { 12 };
+        archive.extend_from_slice(&kind.to_le_bytes());
+        archive.extend_from_slice(&length.to_le_bytes());
+        if record {
+            archive.extend_from_slice(&0x2000_807c_u32.to_le_bytes());
+            archive.extend_from_slice(&4_i64.to_le_bytes());
+            archive.extend_from_slice(&[0; 4]);
+        }
+        archive.extend_from_slice(&u32::MAX.to_le_bytes());
+        archive.extend_from_slice(&0_i64.to_le_bytes());
+    }
+    archive.extend_from_slice(&fixture[insert_at..eof_at + CHUNK]);
+    let size = u64::try_from(archive.len() + 8).unwrap();
+    archive.extend_from_slice(&size.to_le_bytes());
+    archive
+}
+
+#[test]
+fn synthetic_archive_90_empty_metadata_preserves_planar_box_and_open_sheet() {
+    for (bytes, faces, edges, expected_area, expected_volume) in [
+        (BOX_A80, 6, 12, 2200., Some(6000.)),
+        (SHEET_A80, 1, 4, 300., None),
+    ] {
+        let original = parse_3dm_breps(bytes, &no_cancel).expect("archive 80 source imports");
+        let synthetic = with_v9_planar_metadata(bytes, 90, false);
+        let result =
+            parse_3dm_breps(&synthetic, &no_cancel).expect("archive 90 composition imports");
+        assert_eq!(result.len(), 1);
+        let body = &result[0];
+        assert_eq!(body.face_count(), faces);
+        assert_eq!(body.edge_count(), edges);
+        assert_eq!(body.native_is_closed(), expected_volume.is_some());
+        assert_eq!(body.is_closed(), expected_volume.is_some());
+        assert_eq!(preview_bbox(body), preview_bbox(&original[0]));
+        assert_close(preview_area(body), expected_area, "area");
+        match expected_volume {
+            Some(volume) => assert_close(body.volume().expect("closed volume"), volume, "volume"),
+            None => assert!(body.volume().is_none(), "no volume for an open sheet"),
+        }
+    }
+}
+
+#[test]
+fn planar_reader_rejects_archive_90_nonempty_metadata_without_returning_a_body() {
+    let synthetic = with_v9_planar_metadata(BOX_A80, 90, true);
+    let error = parse_3dm_breps(&synthetic, &no_cancel).expect_err("nonempty V9 table is rejected");
+    assert!(error.contains("Rhino 8 互換形式"), "{error}");
+    assert!(error.contains("must be empty"), "{error}");
+
+    let wrong_version = with_v9_planar_metadata(BOX_A80, 80, false);
+    let error = parse_3dm_breps(&wrong_version, &no_cancel).expect_err("V9 table in wrong archive");
+    assert!(error.contains("3DM を読み込めませんでした"), "{error}");
+    assert!(error.contains("not valid in archive 80"), "{error}");
+}

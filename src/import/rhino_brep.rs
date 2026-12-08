@@ -18,6 +18,9 @@
 //! split at the opposite meridian into two faces on the same surface. The split is an exact
 //! re-expression of the same geometry (area and volume do not change); the source's face and
 //! edge counts for such a body are therefore refined.
+//!
+//! Unsupported surface carriers, several shells and mesh-only files are refused with Japanese
+//! messages; a display mesh is never substituted for an exact face.
 
 use super::rhino::{decode_3dm_archive, reject_blocks};
 use super::{FileReadError, check_import_size, file_read_message, read_bounded_file};
