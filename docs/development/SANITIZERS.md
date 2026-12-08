@@ -20,8 +20,9 @@ separate, explicit LSan result. The workflow has no sanitizer suppressions.
 
 Rust's sanitizer flags are unstable compiler options and require a Nightly
 toolchain. The workflow pins `nightly-2026-12-07`, installs `rust-src`, rebuilds
-the target standard library with `-Zbuild-std`, and records the exact compiler
-version and source SHA in the evidence artifact.
+the target standard library with `-Zbuild-std` for ASan and TSan, and records the
+exact compiler version and source SHA in the evidence artifact. LSan does not
+require rebuilding the standard library.
 
 The support list below follows the Rust Unstable Book's sanitizer page. It is
 the documented Rust target support list, not a claim about every Clang/MSVC
@@ -56,7 +57,8 @@ sanitizer job:
   instrumented native objects and Rust code use the Clang sanitizer runtime;
 - passes `--target x86_64-unknown-linux-gnu` to Cargo so sanitizer rustflags
   apply to target crates rather than host build scripts and procedural macros;
-- rebuilds the Rust target standard library with `-Zbuild-std`;
+- rebuilds the Rust target standard library with `-Zbuild-std` for ASan and TSan;
+  the LSan job omits this unnecessary rebuild;
 - uses a separate target directory for each sanitizer to prevent reuse of
   artifacts built with different instrumentation.
 
