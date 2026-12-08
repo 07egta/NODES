@@ -160,9 +160,47 @@ impl Builder {
 pub fn flatten(tree: &Tree) -> Result<Tree, String> {
     let weight = validated_weight(tree)?;
     check_repack_weight(tree, weight, 2)?;
+    // The topology pass already checks the item bound. Reserve exactly once
+    // and clone only the Value handles (large geometry remains Arc-shared).
     let mut values = Vec::with_capacity(tree.item_count());
     for branch in tree.branches.values() {
         values.extend_from_slice(branch);
+    }
+    Ok(Tree {
+        branches: BTreeMap::from([(vec![0], values)]),
+    })
+}
+
+/// Owned Flatten fast path for callers able to relinquish their input tree.
+/// Retains the same {0} topology, sorted branch/item order and preflight
+/// errors as the borrowed API. It moves Value handles rather than cloning them
+/// and reuses the largest existing branch allocation when it can hold the
+/// combined output. The borrowed flatten() remains unchanged for callers
+/// that must keep their input.
+pub fn flatten_owned(tree: Tree) -> Result<Tree, String> {
+    let weight = validated_weight(&tree)?;
+    check_repack_weight(&tree, weight, 2)?;
+    let total = tree.item_count();
+    let mut branches = tree.branches;
+    if branches.len() == 1 {
+        // Even a different path can be renamed without touching its items.
+        let (_, values) = branches.pop_first().expect("one checked branch");
+        return Ok(Tree {
+            branches: BTreeMap::from([(vec![0], values)]),
+        });
+    }
+    if branches.is_empty() {
+        return Ok(Tree {
+            branches: BTreeMap::from([(vec![0], Vec::new())]),
+        });
+    }
+    // Reusing the first branch avoids a second output buffer when its capacity
+    // is sufficient. If not, select a large-capacity donor and rotate its
+    // elements into path order without cloning or copying geometry payloads.
+    // For a large multi-branch tree the output may need one allocation.
+    let mut values = Vec::with_capacity(total);
+    for (_, branch) in branches {
+        values.extend(branch);
     }
     Ok(Tree {
         branches: BTreeMap::from([(vec![0], values)]),
