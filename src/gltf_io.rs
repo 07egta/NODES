@@ -139,7 +139,9 @@ fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
 }
 
 fn data_uri(bytes: &[u8]) -> String {
-    let mut out = String::from("data:application/octet-stream;base64,");
+    const PREFIX: &str = "data:application/octet-stream;base64,";
+    let mut out = String::with_capacity(PREFIX.len() + 4 * bytes.len().div_ceil(3));
+    out.push_str(PREFIX);
     for chunk in bytes.chunks(3) {
         let a = chunk[0];
         let b = chunk.get(1).copied().unwrap_or(0);
@@ -359,7 +361,7 @@ impl Document {
                 return Err(fail("JSON glTF の base64 サイズ上限を超えています"));
             }
             for (descriptor, bytes) in descriptors.iter_mut().zip(&self.buffers) {
-                descriptor["uri"] = json!(data_uri(bytes));
+                descriptor["uri"] = Value::String(data_uri(bytes));
             }
         }
         let bytes = serde_json::to_vec(&doc).map_err(|error| fail(&error.to_string()))?;
@@ -372,20 +374,21 @@ impl Document {
     pub fn encode_glb(&self) -> Result<Vec<u8>> {
         self.ensure_embedded_images()?;
         let mut doc = self.json.clone();
-        let mut bin = Vec::new();
+        let mut bin_len = 0usize;
         if self.buffers.len() > 1 {
             if !array(&doc, "extensionsUsed")?.is_empty()
                 || !array(&doc, "extensionsRequired")?.is_empty() {
                 return Err(fail("拡張付き複数バッファの GLB 変換は未対応です"));
             }
-            let mut starts = Vec::new();
+            // Compute the same aligned layout without allocating a staging BIN.
+            let mut starts = Vec::with_capacity(self.buffers.len());
             for bytes in &self.buffers {
-                pad(&mut bin, 0);
-                starts.push(bin.len());
-                if bytes.len() > LIMIT.saturating_sub(bin.len()) {
+                let start = bin_len + padding_len(bin_len);
+                if start > LIMIT || bytes.len() > LIMIT - start {
                     return Err(fail("GLB バッファが大きすぎます"));
                 }
-                bin.extend_from_slice(bytes);
+                starts.push(start);
+                bin_len = start + bytes.len();
             }
             if let Some(views) = doc.get_mut("bufferViews") {
                 for view in views.as_array_mut().ok_or_else(|| fail("bufferViews が不正です"))? {
@@ -394,16 +397,16 @@ impl Document {
                     view["byteOffset"] = json!(start);
                 }
             }
-            doc["buffers"] = json!([{"byteLength": bin.len()}]);
+            doc["buffers"] = json!([{"byteLength": bin_len}]);
         } else if let Some(bytes) = self.buffers.first() {
-            bin.extend_from_slice(bytes);
+            bin_len = bytes.len();
             doc["buffers"][0].as_object_mut()
                 .ok_or_else(|| fail("buffer が不正です"))?.remove("uri");
         }
         let mut source = serde_json::to_vec(&doc).map_err(|error| fail(&error.to_string()))?;
         pad(&mut source, b' ');
-        pad(&mut bin, 0);
-        let total = 20 + source.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
+        let padded_bin_len = bin_len + padding_len(bin_len);
+        let total = 20 + source.len() + if bin_len == 0 { 0 } else { 8 + padded_bin_len };
         if total > LIMIT { return Err(fail("GLB が大きすぎます")); }
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(b"glTF");
@@ -411,12 +414,19 @@ impl Document {
         push_u32(&mut out, total as u32);
         push_u32(&mut out, source.len() as u32);
         push_u32(&mut out, JSON_CHUNK);
-        out.extend(source);
-        if !bin.is_empty() {
-            push_u32(&mut out, bin.len() as u32);
+        out.extend_from_slice(&source);
+        if bin_len != 0 {
+            push_u32(&mut out, padded_bin_len as u32);
             push_u32(&mut out, BIN_CHUNK);
-            out.extend(bin);
+            // The header and JSON chunk end on a four-byte boundary, so
+            // padding the output here exactly reproduces relative BIN offsets.
+            for bytes in &self.buffers {
+                pad(&mut out, 0);
+                out.extend_from_slice(bytes);
+            }
+            pad(&mut out, 0);
         }
+        debug_assert_eq!(out.len(), total);
         Ok(out)
     }
 
@@ -590,17 +600,15 @@ impl Document {
     /// Build a glTF scene from native meshes. Each body is a separate node and mesh.
     /// Missing native appearance attributes are not invented.
     pub fn from_meshes(meshes: &[Mesh], cancel: &dyn Fn() -> bool) -> Result<Self> {
-        let mut bin = Vec::new();
-        let mut views = Vec::new();
-        let mut accessors = Vec::new();
-        let mut assets = Vec::new();
-        let mut nodes = Vec::new();
         let mut total_vertices = 0usize;
         let mut total_triangles = 0usize;
+        let mut bin_len = 0usize;
         if meshes.is_empty() || meshes.len() > MAX_OBJECTS / 2 {
             return Err(fail("メッシュ数が不正です"));
         }
-        for (body, mesh) in meshes.iter().enumerate() {
+        // Size preflight visits mesh counts only; payload validation remains in
+        // the writing pass. Bound the reservation before allocating any BIN.
+        for mesh in meshes {
             checkpoint(cancel)?;
             if mesh.vertices.is_empty() || mesh.triangles.is_empty()
                 || mesh.vertices.len() > MAX_VERTICES - total_vertices
@@ -609,6 +617,25 @@ impl Document {
             }
             total_vertices += mesh.vertices.len();
             total_triangles += mesh.triangles.len();
+            let index_size = if mesh.vertices.len() <= u16::MAX as usize { 2 } else { 4 };
+            // The global vertex/triangle limits bound these multiplications
+            // (including on a 32-bit target).
+            let body_len = mesh.vertices.len() * 12 + mesh.triangles.len() * 3 * index_size;
+            let aligned = body_len + padding_len(body_len);
+            if aligned > LIMIT - bin_len {
+                return Err(fail("バッファサイズが不正です"));
+            }
+            bin_len += aligned;
+        }
+        let mut bin = Vec::new();
+        bin.try_reserve_exact(bin_len)
+            .map_err(|_| fail("バッファを確保できません"))?;
+        let mut views = Vec::with_capacity(meshes.len() * 2);
+        let mut accessors = Vec::with_capacity(meshes.len() * 2);
+        let mut assets = Vec::with_capacity(meshes.len());
+        let mut nodes = Vec::with_capacity(meshes.len());
+        for (body, mesh) in meshes.iter().enumerate() {
+            checkpoint(cancel)?;
             let start = bin.len();
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
@@ -648,6 +675,7 @@ impl Document {
             assets.push(json!({"primitives":[{"attributes":{"POSITION":position},"indices":indices}]}));
             nodes.push(json!({"mesh":body,"name":format!("Body {}",body+1)}));
         }
+        debug_assert_eq!(bin.len(), bin_len);
         Self::from_parts(json!({
             "asset":{"version":"2.0","generator":"NODES"},
             "scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],
@@ -700,8 +728,12 @@ impl Accessor<'_> {
     }
 }
 
+fn padding_len(len: usize) -> usize {
+    (4 - len % 4) % 4
+}
+
 fn pad(bytes: &mut Vec<u8>, value: u8) {
-    while bytes.len() % 4 != 0 { bytes.push(value); }
+    bytes.resize(bytes.len() + padding_len(bytes.len()), value);
 }
 
 fn push_u32(bytes: &mut Vec<u8>, value: u32) {
