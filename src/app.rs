@@ -16,7 +16,7 @@ use crate::{
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
-    annotations, cluster,
+    annotations, cad_parameter_reference, cluster,
     diagnostics::{self, DiagnosticReport},
     engine::{Evaluation, Evaluator},
     gcode,
@@ -2875,6 +2875,7 @@ impl NodesApp {
         ui.add_space(9.);
         let mut disconnect = None;
         let mut inspect_source = None;
+        let mut cad_selection = None;
         let shown = cluster::real_input_count(&self.project.graph, &node);
         let linked_count = spec
             .inputs
@@ -2945,11 +2946,53 @@ impl NodesApp {
                             );
                         }
                     });
+                    if self.canvas.selected.len() == 1
+                        && !self.replaced_document_this_frame
+                        && linked.is_none()
+                        && node.baked.is_none()
+                        && cad_parameter_reference::supports(input.kind)
+                    {
+                        // A document/graph revision change invalidates an open picker.
+                        ui.push_id(("cad_reference_picker", self.revision), |ui| {
+                            ui.menu_button("CAD 参照を設定…", |ui| {
+                                ui.label(format!("必要な型: {}", input.kind.label()));
+                                ui.label("選択した形状の現在値を参照ノードに固定します。");
+                                if self.project.cad_scene.objects().is_empty() {
+                                    ui.label("参照できる独立 CAD オブジェクトがありません。");
+                                }
+                                egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                                    for object in self.project.cad_scene.objects() {
+                                        let name = &object.metadata().name;
+                                        let name = if name.is_empty() {
+                                            "名称なし"
+                                        } else {
+                                            name.as_str()
+                                        };
+                                        if ui.button(format!("#{} {name}", object.id().0)).clicked() {
+                                            cad_selection = Some((input.key, object.id()));
+                                        }
+                                    }
+                                });
+                                if cad_selection.is_some() || ui.button("取消").clicked() {
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
                 },
             );
         }
         if let Some(key) = disconnect {
             self.project.graph.disconnect(id, key);
+        }
+        if let Some((key, object)) = cad_selection {
+            match cad_parameter_reference::assign(&mut self.project, id, key, Some(object), &|| {
+                false
+            }) {
+                Ok(Some(_)) => self.notify("CAD 参照を設定しました。", false),
+                Ok(None) => {}
+                Err(error) => self.notify(error, true),
+            }
         }
         if let Some(source) = inspect_source
             && self.project.graph.node(source).is_some()
