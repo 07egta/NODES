@@ -329,7 +329,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTween => node_spec!(
             "2 曲線の中間",
             "曲線",
-            "2 本の曲線を同じ数の点に分けて、対応する点どうしを割合で混ぜた曲線を返します。0 で A、1 で B。両方とも開いた曲線か、両方とも閉じた曲線にします。",
+            "割合 0 では曲線 A、1 では曲線 B を形を変えずに返します。中間値では、対応する点を混ぜた折れ線を返します。両方とも開いた曲線か、両方とも閉じた曲線にします。",
             "tween curve blend morph interpolate 中間 補間 ブレンド",
             Curve,
             [
@@ -1762,6 +1762,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             let factor = num(a, 2)?;
             let samples = num(a, 3)? as usize;
+            if factor == 0. || factor == 1. {
+                // A blend endpoint is the original curve, not a sampled approximation.
+                return Ok(vec![(*a[usize::from(factor == 1.)]).clone()]);
+            }
             let (pa, pb) = (dense_path(ca, stop)?, dense_path(cb, stop)?);
             let (sa, sb) = (sample_even(&pa, samples + 1), sample_even(&pb, samples + 1));
             let mut out: Vec<P> = sa
