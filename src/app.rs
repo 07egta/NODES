@@ -6922,6 +6922,8 @@ mod tests {
     fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
         let mut project = Project::new("メモ編集", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
         let initial_nodes = project.graph.nodes.clone();
         let mut tracker = EditTracker::new(&project);
         let mut history = History::default();
@@ -6933,7 +6935,11 @@ mod tests {
             (true, false)
         );
 
-        for text in ["日本語の説明\n次の行".to_owned(), "長い説明\n".repeat(200), String::new()] {
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
             tracker.begin(&project, false);
             project.graph.notes[index].text = text;
             assert_eq!(

@@ -4437,10 +4437,21 @@ mod premium_tests {
         let ctx = egui::Context::default();
         let viewport = Rect::from_min_size(egui::pos2(24., 36.), egui::vec2(190., 100.));
         let mut text = "日本語の説明\n".repeat(100);
-        for frame in 0..3 {
+        let mut scrolled = false;
+        for frame in 0..8 {
+            let events = match frame {
+                2 => vec![egui::Event::PointerMoved(viewport.center())],
+                3 => vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
             let _ = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
+                    events,
                     ..Default::default()
                 },
                 |ctx| {
@@ -4457,10 +4468,12 @@ mod premium_tests {
                         assert!(viewport.contains(out.inner_rect.min));
                         assert!(viewport.expand(1.).contains(out.inner_rect.max));
                         assert!(out.content_size.y > out.inner_rect.height() * 2.);
+                        scrolled |= out.state.offset.y > 0.;
                     });
                 },
             );
         }
+        assert!(scrolled, "the wheel must scroll the note body");
         assert_eq!(text, "日本語の説明\n".repeat(100));
     }
 
