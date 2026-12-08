@@ -35,6 +35,9 @@ use std::time::{Duration, Instant};
 
 mod cold_open;
 
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
