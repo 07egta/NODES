@@ -1,5 +1,5 @@
-use nodes::gh_tree_outputs::{create_set_outputs, explode_tree_outputs, tree_statistics_outputs};
 use nodes::data_tree::MAX_DEPTH;
+use nodes::gh_tree_outputs::{create_set_outputs, explode_tree_outputs, tree_statistics_outputs};
 use nodes::model::{Tree, Value, MAX_ITEMS};
 use std::cell::Cell;
 
@@ -137,9 +137,7 @@ fn tree_statistics_handles_maximum_branches_items_and_path_depth_without_mutatio
 #[test]
 fn tree_statistics_observes_cancellation_during_branch_enumeration() {
     let tree = Tree {
-        branches: (0..8)
-            .map(|index| (vec![index], Vec::new()))
-            .collect(),
+        branches: (0..8).map(|index| (vec![index], Vec::new())).collect(),
     };
     let calls = Cell::new(0usize);
     let stop = || {
