@@ -75,6 +75,7 @@ rustc \
 run_expected_failure() {
   local label="$1"
   local binary="$2"
+  local expected_diagnostic="${3:-$expected}"
   local log="$evidence_dir/probe-$sanitizer-$label.log"
   local status=0
 
