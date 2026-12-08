@@ -5671,9 +5671,11 @@ mod project_cpu_lifecycle_tests {
         for i in 0..256 {
             graph.add(NodeKind::Number, [i as f32, 0.]).unwrap();
         }
-        let mut canvas = GraphCanvas::default();
-        canvas.snap = true;
-        canvas.hide_minimap = true;
+        let mut canvas = GraphCanvas {
+            snap: true,
+            hide_minimap: true,
+            ..Default::default()
+        };
         canvas.node_indices.update(&graph.nodes);
         canvas.minimap = MinimapDrawing::new(
             &graph.nodes,

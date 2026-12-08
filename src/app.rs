@@ -907,9 +907,10 @@ impl NodesApp {
     /// An accepted 3DM export owns its geometry snapshot and must still finish.
     /// Opening a file and choosing the global slicer are not node-bound tasks.
     fn close_unaccepted_document_picker(&mut self) {
-        if self.file_picker.as_ref().is_some_and(|picker| {
-            !matches!(picker.task, FileTask::Open | FileTask::PickSlicer)
-        }) {
+        let Some(picker) = &self.file_picker else {
+            return;
+        };
+        if !matches!(picker.task, FileTask::Open | FileTask::PickSlicer) {
             self.file_picker = None;
         }
     }

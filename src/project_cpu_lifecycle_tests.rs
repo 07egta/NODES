@@ -79,7 +79,10 @@ fn repeated_document_replacements_release_cpu_preview_payload() {
             1 => app.perform(PendingAction::New, ctx),
             _ => app.install_recovered_project(persistence::load(&path).unwrap(), ctx),
         });
-        assert!(weak.upgrade().is_none(), "cycle {cycle}: old mesh is retained");
+        assert!(
+            weak.upgrade().is_none(),
+            "cycle {cycle}: old mesh is retained"
+        );
         assert!(app.preview_cache.is_none());
         assert!(app.evaluation.is_none());
         assert_eq!(app.evaluation_serial, serial.wrapping_add(1));
