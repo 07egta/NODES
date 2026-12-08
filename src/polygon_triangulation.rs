@@ -3,6 +3,9 @@
 //! rejected rather than approximated by a fan. This is a floating-point kernel:
 //! ambiguous geometry within the documented tolerances is rejected.
 
+use std::cell::RefCell;
+use std::mem::size_of;
+
 pub const MAX_POLYGON_VERTICES: usize = 2048;
 const MAX_PREDICATES: usize = 8_000_000;
 const MAX_COORDINATE: f64 = 1.0e9;
@@ -15,9 +18,6 @@ const MIN_CROSS: f64 = 1.0e-12;
 
 type Point = [f64; 3];
 type Point2 = [f64; 2];
-
-use std::cell::RefCell;
-use std::mem::size_of;
 
 // Only numeric/index scratch is retained, never output geometry or references.
 // At most 64 KiB of requested Vec capacity per thread between operations.
@@ -148,7 +148,8 @@ pub(crate) fn triangulate_with_budget(
 ) -> Result<Vec<[usize; 3]>, String> {
     // Move scratch out before invoking cancellation callbacks. Reentrant calls
     // can obtain their own buffers; no RefCell borrow spans the computation.
-    let mut scratch = SCRATCH.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Scratch::new()));
+    let mut scratch =
+        SCRATCH.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Scratch::new()));
     let result = triangulate_with_scratch(points, stop, remaining, &mut scratch);
     if result.is_ok() {
         recycle(scratch);
@@ -331,11 +332,18 @@ mod tests {
     fn scratch_is_reused_cleared_bounded_and_released_on_failure() {
         release_thread_scratch();
         let expected = triangulate(&L, &|| false).unwrap();
-        let idle = || SCRATCH.with(|slot| {
-            let s = slot.borrow();
-            assert!(s.local.is_empty() && s.projected.is_empty() && s.ring.is_empty());
-            (s.retained_bytes(), s.local.as_ptr(), s.projected.as_ptr(), s.ring.as_ptr())
-        });
+        let idle = || {
+            SCRATCH.with(|slot| {
+                let s = slot.borrow();
+                assert!(s.local.is_empty() && s.projected.is_empty() && s.ring.is_empty());
+                (
+                    s.retained_bytes(),
+                    s.local.as_ptr(),
+                    s.projected.as_ptr(),
+                    s.ring.as_ptr(),
+                )
+            })
+        };
         let first = idle();
         assert!(first.0 > 0 && first.0 <= MAX_RETAINED_SCRATCH_BYTES);
         assert_eq!(triangulate(&L, &|| false).unwrap(), expected);

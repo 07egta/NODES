@@ -734,27 +734,25 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        legacy = paths
-            .into_iter()
-            .map(|path| {
-                let lists: Vec<&[Value]> = inputs
-                    .iter()
-                    .map(|t| {
-                        t.branches
-                            .get(&path)
-                            .or_else(|| {
-                                if t.branches.len() == 1 {
-                                    t.branches.values().next()
-                                } else {
-                                    None
-                                }
-                            })
-                            .map(Vec::as_slice)
-                            .unwrap_or(&[])
-                    })
-                    .collect();
-                dt::BranchMatch { path, lists }
-            });
+        legacy = paths.into_iter().map(|path| {
+            let lists: Vec<&[Value]> = inputs
+                .iter()
+                .map(|t| {
+                    t.branches
+                        .get(&path)
+                        .or_else(|| {
+                            if t.branches.len() == 1 {
+                                t.branches.values().next()
+                            } else {
+                                None
+                            }
+                        })
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[])
+                })
+                .collect();
+            dt::BranchMatch { path, lists }
+        });
         &mut legacy
     };
     // The reference-only scratch is local to this node invocation. Its capacity
