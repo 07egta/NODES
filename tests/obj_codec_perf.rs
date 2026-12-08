@@ -16,7 +16,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("nodes-obj-codec-{}-{id}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("nodes-obj-codec-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -44,7 +45,9 @@ fn obj_lexers_preserve_numeric_bits_and_ignored_fields() {
     assert_eq!(expected.vertices[2], [0., 2., 0.]);
 
     // Every separator is a Unicode whitespace accepted by the original lexer.
-    for whitespace in ['\u{000b}', '\u{0085}', '\u{00a0}', '\u{2003}', '\u{3000}'] {
+    for whitespace in [
+        '\t', '\u{000c}', '\u{000b}', '\u{0085}', '\u{00a0}', '\u{2003}', '\u{3000}',
+    ] {
         let text = format!("\u{feff}{}", ascii.replace(' ', &whitespace.to_string()));
         let actual = parse_obj(text.as_bytes(), &|| false).unwrap();
         assert_eq!(actual.triangles, expected.triangles);
@@ -200,8 +203,14 @@ fn import_fixture(mesh: &Mesh) -> String {
             0 => writeln!(text, "f {} {} {}", a + 1, b + 1, c + 1).unwrap(),
             1 => writeln!(text, "f {}/1 {}/1 {}/1", a + 1, b + 1, c + 1).unwrap(),
             2 => writeln!(text, "f {}//1 {}//1 {}//1", a - count, b - count, c - count).unwrap(),
-            _ => writeln!(text, "f {}/1/1 {}/1/1 {}/1/1", a - count, b - count, c - count)
-                .unwrap(),
+            _ => writeln!(
+                text,
+                "f {}/1/1 {}/1/1 {}/1/1",
+                a - count,
+                b - count,
+                c - count
+            )
+            .unwrap(),
         }
     }
     text

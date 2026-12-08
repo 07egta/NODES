@@ -1,0 +1,158 @@
+name: OBJ codec exact-head paired benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'tests/obj_codec_perf.rs'
+      - '.github/workflows/obj-codec-paired.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obj-codec-paired-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paired-linux:
+    # One isolated evidence job for this draft; do not add another global gate.
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'perf/obj-codec-token-buffer-20261208'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      BASE_SHA: b6e148016e1a7a6c5827b76f21647addb8bc2685
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Prepare exact source and record environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git worktree add --detach "$RUNNER_TEMP/obj-base" "$BASE_SHA"
+          test "$(git -C "$RUNNER_TEMP/obj-base" rev-parse HEAD)" = "$BASE_SHA"
+          cp tests/obj_codec_perf.rs "$RUNNER_TEMP/obj-base/tests/"
+          cmp tests/obj_codec_perf.rs "$RUNNER_TEMP/obj-base/tests/obj_codec_perf.rs"
+          cmp Cargo.lock "$RUNNER_TEMP/obj-base/Cargo.lock"
+          mkdir "$RUNNER_TEMP/obj-evidence"
+          {
+            echo "baseline=$BASE_SHA"
+            echo "candidate=$HEAD_SHA"
+            rustc --version --verbose
+            cargo --version
+            uname -a
+            lscpu
+            free -h
+            sha256sum tests/obj_codec_perf.rs Cargo.lock
+          } > "$RUNNER_TEMP/obj-evidence/environment.txt"
+      - name: Build two native release test executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_bench() {
+            local source="$1" target="$2" name="$3"
+            local log="$RUNNER_TEMP/obj-evidence/$name-build.jsonl"
+            (cd "$source" && CARGO_TARGET_DIR="$target" cargo test --release --locked --test obj_codec_perf --no-run --message-format=json) > "$log" || {
+              tail -n 30 "$log"
+              return 1
+            }
+            python3 - "$log" "$RUNNER_TEMP/$name" <<'PY'
+          import json
+          import shutil
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              records = (json.loads(line) for line in stream)
+              binaries = [
+                  r["executable"] for r in records
+                  if r.get("reason") == "compiler-artifact"
+                  and r.get("target", {}).get("name") == "obj_codec_perf"
+                  and "test" in r.get("target", {}).get("kind", [])
+                  and r.get("executable")
+              ]
+          assert len(binaries) == 1, binaries
+          shutil.copy2(binaries[0], sys.argv[2])
+          PY
+            sha256sum "$RUNNER_TEMP/$name" >> "$RUNNER_TEMP/obj-evidence/environment.txt"
+            rm -rf "$target"
+          }
+          build_bench "$RUNNER_TEMP/obj-base" "$RUNNER_TEMP/obj-base-target" obj-baseline
+          build_bench "$GITHUB_WORKSPACE" "$RUNNER_TEMP/obj-head-target" obj-candidate
+      - name: Run correctness and alternating paired benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in obj-baseline obj-candidate; do
+            "$RUNNER_TEMP/$name" --test-threads=1 | tee "$RUNNER_TEMP/obj-evidence/$name-tests.txt"
+          done
+          for round in 1 2; do
+            if [ "$round" = 1 ]; then
+              order="obj-baseline obj-candidate"
+            else
+              order="obj-candidate obj-baseline"
+            fi
+            for name in $order; do
+              "$RUNNER_TEMP/$name" --ignored --nocapture --test-threads=1 | tee "$RUNNER_TEMP/obj-evidence/$name-$round.txt"
+            done
+          done
+      - name: Summarize measured results
+        shell: bash
+        run: |
+          python3 - "$RUNNER_TEMP/obj-evidence" "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import pathlib
+          import re
+          import statistics
+          import sys
+
+          root = pathlib.Path(sys.argv[1])
+          rows = []
+          for side in (224, 447):
+              results = {}
+              for name in ("obj-baseline", "obj-candidate"):
+                  p, e = [], []
+                  for round in (1, 2):
+                      log = (root / f"{name}-{round}.txt").read_text()
+                      pattern = rf"OBJ side={side} .*?parse_ms=(\[[^\]]+\]) export_ms=(\[[^\]]+\])"
+                      matches = re.findall(pattern, log)
+                      assert len(matches) == 1, (name, round, side, matches)
+                      parse, export = map(json.loads, matches[0])
+                      assert len(parse) == len(export) == 5
+                      p.extend(parse)
+                      e.extend(export)
+                  results[name] = (statistics.median(p), statistics.median(e))
+              base, head = results["obj-baseline"], results["obj-candidate"]
+              rows.append((side, *base, *head, base[0] / head[0], base[1] / head[1]))
+          with open(sys.argv[2], "a", encoding="utf-8") as out:
+              out.write("## Native OBJ paired benchmark\n\n")
+              out.write("| Grid | Base parse ms | Base export ms | Head parse ms | Head export ms | Parse speedup | Export speedup |\n")
+              out.write("|---|---:|---:|---:|---:|---:|---:|\n")
+              for side, *values in rows:
+                  out.write(f"| {side} | " + " | ".join(f"{v:.3f}" for v in values) + " |\n")
+          (root / "summary.json").write_text(json.dumps(rows, indent=2))
+          PY
+      - name: Upload raw evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: obj-codec-paired-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/obj-evidence/
+          if-no-files-found: warn
+          retention-days: 14
