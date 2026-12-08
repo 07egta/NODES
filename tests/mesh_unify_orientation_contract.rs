@@ -1,6 +1,6 @@
 //! Independent, face-winding-only contract for the existing MeshUnify operation.
 //! No normal generation, repair, remeshing, or outward-shell inference.
-use nodes::mesh_fabrication::{audit, run, unify};
+use nodes::mesh_fabrication::{audit, run_item, unify};
 use nodes::model::{Mesh, NodeKind, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -138,11 +138,11 @@ fn node_adapter_returns_the_same_mesh_as_the_existing_operation() {
     let mut input = square();
     flip(&mut input, 1);
     let values = [Value::Mesh(Arc::new(input.clone()))];
-    let result = run(NodeKind::MeshUnify, &values, &no).unwrap();
+    let result = run_item(NodeKind::MeshUnify, &[&values[0]], &no).unwrap();
     assert_eq!(result.len(), 1);
     match &result[0] {
         Value::Mesh(mesh) => assert_eq!(mesh.as_ref(), &unify(&input, &no).unwrap()),
-        other => panic!("expected mesh output, got {other:?}"),
+        _ => panic!("expected mesh output"),
     }
 }
 
