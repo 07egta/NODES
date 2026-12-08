@@ -3,6 +3,7 @@ use nodes::brep_edit_nodes::deconstruct::{PORTS, solve};
 use nodes::kernel_bridge as kb;
 use nodes::model::{Curve, DataType, NodeKind, Tree, Value};
 use nodes::surface_kernel::ClosedSolid;
+use solidcraft_geom::brep::snapshot::{EdgeId, ShellId, VertexId};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,12 +13,7 @@ fn go() -> bool {
 
 fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Curve {
     Curve {
-        points: vec![
-            [x0, y0, 0.],
-            [x1, y0, 0.],
-            [x1, y1, 0.],
-            [x0, y1, 0.],
-        ],
+        points: vec![[x0, y0, 0.], [x1, y0, 0.], [x1, y1, 0.], [x0, y1, 0.]],
         closed: true,
         geometry: None,
     }
@@ -29,10 +25,7 @@ fn native(body: kb::BrepValue) -> Value {
 
 fn check_counts(value: Value, expected: [usize; 3]) -> Vec<Tree> {
     let outputs = solve(&Tree::single(value), &go).unwrap();
-    assert_eq!(
-        outputs.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
-        PORTS
-    );
+    assert_eq!(outputs.iter().map(|(p, _)| *p).collect::<Vec<_>>(), PORTS);
     for ((port, tree), count) in outputs.iter().zip(expected) {
         assert_eq!(tree.branches.len(), 1);
         let items = &tree.branches[&vec![0, 0]];
@@ -76,13 +69,18 @@ fn typed_order_box_and_legacy_box() {
             assert!(points.contains(&Value::Point(a)));
             assert!(points.contains(&Value::Point(b)));
             let mid = geometry.point(0.5).unwrap();
-            for i in 0..3 {
-                assert!((mid[i] - (a[i] + b[i]) / 2.).abs() < 1e-9);
+            for ((m, x), y) in mid.into_iter().zip(a).zip(b) {
+                assert!((m - (x + y) / 2.).abs() < 1e-9);
             }
-            lengths.push(nodes::curve_geometry::norm(nodes::curve_geometry::sub(a, b)));
+            lengths.push(nodes::curve_geometry::norm(nodes::curve_geometry::sub(
+                a, b,
+            )));
         }
         lengths.sort_by(f64::total_cmp);
-        assert_eq!(lengths, vec![10., 10., 10., 10., 20., 20., 20., 20., 30., 30., 30., 30.]);
+        assert_eq!(
+            lengths,
+            vec![10., 10., 10., 10., 20., 20., 20., 20., 30., 30., 30., 30.]
+        );
         for value in &trees[0].branches[&vec![0, 0]] {
             let Value::Brep(face) = value else {
                 panic!("expected native face");
@@ -211,5 +209,116 @@ fn separate_item_paths_empty_and_invalid_inputs() {
             .all(|(_, tree)| tree.branches.is_empty())
     );
     assert!(solve(&Tree::single(Value::Number(1.)), &go).is_err());
+    let mixed = Tree {
+        branches: BTreeMap::from([(
+            vec![0],
+            vec![input.branches[&vec![2]][0].clone(), Value::Number(1.)],
+        )]),
+    };
+    assert!(solve(&mixed, &go).is_err());
     assert!(solve(&input, &|| true).is_err());
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+}
+
+fn check_native_references(value: Value, expected: [usize; 3], boundary: usize) {
+    let Value::Brep(body) = &value else {
+        panic!("expected native body");
+    };
+    let snapshot = body.body().topology_snapshot().unwrap();
+    assert_eq!(snapshot.shell_count(), 1);
+    let shell = snapshot.shell(ShellId::new(0)).unwrap();
+    let native = shell.data();
+    assert_eq!(
+        [native.faces.len(), native.edges.len(), native.vertices.len()],
+        expected
+    );
+    let trees = check_counts(value.clone(), expected);
+    let path = vec![0, 0];
+    let faces = &trees[0].branches[&path];
+    let edges = &trees[1].branches[&path];
+    let vertices = &trees[2].branches[&path];
+
+    // Vertex output preserves source order and identity. Every edge output
+    // connects the two vertex IDs of its corresponding native edge.
+    for (index, value) in vertices.iter().enumerate() {
+        assert_eq!(
+            value,
+            &Value::Point(*shell.vertex(VertexId::new(index as u32)).unwrap())
+        );
+    }
+    let mut boundary_edges = 0;
+    for (index, value) in edges.iter().enumerate() {
+        let id = EdgeId::new(index as u32);
+        let edge = shell.edge(id).unwrap();
+        let [a, b] = edge.vertices.map(|v| match &vertices[v as usize] {
+            Value::Point(p) => *p,
+            _ => panic!("expected vertex output"),
+        });
+        let Value::Curve(curve) = value else {
+            panic!("expected exact edge");
+        };
+        let geometry = curve.geometry.as_ref().unwrap();
+        let start = geometry.point(0.).unwrap();
+        let end = geometry.point(1.).unwrap();
+        assert!((near(start, a) && near(end, b)) || (near(start, b) && near(end, a)));
+        let uses = shell.edge_uses(id).unwrap();
+        match uses {
+            [_] => boundary_edges += 1,
+            [first, second] => assert_ne!(first.loop_id.face, second.loop_id.face),
+            _ => panic!("unexpected box edge incidence"),
+        }
+        for v in edge.vertices {
+            assert!(shell.incident_edges(VertexId::new(v)).unwrap().contains(&id));
+        }
+    }
+    assert_eq!(boundary_edges, boundary);
+
+    // The copied face at each output index retains the native face's
+    // referenced vertices, rather than a display mesh or another face.
+    for (index, value) in faces.iter().enumerate() {
+        let Value::Brep(face) = value else {
+            panic!("expected native face");
+        };
+        let copied = face.body().topology_snapshot().unwrap().to_portable();
+        assert_eq!(copied.shells.len(), 1);
+        let copied = &copied.shells[0];
+        let source = &native.faces[index];
+        assert_eq!(copied.faces.len(), 1);
+        assert_eq!(copied.faces[0].loops.len(), source.loops.len());
+        let mut ids = std::collections::BTreeSet::new();
+        for wire in &source.loops {
+            for edge_use in wire {
+                let edge = &native.edges[edge_use.edge as usize];
+                ids.extend(edge.vertices);
+            }
+        }
+        assert_eq!(copied.vertices.len(), ids.len());
+        for id in ids {
+            let p = native.vertices[id as usize];
+            assert!(copied.vertices.iter().any(|&q| near(p, q)));
+        }
+    }
+}
+
+#[test]
+fn box_and_open_shell_reference_incidence() {
+    let box_value = native(kb::box_solid(10., 20., 30., &go).unwrap());
+    check_native_references(box_value.clone(), [6, 12, 8], 0);
+    let open = nodes::brep_edit_nodes::run(
+        NodeKind::ExactRemoveFace,
+        &[&box_value, &Value::Number(0.)],
+        &go,
+    )
+    .unwrap();
+    check_native_references(open[0].clone(), [5, 12, 8], 4);
+    let face = nodes::brep_edit_nodes::run(
+        NodeKind::ExactBrepFaces,
+        &[&box_value, &Value::Number(0.)],
+        &go,
+    )
+    .unwrap();
+    check_native_references(face[0].clone(), [1, 4, 4], 4);
 }
