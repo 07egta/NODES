@@ -31,6 +31,15 @@ pub struct DiagnosticsWindow {
 }
 
 impl DiagnosticsWindow {
+    /// Forget document-specific navigation even when this window is closed.
+    /// Keep the user's window and filter preferences.
+    pub(crate) fn project_changed(&mut self) {
+        self.node_index.clear();
+        self.index_revision = None;
+        self.pages = [0; 5];
+        self.inspect_target = None;
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,
@@ -903,5 +912,36 @@ mod tests {
         assert!(find("Before").is_empty());
         assert_eq!(find("AFTER かな"), vec![0]);
         assert!(find("#invalid").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod document_lifecycle_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn closed_diagnostics_drops_previous_node_index_and_target() {
+        let mut window = DiagnosticsWindow {
+            query: "filter".into(),
+            timings: true,
+            show_cached: true,
+            pages: [3; 5],
+            index_revision: Some(7),
+            ..Default::default()
+        };
+        let mut graph = Graph::default();
+        for i in 0..256 {
+            let id = graph.add(nodes::model::NodeKind::Number, [0., 0.]).unwrap();
+            window.node_index.insert(id, i);
+            window.inspect_target = Some(id);
+        }
+        assert!(!window.open);
+        window.project_changed();
+        assert!(window.node_index.is_empty());
+        assert!(window.index_revision.is_none());
+        assert!(window.inspect_target.is_none());
+        assert_eq!(window.pages, [0; 5]);
+        assert_eq!(window.query, "filter");
+        assert!(window.timings && window.show_cached && !window.open);
     }
 }

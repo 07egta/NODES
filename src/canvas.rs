@@ -581,6 +581,14 @@ impl GraphCanvas {
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
+    /// Release CPU-side indexes and drawing snapshots at a full document
+    /// replacement, not during ordinary edits or undo within one document.
+    pub(crate) fn release_document_caches(&mut self, ctx: &egui::Context) {
+        self.node_indices = NodeIndices::default();
+        self.minimap = None;
+        self.close_coordinate_keyboard_popup(ctx);
+    }
+
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
         self.last_rect
             .map(|r| to_world(r.center(), r, p.pan, p.zoom))
@@ -5644,5 +5652,49 @@ mod japanese_gcode_camera_tests {
         let (middle_pan, middle_zoom, ..) = run(vec![Event::PointerMoved(moved)]);
         assert_eq!(middle_pan, [prior_middle[0] + 23., prior_middle[1] - 9.]);
         assert_eq!(middle_zoom, before_middle_zoom);
+    }
+}
+
+#[cfg(test)]
+mod document_lifecycle_cache_tests {
+    use super::*;
+
+    #[test]
+    fn document_replacement_releases_hidden_canvas_caches() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        for i in 0..256 {
+            graph.add(NodeKind::Number, [i as f32 * 250., 0.]).unwrap();
+        }
+        canvas.node_indices.update(&graph.nodes);
+        canvas.minimap = MinimapDrawing::new(
+            &graph.nodes,
+            &canvas.selected,
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(140., 90.)),
+            true,
+            1.,
+            ctx.tessellation_options(|options| *options),
+        );
+        let old = match &canvas.minimap.as_ref().unwrap().shape {
+            Shape::Mesh(mesh) => std::sync::Arc::downgrade(mesh),
+            _ => panic!("minimap should be a mesh"),
+        };
+        assert!(canvas.node_indices.order.capacity() >= 256);
+        assert!(canvas.node_indices.by_id.capacity() >= 256);
+        canvas.hide_minimap = true;
+        canvas.hide_grid = true;
+        canvas.snap = true;
+        canvas.release_document_caches(&ctx);
+        assert!(canvas.minimap.is_none());
+        assert_eq!(old.strong_count(), 0);
+        assert_eq!(canvas.node_indices.order.capacity(), 0);
+        assert_eq!(canvas.node_indices.by_id.capacity(), 0);
+        assert!(canvas.hide_minimap && canvas.hide_grid && canvas.snap);
+
+        // A new document may reuse the same ID at a different index.
+        graph.nodes.reverse();
+        canvas.node_indices.update(&graph.nodes);
+        assert_eq!(canvas.node_indices.get(graph.nodes[0].id), Some(0));
     }
 }

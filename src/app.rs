@@ -880,8 +880,7 @@ impl NodesApp {
             // The next queue_compute must publish the new revision even though
             // the old document may still have a snapshot in flight.
             self.in_flight = None;
-            self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-            self.preview_cache = None;
+            self.release_document_view_caches(ctx);
             self.diagnostics = None;
             self.queue_compute();
             self.preview_mode = 0;
@@ -890,6 +889,15 @@ impl NodesApp {
             }
         }
     }
+    /// The view caches are owned by the departing document, even if their
+    /// panels are hidden and never get another render before the next open.
+    fn release_document_view_caches(&mut self, ctx: &egui::Context) {
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.preview_cache = None;
+        self.canvas.release_document_caches(ctx);
+        self.diagnostics_window.project_changed();
+    }
+
     /// The suggested destination belongs to the previously visible document.
     /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
     fn close_unaccepted_3dm_picker(&mut self) {
@@ -4350,40 +4358,45 @@ impl NodesApp {
         if skip {
             self.recovery.clear();
         } else if let Some(path) = selected {
-            match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.project = recovery;
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    self.clipboard.clear();
-                    self.clipboard_marker = None;
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport = Viewport::default();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
-                Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
+            self.recover_project(&path, ctx);
+        }
+    }
+
+    fn recover_project(&mut self, path: &Path, ctx: &egui::Context) {
+        match persistence::load(path) {
+            Ok(recovery) => {
+                crate::gcode_ui::script_project_changed(ctx);
+                self.replaced_document_this_frame = true;
+                self.close_unaccepted_3dm_picker();
+                self.project = recovery;
+                self.file_path = None;
+                self.stl_export.project_changed();
+                self.tutorial.project_changed();
+                self.clipboard.clear();
+                self.clipboard_marker = None;
+                self.canvas.selected.clear();
+                self.canvas.restore_graph(&self.project.graph);
+                self.wire_source = None;
+                self.palette_open = false;
+                self.cage_edit = Default::default();
+                self.history = History::default();
+                self.viewport = Viewport::default();
+                self.preview_revision = None;
+                self.evaluation = None;
+                // Do not let the previous document's in-flight revision
+                // block (or be mistaken for) the recovery document's work.
+                self.in_flight = None;
+                self.release_document_view_caches(ctx);
+                self.diagnostics = None;
+                self.recovery.clear();
+                self.recovery_slot = None;
+                self.last_autosave = Instant::now() - Duration::from_secs(20);
+                self.dirty = true;
+                self.suppress_history = true;
+                self.canvas.fit_requested = false;
+                self.queue_compute();
             }
+            Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
         }
     }
     /// 「名前」: message for the selected node's error, else the first error.
@@ -7114,3 +7127,7 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "document_lifecycle_tests.rs"]
+mod document_lifecycle_tests;
