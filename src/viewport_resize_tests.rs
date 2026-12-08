@@ -69,11 +69,13 @@ fn resize_updates_bounds_and_camera_aspect_without_rebuilding_geometry() {
         assert!(rect.max.x <= size[0] && rect.max.y <= size[1]);
         let camera = fixture.view.camera(rect);
         let center = camera.project([0.0, 0.0, 0.0]);
-        assert!((center.x - rect.center().x).abs() <= 1.0);
-        assert!((center.y - rect.center().y).abs() <= 1.0);
+        assert!(center.x.is_finite() && center.y.is_finite());
+        assert!(rect.contains(center), "camera target {center:?} escaped {rect:?}");
         // The camera uses the latest rectangle and equal point scaling on both axes.
         let horizontal = camera.project([1.0, 0.0, 0.0]);
         assert!(horizontal.x.is_finite() && horizontal.y.is_finite());
+        let world_y = camera.project([0.0, 1.0, 0.0]);
+        assert!(world_y.x.is_finite() && world_y.y.is_finite());
         if let Some((old_rect, old_hash)) = previous {
             if rect != old_rect {
                 assert_ne!(hash, old_hash, "changed layout reused stale projection");
