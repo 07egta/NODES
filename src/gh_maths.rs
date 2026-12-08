@@ -821,6 +821,9 @@ pub fn run_list(
             if !(0. ..=1.).contains(&strength) {
                 return Err("強さは 0〜1 にしてください。".into());
             }
+            if strength == 0. {
+                return many(v);
+            }
             let count = v.len();
             for _ in 0..rounds {
                 cancelled(stop)?;
