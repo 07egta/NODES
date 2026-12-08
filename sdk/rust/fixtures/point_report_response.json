@@ -1,0 +1,15 @@
+{
+  "call": {"protocol":{"major":1,"minor":0},"plugin_id":"example.point-report","release":{"major":1,"minor":0,"patch":0},"node_id":"point_report","request_id":42},
+  "outcome": {
+    "status": "ok",
+    "data": [
+      {"key": "height_delta", "value": {"access": "item", "data": {"type": "number", "value": 4.5}}},
+      {"key": "projected", "value": {"access": "item", "data": {"type": "point", "value": [3.0, -4.0, 7.5]}}},
+      {"key": "coordinates", "value": {"access": "list", "data": [
+        {"type": "number", "value": 3.0},
+        {"type": "number", "value": -4.0},
+        {"type": "number", "value": 12.0}
+      ]}}
+    ]
+  }
+}
