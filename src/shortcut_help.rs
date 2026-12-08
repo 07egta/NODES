@@ -1,6 +1,9 @@
 //! Read-only shortcut help assembled from the existing command registry and
 //! documented canvas gestures. The keyboard router and key assignments live elsewhere.
-use crate::{command_palette::{self, AppCommandContext}, ui_polish};
+use crate::{
+    command_palette::{self, AppCommandContext},
+    ui_polish,
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,7 +36,7 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
 
     // Non-command canvas bindings and gestures have historically been documented
     // by this table. Keep them visible without writing another key registry.
-    // Split compound descriptions only for display; never infer a new binding.
+    // Composite gesture descriptions are displayed verbatim, not rebound.
     for (index, (keys, description)) in ui_polish::SHORTCUTS.iter().enumerate() {
         if *keys == "?" {
             // The active keyboard handler opens node search, not this dialog.
@@ -119,10 +122,16 @@ mod tests {
     #[test]
     fn japanese_english_windows_and_duplicates() {
         let entries = rows();
-        assert!(search(&entries, "保存 ctrl+s").iter().any(|r| r.id == "project.save"));
-        assert!(search(&entries, "save ctrl+s").iter().any(|r| r.id == "project.save"));
-        assert!(search(&entries, "ショートカット").iter().any(|r| r.id == "help.shortcuts"));
-        assert!(entries.iter().all(|r| !r.keys.contains('⌘')));
+        assert!(search(&entries, "保存 ctrl+s")
+            .iter()
+            .any(|row| row.id == "project.save"));
+        assert!(search(&entries, "save ctrl+s")
+            .iter()
+            .any(|row| row.id == "project.save"));
+        assert!(search(&entries, "ショートカット")
+            .iter()
+            .any(|row| row.id == "help.shortcuts"));
+        assert!(entries.iter().all(|row| !row.keys.contains('⌘')));
         let key = ShortcutHelpRow {
             id: "a".into(),
             keys: "Ctrl+S".into(),
@@ -132,7 +141,16 @@ mod tests {
             assigned: true,
         };
         assert_eq!(search(&[key], "SAVE").len(), 1);
-        assert_eq!(entries.iter().find(|r| r.id == "help.shortcuts").unwrap().keys, "未割当");
-        assert!(entries.iter().any(|r| r.keys == "?" && r.label_ja.contains("ノード")));
+        assert_eq!(
+            entries
+                .iter()
+                .find(|row| row.id == "help.shortcuts")
+                .unwrap()
+                .keys,
+            "未割当"
+        );
+        assert!(entries
+            .iter()
+            .any(|row| row.keys == "?" && row.label_ja.contains("ノード")));
     }
 }
