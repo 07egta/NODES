@@ -40,8 +40,15 @@ box shell for each and valid solid, zero free sewing edges reported.
 Measured box volumes 393289.5360000001 / 393289.53600000025 /
 393289.5360000001 mm^3 and areas 33548.32000000001 /
 33548.32000000002 / 33548.32000000001 mm^2 respectively.
-The extra sheet remains separate, not a closed solid. These are independent
-reference results, not native NODES geometry measurements.
+The extra face is NOT an independently verified bounded sheet: additional
+OCP surface integration returned 8e100 mm^2 rather than the intended
+3870.96 mm^2. OCP transfer diagnostics report disconnected Type 102
+boundary curves (DE133) and invalid Type 142 representations (DE135).
+BRepCheck validity alone did not detect this loss of the trim. The third
+fixture is therefore a negative warning/partial-read probe only; its
+extra boundary interoperability and validity are not established. Only
+its six unaffected box faces have a numerical reference. These are
+independent reference results, not native NODES geometry measurements.
 
 Expected fixture Git blob hashes (compare exact committed bytes):
 - symmetric-inch.igs: 0f71b035d897bc44a986cdf51089494778024a20
