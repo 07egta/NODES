@@ -170,7 +170,7 @@ fn pointer_zoom_real_canvas_handles_pinch_and_command_wheel_across_dpi() {
             vec![Event::PointerMoved(pointer)],
         );
         let world = world_oracle(&p, rect, pointer);
-        for factor in [1.25, 0.8] {
+        for (factor, expected_zoom) in [(1.25, 1.), (0.8, 0.8)] {
             let current = frame(
                 &ctx,
                 &mut canvas,
@@ -180,6 +180,7 @@ fn pointer_zoom_real_canvas_handles_pinch_and_command_wheel_across_dpi() {
                 vec![Event::Zoom(factor)],
             );
             assert_eq!(current, rect);
+            assert!((p.zoom - expected_zoom).abs() < 1e-5);
             assert_anchor(&p, rect, pointer, world, scale);
         }
         assert!((p.zoom - 0.8).abs() < 1e-5);
