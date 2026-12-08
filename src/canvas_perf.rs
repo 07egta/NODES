@@ -124,8 +124,19 @@ fn benchmark_canvas_pan_1000() {
 }
 
 fn report_canvas_pan(name: &str, graph: Graph, evaluation: Option<&Evaluation>, zoom: f32) {
+    report_canvas_pan_with_layout(name, graph, evaluation, zoom, false);
+}
+
+fn report_canvas_pan_with_layout(
+    name: &str,
+    graph: Graph,
+    evaluation: Option<&Evaluation>,
+    zoom: f32,
+    scalar_only: bool,
+) {
     let ctx = egui::Context::default();
     let mut canvas = GraphCanvas::default();
+    canvas.card_layout.scalar_only = scalar_only;
     let mut project = Project::new(name, graph);
     project.zoom = zoom;
     let mut elapsed = Vec::new();
@@ -219,42 +230,109 @@ fn cached_card_layout_matches_scalar_10000() {
 }
 
 #[test]
+fn offscreen_selected_members_keep_crossing_group_visible() {
+    fn has_group_fill(shape: &egui::Shape, bounds: egui::Rect, fill: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(rect) => rect.rect == bounds && rect.fill == fill,
+            egui::Shape::Vec(shapes) => {
+                shapes.iter().any(|shape| has_group_fill(shape, bounds, fill))
+            }
+            _ => false,
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut canvas = GraphCanvas::default();
+    let mut graph = Graph::default();
+    let left = graph.add(NodeKind::Number, [-10_000., 200.]).unwrap();
+    let right = graph.add(NodeKind::Number, [10_000., 200.]).unwrap();
+    super::annotations::add_group(&mut graph, &[left, right], "crossing group").unwrap();
+    let [r, g, b] = graph.groups[0].color;
+    let fill = egui::Color32::from_rgba_unmultiplied(r, g, b, 30);
+    let selected: std::collections::BTreeSet<_> = [left, right].into_iter().collect();
+    canvas.selected = selected.clone();
+    let mut project = Project::new("offscreen group fixture", graph);
+
+    for zoom in [1., 0.5] {
+        project.zoom = zoom;
+        for (pan, expected_count) in [([0., 0.], 0), ([10_000. * zoom, 0.], 1)] {
+            project.pan = pan;
+            let output = canvas_frame(&ctx, &mut canvas, &mut project, None);
+            let rect = canvas.last_rect.unwrap();
+            let visible = canvas
+                .card_layout
+                .visible(&project.graph.nodes, rect, pan, zoom);
+            assert_eq!(visible.len(), expected_count);
+            if expected_count == 1 {
+                assert_eq!(project.graph.nodes[visible[0].0].id, left);
+            }
+            assert_eq!(canvas.selected, selected);
+            let bounds = super::group_rect(&project, &canvas.node_indices, &[left, right], rect)
+                .unwrap();
+            assert!(rect.intersects(bounds));
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| has_group_fill(&shape.shape, bounds, fill)),
+                "a group spanning the canvas must remain painted"
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "manual release benchmark of cached card enumeration and 10k canvas frames"]
 fn benchmark_canvas_card_layout_10000() {
-    let graph = grid(10_000, 100);
-    assert_eq!(graph.nodes.len(), 10_000);
-    assert!(graph.validate().is_ok());
-    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
-    let mut layout = CardLayout::default();
-    for zoom in [0.3, 0.5, 1.] {
-        let mut scalar = Vec::new();
-        let mut cached = Vec::new();
-        for frame in 0..110 {
-            let pan = [-500. - (frame % 50) as f32 * 97., -300.];
-            let started = Instant::now();
-            let expected = black_box(scalar_card_bounds(&graph, rect, pan, zoom));
-            let scalar_time = started.elapsed();
-            let started = Instant::now();
-            let actual = black_box(layout.visible(&graph.nodes, rect, pan, zoom));
-            let cached_time = started.elapsed();
-            assert_eq!(actual, expected);
-            if frame >= 10 {
-                scalar.push(scalar_time.as_secs_f64() * 1_000.);
-                cached.push(cached_time.as_secs_f64() * 1_000.);
+    for (count, columns) in [(1_000, 40), (10_000, 100)] {
+        let graph = grid(count, columns);
+        assert_eq!(graph.nodes.len(), count);
+        assert!(graph.validate().is_ok());
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+        let mut layout = CardLayout::default();
+        for zoom in [0.3, 0.5, 1.] {
+            let mut scalar = Vec::new();
+            let mut cached = Vec::new();
+            for frame in 0..110 {
+                let pan = [-500. - (frame % 50) as f32 * 97., -300.];
+                let started = Instant::now();
+                let expected = black_box(scalar_card_bounds(&graph, rect, pan, zoom));
+                let scalar_time = started.elapsed();
+                let started = Instant::now();
+                let actual = black_box(layout.visible(&graph.nodes, rect, pan, zoom));
+                let cached_time = started.elapsed();
+                assert_eq!(actual, expected);
+                if frame >= 10 {
+                    scalar.push(scalar_time.as_secs_f64() * 1_000.);
+                    cached.push(cached_time.as_secs_f64() * 1_000.);
+                }
+            }
+            scalar.sort_unstable_by(f64::total_cmp);
+            cached.sort_unstable_by(f64::total_cmp);
+            println!(
+                "{count}-card-query zoom={zoom} scalar_p50_ms={:.3} scalar_p95_ms={:.3} cached_p50_ms={:.3} cached_p95_ms={:.3}",
+                scalar[50], scalar[94], cached[50], cached[94]
+            );
+
+            let mut unwired = graph.clone();
+            for node in &mut unwired.nodes {
+                node.inputs.clear();
+            }
+            // Compare identical scene, camera path and detail mode. Only
+            // visibility enumeration changes; this is not an A/B test of all
+            // visual changes in the PR, nor a Windows/GPU utilization test.
+            for (kind, fixture) in [("wired", &graph), ("unwired", &unwired)] {
+                for (mode, scalar_only) in [("scalar", true), ("cached", false)] {
+                    report_canvas_pan_with_layout(
+                        &format!("{count}-{kind}-{mode}-zoom-{zoom}"),
+                        fixture.clone(),
+                        None,
+                        zoom,
+                        scalar_only,
+                    );
+                }
             }
         }
-        scalar.sort_unstable_by(f64::total_cmp);
-        cached.sort_unstable_by(f64::total_cmp);
-        println!(
-            "10k-card-query zoom={zoom} scalar_p50_ms={:.3} scalar_p95_ms={:.3} cached_p50_ms={:.3} cached_p95_ms={:.3}",
-            scalar[50], scalar[94], cached[50], cached[94]
-        );
-        report_canvas_pan("10k-wired", graph.clone(), None, zoom);
-        let mut unwired = graph.clone();
-        for node in &mut unwired.nodes {
-            node.inputs.clear();
-        }
-        report_canvas_pan("10k-unwired", unwired, None, zoom);
     }
 }
 
@@ -275,12 +353,18 @@ fn cached_card_layout_dense_view_preserves_graph_order() {
 }
 
 #[test]
-fn card_culling_keeps_selection_and_spanning_group() {
+fn card_culling_preserves_selected_ring_on_reentry() {
+    fn has_ring(shape: &egui::Shape, bounds: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.rect == bounds && r.stroke.color == crate::theme::teal(),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_ring(shape, bounds)),
+            _ => false,
+        }
+    }
+
     let mut graph = Graph::default();
     let left = graph.add(NodeKind::Number, [-2000., 160.]).unwrap();
-    let right = graph.add(NodeKind::Number, [2000., 160.]).unwrap();
     let center = graph.add(NodeKind::Number, [80., 200.]).unwrap();
-    nodes::annotations::add_group(&mut graph, &[left, right], "spanning").unwrap();
     let selected = std::collections::BTreeSet::from([left, center]);
     let mut project = Project::new("card-culling", graph);
     let ctx = egui::Context::default();
@@ -296,26 +380,17 @@ fn card_culling_keeps_selection_and_spanning_group() {
         project.zoom = zoom;
         let output = canvas_frame(&ctx, &mut canvas, &mut project, None);
         assert_eq!(canvas.selected, selected);
-        assert_eq!(project.graph.groups[0].nodes, vec![left, right]);
         let rect = canvas.last_rect.unwrap();
-        let group = super::group_rect(&project, &canvas.node_indices, &[left, right], rect).unwrap();
-        let [r, g, b] = project.graph.groups[0].color;
-        let fill = egui::Color32::from_rgba_unmultiplied(r, g, b, 30);
-        assert!(rect.intersects(group));
-        assert!(output.shapes.iter().any(|shape| matches!(
-            &shape.shape,
-            egui::Shape::Rect(r) if r.rect == group && r.fill == fill
-        )));
         for id in [left, center] {
             let node = project.graph.node(id).unwrap();
             let bounds = egui::Rect::from_min_size(
                 to_screen(node.position, rect, pan, zoom),
                 node_size(node) * zoom,
             );
-            let ring = output.shapes.iter().any(|shape| matches!(
-                &shape.shape,
-                egui::Shape::Rect(r) if r.rect == bounds && r.stroke.color == crate::theme::teal()
-            ));
+            let ring = output
+                .shapes
+                .iter()
+                .any(|shape| has_ring(&shape.shape, bounds));
             if bounds.intersects(rect) {
                 assert!(ring, "selected card must reappear with its selection ring");
             } else if !bounds.expand(28.).intersects(rect) {
@@ -345,7 +420,7 @@ fn benchmark_canvas_card_frame_comparison() {
                 Project::new("cached", graph),
             ];
             let mut canvases = [GraphCanvas::default(), GraphCanvas::default()];
-            canvases[0].scalar_cards = true;
+            canvases[0].card_layout.scalar_only = true;
             let contexts = [egui::Context::default(), egui::Context::default()];
             let mut elapsed = [Vec::new(), Vec::new()];
             let mut shape_counts = [0, 0];

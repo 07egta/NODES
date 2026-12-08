@@ -20,6 +20,8 @@ pub(super) struct CardLayout {
     max_size: [f32; 2],
     finite_positions: bool,
     visible: Vec<(usize, Rect)>,
+    #[cfg(test)]
+    pub(super) scalar_only: bool,
 }
 
 impl CardLayout {
@@ -78,6 +80,25 @@ impl CardLayout {
         pan: [f32; 2],
         zoom: f32,
     ) -> &[(usize, Rect)] {
+        // Opt-in reference path for same-scene, full-frame CPU benchmarks.
+        // The release application does not compile this switch.
+        #[cfg(test)]
+        if self.scalar_only {
+            self.visible.clear();
+            self.visible
+                .extend(nodes.iter().enumerate().filter_map(|(index, node)| {
+                    let bounds = Rect::from_min_size(
+                        to_screen(node.position, rect, pan, zoom),
+                        node_size(node) * zoom,
+                    );
+                    bounds
+                        .expand(CARD_MARGIN)
+                        .intersects(rect)
+                        .then_some((index, bounds))
+                }));
+            return &self.visible;
+        }
+
         self.update(nodes);
         self.visible.clear();
         let entries = &self.entries;
