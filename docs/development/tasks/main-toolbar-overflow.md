@@ -19,7 +19,7 @@ Check specifically that the overflow popover stays within the work area at 320 a
 - Windows 11: 320 / 480 / 768 / 1100 / 1600 logical pt; OS scaling 100% / 125% / 150% / 200%; light/dark/Melt themes.
 - Resize rapidly across each threshold; open the overflow next to the right edge; keyboard focus; hover icon tooltips and screen-reader names.
 - Verify **New/Open/Save/Save As/Export**, Add node, Undo/Redo, Copy/Paste, focus mode, 3D/library toggles, grid persistence, minimap, Fit, diagnostics, theme, Help from both inline and overflow.
-- Test long Japanese and English project names and tooltips, and check the cursor/toolbar content never overlays another action. Project name remains editable elsewhere in the application only if explicitly provided; compact toolbar intentionally drops inline renaming.
+- Test long Japanese and English project names and tooltips, and check the cursor/toolbar content never overlays another action. Project name remains editable directly on wide toolbars; on compact widths it is editable from the File menu.
 - Compare main and this branch. Do not merge before screenshot review and exact-head Check passes.
 
-The existing `.github/workflows/windows.yml` Check is triggered by a Draft pull request, running fmt, compile, Clippy and Rust tests. Record the PR head SHA, not only the synthetic PR merge checkout SHA. CI cannot substitute for native Windows screenshot, IME, mixed DPI and tooltip verification.
+The dedicated `.github/workflows/toolbar-overflow.yml` checks out and verifies the exact pull-request head SHA before formatting checks and isolated toolbar fixture tests. The existing `.github/workflows/windows.yml` Check also runs on Draft pull requests, running fmt, compile, Clippy and Rust tests. Record the PR head SHA, not only the synthetic PR merge checkout SHA. CI cannot substitute for native Windows screenshot, IME, mixed DPI and tooltip verification.
