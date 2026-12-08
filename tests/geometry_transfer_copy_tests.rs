@@ -17,7 +17,8 @@ fn mesh(value: &Value) -> &Arc<Mesh> {
 }
 
 fn first(ev: &Evaluation, id: NodeId) -> &Arc<Mesh> {
-    mesh(tree(ev, id).branches.values().next().unwrap().first().unwrap())
+    let branch = tree(ev, id).branches.values().next().unwrap();
+    mesh(&branch[0])
 }
 
 fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
@@ -38,11 +39,8 @@ fn singleton_merge_shares_upstream_and_fanout_without_mutation() {
     connect(&mut graph, source, a);
     connect(&mut graph, source, b);
     connect(&mut graph, a, moved);
-    graph
-        .node_mut(moved)
-        .unwrap()
-        .params
-        .insert("x".into(), 12.);
+    let node = graph.node_mut(moved).unwrap();
+    node.params.insert("x".into(), 12.);
     let mut evaluator = Evaluator::default();
     let initial = evaluator.evaluate(&graph, &|| false);
     assert!(!initial.cancelled);
@@ -57,11 +55,8 @@ fn singleton_merge_shares_upstream_and_fanout_without_mutation() {
     }
     let warm = evaluator.evaluate(&graph, &|| false);
     assert!(Arc::ptr_eq(original, first(&warm, a)));
-    graph
-        .node_mut(source)
-        .unwrap()
-        .params
-        .insert("radius".into(), 30.);
+    let node = graph.node_mut(source).unwrap();
+    node.params.insert("radius".into(), 30.);
     let changed = evaluator.evaluate(&graph, &|| false);
     assert!(!Arc::ptr_eq(original, first(&changed, source)));
     assert!(Arc::ptr_eq(first(&changed, source), first(&changed, a)));
@@ -80,11 +75,8 @@ fn multi_merge_preserves_part_order_and_offsets() {
     let source = add(&mut graph, NodeKind::Box);
     let array = add(&mut graph, NodeKind::LinearArray);
     let merged = add(&mut graph, NodeKind::Merge);
-    graph
-        .node_mut(array)
-        .unwrap()
-        .params
-        .insert("count".into(), 3.);
+    let node = graph.node_mut(array).unwrap();
+    node.params.insert("count".into(), 3.);
     connect(&mut graph, source, array);
     connect(&mut graph, array, merged);
     let ev = Evaluator::default().evaluate(&graph, &|| false);
@@ -95,11 +87,9 @@ fn multi_merge_preserves_part_order_and_offsets() {
         let part = mesh(part);
         let offset = expected.vertices.len() as u32;
         expected.vertices.extend_from_slice(&part.vertices);
-        expected.triangles.extend(
-            part.triangles
-                .iter()
-                .map(|t| t.map(|i| i + offset)),
-        );
+        for t in &part.triangles {
+            expected.triangles.push(t.map(|i| i + offset));
+        }
         assert!(!Arc::ptr_eq(part, first(&ev, merged)));
     }
     assert_eq!(first(&ev, merged).as_ref(), &expected);
@@ -148,17 +138,13 @@ fn camera_winding_and_coordinates_preserve_immutable_input() {
     let center = Value::Point([1., 2., 3.]);
     for factor in [2., -2.] {
         let scale = Value::Number(factor);
-        let output =
-            gh_extra::run_item(NodeKind::CameraObscura, &[&source, &center, &scale], &|| {
-                false
-            })
-            .unwrap();
+        let args = [&source, &center, &scale];
+        let output = gh_extra::run_item(NodeKind::CameraObscura, &args, &|| false).unwrap();
         let mapped = mesh(&output[0]);
         assert!(!Arc::ptr_eq(mapped, &sibling));
         for (p, q) in before.vertices.iter().zip(&mapped.vertices) {
             let c = [1., 2., 3.];
-            let expected: [f64; 3] =
-                std::array::from_fn(|i| c[i] - (p[i] - c[i]) * factor);
+            let expected: [f64; 3] = std::array::from_fn(|i| c[i] - (p[i] - c[i]) * factor);
             assert_eq!(q.map(f64::to_bits), expected.map(f64::to_bits));
         }
         let winding = if factor > 0. { [0, 2, 1] } else { [0, 1, 2] };
@@ -166,11 +152,7 @@ fn camera_winding_and_coordinates_preserve_immutable_input() {
         assert_eq!(sibling.as_ref(), &before);
     }
     let factor = Value::Number(2.);
-    assert!(
-        gh_extra::run_item(NodeKind::CameraObscura, &[&source, &center, &factor], &|| {
-            true
-        })
-        .is_err()
-    );
+    let args = [&source, &center, &factor];
+    assert!(gh_extra::run_item(NodeKind::CameraObscura, &args, &|| true).is_err());
     assert_eq!(sibling.as_ref(), &before);
 }

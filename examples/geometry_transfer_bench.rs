@@ -42,8 +42,7 @@ fn summarize(meshes: &[&Arc<Mesh>]) -> (String, usize, usize, usize) {
         vertices += m.vertices.len();
         triangles += m.triangles.len();
         if unique.insert(Arc::as_ptr(m)) {
-            payload += m.vertices.len() * size_of::<[f64; 3]>()
-                + m.triangles.len() * size_of::<[u32; 3]>();
+            payload += size_of_val(m.vertices.as_slice()) + size_of_val(m.triangles.as_slice());
         }
     }
     (format!("{hash:016x}"), vertices, triangles, payload)
@@ -66,11 +65,8 @@ fn merge_graph(many: bool) -> Graph {
     p.insert("rings".into(), 96.);
     if many {
         let array = add(&mut graph, NodeKind::LinearArray);
-        graph
-            .node_mut(array)
-            .unwrap()
-            .params
-            .insert("count".into(), 6.);
+        let node = graph.node_mut(array).unwrap();
+        node.params.insert("count".into(), 6.);
         graph.connect(source, array, "geometry").unwrap();
         let merge = add(&mut graph, NodeKind::Merge);
         graph.connect(array, merge, "geometry").unwrap();
@@ -119,12 +115,8 @@ fn main() {
         let factor = Value::Number(2.);
         for _ in 0..reps {
             let start = Instant::now();
-            let out = gh_extra::run_item(
-                NodeKind::CameraObscura,
-                &[&input, &center, &factor],
-                &|| false,
-            )
-            .unwrap();
+            let args = [&input, &center, &factor];
+            let out = gh_extra::run_item(NodeKind::CameraObscura, &args, &|| false).unwrap();
             times.push(start.elapsed().as_secs_f64() * 1000.);
             results.push(summarize(&[mesh(&input), mesh(&out[0])]));
         }
