@@ -5,8 +5,8 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::{
     diagnostics::{
-        FailureInput, InputCheck, InputIssue, InputState, InputTransform, MAX_DIAGNOSTIC_MESSAGE_BYTES,
-        SourceResult,
+        FailureInput, InputCheck, InputIssue, InputState, InputTransform,
+        MAX_DIAGNOSTIC_MESSAGE_BYTES, SourceResult,
     },
     model::{Node, NodeKind},
 };
@@ -88,7 +88,7 @@ fn recovery_hints(kind: NodeKind, message: &str, inputs: &[FailureInput<'_>]) ->
             ));
         }
         if let InputCheck::Issue { issue, .. } = input.check {
-            let (cause, action) = match issue {
+            let (cause, action): (String, String) = match issue {
                 InputIssue::TypeMismatch(actual) => (
                     format!(
                         "入力の型が {} ですが、必要な型は {} です。",
@@ -163,7 +163,7 @@ mod tests {
     use super::*;
     use nodes::{
         data_tree::PORT_PREFIX,
-        diagnostics::inspect_failure_inputs,
+        diagnostics::{DiagnosticReport, diagnose, inspect_failure_inputs},
         engine::{Evaluation, Evaluator},
         model::{Graph, NodeId, Tree, Value},
     };
@@ -187,7 +187,11 @@ mod tests {
         let mut graph = Graph::default();
         let extrude = add(&mut graph, NodeKind::Extrude);
         let divide = add(&mut graph, NodeKind::Divide);
-        graph.node_mut(divide).unwrap().params.insert("b".into(), 0.);
+        graph
+            .node_mut(divide)
+            .unwrap()
+            .params
+            .insert("b".into(), 0.);
         let downstream = add(&mut graph, NodeKind::Add);
         graph.connect(divide, downstream, "a").unwrap();
         let evaluation = Evaluator::default().evaluate(&graph, &|| false);
@@ -215,7 +219,11 @@ mod tests {
     fn type_range_and_integer_observations_include_the_right_port() {
         let mut graph = Graph::default();
         let zero = add(&mut graph, NodeKind::Number);
-        graph.node_mut(zero).unwrap().params.insert("value".into(), 0.);
+        graph
+            .node_mut(zero)
+            .unwrap()
+            .params
+            .insert("value".into(), 0.);
         let fractional = add(&mut graph, NodeKind::Number);
         graph
             .node_mut(fractional)
@@ -287,6 +295,83 @@ mod tests {
         let invalid = hints(&graph, &evaluation, divide);
         assert_eq!(invalid.len(), 1);
         assert!(invalid[0].cause.contains("変換"));
+    }
+
+    fn painted_labels(
+        ctx: &egui::Context,
+        window: &mut crate::diagnostics_ui::DiagnosticsWindow,
+        graph: &Graph,
+        evaluation: &Evaluation,
+        report: &DiagnosticReport,
+        stale: bool,
+        revision: u64,
+    ) -> Vec<String> {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let frame = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1364., 920.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    window.show(ctx, Some(report), Some(evaluation), graph, stale, revision);
+                },
+            );
+            labels.clear();
+            for shape in &frame.shapes {
+                collect(&shape.shape, &mut labels);
+            }
+        }
+        labels
+    }
+
+    #[test]
+    fn real_diagnostics_window_paints_details_only_for_current_failure() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let mut graph = Graph::default();
+        let id = add(&mut graph, NodeKind::Divide);
+        graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let mut window = crate::diagnostics_ui::DiagnosticsWindow::default();
+        window.open = true;
+        let _ = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, false, 1);
+        window.inspect_target = Some(id);
+        let current = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, false, 1);
+        let heading = "エラーの詳細と対処方法";
+        assert!(current.iter().any(|text| text == heading));
+        assert!(current.iter().any(|text| text == "入力名: B (b)"));
+        assert!(current.iter().any(|text| text.contains(DIVIDE_BY_ZERO)));
+        assert!(
+            current
+                .iter()
+                .any(|text| text == "対処: 分母（B）を 0 以外の数にしてください。")
+        );
+
+        let stale = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, true, 1);
+        assert!(!stale.iter().any(|text| text == heading));
+
+        graph.node_mut(id).unwrap().params.insert("b".into(), 2.);
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let repaired = painted_labels(&ctx, &mut window, &graph, &evaluation, &report, false, 2);
+        assert!(window.inspect_target.is_none());
+        assert!(!repaired.iter().any(|text| text == heading));
     }
 
     #[test]

@@ -11,7 +11,9 @@ not imply that a particular port is at fault.
 
 The in-memory Rust fixtures in `src/diagnostics_ui/error_details.rs` run with
 `cargo test --locked --bin NODES diagnostics_ui::error_details::tests` and
-are covered by the existing Linux/Windows all-targets CI.
+are covered by the existing Linux/Windows all-targets CI. The headless egui
+fixture renders the actual DiagnosticsWindow and checks the remedy text,
+then checks that stale and repaired revisions hide the old summary.
 
 Manual Windows checklist (not yet run):
 
