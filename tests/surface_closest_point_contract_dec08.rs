@@ -1,19 +1,21 @@
 //! Surface Closest Point (GH1 P, uvP, D) node-local contract.
 //!
 //! Public signature: https://grasshopperdocs.com/components/grasshoppersurface/surfaceClosestPoint.html
-//! The RhinoCommon Surface.ClosestPoint API and BrepFace.ClosestPointOnFace
-//! are distinct; the latter respects trims. This suite intentionally records
+//! Surface projection and projection onto a trimmed B-rep face are distinct.
+//! This suite intentionally records
 //! rejection of a B-rep with a hole, not support for a trimmed-face projection.
 //! NODES SurfaceValue currently stores an untrimmed mathematical surface;
 //! its UV is normalized, and the existing non-plane analytic UV fallback
 //! is numerical. GH native domains and exact tie selection are not certified.
 //! All geometric expected values below are independent of the search kernel.
 //! The grouped API is staged in #1119, not yet routed through the main graph.
+//! GH1 lists Point then Surface; the existing NODES adapter uses Surface then
+//! Point. This tests the NODES order, not GH import or port routing parity.
 use nodes::data_tree::MatchMode;
 use nodes::model::{Curve, DataType, NodeKind as K, Tree, Value};
 use nodes::multi_port::OutputPort;
 use nodes::standard_outputs::solve;
-use nodes::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
+use nodes::surface_kernel::{NurbsSurface, PlaneSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
 const ALIASES: [K; 2] = [K::SurfaceClosestPoint, K::SurfaceClosestUv];
@@ -68,18 +70,16 @@ fn outputs(kind: K, surface: &Tree, points: &Tree) -> Vec<(OutputPort, Tree)> {
     out
 }
 
-fn item(
-    out: &[(OutputPort, Tree)],
-    path: &[u32],
-    index: usize,
-) -> ([f64; 3], [f64; 3], f64) {
+fn item(out: &[(OutputPort, Tree)], path: &[u32], index: usize) -> ([f64; 3], [f64; 3], f64) {
     let Value::Point(p) = &out[0].1.branches.get(path).unwrap()[index] else {
         panic!("Point output must contain points");
     };
     let Value::Point(uv) = &out[1].1.branches.get(path).unwrap()[index] else {
         panic!("UV output must contain points");
     };
-    let d = out[2].1.branches.get(path).unwrap()[index].number().unwrap();
+    let d = out[2].1.branches.get(path).unwrap()[index]
+        .number()
+        .unwrap();
     assert!(p.iter().all(|x| x.is_finite()));
     assert!((0. ..=1.).contains(&uv[0]));
     assert!((0. ..=1.).contains(&uv[1]));
@@ -88,13 +88,7 @@ fn item(
     (*p, *uv, d)
 }
 
-fn check_locus(
-    surface: &Surface,
-    query: [f64; 3],
-    p: [f64; 3],
-    uv: [f64; 3],
-    distance: f64,
-) {
+fn check_locus(surface: &Surface, query: [f64; 3], p: [f64; 3], uv: [f64; 3], distance: f64) {
     // A consistency check only; the independent geometric oracles are below.
     point_close(surface.evaluate(uv[0], uv[1]).unwrap().point, p, 1e-10);
     close(
@@ -250,18 +244,9 @@ fn sparse_paths_empty_inputs_invalid_input_and_cancel() {
             assert!(tree.branches[&vec![9]].is_empty());
             assert_eq!(tree.branches[&vec![11]].len(), 1);
         }
-        assert_eq!(
-            item(&out, &[2, 7], 0),
-            ([2., 1., 0.], [0.75, 0.75, 0.], 3.)
-        );
-        assert_eq!(
-            item(&out, &[2, 7], 1),
-            ([0., 0., 0.], [0.5, 0.5, 0.], 5.)
-        );
-        assert_eq!(
-            item(&out, &[11], 0),
-            ([4., 0., 0.], [1., 0.5, 0.], 2.)
-        );
+        assert_eq!(item(&out, &[2, 7], 0), ([2., 1., 0.], [0.75, 0.75, 0.], 3.));
+        assert_eq!(item(&out, &[2, 7], 1), ([0., 0., 0.], [0.5, 0.5, 0.], 5.));
+        assert_eq!(item(&out, &[11], 0), ([4., 0., 0.], [1., 0.5, 0.], 2.));
 
         for empty_inputs in [
             [input.clone(), Tree::default()],
@@ -345,5 +330,51 @@ fn holed_brep_is_rejected_instead_of_projecting_to_inactive_region() {
             .is_err(),
             "a trimmed B-rep must not silently become an untrimmed surface"
         );
+    }
+}
+
+#[test]
+fn translated_skew_plane_constrained_edge_is_not_independent_uv_clamping() {
+    // Origin O=(10,-3,2), axes A=(4,0,0), B=(2,4,0).
+    // For Q=(10,0,7), the unconstrained UV is (-3/8,3/4).
+    // On the minimizing edge u=0, v=dot(Q-O,B)/dot(B,B)=12/20.
+    // Simply clamping the unconstrained UV would incorrectly retain v=3/4.
+    let plane = PlaneSurface::new([10., -3., 2.], [4., 0., 0.], [2., 4., 0.]).unwrap();
+    let surface = Surface::from_plane(plane);
+    let input = surface_tree(surface.clone());
+    for kind in ALIASES {
+        let query = [10., 0., 7.];
+        let out = outputs(kind, &input, &point_tree(query));
+        let (p, uv, d) = item(&out, &[0], 0);
+        point_close(p, [11.2, -0.6, 2.], 1e-12);
+        point_close(uv, [0., 0.6, 0.], 1e-12);
+        close(d, 26.8_f64.sqrt(), 1e-12);
+        check_locus(&surface, query, p, uv, d);
+
+        let query = [13., -1., 7.];
+        let out = outputs(kind, &input, &point_tree(query));
+        let (p, uv, d) = item(&out, &[0], 0);
+        point_close(p, [13., -1., 2.], 1e-12);
+        point_close(uv, [0.5, 0.5, 0.], 1e-12);
+        close(d, 5., 1e-12);
+        check_locus(&surface, query, p, uv, d);
+    }
+}
+
+#[test]
+fn torus_axis_tie_has_a_circle_of_distinct_minimizers() {
+    // Every point on the inner equator (rho=R-r=8, z=0) is a global
+    // minimizer for the origin. Do not impose a particular longitude.
+    let surface = Surface::torus(10., 2.).unwrap();
+    let input = surface_tree(surface.clone());
+    let query = [0.; 3];
+    for kind in ALIASES {
+        let out = outputs(kind, &input, &point_tree(query));
+        let (p, uv, d) = item(&out, &[0], 0);
+        close(p[0].hypot(p[1]), 8., NUMERICAL_TOL);
+        close(p[2], 0., NUMERICAL_TOL);
+        close(uv[1], 0.5, NUMERICAL_TOL);
+        close(d, 8., NUMERICAL_TOL);
+        check_locus(&surface, query, p, uv, d);
     }
 }

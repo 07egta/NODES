@@ -152,16 +152,8 @@ fn split_list_invalid_indices_fail_atomically() {
                 .is_err()
             );
         }
-        let data = tree(&[
-            (vec![0], numbers(&[1., 2.])),
-            (vec![1], numbers(&[3., 4.])),
-        ]);
-        let indices = tree(&[
-            (vec![0], numbers(&[1.])),
-            (vec![1], numbers(&[-1.])),
-        ]);
-        assert!(
-            solve(kind, &[data, indices], MatchMode::Longest, None, &|| false).is_err()
-        );
+        let data = tree(&[(vec![0], numbers(&[1., 2.])), (vec![1], numbers(&[3., 4.]))]);
+        let indices = tree(&[(vec![0], numbers(&[1.])), (vec![1], numbers(&[-1.]))]);
+        assert!(solve(kind, &[data, indices], MatchMode::Longest, None, &|| false).is_err());
     }
 }
