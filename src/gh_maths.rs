@@ -716,11 +716,13 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 }
                 edges.push(to);
                 if edges.iter().any(|x| !x.is_finite())
-                    || edges.windows(2).any(|w| {
-                        (from < to && w[0] >= w[1]) || (from > to && w[0] <= w[1])
-                    })
+                    || edges
+                        .windows(2)
+                        .any(|w| (from < to && w[0] >= w[1]) || (from > to && w[0] <= w[1]))
                 {
-                    return Err("分割境界を数値精度で区別できません。分割数を減らしてください。".into());
+                    return Err(
+                        "分割境界を数値精度で区別できません。分割数を減らしてください。".into(),
+                    );
                 }
                 Ok(edges)
             };
