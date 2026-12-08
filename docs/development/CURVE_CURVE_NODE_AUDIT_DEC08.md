@@ -153,3 +153,40 @@ before its spatial deduplication; multi-port routing is separately owned.
 No production files, GH runtime capture, or kernel change is included.
 
 **Draft only. Do not merge.** No issue is closed by this audit.
+
+## Follow-up: tilted rational circle and finite line (2026-12-08)
+
+Rechecked main `b6e148016e1a7a6c5827b76f21647addb8bc2685`. The audited
+`src/nurbs_nodes.rs` and `src/kernel_bridge.rs` blobs are identical to the
+original base. PR #1560 already covers a centered secant at a circle seam
+and a tangent in its stacked parameter-companion tests; its Check failed
+at formatting. This independent fixture uses neither case nor those
+companion nodes. #1617 covers weighted degree-one knot clocks separately.
+
+Circle center (10,20,30), radius sqrt(2), orthonormal plane axes (1,0,0)
+and (0,0.6,0.8). The exact rational circle has four quarter spans on [0,1].
+The chord runs from (8,20.6,30.8) to (12,20.6,30.8) with native domain
+[2,10]. The independent point/parameter pairs are:
+
+| Point | Circle native parameter | Line native parameter |
+|---|---:|---:|
+| (9,20.6,30.8) | 3/8 | 4 |
+| (11,20.6,30.8) | 1/8 | 8 |
+
+Both rational span midpoints and the line parameter fractions are verified
+directly on the original geometry. The node/bridge mapping is checked in
+both operand orders. The geometric set is sorted only for comparison to
+the analytic oracle; the raw node order must still match the bridge.
+The shorter in-plane segment x=[9.5,10.5] is entirely inside the circle and
+must not produce intersections, even though its infinite supporting line
+does. Translating the full chord by 0.25 along the plane normal gives a
+second miss. Both misses are checked with reversed operands.
+
+This is an additional active Rust regression, not a claim that the node
+publishes parameters or that GH runtime ordering is known. The official
+[Grasshopper 1 CCX documentation](https://www.rhino3d.com/docs/grasshopper/Intersect/Curve-Curve/)
+defines P/tA/tB, while
+[RhinoCommon IntersectionEvent](https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.intersect.intersectionevent/)
+also represents overlap intervals. No general kernel change or invented
+overlap outputs are included. Local Rust execution remains unavailable;
+require a fresh exact-head Check, including Linux and Windows tests.

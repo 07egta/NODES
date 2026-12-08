@@ -186,3 +186,60 @@ fn single_hit_and_empty_output_preserve_bridge_cardinality() {
         }
     }
 }
+
+#[test]
+fn tilted_circle_offset_chord_and_finite_misses_match_point_projection() {
+    // Radius sqrt(2), orthonormal radial directions (1,0,0), (0,3/5,4/5).
+    // The chord is one unit above the center in the circle's own plane.
+    // Its intersections are at the midpoints of two rational quarter spans,
+    // not the seam or the cardinal points. Both parameter clocks are known.
+    let r = std::f64::consts::SQRT_2;
+    let circle = CurveGeometry::arc(
+        [10.0, 20.0, 30.0],
+        [r, 0.0, 0.0],
+        [0.0, 0.6 * r, 0.8 * r],
+        0.0,
+        std::f64::consts::TAU,
+    )
+    .unwrap();
+    let line = |lo, hi, y, z| {
+        NurbsCurve::new(
+            1,
+            vec![[lo, y, z], [hi, y, z]],
+            vec![1.0; 2],
+            vec![2.0, 2.0, 10.0, 10.0],
+        )
+        .unwrap()
+    };
+    let chord = line(8.0, 12.0, 20.6, 30.8);
+    let expected = [[9.0, 20.6, 30.8], [11.0, 20.6, 30.8]];
+    for ((ta, tb), p) in [(0.375, 4.0), (0.125, 8.0)].into_iter().zip(expected) {
+        near(circle.as_nurbs().unwrap().point(ta).unwrap(), p, 1e-12);
+        near(chord.point(tb).unwrap(), p, 1e-12);
+    }
+
+    let a = value_from_geometry(circle);
+    let b = value_from_geometry(CurveGeometry::nurbs(chord));
+    for (first, second) in [(&a, &b), (&b, &a)] {
+        // intersect() already compares raw node and bridge order exactly.
+        // Compare the geometric set separately, without inventing a GH order.
+        let mut hits = intersect(first, second);
+        assert_eq!(hits.len(), expected.len());
+        hits.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for (actual, p) in hits.into_iter().zip(expected) {
+            near(actual, p, 1e-8);
+        }
+    }
+
+    // This finite segment is wholly inside the circle, although its supporting
+    // infinite line meets the circle twice. The second segment is displaced
+    // by 0.25 along the plane normal (0,-0.8,0.6).
+    for miss in [
+        line(9.5, 10.5, 20.6, 30.8),
+        line(8.0, 12.0, 20.4, 30.95),
+    ] {
+        let b = value_from_geometry(CurveGeometry::nurbs(miss));
+        assert!(intersect(&a, &b).is_empty());
+        assert!(intersect(&b, &a).is_empty());
+    }
+}
