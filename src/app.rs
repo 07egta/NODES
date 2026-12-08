@@ -2226,6 +2226,18 @@ impl NodesApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = toolbar_layout::GAP;
                     if plan.brand {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
+                        let a = r.left_bottom() + egui::vec2(3., -4.);
+                        let b = r.center_top() + egui::vec2(0., 4.);
+                        let c = r.right_bottom() - egui::vec2(3., 4.);
+                        for pair in [[a, b], [b, c], [a, c]] {
+                            ui.painter()
+                                .line_segment(pair, Stroke::new(1.8_f32, theme::teal()));
+                        }
+                        for p in [a, b, c] {
+                            ui.painter().circle_filled(p, 2.6, theme::teal());
+                        }
                         ui.label(
                             RichText::new("NODES")
                                 .strong()
