@@ -38,7 +38,8 @@ npx --no-install tsc --strict --noEmit --target es2022 --module nodenext --allow
 
 - 基準main: `29305e2b9b9015ac1143966cab004438eed03623`。契約根拠: [CLI.md](../../docs/CLI.md)、[nodes-cli.rs](../../src/bin/nodes-cli.rs)、[graph_api.rs](../../src/graph_api.rs)、[cli_workflows.rs](../../tests/cli_workflows.rs)。
 - Linux x64 / Node v22.16.0: fixture 12/12 pass (0 fail、0 skip、約0.55秒)。TypeScript 5.8.3 strict/noEmit（既設 @types/node 25.1.0）終了コード0。
-- ローカルRust/Cargoが無くGitHub直接接続もDNS失敗のため、基準SHAの実CLI実行とWindows実機は未検証。期待値を実績として扱わない。
+- 基準SHAの [Check 47990341736](https://github.com/07egta/NODES/actions/runs/47990341736) (`workflow_dispatch`) はLinux/Windowsとも成功。Linux artifact `16136894083` の `BUILD-INFO.txt` に基準SHA一致を確認。実CLI SHA-256: `7b78e2c81f0106a0652ee79934fa693133ee4c4e8358c4e70660338a4eb376a9`。同CLIで `demo.mts` をLinux x64 / Node v22.16.0から実行し終了コード0、加算12→16、拒否編集時ファイル保持、STL 12三角形・684バイト・体積2400 mm³を実測。STL SHA-256: `e035845d0cdd37aae4f718fa34fcdb7506894bac2d0f4d9f89ed8804a8b75aee`。
+- Rust本体は基準SHAから無変更。PR内のNodeソースは下記blob一致。ローカルCargo不在・直接clone DNS失敗のためPR headからの再ビルドは未実施。WindowsのRust/CLI CIは基準SHAで成功したが、Windows上のNode fixtureとdemoは未実行。PR headの共通CIと基準SHAの成功を区別する。
 - 実行したソースのGit blob SHA: client `c5ea9b854f601442a2b1596a52c66febc31c421d`、demo `9fb15f96d9d16837521b20e8df982f49d6d48bfb`、test `52e0b8085789675f3241b4c4db7a882d2591aa79`。PR headのCIとblob照合はPR本文に記録。
 
 言語方針: Rustで実装済みのCLIを使う外部Node.js利用者向けの最小アダプターであり、本体の再実装ではありません。Node標準ライブラリのみ実行時使用、任意の型検査用依存は開発時のみ。本体の起動速度、メモリ、配布サイズへの影響は未測定（作例ファイルが配布に含まれる可能性があります）。
