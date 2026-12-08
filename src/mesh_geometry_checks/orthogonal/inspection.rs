@@ -94,7 +94,7 @@ fn validate_input(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<(), String> {
 
 fn checked_grid(a: &Mesh, b: &Mesh) -> Result<Grid, String> {
     let grid = Grid::new(a, b)?;
-    let extent = grid.levels.iter().try_fold(1.0, |product, levels| {
+    let extent = grid.levels.iter().try_fold(1.0_f64, |product, levels| {
         let width = levels[levels.len() - 1] - levels[0];
         let product = product * width;
         if width.is_finite() && product.is_finite() && product > 0. {
@@ -132,12 +132,7 @@ fn cell_volume(grid: &Grid, p: [usize; 3]) -> Result<f64, String> {
     Ok(v)
 }
 
-fn neighbor(
-    grid: &Grid,
-    mut p: [usize; 3],
-    axis: usize,
-    positive: bool,
-) -> Option<[usize; 3]> {
+fn neighbor(grid: &Grid, mut p: [usize; 3], axis: usize, positive: bool) -> Option<[usize; 3]> {
     p[axis] = if positive {
         p[axis] + 1
     } else {
@@ -168,11 +163,7 @@ fn solid_end(
 // Strict positive-area triangle/rectangle overlap: the separating axes
 // are the two rectangle axes and the three triangle edge normals.
 // Predicate signs are robust; touching only on a line or point is excluded.
-fn positive_area_overlap(
-    p: [[f64; 2]; 3],
-    lo: [f64; 2],
-    hi: [f64; 2],
-) -> Result<bool, String> {
+fn positive_area_overlap(p: [[f64; 2]; 3], lo: [f64; 2], hi: [f64; 2]) -> Result<bool, String> {
     for axis in 0..2 {
         let min = p[0][axis].min(p[1][axis]).min(p[2][axis]);
         let max = p[0][axis].max(p[1][axis]).max(p[2][axis]);
@@ -359,7 +350,7 @@ fn cavities(
             && labels[id] == 0
             && (0..3).any(|a| p[a] == 0 || p[a] + 1 == grid.dims[a])
         {
-            flood(grid, mask, &mut labels, id, EXTERIOR, work)?;
+            let _ = flood(grid, mask, &mut labels, id, EXTERIOR, work)?;
         }
     }
     let mut result = Vec::new();

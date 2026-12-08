@@ -1,6 +1,6 @@
 use nodes::mesh_fabrication::signed_volume;
 use nodes::mesh_geometry_checks::inspection::{inspect_orthogonal, inspect_orthogonal_overlap};
-use nodes::mesh_geometry_checks::{OrthogonalOp, orthogonal_boolean};
+use nodes::mesh_geometry_checks::{OrthogonalOp, orthogonal_boolean, sampled_thickness};
 use nodes::model::Mesh;
 use std::cell::Cell;
 use std::time::Instant;
@@ -155,7 +155,7 @@ fn overlap_touch_containment_and_separation() {
 fn refuse_invalid_unsupported_and_self_contact() {
     let solid = cuboid([0.; 3], [4.; 3]);
     let mut open = solid.clone();
-    open.triangles.pop();
+    let _ = open.triangles.pop();
     let mut degenerate = solid.clone();
     degenerate.triangles[0][0] = degenerate.triangles[0][1];
     let mut reversed = solid.clone();
@@ -196,4 +196,50 @@ fn oversized_input_fails_without_partial_output() {
     let start = Instant::now();
     assert!(inspect_orthogonal(&mesh, 0.8, 3., &no).is_err());
     eprintln!("100000-face input rejected in {:?}", start.elapsed());
+}
+
+fn octahedron(radius: f64) -> Mesh {
+    Mesh {
+        vertices: vec![
+            [radius, 0., 0.],
+            [0., radius, 0.],
+            [-radius, 0., 0.],
+            [0., -radius, 0.],
+            [0., 0., radius],
+            [0., 0., -radius],
+        ],
+        triangles: vec![
+            [0, 1, 4],
+            [1, 2, 4],
+            [2, 3, 4],
+            [3, 0, 4],
+            [1, 0, 5],
+            [2, 1, 5],
+            [3, 2, 5],
+            [0, 3, 5],
+        ],
+    }
+}
+
+#[test]
+fn faceted_radial_shell_is_not_certified_by_orthogonal_method() {
+    // A homothetic octahedral shell is a deliberately coarse sphere proxy,
+    // not a sphere. The face-normal gap is 2/sqrt(3), not the radial gap 2.
+    let mut mesh = octahedron(5.);
+    append(&mut mesh, octahedron(3.), true);
+    close(signed_volume(&mesh, &no).unwrap(), (125. - 27.) * 4. / 3.);
+    let (sample, count) = sampled_thickness(&mesh, 16, &no).unwrap();
+    close(sample, 2. / 3_f64.sqrt());
+    assert_eq!(count, 16);
+    assert!(inspect_orthogonal(&mesh, 0.8, 3., &no).is_err());
+}
+
+#[test]
+fn part_inside_void_does_not_overlap_material() {
+    let shell = hollow([2.; 3], [8.; 3]);
+    let part = cuboid([3.; 3], [7.; 3]);
+    let report = inspect_orthogonal_overlap(&shell, &part, &no).unwrap();
+    assert_eq!(report.boundary_contact_pairs, 0);
+    close(report.overlap_volume, 0.);
+    assert!(report.overlap_point.is_none());
 }

@@ -67,11 +67,18 @@ cargo check --all-targets --locked
 cargo clippy --all-targets --locked -- -D warnings
 ```
 
-Six authored integration tests: a 2 mm hollow box (216 cubic units cavity,
+Eight authored integration tests: a 2 mm hollow box (216 cubic units cavity,
 784 material); 3x3 square through-cut (18 removed, 766 material, no cavity);
 a localized 0.6 wall and 1.85 cavity; two cavities; overlap/containment/touch/
-disjoint; invalid, oblique, cancellation and oversized inputs. Tests are
+disjoint; invalid, oblique, cancellation and oversized inputs; an analytically
+measurable faceted radial shell (explicitly not a true sphere); a component
+inside a void without material overlap. Tests are
 authored, not locally executed: Rust tools unavailable and direct GitHub
 checkout could not resolve DNS in the authoring environment.
+An independent JavaScript polygon-clipping oracle compared the strict
+positive-area triangle/rectangle predicate on 98,392 nondegenerate integer
+triangle/rectangle fixtures from 100,000 seeded draws, with zero mismatches
+(area threshold 1e-10). This is a model cross-check, not Rust execution or
+an error bound for arbitrary floating-point coordinates.
 Existing Linux/Windows Check is required. No timing or passing test result
 is claimed until a run reports it.
