@@ -35,7 +35,7 @@ impl Axis {
     }
 
     fn even(self, index: usize) -> bool {
-        self.first_even == (index.is_multiple_of(2))
+        self.first_even == index.is_multiple_of(2)
     }
 }
 
@@ -214,7 +214,8 @@ mod tests {
         assert_eq!(exact[0], (egui::pos2(13.0, 39.0), DOT));
         assert_eq!(before.len(), exact.len());
         assert_eq!(after.len(), exact.len());
-        for ((p, color), ((b, bc), (a, ac))) in exact.iter().zip(before.iter().zip(after.iter())) {
+        let neighboring_dots = before.iter().zip(&after);
+        for ((p, color), ((b, bc), (a, ac))) in exact.iter().zip(neighboring_dots) {
             assert_eq!((*color, *bc, *ac), (DOT, DOT, DOT));
             assert!(p.distance(*b) < 0.01);
             assert!(p.distance(*a) < 0.01);

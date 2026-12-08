@@ -161,10 +161,10 @@ fn collect_grid_dots(
     dots: &mut Vec<egui::Pos2>,
 ) {
     match shape {
-        egui::Shape::Circle(dot)
-            if dot.fill == color && (dot.radius - radius).abs() < 0.0001 =>
-        {
-            dots.push(dot.center);
+        egui::Shape::Circle(dot) => {
+            if dot.fill == color && (dot.radius - radius).abs() < 0.0001 {
+                dots.push(dot.center);
+            }
         }
         egui::Shape::Vec(children) => {
             for child in children {
@@ -212,7 +212,8 @@ fn background_grid_display_fixture() {
         assert_eq!(project.pan, [3.0, -5.0]);
         assert_eq!(project.zoom, zoom);
         assert_eq!(super::GRID, 24.0);
-        assert!(!ctx.tessellate(output.shapes, output.pixels_per_point).is_empty());
+        let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        assert!(!primitives.is_empty());
     }
 
     canvas.hide_grid = true;
@@ -250,11 +251,8 @@ fn background_grid_frame(
                     while x < rect.right() {
                         let mut y = rect.top() + pan[1].rem_euclid(spacing);
                         while y < rect.bottom() {
-                            painter.circle_filled(
-                                egui::pos2(x, y),
-                                0.8,
-                                crate::theme::grid_dot(),
-                            );
+                            let color = crate::theme::grid_dot();
+                            painter.circle_filled(egui::pos2(x, y), 0.8, color);
                             y += spacing;
                         }
                         x += spacing;
