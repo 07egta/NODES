@@ -41,7 +41,8 @@ jobs:
           toolchain: 1.100.0
           components: rustfmt
       - name: Run measurement readout regressions
-        run: cargo test --locked --bin NODES viewport::precision_measure::tests:: -- --nocapture
+        run: |
+          cargo test --locked --bin NODES viewport::precision_measure::tests:: -- --nocapture
       - name: Check measurement module formatting
         if: always()
         run: rustfmt --edition 2024 --check src/viewport/precision_measure.rs
