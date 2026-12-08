@@ -1484,7 +1484,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 let qb = 2. * dot(dv, w);
                 let qc = dot(w, w) - step * step;
                 let disc = qb * qb - 4. * qa * qc;
-                if qa > EPS && qc <= 0. && disc >= 0. && dist(b, current) >= step - 1e-12 {
+                // qa is squared length, not a distance. A nonzero short edge
+                // can hold the next chord crossing just as a long one can.
+                if qa > 0. && qc <= 0. && disc >= 0. && dist(b, current) >= step - 1e-12 {
                     let t = ((-qb + disc.sqrt()) / (2. * qa)).clamp(0., 1.);
                     current = add(start, scale(dv, t));
                     start = current;
