@@ -206,14 +206,14 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
         ),
         command(
             "view.fit_selection",
-            "選択にズーム",
+            "選択範囲を表示",
             "fit selection zoom 選択 せんたく ずーむ",
             Some("Shift+F"),
             CommandAction::FitSelection,
         ),
         command(
             "view.canvas_grid",
-            "キャンバスの格子を切り替える",
+            "キャンバスのグリッドを切り替える",
             "grid dot 格子 こうし グリッド 背景",
             None,
             CommandAction::ToggleCanvasGrid,
@@ -227,14 +227,14 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
         ),
         command(
             "view.wireframe",
-            "ワイヤー表示を切り替える",
+            "ワイヤーフレーム表示を切り替える",
             "wireframe wire ワイヤー 線 表示",
             None,
             CommandAction::ToggleWireframe,
         ),
         command(
             "view.snap",
-            "格子に吸着を切り替える",
+            "グリッドスナップを切り替える",
             "snap grid 吸着 すいちゃく スナップ",
             Some("Ctrl+Shift+G"),
             CommandAction::ToggleSnap,
