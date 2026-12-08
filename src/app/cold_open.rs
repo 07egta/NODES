@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub(super) struct Failure {
     basename: String,
     reason: String,
+    details_open: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,21 +26,80 @@ pub(super) fn load(path: PathBuf) -> Result<(Project, PathBuf), Failure> {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "ファイル名不明".into()),
             reason,
+            details_open: std::cell::Cell::new(false),
         }),
     }
 }
 
+// Presentation-only: never pass untrusted OS paths or credentials to labels/clipboard.
+// The error source and persisted project remain untouched.
+fn redact_details(input: &str) -> String {
+    fn sensitive_word(word: &str) -> bool {
+        let word = word.to_ascii_lowercase();
+        ["token", "password", "passwd", "secret", "api_key", "apikey", "authorization",
+         "bearer", "cookie", "credential", "private_key", "access_key"]
+            .iter()
+            .any(|key| word.contains(key))
+    }
+    fn sensitive_piece(piece: &str) -> bool {
+        let low = piece.to_ascii_lowercase();
+        low.contains("://") || low.contains("@")
+            || low.starts_with("/") || low.starts_with("~/")
+            || (low.len() >= 2 && low.as_bytes()[1] == b':')
+            || low.starts_with("\\\\")
+            || low.contains('\\') || low.contains('/')
+            || sensitive_word(piece)
+    }
+    input
+        .split_inclusive(char::is_whitespace)
+        .map(|chunk| {
+            let trimmed = chunk.trim_end_matches(char::is_whitespace);
+            let whitespace = &chunk[trimmed.len()..];
+            if sensitive_piece(trimmed) {
+                format!("[非表示]{whitespace}")
+            } else {
+                chunk.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn present_reason(reason: &str) -> String {
+    // Do not reveal arbitrary source text in the overview either.
+    let safe = redact_details(reason);
+    safe.lines().next().unwrap_or("").chars().take(160).collect()
+}
+
 impl Failure {
+    fn copy_text(&self) -> String {
+        format!("指定された作品を開けませんでした\\n{}\\n{}",
+            redact_details(&self.basename), redact_details(&self.reason))
+    }
+
     pub(super) fn show(&self, ctx: &egui::Context) -> Option<Action> {
         let response = egui::Modal::new(egui::Id::new("cold_open_failure")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 440.0));
             ui.heading("指定された作品を開けませんでした");
-            ui.label(egui::RichText::new(&self.basename).strong());
-            ui.label(&self.reason);
+            ui.label(egui::RichText::new(redact_details(&self.basename)).strong());
+            ui.label("読み込みに失敗しました。形式とファイルの状態を確認してください。");
             ui.label("元のファイルは変更していません。");
+            ui.add_space(6.0);
+            let expanded = self.details_open.get();
+            if ui.button(if expanded { "技術詳細を閉じる" } else { "技術詳細を表示" }).clicked() {
+                self.details_open.set(!expanded);
+            }
+            if expanded {
+                let details = redact_details(&self.reason);
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(details).wrap());
+                });
+            }
             ui.add_space(8.0);
             let mut action = None;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("内容をコピー").clicked() {
+                    ui.ctx().copy_text(self.copy_text());
+                }
                 if ui.button("別の作品を開く").clicked() {
                     action = Some(Action::Retry);
                 }
@@ -176,11 +236,51 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn display_fixture_redacts_paths_credentials_and_long_details() {
+        let failure = Failure {
+            basename: "作品.morph".into(),
+            reason: format!(
+                "読み込み失敗 token=SECRET password=PASS C:\\\\Users\\\\name\\\\private.morph https://example.test/path foo@example.test {}",
+                "非常に長い診断内容".repeat(300)
+            ),
+            details_open: std::cell::Cell::new(false),
+        };
+        let copied = failure.copy_text();
+        for secret in ["SECRET", "PASS", "example.test", "private.morph", "foo@example.test"] {
+            assert!(!copied.contains(secret), "{secret} leaked");
+        }
+        assert!(copied.contains("[非表示]"));
+        let ctx = egui::Context::default();
+        let paint = |time| ctx.run(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 320.))),
+            time: Some(time), ..Default::default()
+        }, |ctx| { failure.show(ctx); });
+        let compact = paint(0.);
+        assert!(compact.shapes.iter().any(|s| label(&s.shape, "技術詳細を表示").is_some()));
+        assert!(!compact.shapes.iter().any(|s| label(&s.shape, "読み込み失敗").is_some()));
+        failure.details_open.set(true);
+        let expanded = paint(1.);
+        assert!(expanded.shapes.iter().any(|s| label(&s.shape, "技術詳細を閉じる").is_some()));
+    }
+
+    #[test]
+    fn sanitizer_is_idempotent_and_preserves_safe_japanese() {
+        let original = "不明な形式です\\npassword=SECRET\\nC:\\\\Users\\\\test\\\\file.morph\\n日本語";
+        let clean = redact_details(original);
+        assert_eq!(redact_details(&clean), clean);
+        assert!(!clean.contains("SECRET"));
+        assert!(clean.contains("不明な形式です"));
+        assert!(clean.contains("日本語"));
+    }
+
     #[test]
     fn failed_cold_open_remains_actionable_after_elapsed_frames() {
         let failure = Failure {
             basename: "作品.MORPH".into(),
             reason: "読み込めない形式です".into(),
+            details_open: std::cell::Cell::new(false),
         };
         for (button, expected) in [
             ("別の作品を開く", Action::Retry),
@@ -213,7 +313,7 @@ mod tests {
                     .find_map(|shape| label(&shape.shape, text))
             };
             assert!(find(&failure.basename).is_some());
-            assert!(find(&failure.reason).is_some());
+            assert!(find("読み込みに失敗しました。形式とファイルの状態を確認してください。").is_some());
             let pos = find(button).unwrap();
             let click = |pressed| egui::Event::PointerButton {
                 pos,
