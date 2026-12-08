@@ -1021,22 +1021,8 @@ impl GraphCanvas {
                     p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
                     p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
                 }
-            } else if scroll.y.abs() > 0.1
-                && let Some(pos) = pointer
-            {
-                zoom_about(p, rect, pos, scroll.y);
             }
-            // Trackpad pinch zooms; zoom_about takes the same log-scale step as a wheel.
-            let pinch = f64::from(pinch);
-            if preset == ui_polish::NavPreset::Trackpad
-                && !command
-                && pinch.is_finite()
-                && pinch > 0.0
-                && (pinch - 1.0).abs() > 1.0e-4
-                && let Some(pos) = pointer
-            {
-                zoom_about(p, rect, pos, (pinch.ln() / 0.002) as f32);
-            }
+            zoom_pointer(p, rect, pointer, preset, scroll.y, pinch);
         }
         let (space_down, space_frame_allowed) = ui.input(|i| {
             (
@@ -2930,11 +2916,63 @@ fn keyboard_zoom_delta(i: &egui::InputState) -> f32 {
     (i32::from(steps.0) - i32::from(steps.1)) as f32 * scroll_10pct
 }
 
+// egui routes Ctrl/Cmd-wheel and pinch into zoom_delta, separately from
+// smooth_scroll_delta. Its smoothed zoom tail can outlive the modifier.
+fn zoom_pointer(
+    p: &mut Project,
+    rect: Rect,
+    pointer: Option<Pos2>,
+    preset: ui_polish::NavPreset,
+    scroll_y: f32,
+    factor: f32,
+) {
+    let Some(pos) = pointer.filter(|pos| rect.contains(*pos)) else {
+        return;
+    };
+    let delta = if preset == ui_polish::NavPreset::Trackpad {
+        // Plain trackpad scrolling is still handled by the existing pan path.
+        // Do not reinterpret its residual scroll as a second zoom.
+        if !factor.is_finite() || factor <= 0. || factor == 1. {
+            return;
+        }
+        (f64::from(factor).ln() / 0.002) as f32
+    } else if scroll_y.abs() > 0.1 {
+        scroll_y
+    } else {
+        return;
+    };
+    zoom_about(p, rect, pos, delta);
+}
+
 fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
-    let old = to_world(pos, rect, p.pan, p.zoom);
-    p.zoom = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
-    let v = pos - rect.min - egui::vec2(old[0], old[1]) * p.zoom;
-    p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
+    if !scroll.is_finite()
+        || scroll == 0.
+        || !p.zoom.is_finite()
+        || p.zoom <= 0.
+        || !pos.x.is_finite()
+        || !pos.y.is_finite()
+        || !rect.min.x.is_finite()
+        || !rect.min.y.is_finite()
+        || p.pan.iter().any(|v| !v.is_finite())
+    {
+        return;
+    }
+    let next = (p.zoom * (scroll.clamp(-500., 500.) * 0.002).exp()).clamp(0.1, 2.5);
+    if next == p.zoom {
+        // Saturation or sub-ULP motion must not repeatedly round the pan.
+        return;
+    }
+    // Solve the anchor equation directly in logical screen points, with only
+    // one rounding back to the stored f32 pan. Use the actual clamped zoom.
+    let ratio = f64::from(next) / f64::from(p.zoom);
+    let local = [
+        f64::from(pos.x) - f64::from(rect.min.x),
+        f64::from(pos.y) - f64::from(rect.min.y),
+    ];
+    p.pan = std::array::from_fn(|i| {
+        (local[i] + (f64::from(p.pan[i]) - local[i]) * ratio).clamp(-1.0e7, 1.0e7) as f32
+    });
+    p.zoom = next;
 }
 
 // A cubic Bezier lies inside the bounding box of its four control points.
@@ -3291,6 +3329,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_cursor_zoom_tests.rs"]
+mod cursor_zoom_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {
