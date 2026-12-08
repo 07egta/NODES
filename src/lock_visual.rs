@@ -76,7 +76,7 @@ pub(crate) fn paint_value_lock(
 mod tests {
     use super::*;
     use crate::theme::{self, Mode};
-    use nodes::model::{Baked, Graph, NodeKind};
+    use nodes::model::{Baked, NodeKind};
 
     fn fixture() -> (Graph, BTreeSet<NodeId>, [NodeId; 3]) {
         let mut graph = Graph::default();
