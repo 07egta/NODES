@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod export_format_ui;
 
 struct ComputeRequest {
     revision: u64,
@@ -349,6 +350,7 @@ pub struct NodesApp {
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
+    export_formats_open: bool,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
@@ -529,6 +531,7 @@ impl NodesApp {
             partial_3dm_notices: Vec::new(),
             partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
+            export_formats_open: false,
             toast: None,
             confirm_action: None,
             allow_close: false,
@@ -857,6 +860,7 @@ impl NodesApp {
             self.close_unaccepted_3dm_picker();
             self.project = project;
             self.stl_export.project_changed();
+            self.export_formats_open = false;
             self.tutorial.project_changed();
             self.clipboard.clear();
             self.clipboard_marker = None;
@@ -2076,20 +2080,8 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("書き出し（STL・OBJ・3MF）").clicked() {
-                                self.stl_export.open_dialog();
-                                ui.close();
-                            }
-                            if ui.button("3DM に書き出す").clicked() {
-                                self.file_picker = Some(FilePicker::new(
-                                    FileTask::Export3dm,
-                                    self.start_directory(),
-                                    export_3dm_file_name(&self.project.name),
-                                ));
-                                ui.close();
-                            }
-                            if ui.button("G-code（花瓶モード・未検証）").clicked() {
-                                self.gcode.open();
+                            if ui.button("書き出し形式を選ぶ…").clicked() {
+                                self.export_formats_open = true;
                                 ui.close();
                             }
                         });
@@ -2317,13 +2309,13 @@ impl NodesApp {
                             ui,
                             melt::Tool::Export,
                             "書き出し",
-                            "形をファイルに書き出す（STL・OBJ・3MF）",
+                            "用途と対応形状から書き出し形式を選ぶ",
                             false,
                             labels,
                         )
                         .clicked()
                         {
-                            self.stl_export.open_dialog();
+                            self.export_formats_open = true;
                         }
                         let name_width = (full.width() * 0.5 - ui.cursor().left() + full.left()
                             - 150.)
@@ -3418,6 +3410,7 @@ impl NodesApp {
             && !self.help_window.open
             && !self.shortcuts_open
             && !self.stl_export.is_open()
+            && !self.export_formats_open
             && !self.gcode.is_open()
     }
 
@@ -3978,6 +3971,10 @@ impl NodesApp {
     }
 
     fn open_step_export_from_selection(&mut self) {
+        self.open_exchange_export_from_selection("step");
+    }
+
+    fn open_exchange_export_from_selection(&mut self, extension: &str) {
         let mut selected = self.canvas.selected.iter().copied();
         let Some(id) = selected.next() else {
             self.notify("STEP 書き出しノードを1つ選んでください。", false);
@@ -4008,8 +4005,25 @@ impl NodesApp {
         self.file_picker = Some(FilePicker::new(
             FileTask::ExportStep,
             self.start_directory(),
-            format!("{}.step", safe_name(&self.project.name)),
+            format!("{}.{extension}", safe_name(&self.project.name)),
         ));
+    }
+
+    fn export_format_dialog(&mut self, ctx: &egui::Context) {
+        if !self.export_formats_open || self.file_picker.is_some() {
+            return;
+        }
+        let step_ready = self.command_context().step_export_ready;
+        if let Some(format) = export_format_ui::show(ctx, &mut self.export_formats_open, step_ready) {
+            use export_format_ui::Route;
+            match format {
+                Route::Mesh(format) => self.stl_export.open_format(format),
+                Route::Step => self.open_step_export_from_selection(),
+                Route::Iges => self.open_exchange_export_from_selection("iges"),
+                Route::Rhino => self.open_3dm_export(),
+                Route::VaseGcode => self.gcode.open(),
+            }
+        }
     }
 
     fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
@@ -4358,6 +4372,7 @@ impl NodesApp {
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
+                    self.export_formats_open = false;
                     self.tutorial.project_changed();
                     self.clipboard.clear();
                     self.clipboard_marker = None;
@@ -4488,6 +4503,7 @@ impl eframe::App for NodesApp {
             && !self.command_palette.open
             && !self.template_open
             && !self.help_open
+            && !self.export_formats_open
             && !self.gcode.is_open()
             && self.file_picker.is_none()
         {
@@ -4549,6 +4565,7 @@ impl eframe::App for NodesApp {
             }
             None => {}
         }
+        self.export_format_dialog(ctx);
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
         self.help_dialog(ctx);

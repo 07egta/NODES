@@ -164,6 +164,13 @@ impl StlExportUi {
         self.status = None;
     }
 
+    /// Enter from the format catalog without writing a file.
+    pub fn open_format(&mut self, format: OutputFormat) {
+        self.cancel_picker();
+        self.options.format = format;
+        self.open_dialog();
+    }
+
     /// Open the existing export dialog for the beginner exercise, without writing a file.
     pub fn open_tutorial_stl(&mut self) {
         self.mode = SourceMode::Output;
@@ -969,6 +976,32 @@ mod tests {
             revision: 3,
             base_name: "test".into(),
             start_dir: std::env::temp_dir(),
+        }
+    }
+
+    #[test]
+    fn export_format_catalog_mesh_route_preselects_the_existing_writer() {
+        let mut dialog = StlExportUi::new();
+        dialog.load_settings_from(None);
+        let sources = sources(1, 2.0);
+        for (format, expected) in [
+            (OutputFormat::StlBinary, FileTask::ExportStl),
+            (OutputFormat::StlAscii, FileTask::ExportStl),
+            (OutputFormat::ThreeMf, FileTask::ExportThreeMf),
+            (OutputFormat::Obj, FileTask::ExportObj),
+            (OutputFormat::Ply, FileTask::ExportPly),
+        ] {
+            dialog.open_format(format);
+            assert!(dialog.is_open());
+            assert_eq!(dialog.options.format, format);
+            let Some(UiRequest::Pick {
+                task, file_name, ..
+            }) = dialog.pick_request(&sources)
+            else {
+                panic!("expected the existing export picker");
+            };
+            assert_eq!(task, expected);
+            assert!(file_name.ends_with(&format!(".{}", format.extension())));
         }
     }
 
