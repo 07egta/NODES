@@ -1458,6 +1458,26 @@ mod tests {
     fn area_xy(v: &Value) -> f64 {
         area(&c(v).points.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>())
     }
+    fn same_xy(a: [f64; 3], b: [f64; 3]) -> bool {
+        (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12
+    }
+    fn shares_edge(a: &Value, b: &Value) -> bool {
+        let a = &c(a).points;
+        let b = &c(b).points;
+        for i in 0..a.len() {
+            let (a0, a1) = (a[i], a[(i + 1) % a.len()]);
+            for j in 0..b.len() {
+                let (b0, b1) = (b[j], b[(j + 1) % b.len()]);
+                if same_xy(a0, b1)
+                    && same_xy(a1, b0)
+                    && (a1[0] - a0[0]).hypot(a1[1] - a0[1]) > 1e-10
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
     #[test]
     fn two_voronoi_cells_cover_boundary_and_duplicates_are_merged() {
         let sites = [[-2., 0., 0.], [2., 0., 0.], [-2., 0., 9.]];
@@ -1489,6 +1509,70 @@ mod tests {
             assert!(c(cell).closed);
             assert!(area_xy(cell) > 0.);
         }
+    }
+
+    #[test]
+    fn voronoi_boundary_corner_seeds_are_clipped_to_the_rectangle() {
+        let sites = [
+            [-5., -4., 0.],
+            [5., -4., 0.],
+            [-5., 4., 0.],
+            [5., 4., 0.],
+        ];
+        let cells = voronoi(&sites, 10., 8., &|| false).unwrap();
+        assert_eq!(cells.len(), 4);
+        for cell in &cells {
+            assert!(c(cell).closed);
+            assert!((area_xy(cell) - 20.).abs() < 1e-10);
+            assert!(c(cell).points.iter().all(|p| {
+                p[0].abs() <= 5. + 1e-12 && p[1].abs() <= 4. + 1e-12 && p[2] == 0.
+            }));
+        }
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 80.).abs() < 1e-10);
+    }
+
+    #[test]
+    fn voronoi_cells_share_only_the_expected_neighbor_edges() {
+        let sites = [
+            [-1., -1., 0.],
+            [1., -1., 0.],
+            [-1., 1., 0.],
+            [1., 1., 0.],
+        ];
+        let cells = voronoi(&sites, 10., 10., &|| false).unwrap();
+        assert_eq!(cells.len(), 4);
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 100.).abs() < 1e-10);
+        for (a, b) in [(0, 1), (0, 2), (1, 3), (2, 3)] {
+            assert!(shares_edge(&cells[a], &cells[b]), "cells {a} and {b}");
+        }
+        for (a, b) in [(0, 3), (1, 2)] {
+            assert!(!shares_edge(&cells[a], &cells[b]), "cells {a} and {b}");
+        }
+    }
+
+    #[test]
+    fn voronoi_retains_positive_cells_below_the_previous_area_cutoff() {
+        let sites = [[50000., 0., 0.], [49999.99989, 0., 0.]];
+        let cells = voronoi(&sites, 100000., 0.01, &|| false).unwrap();
+        assert_eq!(cells.len(), 2);
+        let thin_area = area_xy(&cells[0]);
+        assert!(thin_area > 0. && thin_area < 1e-6, "{thin_area}");
+        assert!((cells.iter().map(area_xy).sum::<f64>() - 1000.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn voronoi_cell_geometry_is_permutation_stable_and_output_follows_input() {
+        let sites = [
+            [-2., -1., 0.],
+            [2., -1., 0.],
+            [-1., 2., 0.],
+            [1., 2., 0.],
+        ];
+        let forward = voronoi(&sites, 12., 10., &|| false).unwrap();
+        assert_eq!(forward, voronoi(&sites, 12., 10., &|| false).unwrap());
+        let reversed_sites = sites.into_iter().rev().collect::<Vec<_>>();
+        let reversed = voronoi(&reversed_sites, 12., 10., &|| false).unwrap();
+        assert_eq!(forward.into_iter().rev().collect::<Vec<_>>(), reversed);
     }
 
     #[test]
