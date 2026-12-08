@@ -110,6 +110,113 @@ fn scalar(evaluation: &Evaluation, node: NodeId) -> f64 {
     *value
 }
 
+// Unlike the shared-widget fixtures, these drive the real canvas, its
+// parameter storage boundary, and a downstream evaluator on the same graph.
+#[test]
+fn canvas_invalid_numeric_text_never_changes_graph_or_downstream_result() {
+    for inherited in [true, false] {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+        let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
+        graph.connect(number, add, "a").unwrap();
+        graph
+            .node_mut(add)
+            .unwrap()
+            .params
+            .insert("b".into(), 2.);
+        let original = if inherited { 1. } else { -12.5 };
+        let params = &mut graph.node_mut(number).unwrap().params;
+        if inherited {
+            params.remove("value");
+        } else {
+            params.insert("value".into(), original);
+        }
+        let mut test = CanvasTest::new(graph, 1.);
+        let before = test.project.graph.clone();
+        let mut evaluator = Evaluator::default();
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        for text in [
+            "NaN",
+            "inf",
+            "-inf",
+            "Infinity",
+            "-Infinity",
+            "1e999",
+            "-1e999",
+            "1e-",
+            "x+2",
+            "1/0",
+        ] {
+            test.focus_number(number, 0);
+            test.frame(vec![
+                key(egui::Key::A, true, select_all),
+                key(egui::Key::A, false, select_all),
+                egui::Event::Text(text.into()),
+            ]);
+            for confirm in [false, true] {
+                if confirm {
+                    test.confirm();
+                }
+                assert_eq!(test.project.graph, before, "{text}, confirm={confirm}");
+                assert!(persistence::same_parameter_bits(
+                    &before,
+                    &test.project.graph
+                ));
+                let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+                assert_eq!(scalar(&evaluation, number), original, "{text}");
+                assert_eq!(scalar(&evaluation, add), original + 2., "{text}");
+            }
+        }
+        // A rejected edit must not create an explicit override of an inherited
+        // default, and the next valid edit must still reach the downstream node.
+        assert_eq!(
+            test.project.graph.node(number).unwrap().params.get("value"),
+            if inherited { None } else { Some(&original) }
+        );
+        test.focus_number(number, 0);
+        test.enter("-2.5e-1");
+        let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&evaluation, number), -0.25);
+        assert_eq!(scalar(&evaluation, add), 1.75);
+    }
+}
+
+#[test]
+fn canvas_finite_numeric_entry_propagates_only_metadata_bounded_values() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
+    graph.connect(number, add, "a").unwrap();
+    graph
+        .node_mut(add)
+        .unwrap()
+        .params
+        .insert("b".into(), 2.);
+    let mut test = CanvasTest::new(graph, 1.);
+    let mut evaluator = Evaluator::default();
+    for (text, expected) in [
+        ("-12.5", -12.5_f64),
+        (".125", 0.125),
+        ("-1.25e-1", -0.125),
+        ("2.5E+1", 25.),
+        ("2e6", 1e6),
+        ("-2e6", -1e6),
+    ] {
+        test.focus_number(number, 0);
+        test.enter(text);
+        let stored = test.project.graph.node(number).unwrap().params["value"];
+        assert_eq!(stored.to_bits(), expected.to_bits(), "{text}");
+        assert!(stored.is_finite(), "{text}");
+        let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&evaluation, number), expected, "{text}");
+        assert_eq!(scalar(&evaluation, add), expected + 2., "{text}");
+    }
+}
+
 #[test]
 fn canvas_number_entry_recalculates_signed_zero_and_supports_undo_redo() {
     let mut graph = Graph::default();
