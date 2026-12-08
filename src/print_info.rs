@@ -4,6 +4,9 @@
 //! The overhang rule is the one used by the 張り出しチェック node
 //! (`gh_nodes::overhang`). A unit test below checks that both agree.
 
+pub mod bridge_paths;
+pub mod support_columns;
+
 /// PLA density used for the weight estimate, in g/cm³. The estimate assumes a
 /// solid part; infill and shells make the real print lighter.
 pub const PLA_DENSITY_G_PER_CM3: f64 = 1.24;
