@@ -1,6 +1,6 @@
 //! Exercise the real independent CAD operation boundary after lock changes.
 //! The viewport selection owner is not integrated on this prerequisite.
-use nodes::cad_scene::{CadLayerStyle, CadMetadata, ObjectId, SourceSlot, IDENTITY_TRANSFORM};
+use nodes::cad_scene::{CadLayerStyle, CadMetadata, IDENTITY_TRANSFORM, ObjectId, SourceSlot};
 use nodes::model::{Graph, NodeKind, Tree, Value};
 use nodes::persistence::{self, History, Project};
 
@@ -25,11 +25,8 @@ fn set_object_lock(p: &mut Project, id: ObjectId, locked: bool) {
 }
 
 fn set_layer_lock(p: &mut Project, path: &str, locked: bool) {
-    let mut style = p
-        .cad_scene
-        .cad_layer_style(path)
-        .cloned()
-        .unwrap_or_default();
+    let current = p.cad_scene.cad_layer_style(path);
+    let mut style = current.cloned().unwrap_or_default();
     style.locked = locked;
     p.cad_set_layer_style(path, style).unwrap();
 }
