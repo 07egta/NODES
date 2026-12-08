@@ -260,7 +260,9 @@ impl FilePicker {
                 });
                 ui.add_space(4.0);
                 if self.task == FileTask::ManualBackup {
-                    ui.label("編集中の内容を別ファイルに保存します。元の作品は変更せず、上書きも行いません。");
+                    ui.label(
+                        "編集中の内容を別ファイルに保存します。元の作品は変更せず、上書きも行いません。",
+                    );
                 }
 
                 if let Some(path) = self.overwrite.clone() {

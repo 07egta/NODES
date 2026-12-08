@@ -15,6 +15,9 @@ No dependencies or autosave/recovery storage changes.
   Backup is not Save or Save As.
 - Missing parent, invalid project, destination collision and ordinary
   source path aliases fail without replacing an existing document.
+  Managed rotation directories (.nodes-backups), the legacy recovery
+  filename and known recovery slot destinations are refused even if
+  the selected destination does not exist.
   Temporary directory cleanup uses the existing publisher. Unsupported
   hard links (including some removable/network file systems) fail safely
   without a direct-write fallback. A process crash may leave an unpublished
@@ -27,7 +30,7 @@ No dependencies or autosave/recovery storage changes.
 
 Run: cargo test --locked --bin NODES manual_backup -- --nocapture
 
-Seven dedicated fixtures exercise app state, picker collision and cancellation,
+Eight dedicated fixtures exercise app state, picker acceptance, collision and cancellation,
 source/recovery bytes, untitled/invalid projects, missing source alias,
 document replacement, and deterministic competing-file publication.
 Standard Check runs fmt, check, Clippy and all targets on Linux/Windows.
@@ -37,6 +40,12 @@ verify Save still refers to the original. Check NTFS and an unsupported
 destination. Native GUI and actual disk-full failure are not verified.
 
 Overlap: #1590 savepoint/dirty, #1693/#1698/#1703 normal Save failures,
-#1146/#1475 recovery, #1118/#1526 codec and streaming. This is a new picker
-task, not a replacement for these PRs. Local Cargo/rustfmt absent; direct
+#1146/#1475 recovery, #1118/#1526 codec and streaming. Concurrent #1832
+Save Project Copy allows an explicitly confirmed replacement and rotates
+the destination's previous revision. Manual Backup instead refuses any
+replacement; integrate the two menu/dispatcher/picker changes and reuse
+the source-path guard when compatible. #1830 owns competing departure
+modal semantics, #1833 owns read-only Save routing; preserve them.
+This branch does not implement Save Copy or replace those PRs.
+Local Cargo/rustfmt absent; direct
 git DNS unavailable. CI must establish the exact head; draft only.

@@ -1,5 +1,5 @@
 //! Explicit, independent snapshot of the currently edited ordinary project.
-use super::{FilePicker, FileTask, NodesApp, safe_name};
+use super::{FilePicker, FileTask, NodesApp, recovery_path, safe_name};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,8 +36,11 @@ impl NodesApp {
                 same_destination(slot.path(), destination)
                     || same_destination(&slot.path().with_file_name("previous.morph"), destination)
             });
-        if protected {
-            self.notify("元の作品や復旧ファイルとは別の名前を指定してください。", true);
+        if protected || managed_destination(destination) {
+            self.notify(
+                "元の作品や自動バックアップ・復旧先とは別の場所に保存してください。",
+                true,
+            );
             return false;
         }
         if !destination
@@ -61,7 +64,9 @@ impl NodesApp {
             }
             Err(error) => {
                 self.notify(
-                    format!("バックアップを作成できませんでした。元の作品は変更していません: {error}"),
+                    format!(
+                        "バックアップを作成できませんでした。元の作品は変更していません: {error}"
+                    ),
                     true,
                 );
                 false
@@ -77,6 +82,33 @@ fn canonical_parent(path: &Path) -> Option<PathBuf> {
             .unwrap_or_else(|| Path::new(".")),
     )
     .ok()
+}
+
+/// A manually retained copy must not become a managed rotation/checkpoint
+/// merely because its chosen filename was not occupied at publication time.
+fn managed_destination(destination: &Path) -> bool {
+    let Some(parent) = canonical_parent(destination) else {
+        return false;
+    };
+    if parent.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".nodes-backups")
+    }) {
+        return true;
+    }
+    let Some(legacy) = recovery_path() else {
+        return false;
+    };
+    let Some(root) = canonical_parent(&legacy) else {
+        return false;
+    };
+    same_destination(&legacy, destination)
+        || (parent.parent() == Some(root.as_path())
+            && parent.file_name().is_some_and(|name| {
+                name.to_string_lossy().starts_with("recovery-")
+            }))
 }
 
 /// Existing aliases are also rejected by no-replace publication. Compare
@@ -222,6 +254,61 @@ mod manual_backup_tests {
     }
 
     #[test]
+    fn manual_backup_picker_acceptance_keeps_a_clean_document_and_managed_paths() {
+        let root = Scratch::new("accept");
+        let source = root.0.join("source.morph");
+        let original = Project::new("元", Graph::default());
+        persistence::save(&source, &original).unwrap();
+        let original_bytes = fs::read(&source).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(root.0.join("unused.png")));
+        assert!(!app.dirty);
+        let managed = root.0.join(".nodes-backups").join("source.morph");
+        fs::create_dir_all(&managed).unwrap();
+        let previous = managed.join("previous.morph");
+        assert!(!app.manual_backup_to(&previous));
+        assert!(!previous.exists());
+
+        let backup = root.0.join("copy.morph");
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ManualBackup,
+            root.0.clone(),
+            "copy.morph".into(),
+        ));
+        for events in [
+            vec![],
+            vec![],
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100., 720.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.file_dialog(ctx),
+            );
+        }
+        assert!(app.file_picker.is_none());
+        assert_eq!(persistence::load(&backup).unwrap(), original);
+        assert_eq!(fs::read(&source).unwrap(), original_bytes);
+        assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
+        assert!(!app.dirty);
+        assert!(!app.history.can_undo());
+        assert!(!previous.exists());
+    }
+
+    #[test]
     fn manual_backup_picker_is_discarded_when_document_is_replaced() {
         let root = Scratch::new("replace");
         let ctx = egui::Context::default();
@@ -251,7 +338,11 @@ mod manual_backup_tests {
         app.project.name = "未保存".into();
         let snapshot = app.project.clone();
         app.open_manual_backup_dialog();
-        assert!(app.file_picker.as_ref().is_some_and(|p| p.task == FileTask::ManualBackup));
+        assert!(
+            app.file_picker
+                .as_ref()
+                .is_some_and(|p| p.task == FileTask::ManualBackup)
+        );
         for events in [
             vec![],
             vec![],

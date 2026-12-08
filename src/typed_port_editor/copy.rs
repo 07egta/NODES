@@ -183,7 +183,8 @@ mod manual_backup_publication_tests {
         }
         let root = Scratch(root);
         let target = root.0.join("race.morph");
-        let bytes = persistence::encode_normal_copy(&Project::new("編集", Graph::default())).unwrap();
+        let bytes =
+            persistence::encode_normal_copy(&Project::new("編集", Graph::default())).unwrap();
         let result = publish_bytes(&bytes, &target, |staged| {
             assert_eq!(fs::read(staged).unwrap(), bytes);
             fs::write(&target, b"competing file").unwrap();
