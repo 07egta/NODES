@@ -70,7 +70,13 @@ static SHIFT_LIST: NodeSpec = NodeSpec {
     keywords: "shift list offset rotate ずらす シフト 回す 隣",
     inputs: &[
         LIST,
-        i("offset", "ずらす数", 1., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
+        i(
+            "offset",
+            "ずらす数",
+            1.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -93,7 +99,13 @@ static SUB_LIST: NodeSpec = NodeSpec {
     keywords: "sub list slice range part 部分 切り出し 一部 スライス",
     inputs: &[
         LIST,
-        i("start", "開始番号", 0., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
+        i(
+            "start",
+            "開始番号",
+            0.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("count", "個数", 3., 0., MAX_ITEMS as f64),
         i("wrap", "折り返す", 0., 0., 1.),
     ],
@@ -447,8 +459,8 @@ pub fn run_list(
                 false
             };
             if wrap {
-                let count = usize::try_from(count)
-                    .map_err(|_| "部分リストの個数が上限を超えています。")?;
+                let count =
+                    usize::try_from(count).map_err(|_| "部分リストの個数が上限を超えています。")?;
                 too_many(count)?;
                 let first = start.rem_euclid(len as i64) as usize;
                 Ok(list[first..]
@@ -462,11 +474,8 @@ pub fn run_list(
                 // Intersect the requested half-open range with the list, rather
                 // than clamping the start before adding the requested count.
                 let end = start.saturating_add(count);
-                let clip = |index: i64| {
-                    usize::try_from(index.max(0))
-                        .unwrap_or(usize::MAX)
-                        .min(len)
-                };
+                let clip =
+                    |index: i64| usize::try_from(index.max(0)).unwrap_or(usize::MAX).min(len);
                 Ok(list[clip(start)..clip(end)].to_vec())
             }
         }
