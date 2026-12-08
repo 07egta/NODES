@@ -1352,24 +1352,31 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
     let mut out = Mesh::default();
     let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
     let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+    // Consecutive identical coordinates have the same cell for any valid
+    // tolerance. Reuse their ID without division, rounding or hashing.
+    // Float equality handles signed zero; NaN takes the original path.
+    let mut previous: Option<(&[f64; 3], u32)> = None;
     for (k, p) in m.vertices.iter().enumerate() {
         if k % 512 == 0 {
             cancelled(cancel)?;
         }
-        let key = [
-            (p[0] / tolerance).round() as i64,
-            (p[1] / tolerance).round() as i64,
-            (p[2] / tolerance).round() as i64,
-        ];
-        let index = match cells.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = out.vertices.len() as u32;
-                out.vertices.push(*p);
-                cells.insert(key, index);
-                index
+        let index = match previous {
+            Some((point, index)) if p == point => index,
+            _ => {
+                let key = [
+                    (p[0] / tolerance).round() as i64,
+                    (p[1] / tolerance).round() as i64,
+                    (p[2] / tolerance).round() as i64,
+                ];
+                // Entry avoids a second lookup for each new cell.
+                *cells.entry(key).or_insert_with(|| {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    index
+                })
             }
         };
+        previous = Some((p, index));
         remap.push(index);
     }
     for t in &m.triangles {
@@ -1799,5 +1806,188 @@ mod tests {
     fn segments_touch_detects_a_crossing_and_not_a_parallel_pair() {
         assert!(segments_touch([0., 0.], [2., 2.], [0., 2.], [2., 0.]));
         assert!(!segments_touch([0., 0.], [2., 0.], [0., 1.], [2., 1.]));
+    }
+
+    // Frozen starting-main implementation for complete output comparison.
+    fn weld_reference(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+        if !(tolerance.is_finite() && tolerance > 0.) {
+            return Err("許容差は 0 より大きくしてください。".into());
+        }
+        let mut out = Mesh::default();
+        let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+        for (k, p) in m.vertices.iter().enumerate() {
+            if k % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            let key = [
+                (p[0] / tolerance).round() as i64,
+                (p[1] / tolerance).round() as i64,
+                (p[2] / tolerance).round() as i64,
+            ];
+            let index = match cells.get(&key) {
+                Some(&index) => index,
+                None => {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    cells.insert(key, index);
+                    index
+                }
+            };
+            remap.push(index);
+        }
+        for t in &m.triangles {
+            let [Some(a), Some(b), Some(c)] = t.map(|v| remap.get(v as usize).copied()) else {
+                return Err("メッシュの頂点番号が無効です。".into());
+            };
+            if a != b && b != c && a != c {
+                out.triangles.push([a, b, c]);
+            }
+        }
+        validate_mesh(&out, cancel)?;
+        Ok(out)
+    }
+
+    fn weld_fixture(count: usize, grouped: bool) -> Mesh {
+        let mut mesh = Mesh::default();
+        let faces: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        for i in 0..count {
+            let x = 3. * i as f64;
+            let corners = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]];
+            if grouped {
+                let base = mesh.vertices.len() as u32;
+                for p in corners {
+                    mesh.vertices.extend([p; 3]);
+                }
+                let mut used = [0_u32; 4];
+                for face in faces {
+                    mesh.triangles.push(face.map(|v| {
+                        let index = base + 3 * v as u32 + used[v];
+                        used[v] += 1;
+                        index
+                    }));
+                }
+            } else {
+                for face in faces {
+                    let base = mesh.vertices.len() as u32;
+                    mesh.vertices.extend(face.map(|v| corners[v]));
+                    mesh.triangles.push([base, base + 1, base + 2]);
+                }
+            }
+        }
+        mesh
+    }
+
+    #[test]
+    fn weld_cell_boundaries_first_representative_and_face_order() {
+        let mesh = Mesh {
+            vertices: vec![
+                [-0., 0., 0.],
+                [0., 0., 0.],
+                [0.49, 0.49, 0.49],
+                [0.5, 0., 0.],
+                [-0.5, 0., 0.],
+                [0., 2., 0.],
+            ],
+            triangles: vec![[1, 3, 5], [0, 1, 5], [2, 5, 4]],
+        };
+        let out = weld(&mesh, 1., &|| false).unwrap();
+        assert_eq!(out, weld_reference(&mesh, 1., &|| false).unwrap());
+        assert_eq!(
+            out.vertices,
+            vec![[-0., 0., 0.], [0.5, 0., 0.], [-0.5, 0., 0.], [0., 2., 0.]]
+        );
+        assert_eq!(out.vertices[0][0].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(out.triangles, vec![[0, 1, 3], [0, 3, 2]]);
+    }
+
+    #[test]
+    fn weld_duplicate_tetrahedra_keep_sharp_faces_and_closed_topology() {
+        for grouped in [false, true] {
+            let mesh = weld_fixture(64, grouped);
+            let out = weld(&mesh, 0.01, &|| false).unwrap();
+            assert_eq!(out, weld_reference(&mesh, 0.01, &|| false).unwrap());
+            assert_eq!(out.vertices.len(), 64 * 4);
+            assert_eq!(out.triangles.len(), 64 * 4);
+            let report = crate::mesh_fabrication::audit(&out, &|| false).unwrap();
+            assert!(report.closed_oriented());
+            assert_eq!(report.non_manifold_edges, 0);
+            assert_eq!(report.non_manifold_vertices, 0);
+            assert_eq!(report.boundary_edges, 0);
+            let volume = crate::mesh_fabrication::signed_volume(&out, &|| false).unwrap();
+            assert!((volume - 64. / 6.).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn weld_matches_reference_for_empty_saturated_and_invalid_inputs() {
+        let empty = Mesh::default();
+        let mesh = Mesh {
+            vertices: vec![[1., 2., 3.], [1., 2., 3.], [2., 3., 4.], [-1., 0., 0.]],
+            triangles: vec![],
+        };
+        for tolerance in [0., -1., f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, 0.01] {
+            for input in [&empty, &mesh] {
+                assert_eq!(
+                    weld(input, tolerance, &|| false),
+                    weld_reference(input, tolerance, &|| false)
+                );
+            }
+        }
+        let mut invalid = weld_fixture(1, true);
+        invalid.triangles.push([0, 1, u32::MAX]);
+        assert_eq!(
+            weld(&invalid, 0.01, &|| false),
+            weld_reference(&invalid, 0.01, &|| false)
+        );
+        assert!(weld(&invalid, 0.01, &|| false).is_err());
+        assert!(weld(&mesh, 0.01, &|| true).is_err());
+    }
+
+    // cargo test --release --locked --lib weld_duplicate_mesh_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn weld_duplicate_mesh_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for grouped in [false, true] {
+            for count in [1_000, 20_000] {
+                let mesh = weld_fixture(count, grouped);
+                let expected = weld_reference(&mesh, 0.01, &|| false).unwrap();
+                assert_eq!(weld(&mesh, 0.01, &|| false).unwrap(), expected);
+                let mut baseline = Vec::new();
+                let mut candidate = Vec::new();
+                for round in 0..7 {
+                    // Alternate order to reduce cache/thermal ordering bias.
+                    for optimized in [round % 2 == 0, round % 2 != 0] {
+                        let start = Instant::now();
+                        let out = if optimized {
+                            weld(black_box(&mesh), 0.01, &|| false)
+                        } else {
+                            weld_reference(black_box(&mesh), 0.01, &|| false)
+                        }
+                        .unwrap();
+                        let elapsed = start.elapsed();
+                        assert_eq!(black_box(&out), &expected);
+                        if optimized {
+                            candidate.push(elapsed);
+                        } else {
+                            baseline.push(elapsed);
+                        }
+                    }
+                }
+                baseline.sort_unstable();
+                candidate.sort_unstable();
+                println!(
+                    "grouped={grouped} vertices={} faces={} unique={} baseline_ms={:.3} candidate_ms={:.3}",
+                    mesh.vertices.len(),
+                    mesh.triangles.len(),
+                    expected.vertices.len(),
+                    baseline[3].as_secs_f64() * 1000.,
+                    candidate[3].as_secs_f64() * 1000.,
+                );
+            }
+        }
     }
 }
