@@ -113,7 +113,9 @@ fn assert_segment_proximity(
 ) {
     let curve_a = poly(&a, false);
     let curve_b = poly(&b, false);
-    let distance = numbers(&item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap())[0];
+    let distance = numbers(
+        &item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap(),
+    )[0];
     assert!(
         (distance - expected_distance).abs() <= tolerance,
         "distance {distance} vs {expected_distance} (tol {tolerance})"
@@ -176,6 +178,17 @@ fn analytic_segment_proximity_covers_skew_parallel_collinear_endpoints_and_degen
         1e-10,
     );
 
+    // Parallel segments with overlapping projections have an interior
+    // continuum of minima; endpoint projections still find the exact gap.
+    assert_segment_proximity(
+        [[0., 0., 0.], [4., 0., 0.]],
+        [[2., 2., 0.], [6., 2., 0.]],
+        [4., 0., 0.],
+        [4., 2., 0.],
+        2.,
+        1e-10,
+    );
+
     // Collinear overlap has infinitely many zero-distance pairs; the solver's
     // deterministic boundary order selects the first endpoint pair found.
     assert_segment_proximity(
@@ -211,6 +224,16 @@ fn analytic_segment_proximity_covers_skew_parallel_collinear_endpoints_and_degen
     assert_segment_proximity(
         [[1., 2., 3.], [1., 2., 3.]],
         [[0., 2., 3.], [2., 2., 3.]],
+        [1., 2., 3.],
+        [1., 2., 3.],
+        0.,
+        1e-10,
+    );
+
+    // The degenerate segment is also handled in the second input position.
+    assert_segment_proximity(
+        [[0., 2., 3.], [2., 2., 3.]],
+        [[1., 2., 3.], [1., 2., 3.]],
         [1., 2., 3.],
         [1., 2., 3.],
         0.,
