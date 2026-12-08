@@ -196,10 +196,11 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
         ui.label(theme::small("ノードを複数選び「まとめる」で作れます。"));
     }
     for def in &graph.clusters {
-        ui.horizontal(|ui| {
+        // Long part names must not push Export outside the scrollable sidebar.
+        ui.horizontal_wrapped(|ui| {
             if ui
-                .button(format!("＋ {}", def.name))
-                .on_hover_text("この部品を置く")
+                .add(egui::Button::new(format!("＋ {}", def.name)).truncate())
+                .on_hover_text(format!("この部品を置く\n{}", def.name))
                 .clicked()
             {
                 action = Some(PartAction::Add(def.id));
@@ -213,6 +214,105 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
         action = Some(PartAction::Import);
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodes::model::NodeKind;
+
+    fn part_library_click(width: f32, name: &str, action_text: &str) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let part = cluster::group_nodes(&mut graph, &[source], name).unwrap();
+        let id = graph.node(part).unwrap().cluster.unwrap();
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let frame = |events| {
+            let mut action = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("parts_test")
+                        .exact_width(width)
+                        .resizable(false)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 10)))
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| action = library_parts(ui, &graph));
+                        });
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                },
+            );
+            (out, action)
+        };
+        frame(vec![]);
+        let (rendered, _) = frame(vec![]);
+        fn button_location(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| button_location(s, label)),
+                _ => None,
+            }
+        }
+        let side = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 450.));
+        let location = rendered
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let bounds = button_location(&s.shape, action_text)?;
+                let clip = s.clip_rect.intersect(side);
+                clip.contains_rect(bounds).then_some(bounds.center())
+            })
+            .unwrap_or_else(|| panic!("{action_text:?} outside the {width}-point part library"));
+        frame(vec![egui::Event::PointerMoved(location)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: location,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![button(true)]);
+        let (_, action) = frame(vec![button(false)]);
+        match (action_text, action) {
+            ("書き出し", Some(PartAction::Export(clicked))) => assert_eq!(clicked, id),
+            (_, Some(PartAction::Add(clicked))) if action_text.starts_with("＋ ") => {
+                assert_eq!(clicked, id);
+            }
+            _ => panic!("{action_text:?} did not activate the intended part"),
+        }
+    }
+
+    #[test]
+    fn library_export_stays_visible_at_minimum_sidebar_width() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(140., &long, "書き出し");
+    }
+
+    #[test]
+    fn library_export_stays_visible_at_default_sidebar_width() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(205., &long, "書き出し");
+    }
+
+    #[test]
+    fn library_truncated_name_still_places_the_right_part() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(205., &long, &format!("＋ {long}"));
+    }
+
+    #[test]
+    fn library_add_still_works_for_short_part_names() {
+        part_library_click(140., "曲面", "＋ 曲面");
+    }
 }
 
 #[cfg(test)]

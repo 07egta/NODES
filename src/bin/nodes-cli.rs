@@ -126,6 +126,12 @@ fn read_request_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(problem("request_size", "Request exceeds the 1 MiB limit."));
     }
+    // Some editors prepend a UTF-8 BOM to JSON. Count it toward the input limit,
+    // then discard exactly one initial marker before either CLI parser sees it.
+    const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+    if bytes.starts_with(UTF8_BOM) {
+        drop(bytes.drain(..UTF8_BOM.len()));
+    }
     Ok(bytes)
 }
 
@@ -392,6 +398,17 @@ fn export_stl(
         return Err(problem(
             "invalid_destination",
             "STL output must differ from the input project.",
+        ));
+    }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
         ));
     }
     let project = load_project(project_path)?;
