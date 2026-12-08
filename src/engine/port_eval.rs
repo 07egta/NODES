@@ -84,7 +84,9 @@ pub fn route_grouped_results(
                 entry.insert(value);
             }
             MapEntry::Occupied(mut entry) => {
-                let _ = entry.insert(Err(format!("grouped kernel returned duplicate port {port}")));
+                let _ = entry.insert(Err(format!(
+                    "grouped kernel returned duplicate port {port}"
+                )));
             }
         }
     }
