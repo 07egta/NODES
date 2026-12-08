@@ -220,7 +220,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 keywords: "log ln logarithm",
                 inputs: &[
                     n("x", "真数", 1.0, -1e12, 1e12, 0.01),
-                    n("base", "底", E, 0.000000001, 1e12, 0.01),
+                    n("base", "底", E, 0.0, 1e12, 0.01),
                 ],
                 output: DataType::Number,
             };
