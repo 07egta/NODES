@@ -6,6 +6,8 @@ mod command_palette;
 mod control_panel;
 mod data_view;
 mod diagnostics_ui;
+#[cfg(test)]
+mod dpi_audit_tests;
 mod file_picker;
 mod gcode_ui;
 mod getting_started;
