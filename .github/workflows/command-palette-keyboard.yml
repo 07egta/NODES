@@ -1,0 +1,57 @@
+name: Command palette keyboard (exact head)
+
+on:
+  pull_request:
+    paths:
+      - src/command_palette.rs
+      - .github/workflows/command-palette-keyboard.yml
+      - docs/development/COMMAND_PALETTE_KEYBOARD_FIXTURE.md
+  push:
+    branches:
+      - fix/command-palette-keyboard-focus-20261208
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_BUILD_JOBS: 2
+
+jobs:
+  keyboard-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: Assert exact PR head SHA (not synthetic merge commit)
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Install native build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run dedicated keyboard operation fixtures
+        run: cargo test --locked --bin NODES command_palette::tests::keyboard_fixture -- --nocapture
+      - name: Run existing command palette regressions
+        run: cargo test --locked --bin NODES command_palette::tests:: -- --nocapture
+      - name: Summarize verified SHA
+        if: always()
+        run: |
+          echo "Checked HEAD: $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Requested HEAD: $TARGET_SHA" >> "$GITHUB_STEP_SUMMARY"
