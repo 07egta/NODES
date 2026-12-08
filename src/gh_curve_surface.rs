@@ -1220,6 +1220,27 @@ fn oriented(mut path: Vec<P>, want: P) -> Vec<P> {
     path
 }
 
+/// The largest endpoint gap for the named bottom/top/left/right sides.
+fn coons_gap(paths: &[Vec<P>; 4], reversed: usize) -> f64 {
+    let [bottom, top, left, right]: [[P; 2]; 4] = std::array::from_fn(|i| {
+        let path = &paths[i];
+        let ends = [path[0], path[path.len() - 1]];
+        if reversed & (1 << i) == 0 {
+            ends
+        } else {
+            [ends[1], ends[0]]
+        }
+    });
+    [
+        dist(left[0], bottom[0]),
+        dist(right[0], bottom[1]),
+        dist(top[0], left[1]),
+        dist(right[1], top[1]),
+    ]
+    .into_iter()
+    .fold(0., f64::max)
+}
+
 fn coons_surface(
     a: &[&Value],
     samples: usize,
@@ -1235,19 +1256,33 @@ fn coons_surface(
     let right = oriented(right, p10);
     let p01 = left[left.len() - 1];
     let top = oriented(top, p01);
-    let p11 = top[top.len() - 1];
-    let mismatch = [
-        dist(left[0], p00),
-        dist(right[0], p10),
-        dist(top[0], p01),
-        dist(right[right.len() - 1], p11),
-    ];
-    if mismatch.iter().any(|d| *d > tolerance) {
-        return Err(
-            "4 本の曲線の端がつながっていません。端を合わせるか、許容差を大きくしてください。"
-                .into(),
-        );
+    let mut paths = [bottom, top, left, right];
+    let mut gap = coons_gap(&paths, 0);
+    if gap > tolerance {
+        // Preserve the original orientation whenever it works. Otherwise try
+        // just the 15 remaining orientations, including a reversed bottom.
+        let mut mask = 0;
+        for candidate in 1..16 {
+            let candidate_gap = coons_gap(&paths, candidate);
+            if candidate_gap < gap {
+                (mask, gap) = (candidate, candidate_gap);
+            }
+        }
+        if gap > tolerance {
+            return Err(
+                "4 本の曲線の端がつながっていません。端を合わせるか、許容差を大きくしてください。"
+                    .into(),
+            );
+        }
+        for (i, path) in paths.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                path.reverse();
+            }
+        }
     }
+    let [bottom, top, left, right] = paths;
+    let (p00, p10) = (bottom[0], bottom[bottom.len() - 1]);
+    let (p01, p11) = (left[left.len() - 1], top[top.len() - 1]);
     let count = samples + 1;
     let (cb, ct) = (sample_even(&bottom, count), sample_even(&top, count));
     let (cl, cr) = (sample_even(&left, count), sample_even(&right, count));
