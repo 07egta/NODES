@@ -7,6 +7,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -153,7 +154,7 @@ def asset_row(path, row):
     status = "unreviewed"
     evidence = None
     if path == FONT:
-        status = "declared_ofl_font_identity_pending"
+        status = "declared_ofl_internal_name_verified_upstream_pin_pending"
         evidence = "docs/THIRD_PARTY_NOTICES.md; licenses/fonts/Noto-Sans-JP-OFL.txt"
     elif path == OPEN_SAMPLE:
         status = "upstream_blob_matches_sample_permission_pending"
@@ -188,6 +189,52 @@ def lock_report(entries):
                 dict(name=p["name"], version=p["version"]) for p in packages if native.search(p["name"])]}
 
 
+def font_evidence(entries):
+    # SFNT name-table inspection uses only stdlib; do not execute or load the font.
+    data = read_blob(entries, FONT)
+    def u16(pos):
+        return struct.unpack_from(">H", data, pos)[0]
+    def u32(pos):
+        return struct.unpack_from(">I", data, pos)[0]
+    require(len(data) >= 12 and data[:4] == b"\x00\x01\x00\x00", "unsupported TTF header")
+    count = u16(4)
+    require(0 < count <= 256 and 12 + 16 * count <= len(data), "invalid SFNT directory")
+    tables = {}
+    for i in range(count):
+        j = 12 + i * 16
+        tag = data[j:j+4].decode("ascii")
+        off, size = u32(j+8), u32(j+12)
+        require(tag not in tables and off + size <= len(data), "invalid SFNT table")
+        tables[tag] = (off, size)
+    require("name" in tables, "font name table absent")
+    off, size = tables["name"]
+    end = off + size
+    require(size >= 6, "truncated name table")
+    records, storage = u16(off+2), off + u16(off+4)
+    require(records <= 4096 and off + 6 + 12*records <= storage <= end, "invalid name table")
+    names = []
+    for i in range(records):
+        j = off + 6 + 12*i
+        platform, encoding, language, ident, length, start = struct.unpack_from(">6H", data, j)
+        start += storage
+        require(start + length <= end, "name record outside table")
+        if ident not in (0, 1, 2, 4, 6, 13, 14, 16, 17, 21, 22):
+            continue
+        if platform not in (0, 3):
+            # Do not assume an encoding for legacy platform records.
+            names.append(dict(platform=platform, encoding=encoding, language=language, id=ident,
+                              value=None, status="encoding_review_required"))
+            continue
+        value = data[start:start+length].decode("utf-16-be")
+        names.append(dict(platform=platform, encoding=encoding, language=language, id=ident, value=value))
+    families = sorted({x["value"] for x in names if x["id"] in (1, 4, 6, 16, 21) and x["value"]})
+    require(families, "no decodable family names")
+    return {"path": FONT, "blob": regular(entries, FONT), "sha256": hashlib.sha256(data).hexdigest(),
+            "names": names, "family_names": families,
+            "reserved_source_in_decoded_family_names": any("source" in x.casefold() for x in families),
+            "fvar_present": "fvar" in tables, "upstream_pin_verified": False}
+
+
 def inventory(source, entries):
     copies = copied_evidence(entries)
     for path, expected in RHINO_SHA256.items():
@@ -198,6 +245,7 @@ def inventory(source, entries):
             "decision": "HOLD_PENDING_RIGHTS_AND_FINAL_BINARY_REVIEW",
             "asset_inventory_scope": "tracked path/extension candidates, not exhaustive copyright discovery",
             "copied_attribution": copies, "assets": rows, "lock": lock_report(entries),
+            "font": font_evidence(entries),
             "asset_count": len(rows),
             "static_path_candidates": sum(r["static_payload_path_expected"] for r in rows),
             "development_path_candidates": sum(r["development_payload_path_expected"] for r in rows),
@@ -263,11 +311,33 @@ def audit_zip(path, source, entries):
             if category(name) is None and name != "NODES.ico":
                 continue
             row = entries.get(name)
-            assets.append({"path": name, "tracked_source": row is not None,
-                           "source_blob": row["blob"] if row else None,
-                           "status": (asset_row(name, row) or {}).get("status", "generated_or_untracked_review_required") if row else "generated_or_untracked_review_required"})
+            record = {"path": name, "tracked_source": row is not None,
+                      "source_blob": row["blob"] if row else None, "bytes": members[name].file_size,
+                      "status": (asset_row(name, row) or {}).get("status", "generated_or_untracked_review_required") if row else "generated_or_untracked_review_required"}
+            if members[name].file_size <= MAX and (row or name == "NODES.ico"):
+                data = read_zip(z, members[name])
+                record["sha256"] = hashlib.sha256(data).hexdigest()
+                if row:
+                    expected = regular(entries, name)
+                    if git_blob(data) == expected:
+                        record["payload_bytes"] = "byte_identical"
+                    elif PurePosixPath(name).suffix.lower() in {".morph", ".ghx", ".json", ".step", ".stp", ".svg", ".gcode", ".stl"} and git_blob(data.replace(b"\r\n", b"\n")) == expected:
+                        record["payload_bytes"] = "crlf_conversion_only"
+                    else:
+                        record["payload_bytes"] = "tracked_asset_bytes_mismatch"
+                else:
+                    record["payload_bytes"] = "generated_unverified"
+            else:
+                record["payload_bytes"] = "not_checked"
+            assets.append(record)
+        expected_assets = {
+            p for p, row in entries.items() if (r := asset_row(p, row)) and
+            r["static_payload_path_expected" if static else "development_payload_path_expected"]
+        }
         return {"source_sha": source, "kind": "static_candidate" if static else "development",
                 "notice_records": records, "asset_candidates_in_zip": assets,
+                "missing_expected_asset_paths": sorted(expected_assets - set(members)),
+                "tests_fixture_payload_paths": sorted(p for p in members if p.startswith("tests/fixtures/")),
                 "release_ready": False,
                 "scope": "notice bytes and asset membership only; full manifest/PE/installer QA separate"}
 
@@ -292,8 +362,10 @@ def stage_test(source, entries):
         for name in REQUIRED:
             win = name.replace("/", "\\")
             require('File "${PAYLOAD}\\' + win + '"' in include, "missing NSIS inclusion: " + name)
-        require(not any(x["path"].startswith("tests/fixtures/") for x in report["asset_candidates_in_zip"]),
-                "tests-only fixture leaked to static candidate")
+        require(not report["tests_fixture_payload_paths"], "tests-only fixture leaked to static candidate")
+        require(not report["missing_expected_asset_paths"], "synthetic staging omitted expected asset")
+        require(all(x["payload_bytes"] == "byte_identical" for x in report["asset_candidates_in_zip"]
+                    if x["tracked_source"]), "synthetic staged asset drift")
         report["synthetic_pe_only"] = True
         report["installer_executed"] = False
         return report
@@ -304,6 +376,8 @@ def self_test():
     data = b"test notice\n"
     blob = git_blob(data)
     original = {p: {"blob": blob, "mode": "100644", "kind": "blob"} for p in REQUIRED}
+    example = "examples/unknown.morph"
+    original[example] = {"blob": blob, "mode": "100644", "kind": "blob"}
     source = "a" * 40
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "candidate.zip"
@@ -314,10 +388,13 @@ def self_test():
                     if i == 0 and omit:
                         continue
                     z.writestr(p, b"tampered" if i == 0 and corrupt else data)
+                z.writestr(example, b"altered asset")
                 if collision:
                     z.writestr(NOTICE.upper(), data)
         create()
-        require(len(audit_zip(path, source, original)["notice_records"]) == len(REQUIRED), "positive ZIP")
+        result = audit_zip(path, source, original)
+        require(len(result["notice_records"]) == len(REQUIRED), "positive ZIP")
+        require(result["asset_candidates_in_zip"][0]["payload_bytes"] == "tracked_asset_bytes_mismatch", "asset drift not reported")
         for option in ("wrong_sha", "omit", "corrupt", "collision"):
             create(**{option: True})
             try:

@@ -38,11 +38,14 @@ Local / modified source:
   Confirm actual selection/version and modifications before distribution.
 
 Fonts:
-* NODES JP (assets/MorphletJP.ttf, modified Noto Sans JP): OFL-1.1,
+* NODES JP (product label; assets/MorphletJP.ttf, modified Noto Sans JP): OFL-1.1,
   Copyright 2014-2021 Adobe (http://www.adobe.com/), Reserved Font Name
   'Source'. Preserve fonts/Noto-Sans-JP-OFL.txt, do not sell the font
   by itself, and do not relicense the font as MIT/Apache.
-  Modified family naming and upstream provenance must be verified.
+  The inspected binary name table says Morphlet JP / MorphletJP-Regular,
+  not NODES JP; no reserved 'Source' in the decoded family names.
+  Copyright and OFL metadata are present; upstream version and
+  modification history must still be verified.
 * epaint_default_fonts 0.33.3: see crates/epaint_default_fonts-0.33.3/fonts/
   for Hack, Noto Emoji, Ubuntu Light and emoji-icon-font original notices.
   The package's code license is not the fonts' license.
@@ -61,11 +64,15 @@ Runtime / native:
 
 Rust registry packages:
 * crates/ holds original notices and SOURCE.txt, and the two dependency
-  audit JSON ledgers are historical evidence. They are not a current complete
+  audit JSON ledgers are historical evidence (122 of 431 registry lock
+  identities match name/version/checksum at the initial audit SHA;
+  309 are not covered by these two ledgers). They are not a current complete
   Windows target inventory. ../docs/DEPENDENCIES.md describes limits.
 * Retain upstream copyright/license/NOTICE, modification statements and any
   selected-license or source-availability obligations. OR is a choice, AND
   requires all applicable terms. Do not infer permissions from a filename.
+  r-efi 6.0.0 declares MIT OR Apache-2.0 OR LGPL-2.1-or-later; the old
+  ledger records MIT selection, not current binary membership.
   GPL/LGPL/AGPL alternatives, MPL, custom/missing or ambiguous expressions
   require review; do not silently choose a new license or replace dependencies.
 
