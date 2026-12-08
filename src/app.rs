@@ -798,6 +798,48 @@ impl NodesApp {
         };
         self.save_to(path)
     }
+    fn open_save_copy(&mut self) {
+        // A copy is never the save required by a pending document departure.
+        if self.after_save.is_some() || self.confirm_action.is_some() {
+            return;
+        }
+        self.file_picker = Some(FilePicker::new(
+            FileTask::SaveCopy,
+            self.start_directory(),
+            format!("{}-copy.morph", safe_name(&self.project.name)),
+        ));
+    }
+
+    fn save_copy_to(&mut self, path: PathBuf) -> bool {
+        // Do not let a copy overwrite the currently edited document, even if
+        // it was reached through a different spelling or a directory symlink.
+        if self
+            .file_path
+            .as_ref()
+            .is_some_and(|source| same_project_path(source, &path))
+            || self.recovery_slot.as_ref().is_some_and(|slot| {
+                same_project_path(slot.path(), &path)
+                    || same_project_path(&slot.path().with_file_name("previous.morph"), &path)
+            })
+        {
+            self.notify("コピーは別のファイル名で保存してください。", true);
+            return false;
+        }
+        // Reuse the manual-save codec, atomic replacement and destination
+        // backup, but do not change the active document, dirty flag, autosave
+        // timer, history or recovery slot.
+        match persistence::save_with_backup(&path, &self.project) {
+            Ok(()) => {
+                self.notify("作品コピーを保存しました。編集中の作品は変更されません。", false);
+                true
+            }
+            Err(error) => {
+                self.notify(error, true);
+                false
+            }
+        }
+    }
+
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
@@ -935,6 +977,7 @@ impl NodesApp {
         if let Some((task, event)) = response {
             self.file_picker = None;
             match event {
+                PickerEvent::Cancelled if task == FileTask::SaveCopy => {}
                 PickerEvent::Cancelled => {
                     self.after_save = None;
                     self.import_target = None;
@@ -951,6 +994,10 @@ impl NodesApp {
                         } else {
                             self.after_save = None;
                         }
+                    }
+                    FileTask::SaveCopy => {
+                        self.apply_departing_gcode_drafts(ctx);
+                        self.save_copy_to(path);
                     }
                     FileTask::SavePart => {
                         let result = self
@@ -2071,8 +2118,20 @@ impl NodesApp {
                                 self.save(false);
                                 ui.close();
                             }
-                            if ui.button("名前を付けて保存").clicked() {
+                            if ui
+                                .button("名前を付けて保存")
+                                .on_hover_text("保存後は新しいファイルを編集します。")
+                                .clicked()
+                            {
                                 self.save(true);
+                                ui.close();
+                            }
+                            if ui
+                                .button("作品コピーを保存")
+                                .on_hover_text("現在の編集先と未保存状態は変わりません。")
+                                .clicked()
+                            {
+                                self.open_save_copy();
                                 ui.close();
                             }
                             ui.separator();
@@ -3906,6 +3965,7 @@ impl NodesApp {
             SaveAs => {
                 self.save(true);
             }
+            SaveCopy => self.open_save_copy(),
             Export => self.stl_export.open_dialog(),
             Help => self.open_help(),
             Tutorial => self.tutorial.start(),
@@ -4023,6 +4083,7 @@ impl NodesApp {
             SaveProjectAs => {
                 self.save(true);
             }
+            SaveProjectCopy => self.open_save_copy(),
             ExportStl => self.stl_export.open_dialog(),
             ExportStep => self.open_step_export_from_selection(),
             Export3dm => self.open_3dm_export(),
@@ -5182,6 +5243,37 @@ fn category_rank(category: &str) -> usize {
 fn export_3dm_file_name(name: &str) -> String {
     format!("{}.3dm", safe_name(name))
 }
+// Resolve existing paths (including Windows case/short-name aliases and
+// directory symlinks); for a missing file, compare its resolved parent and
+// filename when available. The writer atomically replaces the destination
+// directory entry, so distinct hard-link names do not modify the source.
+fn same_project_path(a: &Path, b: &Path) -> bool {
+    fn resolved(path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok().or_else(|| {
+            let name = path.file_name()?;
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            Some(std::fs::canonicalize(parent).ok()?.join(name))
+        })
+    }
+    fn equal(a: &Path, b: &Path) -> bool {
+        if a == b {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            // Conservative for a case-sensitive Windows directory as well.
+            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        #[cfg(not(windows))]
+        false
+    }
+    equal(a, b)
+        || matches!((resolved(a), resolved(b)), (Some(a), Some(b)) if equal(&a, &b))
+}
+
 fn safe_name(name: &str) -> String {
     let result: String = name
         .chars()
@@ -7114,3 +7206,6 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+mod save_copy_tests;
