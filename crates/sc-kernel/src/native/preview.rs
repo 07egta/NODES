@@ -127,7 +127,7 @@ pub fn native_preview_mesh_cancellable(body: &Body, detail: usize, remaining: &m
             checkpoint(&cancelled)?;
             let mut count = 0;
             for triangle in mesh.faces().triangle_iter() {
-                if count % 256 == 0 {
+                if count & 255 == 0 {
                     checkpoint(&cancelled)?;
                 }
                 if out.triangles.len() >= estimate {

@@ -48,7 +48,8 @@ fn adaptive_flat_body_and_expired_revision_leave_exact_native_bytes_unchanged() 
     let body = decoded(box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).unwrap());
     let original = encode_native_body(&body).unwrap();
     let mut budget = 100_000;
-    let preview = native_adaptive_preview_mesh(&body, 0.1, 1.0, Some(8), &mut budget, || false).unwrap();
+    let preview =
+        native_adaptive_preview_mesh(&body, 0.1, 1.0, Some(8), &mut budget, || false).unwrap();
     assert_eq!(preview.detail, 1);
     assert_eq!(preview.sampled_error_px, Some(0.0));
     assert!(!preview.mesh.triangles.is_empty());
@@ -58,7 +59,9 @@ fn adaptive_flat_body_and_expired_revision_leave_exact_native_bytes_unchanged() 
     assert!(native_adaptive_preview_mesh(&body, 0.1, 1.0, None, &mut budget, || true).is_err());
     assert_eq!(budget, 100_000);
     for scale in [0.0, -1.0, f64::INFINITY, f64::NAN] {
-        assert!(native_adaptive_preview_mesh(&body, scale, 1.0, None, &mut budget, || false).is_err());
+        assert!(
+            native_adaptive_preview_mesh(&body, scale, 1.0, None, &mut budget, || false).is_err()
+        );
     }
     assert_eq!(budget, 100_000);
     assert_eq!(original, encode_native_body(&body).unwrap());

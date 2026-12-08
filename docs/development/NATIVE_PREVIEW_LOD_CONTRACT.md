@@ -39,6 +39,7 @@ Refs #1371, #1374, #424 (partial; do not close).
 Existing Check workflow runs the root integration fixture on Linux and Windows:
 
     cargo test --locked --test native_preview_lod_contract
+    cargo test --locked -p solidcraft-kernel native::preview::lod::tests
     cargo test --release --locked --test native_preview_lod_contract benchmark_native_preview_lod -- --ignored --nocapture --test-threads=1
 
 Repeat on identical hardware with fixed settings. The ignored benchmark reports
