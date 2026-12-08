@@ -999,7 +999,10 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     let a = points[0];
     let b = points[1];
     let mut plane = None;
-    'find_plane: for &candidate in points.iter().skip(2) {
+    'find_plane: for (k, &candidate) in points.iter().enumerate().skip(2) {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
         for axes in [(0, 1), (1, 2), (2, 0)] {
             if orientation(project(a, axes), project(b, axes), project(candidate, axes))?
                 != Ordering::Equal
@@ -1019,10 +1022,17 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     let omitted_axis = 3 - axes.0 - axes.1;
     // Coordinate-aligned planes need no exact 3D determinant per point.
     // All other planes are checked against the selected non-collinear triple.
-    if points
-        .iter()
-        .any(|point| point[omitted_axis] != a[omitted_axis])
-    {
+    let mut axis_aligned = true;
+    for (k, &point) in points.iter().enumerate() {
+        if k % 128 == 0 {
+            cancelled(cancel)?;
+        }
+        if point[omitted_axis] != a[omitted_axis] {
+            axis_aligned = false;
+            break;
+        }
+    }
+    if !axis_aligned {
         for (k, &point) in points.iter().enumerate() {
             if k % 128 == 0 {
                 cancelled(cancel)?;
