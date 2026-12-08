@@ -377,6 +377,28 @@ fn neighbors(p: &Prepared, cuts: &BTreeSet<Edge>) -> Vec<Vec<(Side, Side)>> {
     links
 }
 
+// Contacts are allowed only at a point or on a whole shared source edge.
+// Reject unrelated collinear cutter paths while another hinge can still be tried.
+fn compatible_contact(
+    mesh: &PanelMesh,
+    face: usize,
+    poly: &[Vec2],
+    other_face: usize,
+    other: &[Vec2],
+) -> bool {
+    let ids = &mesh.faces[face];
+    let other_ids = &mesh.faces[other_face];
+    sides(poly).enumerate().all(|(i, (a, b))| {
+        sides(other).enumerate().all(|(j, (c, d))| {
+            !shared_segment([a, b], [c, d])
+                || (ids[i] == other_ids[(j + 1) % other_ids.len()]
+                    && ids[(i + 1) % ids.len()] == other_ids[j]
+                    && a.dist(d) <= EPS
+                    && b.dist(c) <= EPS)
+        })
+    })
+}
+
 /// Deterministic greedy edge unfolding. Tries alternate hinges before opening another island.
 /// Explicit cuts are never used as hinges. No guarantee of a globally minimum-cut net.
 pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Pattern> {
@@ -412,7 +434,10 @@ pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Patt
                 let candidate = place(&p.local[b.face], b, [v, u]);
                 if !convex(&candidate)
                     || island.iter().any(|&id| {
-                        flat[id].as_ref().is_some_and(|other| overlaps(other, &candidate))
+                        flat[id].as_ref().is_some_and(|other| {
+                            overlaps(other, &candidate)
+                                || !compatible_contact(mesh, b.face, &candidate, id, other)
+                        })
                     })
                 {
                     continue;
@@ -441,7 +466,21 @@ pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Patt
         // Leave room for tabs on both neighboring islands.
         right += 1.0 + 2.0 * tab_width_mm;
     }
+    // A cycle need not be slit if its entire shared edge already meets in the flat layout.
+    // In particular a flat tessellated sheet should remain a sheet.
     for (e, uses) in &p.edges {
+        if let [a, b] = uses.as_slice()
+            && !cut.contains(e)
+            && !kept.contains(e)
+        {
+            let pa = flat[a.face].as_ref().ok_or("missing panel")?;
+            let pb = flat[b.face].as_ref().ok_or("missing panel")?;
+            let [u, v] = segment(pa, *a);
+            let [x, y] = segment(pb, *b);
+            if u.dist(y) <= EPS && v.dist(x) <= EPS {
+                kept.insert(*e);
+            }
+        }
         if uses.len() == 2 && !kept.contains(e) {
             cut.insert(*e);
         }

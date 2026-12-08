@@ -377,3 +377,34 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
     assert_eq!(dxf_lines, lines);
     assert_eq!(tags.last(), Some(&("0", "EOF")));
 }
+
+#[test]
+fn auto_flat_grid_keeps_non_tree_hinge_and_respects_explicit_slit() {
+    let mut vertices = Vec::new();
+    for y in 0..3 {
+        for x in 0..3 {
+            vertices.push(Vec3::new(x as f64 * 10.0, y as f64 * 10.0, 0.0));
+        }
+    }
+    let mesh = PanelMesh {
+        vertices,
+        faces: vec![
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![3, 4, 7, 6],
+            vec![4, 5, 8, 7],
+        ],
+    };
+    let all = unfold(&mesh, &[], 0.0).unwrap();
+    assert_eq!(all.hinges().len(), 4);
+    assert!(all.seams().is_empty());
+    assert_eq!(all.lines().len(), 12);
+    assert_eq!(all.metrics().hinge_components, 1);
+    close(all.metrics().flat_area_mm2, 400.0);
+    let cut = unfold(&mesh, &[[1, 4]], 1.0).unwrap();
+    assert_eq!(cut.hinges().len(), 3);
+    assert_eq!(cut.seams().len(), 1);
+    assert!(cut.seams()[0].coincident_slit);
+    assert!(cut.tabs().is_empty());
+    assert_eq!(cut.lines().len(), 12);
+}
