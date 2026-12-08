@@ -85,13 +85,15 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
 pub fn search<'a>(rows: &'a [ShortcutHelpRow], query: &str) -> Vec<&'a ShortcutHelpRow> {
     let query = ui_polish::normalize(query);
     let words: Vec<_> = query.split_whitespace().collect();
-    rows.iter().filter(|row| {
-        let haystack = ui_polish::normalize(&format!(
-            "{} {} {} {}",
-            row.keys, row.label_ja, row.keywords_en, row.id
-        ));
-        words.iter().all(|word| haystack.contains(word))
-    }).collect()
+    rows.iter()
+        .filter(|row| {
+            let haystack = ui_polish::normalize(&format!(
+                "{} {} {} {}",
+                row.keys, row.label_ja, row.keywords_en, row.id
+            ));
+            words.iter().all(|word| haystack.contains(word))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -121,9 +123,15 @@ mod tests {
         assert!(search(&entries, "save ctrl+s").iter().any(|r| r.id == "project.save"));
         assert!(search(&entries, "ショートカット").iter().any(|r| r.id == "help.shortcuts"));
         assert!(entries.iter().all(|r| !r.keys.contains('⌘')));
-        let key = ShortcutHelpRow { id:"a".into(), keys:"Ctrl+S".into(),
-            label_ja:"保存".into(), keywords_en:"save".into(), duplicate:true, assigned:true };
-        assert!(search(&[key], "SAVE").len() == 1);
+        let key = ShortcutHelpRow {
+            id: "a".into(),
+            keys: "Ctrl+S".into(),
+            label_ja: "保存".into(),
+            keywords_en: "save".into(),
+            duplicate: true,
+            assigned: true,
+        };
+        assert_eq!(search(&[key], "SAVE").len(), 1);
         assert_eq!(entries.iter().find(|r| r.id == "help.shortcuts").unwrap().keys, "未割当");
         assert!(entries.iter().any(|r| r.keys == "?" && r.label_ja.contains("ノード")));
     }
