@@ -284,6 +284,47 @@ mod tests {
     use nodes::persistence;
 
     #[test]
+    fn tree_rows_preserve_hierarchy_and_folding_without_mutating_scene() {
+        let mut project = Project::new("階層", Graph::default());
+        for path in ["A/B/C", "A/B/D", "A/E", "別/子"] {
+            project.cad_set_layer_style(path, CadLayerStyle::default()).unwrap();
+        }
+        let original = project.clone();
+        let paths = project.cad_scene.cad_layer_paths();
+        let full = layer_rows(&paths, &BTreeSet::new());
+        assert_eq!(full.iter().map(|(path, depth, _)| (path.as_str(), *depth)).collect::<Vec<_>>(),
+            vec![("A", 0), ("A/B", 1), ("A/B/C", 2), ("A/B/D", 2), ("A/E", 1), ("別", 0), ("別/子", 1)]);
+        assert!(full.iter().find(|(path, _, _)| path == "A/B").unwrap().2);
+        assert!(!full.iter().find(|(path, _, _)| path == "A/E").unwrap().2);
+        let folded = layer_rows(&paths, &BTreeSet::from(["A/B".to_owned()]));
+        assert_eq!(folded.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            vec!["A", "A/B", "A/E", "別", "別/子"]);
+        let root_folded = layer_rows(&paths, &BTreeSet::from(["A".to_owned()]));
+        assert_eq!(root_folded.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            vec!["A", "別", "別/子"]);
+        assert_eq!(project, original);
+    }
+
+    #[test]
+    fn hierarchy_rows_match_existing_effective_flags_before_and_after_toggle() {
+        let mut project = Project::new("実効", Graph::default());
+        project.cad_set_layer_style("Parent/Child", CadLayerStyle::default()).unwrap();
+        let mut parent = CadLayerStyle { visible: false, locked: true, ..Default::default() };
+        project.cad_set_layer_style("Parent", parent.clone()).unwrap();
+        let paths = project.cad_scene.cad_layer_paths();
+        assert!(layer_rows(&paths, &BTreeSet::new()).iter().any(|(p, d, _)| p == "Parent/Child" && *d == 1));
+        let child = project.cad_scene.cad_effective_layer_style("Parent/Child");
+        assert!(!child.visible && child.locked);
+        parent.visible = true;
+        parent.locked = false;
+        project.cad_set_layer_style("Parent", parent).unwrap();
+        let child = project.cad_scene.cad_effective_layer_style("Parent/Child");
+        assert!(child.visible && !child.locked);
+        let restored = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
+        assert_eq!(restored.cad_scene.cad_effective_layer_style("Parent/Child"), child);
+    }
+
+    #[test]
     fn layer_editor_pointer_actions_commit_and_reload() {
         let ctx = egui::Context::default();
         let mut project = Project::new("GUI", Graph::default());
