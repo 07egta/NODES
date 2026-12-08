@@ -173,6 +173,7 @@ fn nth_root_and_arbitrary_base_logarithm_validate_the_real_domain() {
     assert!(math_scalar(Logarithm, &[0.0, 2.0]).is_err());
     assert!(math_scalar(Logarithm, &[-1.0, 2.0]).is_err());
     assert!(math_scalar(Logarithm, &[2.0, 0.0]).is_err());
+    assert!(math_scalar(Logarithm, &[2.0, -2.0]).is_err());
     assert!(math_scalar(Logarithm, &[2.0, 1.0]).is_err());
     assert_eq!(math_nodes::spec(Logarithm).unwrap().inputs[1].min, 0.0);
 }
@@ -186,6 +187,8 @@ fn unary_math_nodes_reject_nan_and_infinity_inputs() {
             assert!(gh_scalar(kind, &[invalid]).is_err());
         }
         assert!(math_scalar(Root, &[invalid, 3.0]).is_err());
+        assert!(math_scalar(Root, &[8.0, invalid]).is_err());
+        assert!(math_scalar(Logarithm, &[invalid, 2.0]).is_err());
         assert!(math_scalar(Logarithm, &[2.0, invalid]).is_err());
     }
 }
