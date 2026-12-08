@@ -60,13 +60,8 @@ fn completed_operations_restore_every_snapshot_in_both_directions() {
     // An addition consumes exactly one ID and one history entry.
     let c = 3;
     frame(&mut app, false, false, (true, true), |app| {
-        assert_eq!(
-            app.project
-                .graph
-                .add(NodeKind::Number, [10., 220.])
-                .unwrap(),
-            c
-        );
+        let graph = &mut app.project.graph;
+        assert_eq!(graph.add(NodeKind::Number, [10., 220.]).unwrap(), c);
     });
     assert_eq!(app.project.graph.next_id, 4);
     assert_eq!(app.project.graph.nodes.len(), 4);
@@ -107,10 +102,7 @@ fn completed_operations_restore_every_snapshot_in_both_directions() {
     assert_eq!(app.project.graph.node(a).unwrap().position, [30., 50.]);
     assert_eq!(app.project.graph.node(c).unwrap().position, [30., 250.]);
     assert_eq!(app.project.graph.node(b).unwrap().position, [10., 120.]);
-    assert_eq!(
-        app.project.graph.node(sum).unwrap().position,
-        [300., 50.]
-    );
+    assert_eq!(app.project.graph.node(sum).unwrap().position, [300., 50.]);
     states.push(snapshot(&app));
 
     // A continuous value edit stores only the starting and final values;
