@@ -259,6 +259,14 @@ fn node_size(node: &Node) -> Vec2 {
     }
 }
 
+/// Selection is in logical screen points. Only a card with a nonzero visible
+/// area can be hit; a zero-area drag is empty. Preserve inclusive card-edge
+/// contact and partial overlap in either drag direction.
+fn marquee_hits_card(selection: Rect, card: Rect, canvas: Rect) -> bool {
+    let visible = card.intersect(canvas);
+    selection.is_positive() && visible.is_positive() && selection.intersects(visible)
+}
+
 fn parameter_number(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1227,7 +1235,7 @@ impl GraphCanvas {
                 && let Some(b) = response.interact_pointer_pos().or(pointer)
             {
                 let box_rect = Rect::from_two_pos(a, b).intersect(rect);
-                if down {
+                if down && box_rect.is_positive() {
                     painter.rect_filled(
                         box_rect,
                         2,
@@ -1246,7 +1254,7 @@ impl GraphCanvas {
                         to_screen(n.position, rect, p.pan, zoom),
                         node_size(n) * zoom,
                     );
-                    if box_rect.intersects(nr) {
+                    if marquee_hits_card(box_rect, nr, rect) {
                         self.selected.insert(n.id);
                     }
                 }
@@ -4536,6 +4544,184 @@ mod premium_tests {
             egui::PointerButton::Primary,
             release_shift,
         );
+    }
+
+    // Exercise the real canvas response, live preview, and committed selection.
+    fn assert_marquee_drag(
+        ctx: &egui::Context,
+        canvas: &mut GraphCanvas,
+        project: &mut Project,
+        start: Pos2,
+        end: Pos2,
+        shift: bool,
+        expected: &[NodeId],
+    ) {
+        let expected: BTreeSet<_> = expected.iter().copied().collect();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        };
+        let mut frame = |events| wire_frame(ctx, canvas, project, shift, events);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        assert_eq!(canvas.selected, expected, "live marquee {start:?} -> {end:?}");
+        assert!(canvas.box_start.is_some());
+        wire_frame(ctx, canvas, project, shift, vec![button(end, false)]);
+        assert_eq!(canvas.selected, expected, "released marquee");
+        assert!(canvas.box_start.is_none());
+        assert!(canvas.box_base.is_empty());
+    }
+
+    #[test]
+    fn marquee_partial_cards_at_zoom_in_all_drag_directions() {
+        for zoom in [0.3, 0.75, 1.25, 2.5] {
+            let ctx = egui::Context::default();
+            let mut graph = Graph::default();
+            let a = graph
+                .add(NodeKind::Number, [60. / zoom, 130. / zoom])
+                .unwrap();
+            let b = graph
+                .add(NodeKind::Reroute, [650. / zoom, 280. / zoom])
+                .unwrap();
+            let mut project = Project::new("marquee zoom", graph);
+            project.pan = [30., 20.];
+            project.zoom = zoom;
+            let mut canvas = GraphCanvas::default();
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let rect = canvas.last_rect.unwrap();
+            for (target, other) in [(a, b), (b, a)] {
+                let node = project.graph.node(target).unwrap();
+                let nr = Rect::from_min_size(
+                    to_screen(node.position, rect, project.pan, zoom),
+                    node_size(node) * zoom,
+                );
+                // Both endpoints are on blank canvas; only part of the card
+                // is enclosed. Reverse both axes independently.
+                let left = nr.left() - 20.;
+                let right = nr.left() + nr.width() * 0.4;
+                let top = nr.top() - 20.;
+                let bottom = nr.bottom() + 20.;
+                for (start, end) in [
+                    (egui::pos2(left, top), egui::pos2(right, bottom)),
+                    (egui::pos2(right, bottom), egui::pos2(left, top)),
+                    (egui::pos2(left, bottom), egui::pos2(right, top)),
+                    (egui::pos2(right, top), egui::pos2(left, bottom)),
+                ] {
+                    assert!(rect.contains(start) && rect.contains(end));
+                    assert!(!point_over_card(&project, rect, start));
+                    canvas.select_only(other);
+                    assert_marquee_drag(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        start,
+                        end,
+                        false,
+                        &[target],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marquee_empty_line_replaces_or_preserves_shift_selection() {
+        let (ctx, mut canvas, mut project, _, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let rect = canvas.last_rect.unwrap();
+        let start = rect.min + egui::vec2(20., 145.);
+        let end = rect.min + egui::vec2(310., 145.);
+        for shift in [false, true] {
+            canvas.select_only(second);
+            let expected = if shift { vec![second] } else { Vec::new() };
+            assert_marquee_drag(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                start,
+                end,
+                shift,
+                &expected,
+            );
+        }
+    }
+
+    #[test]
+    fn marquee_group_background_is_not_a_group_selection() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let b = graph.add(NodeKind::Number, [500., 100.]).unwrap();
+        let other = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+        annotations::add_group(&mut graph, &[a, b], "marquee group").unwrap();
+        let mut project = Project::new("marquee groups", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        canvas.select_only(other);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let before: Vec<_> = project
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.position))
+            .collect();
+        let start = rect.min + egui::vec2(350., 125.);
+        let end = rect.min + egui::vec2(155., 260.);
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            start,
+            end,
+            true,
+            &[a, other],
+        );
+        // A positive-sized marquee wholly in the gap between group members
+        // does not select the group, and clears the old selection.
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            start,
+            rect.min + egui::vec2(430., 150.),
+            false,
+            &[],
+        );
+        let after: Vec<_> = project
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.position))
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(project.graph.groups[0].name, "marquee group");
+        assert_eq!(project.graph.groups[0].nodes, vec![a, b]);
+    }
+
+    #[test]
+    fn marquee_clipping_excludes_invisible_cards_and_empty_rectangles() {
+        let bounds = Rect::from_min_max(Pos2::ZERO, egui::pos2(100., 100.));
+        let selection = Rect::from_two_pos(egui::pos2(80., 70.), egui::pos2(140., 90.))
+            .intersect(bounds);
+        let card = |left, right| {
+            Rect::from_min_max(egui::pos2(left, 60.), egui::pos2(right, 85.))
+        };
+        assert!(marquee_hits_card(selection, card(90., 120.), bounds));
+        assert!(marquee_hits_card(selection, card(60., 80.), bounds));
+        assert!(!marquee_hits_card(selection, card(100., 120.), bounds));
+        assert!(!marquee_hits_card(selection, card(105., 130.), bounds));
+        let line = Rect::from_two_pos(egui::pos2(20., 75.), egui::pos2(95., 75.));
+        assert!(!marquee_hits_card(line, card(90., 120.), bounds));
+        let point = Rect::from_two_pos(egui::pos2(95., 75.), egui::pos2(95., 75.));
+        assert!(!marquee_hits_card(point, card(90., 120.), bounds));
     }
 
     #[test]
