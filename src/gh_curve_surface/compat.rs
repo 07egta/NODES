@@ -274,7 +274,11 @@ pub(super) fn boundary(list: &[Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
     } else {
         n.x
     };
-    let plane = if sign < 0. { plane.flipped(false) } else { plane };
+    let plane = if sign < 0. {
+        plane.flipped(false)
+    } else {
+        plane
+    };
     for p in rings.iter().flatten() {
         if plane.height(kb::v3(*p)).abs() > PLANAR_TOL {
             return Err("境界が同一平面上にありません。非平面境界は未対応です。".into());
