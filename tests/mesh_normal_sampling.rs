@@ -68,10 +68,7 @@ fn crease_is_discontinuous_on_the_same_shared_edge() {
     let s = std::f64::consts::FRAC_1_SQRT_2;
     for u in [0., 0.25, 0.5, 1.] {
         check(sampler.sample(0, u, 0., &never).unwrap(), [0., 0., 1.]);
-        check(
-            sampler.sample(1, 1. - u, 0., &never).unwrap(),
-            [0., s, s],
-        );
+        check(sampler.sample(1, 1. - u, 0., &never).unwrap(), [0., s, s]);
     }
 }
 
@@ -96,10 +93,7 @@ fn regular_cylinder_radial_error_and_smooth_diagonals() {
         let expected = [t.cos(), t.sin(), 0.];
         let face = (2 * i) as usize;
         check(sampler.sample(face, 0., 0.5, &never).unwrap(), expected);
-        check(
-            sampler.sample(face + 1, 0.5, 0., &never).unwrap(),
-            expected,
-        );
+        check(sampler.sample(face + 1, 0.5, 0., &never).unwrap(), expected);
         for f in [face, face + 1] {
             let p = mesh.triangles[f].map(|v| mesh.vertices[v as usize]);
             let x = (p[0][0] + p[1][0] + p[2][0]) / 3.;
