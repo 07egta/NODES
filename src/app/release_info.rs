@@ -4,6 +4,7 @@ use eframe::egui;
 const OFFICIAL_RELEASES_URL: &str = "https://github.com/07egta/NODES/releases";
 const RELEASE_LINK: &str = "公式リリースページを開く";
 const MANUAL_ONLY: &str = "自動更新は行いません";
+const RELEASE_STATUS: &str = "正式版かどうかは未確認です。配布情報を確認してください。";
 
 fn installed_version_label() -> String {
     format!("現在のバージョン: {}", env!("CARGO_PKG_VERSION"))
@@ -13,6 +14,7 @@ fn installed_version_label() -> String {
 /// The hyperlink only asks the native host to open the fixed official URL on click.
 pub(super) fn show(ui: &mut egui::Ui) {
     ui.label(installed_version_label());
+    ui.label(RELEASE_STATUS);
     ui.hyperlink_to(RELEASE_LINK, OFFICIAL_RELEASES_URL);
     ui.label(MANUAL_ONLY);
 }
@@ -71,6 +73,7 @@ mod tests {
         let output = frame(&ctx, vec![]);
         let expected = format!("現在のバージョン: {}", env!("CARGO_PKG_VERSION"));
         assert!(find_text(&output, &expected).is_some());
+        assert!(find_text(&output, RELEASE_STATUS).is_some());
         assert!(find_text(&output, "公式リリースページを開く").is_some());
         assert!(find_text(&output, "自動更新は行いません").is_some());
         assert!(opened_urls(&output).is_empty());

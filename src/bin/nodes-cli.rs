@@ -43,6 +43,7 @@ Usage:
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
+  nodes-cli --version
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
@@ -509,6 +510,16 @@ fn export_stl(
 }
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
+    // The package version is distinct from the CLI and graph API protocol versions.
+    if command == "--version" {
+        if !arguments.is_empty() {
+            return Err(problem("usage", "Usage: nodes-cli --version"));
+        }
+        return Ok(json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "release_status": "unverified",
+        }));
+    }
     let expected = match command {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
