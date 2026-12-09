@@ -88,9 +88,7 @@ impl ScanPose {
             .chain(self.translation.iter())
             .all(|v| v.is_finite())
             && (0..3).all(|i| {
-                (0..3).all(|j| {
-                    (dot(r[i], r[j]) - if i == j { 1. } else { 0. }).abs() <= 1e-8
-                })
+                (0..3).all(|j| (dot(r[i], r[j]) - if i == j { 1. } else { 0. }).abs() <= 1e-8)
             })
             && (dot(r[0], cross(r[1], r[2])) - 1.).abs() <= 1e-8
     }
@@ -346,7 +344,9 @@ impl SearchBudget {
             self.polls.get() > MAX_SEARCH_POLLS || stop()
         });
         if self.polls.get() > MAX_SEARCH_POLLS {
-            return Err("点群位置合わせの探索予算を超えました。サンプル数を減らしてください。".into());
+            return Err(
+                "点群位置合わせの探索予算を超えました。サンプル数を減らしてください。".into(),
+            );
         }
         result
     }
@@ -363,7 +363,9 @@ fn center(points: &[Point]) -> Point {
     let n = points.len() as f64;
     add(
         origin,
-        points.iter().fold([0.; 3], |acc, &p| add(acc, mul(sub(p, origin), 1. / n))),
+        points
+            .iter()
+            .fold([0.; 3], |acc, &p| add(acc, mul(sub(p, origin), 1. / n))),
     )
 }
 // A bounded Weiszfeld-style center estimate reduces the leverage of distant
@@ -394,7 +396,14 @@ fn seeds(
     let mut result = vec![initial.unwrap_or_else(ScanPose::identity)];
     if options.search_orientations {
         let sc = robust_center(source, stop)?;
-        for perm in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for perm in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
             for sx in [-1., 1.] {
                 for sy in [-1., 1.] {
                     for sz in [-1., 1.] {
@@ -507,29 +516,59 @@ impl Work<'_, '_> {
         for i in 0..iterations {
             check_stop(self.stop)?;
             pairs.clear();
-            pairs.extend(matches.iter().map(|m| (source[m.source], self.reference.points[m.target])));
+            pairs.extend(
+                matches
+                    .iter()
+                    .map(|m| (source[m.source], self.reference.points[m.target])),
+            );
             // A rank-deficient hypothesis cannot establish a unique rotation.
             let next = match fit_pairs(&pairs, self.stop) {
                 Ok(next) => next,
                 Err(err) if err == CANCELLED => return Err(err),
                 Err(_) => return Ok(None),
             };
-            let matrix_delta = pose.rotation.iter().flatten().zip(next.rotation.iter().flatten())
-                .map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            let matrix_delta = pose
+                .rotation
+                .iter()
+                .flatten()
+                .zip(next.rotation.iter().flatten())
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
             let motion = norm(sub(next.apply(c), pose.apply(c))) + matrix_delta * radius;
             let Some(after) = self.evaluate(source, next, &mut matches)? else {
-                return Ok(Some(Refinement { pose, metrics, end: RegistrationEnd::Stalled, iterations: i + 1 }));
+                return Ok(Some(Refinement {
+                    pose,
+                    metrics,
+                    end: RegistrationEnd::Stalled,
+                    iterations: i + 1,
+                }));
             };
             if after.clipped_rmse > metrics.clipped_rmse + self.options.max_distance * 1e-12 {
-                return Ok(Some(Refinement { pose, metrics, end: RegistrationEnd::Stalled, iterations: i + 1 }));
+                return Ok(Some(Refinement {
+                    pose,
+                    metrics,
+                    end: RegistrationEnd::Stalled,
+                    iterations: i + 1,
+                }));
             }
             pose = next;
             metrics = after;
             if motion <= self.options.motion_tolerance {
-                return Ok(Some(Refinement { pose, metrics, end: RegistrationEnd::Converged, iterations: i + 1 }));
+                return Ok(Some(Refinement {
+                    pose,
+                    metrics,
+                    end: RegistrationEnd::Converged,
+                    iterations: i + 1,
+                }));
             }
         }
-        Ok(Some(Refinement { pose, metrics, end: RegistrationEnd::IterationLimit, iterations }))
+        Ok(Some(Refinement {
+            pose,
+            metrics,
+            end: RegistrationEnd::IterationLimit,
+            iterations,
+        }))
     }
 }
 
@@ -541,14 +580,13 @@ struct Refinement {
     iterations: usize,
 }
 fn compare(a: &Refinement, b: &Refinement) -> std::cmp::Ordering {
-    a.metrics.clipped_rmse.total_cmp(&b.metrics.clipped_rmse)
+    a.metrics
+        .clipped_rmse
+        .total_cmp(&b.metrics.clipped_rmse)
         .then(b.metrics.gated.cmp(&a.metrics.gated))
 }
 
-fn register_one(
-    input: ScanInput<'_>,
-    work: &Work<'_, '_>,
-) -> Result<RegistrationResult, String> {
+fn register_one(input: ScanInput<'_>, work: &Work<'_, '_>) -> Result<RegistrationResult, String> {
     let before_queries = work.budget.queries.get();
     let before_polls = work.budget.polls.get();
     validate_cloud(input.points, work.stop)?;
@@ -558,7 +596,13 @@ fn register_one(
     let coarse = sample(input.points, work.options.coarse_samples);
     let fine = sample(input.points, work.options.fine_samples);
     let mut shortlist = Vec::new();
-    for seed in seeds(input.initial, &coarse, work.reference.center, work.options, work.stop)? {
+    for seed in seeds(
+        input.initial,
+        &coarse,
+        work.reference.center,
+        work.options,
+        work.stop,
+    )? {
         if let Some(result) = work.refine(&coarse, seed, work.options.coarse_iterations)? {
             shortlist.push(result);
         }
@@ -603,10 +647,14 @@ pub fn register_many(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<RegistrationResult>, String> {
     options.validate()?;
-    if sources.is_empty() || sources.len() > MAX_SCANS
-        || sources.iter().any(|s| !(3..=MAX_POINTS).contains(&s.points.len()))
+    if sources.is_empty()
+        || sources.len() > MAX_SCANS
+        || sources
+            .iter()
+            .any(|s| !(3..=MAX_POINTS).contains(&s.points.len()))
         || reference.len() > MAX_POINTS
-        || reference.len() + sources.iter().map(|s| s.points.len()).sum::<usize>() > MAX_BATCH_POINTS
+        || reference.len() + sources.iter().map(|s| s.points.len()).sum::<usize>()
+            > MAX_BATCH_POINTS
     {
         return Err("点群の個数または合計点数が上限を超えています。".into());
     }
@@ -617,10 +665,19 @@ pub fn register_many(
         center: robust_center(&sample(reference, 4096), stop)?,
     };
     let budget = SearchBudget::default();
-    let work = Work { reference: &target, options, budget: &budget, stop };
-    sources.iter().enumerate().map(|(i, &source)| {
-        register_one(source, &work).map_err(|err| format!("点群 {}: {err}", i + 1))
-    }).collect()
+    let work = Work {
+        reference: &target,
+        options,
+        budget: &budget,
+        stop,
+    };
+    sources
+        .iter()
+        .enumerate()
+        .map(|(i, &source)| {
+            register_one(source, &work).map_err(|err| format!("点群 {}: {err}", i + 1))
+        })
+        .collect()
 }
 
 /// Two-cloud convenience API. See register_many for work and input limits.
@@ -641,21 +698,32 @@ mod tests {
     use super::*;
 
     fn fixture(n: usize) -> Vec<Point> {
-        (0..n).map(|i| [
-            (i % 1000) as f64 * 0.12,
-            ((i / 1000) % 100) as f64 * 0.17 + (i % 7) as f64 * 0.013,
-            (i / 100_000) as f64 * 0.23 + ((i * 17) % 29) as f64 * 0.008,
-        ]).collect()
+        (0..n)
+            .map(|i| {
+                [
+                    (i % 1000) as f64 * 0.12,
+                    ((i / 1000) % 100) as f64 * 0.17 + (i % 7) as f64 * 0.013,
+                    (i / 100_000) as f64 * 0.23 + ((i * 17) % 29) as f64 * 0.008,
+                ]
+            })
+            .collect()
     }
     fn small_fixture() -> Vec<Point> {
-        (0..120).map(|i| [
-            (i % 7) as f64 * 2.1 + (i % 3) as f64 * 0.13,
-            ((i / 7) % 5) as f64 * 3.2,
-            (i / 35) as f64 * 4.7 + (i % 11) as f64 * 0.07,
-        ]).collect()
+        (0..120)
+            .map(|i| {
+                [
+                    (i % 7) as f64 * 2.1 + (i % 3) as f64 * 0.13,
+                    ((i / 7) % 5) as f64 * 3.2,
+                    (i / 35) as f64 * 4.7 + (i % 11) as f64 * 0.07,
+                ]
+            })
+            .collect()
     }
     fn known() -> ScanPose {
-        ScanPose { rotation: [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]], translation: [42., -19., 8.] }
+        ScanPose {
+            rotation: [[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]],
+            translation: [42., -19., 8.],
+        }
     }
     fn transform(points: &[Point], pose: ScanPose) -> Vec<Point> {
         points.iter().map(|&p| pose.apply(p)).collect()
@@ -663,7 +731,10 @@ mod tests {
     fn assert_pose(a: ScanPose, b: ScanPose, tolerance: f64) {
         assert!(a.is_proper());
         for p in [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
-            assert!(norm(sub(a.apply(p), b.apply(p))) < tolerance, "{a:?} != {b:?}");
+            assert!(
+                norm(sub(a.apply(p), b.apply(p))) < tolerance,
+                "{a:?} != {b:?}"
+            );
         }
     }
 
@@ -671,7 +742,10 @@ mod tests {
     fn arbitrary_landmarks_and_mirror_residual() {
         let source = small_fixture();
         let (s, c) = 0.43_f64.sin_cos();
-        let pose = ScanPose { rotation: [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]], translation: [2., -7., 3.] };
+        let pose = ScanPose {
+            rotation: [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]],
+            translation: [2., -7., 3.],
+        };
         let target = transform(&source, pose);
         let fit = fit_landmarks(&source, &target, &|| false).unwrap();
         assert_pose(fit.pose, pose, 1e-9);
@@ -685,12 +759,33 @@ mod tests {
     fn translated_quarter_turn_without_initial_pose_and_multiple_scans() {
         let source = small_fixture();
         let target = transform(&source, known());
-        let other_pose = ScanPose { rotation: IDENTITY, translation: [-21., 31., 10.] };
-        let other: Vec<_> = target.iter().map(|&p| sub(p, other_pose.translation)).collect();
-        let result = register_many(&target, &[
-            ScanInput { points: &source, initial: None },
-            ScanInput { points: &other, initial: None },
-        ], RegistrationOptions { max_distance: 0.2, ..Default::default() }, &|| false).unwrap();
+        let other_pose = ScanPose {
+            rotation: IDENTITY,
+            translation: [-21., 31., 10.],
+        };
+        let other: Vec<_> = target
+            .iter()
+            .map(|&p| sub(p, other_pose.translation))
+            .collect();
+        let result = register_many(
+            &target,
+            &[
+                ScanInput {
+                    points: &source,
+                    initial: None,
+                },
+                ScanInput {
+                    points: &other,
+                    initial: None,
+                },
+            ],
+            RegistrationOptions {
+                max_distance: 0.2,
+                ..Default::default()
+            },
+            &|| false,
+        )
+        .unwrap();
         assert_pose(result[0].pose, known(), 1e-7);
         assert_pose(result[1].pose, other_pose, 1e-7);
         assert_eq!(result[0].metrics.gated, source.len());
@@ -708,21 +803,43 @@ mod tests {
             p[1] -= ((i % 7) as f64 - 3.) * 0.001;
         }
         target.extend((0..10).map(|i| [-400., 500. + i as f64, 300.]));
-        let initial = ScanPose { translation: add(known().translation, [0.04, -0.03, 0.02]), ..known() };
-        let options = RegistrationOptions { max_distance: 0.3, trim_fraction: 0.75, min_overlap: 0.7, search_orientations: false, ..Default::default() };
-        let input = ScanInput { points: &source, initial: Some(initial) };
+        let initial = ScanPose {
+            translation: add(known().translation, [0.04, -0.03, 0.02]),
+            ..known()
+        };
+        let options = RegistrationOptions {
+            max_distance: 0.3,
+            trim_fraction: 0.75,
+            min_overlap: 0.7,
+            search_orientations: false,
+            ..Default::default()
+        };
+        let input = ScanInput {
+            points: &source,
+            initial: Some(initial),
+        };
         let result = register_scan(input, &target, options, &|| false).unwrap();
         assert_pose(result.pose, known(), 0.01);
         assert_eq!(result.metrics.gated, clean.len());
         assert_eq!(result.metrics.used, 105);
         assert!(result.metrics.gate_rmse < 0.01);
-        let mut distances: Vec<f64> = source.iter().map(|&p| {
-            target.iter().map(|&q| norm(sub(result.pose.apply(p), q))).fold(f64::INFINITY, f64::min)
-        }).filter(|d| *d <= options.max_distance).collect();
+        let mut distances: Vec<f64> = source
+            .iter()
+            .map(|&p| {
+                target
+                    .iter()
+                    .map(|&q| norm(sub(result.pose.apply(p), q)))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .filter(|d| *d <= options.max_distance)
+            .collect();
         distances.sort_by(f64::total_cmp);
         let expected = (distances[..105].iter().map(|d| d * d).sum::<f64>() / 105.).sqrt();
         assert!((result.metrics.trimmed_rmse - expected).abs() < 1e-12);
-        assert_eq!(result, register_scan(input, &target, options, &|| false).unwrap());
+        assert_eq!(
+            result,
+            register_scan(input, &target, options, &|| false).unwrap()
+        );
     }
 
     #[test]
@@ -734,18 +851,73 @@ mod tests {
         assert!(fit_landmarks(&source, &source[..3], &|| false).is_err());
         let mut invalid = source.clone();
         invalid[2][0] = f64::NAN;
-        assert!(register_scan(ScanInput { points: &invalid, initial: None }, &source, Default::default(), &|| false).is_err());
-        let mirror = ScanPose { rotation: [[-1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], translation: [0.; 3] };
-        assert!(register_scan(ScanInput { points: &source, initial: Some(mirror) }, &source, Default::default(), &|| false).is_err());
-        assert!(register_scan(ScanInput { points: &source, initial: None }, &source, Default::default(), &|| true).is_err());
+        assert!(
+            register_scan(
+                ScanInput {
+                    points: &invalid,
+                    initial: None
+                },
+                &source,
+                Default::default(),
+                &|| false
+            )
+            .is_err()
+        );
+        let mirror = ScanPose {
+            rotation: [[-1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            translation: [0.; 3],
+        };
+        assert!(
+            register_scan(
+                ScanInput {
+                    points: &source,
+                    initial: Some(mirror)
+                },
+                &source,
+                Default::default(),
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(
+            register_scan(
+                ScanInput {
+                    points: &source,
+                    initial: None
+                },
+                &source,
+                Default::default(),
+                &|| true
+            )
+            .is_err()
+        );
         let distant = transform(&source, known());
-        assert!(register_scan(ScanInput { points: &source, initial: None }, &distant,
-            RegistrationOptions { max_distance: 1e-4, search_orientations: false, ..Default::default() }, &|| false).is_err());
+        assert!(
+            register_scan(
+                ScanInput {
+                    points: &source,
+                    initial: None
+                },
+                &distant,
+                RegistrationOptions {
+                    max_distance: 1e-4,
+                    search_orientations: false,
+                    ..Default::default()
+                },
+                &|| false
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn large_world_coordinates_and_planar_landmarks() {
-        let source = [[1e8, -1e8, 4.], [1e8 + 0.1, -1e8, 4.], [1e8, -1e8 + 0.2, 4.], [1e8 + 0.3, -1e8 + 0.4, 4.]];
+        let source = [
+            [1e8, -1e8, 4.],
+            [1e8 + 0.1, -1e8, 4.],
+            [1e8, -1e8 + 0.2, 4.],
+            [1e8 + 0.3, -1e8 + 0.4, 4.],
+        ];
         let target = transform(&source, known());
         let result = fit_landmarks(&source, &target, &|| false).unwrap();
         assert!(result.pose.is_proper() && result.rmse < 1e-6);
@@ -757,17 +929,35 @@ mod tests {
         for n in [100_000, 1_000_000] {
             let source = fixture(n);
             let target = transform(&source, known());
-            let initial = ScanPose { translation: add(known().translation, [0.002, -0.003, 0.004]), ..known() };
-            let options = RegistrationOptions { max_distance: 0.05, fine_samples: 20_000, search_orientations: false, ..Default::default() };
-            let input = ScanInput { points: &source, initial: Some(initial) };
+            let initial = ScanPose {
+                translation: add(known().translation, [0.002, -0.003, 0.004]),
+                ..known()
+            };
+            let options = RegistrationOptions {
+                max_distance: 0.05,
+                fine_samples: 20_000,
+                search_orientations: false,
+                ..Default::default()
+            };
+            let input = ScanInput {
+                points: &source,
+                initial: Some(initial),
+            };
             for trial in 0..3 {
                 let start = std::time::Instant::now();
                 let r = register_scan(input, &target, options, &|| false).unwrap();
                 let elapsed = start.elapsed();
                 assert_pose(r.pose, known(), 1e-6);
                 assert!(r.metrics.gate_rmse < 1e-6);
-                println!("points={n} trial={trial} elapsed_ms={} samples={} queries={} polls={} rmse={:.12e} end={:?}",
-                    elapsed.as_secs_f64() * 1000., r.metrics.samples, r.nearest_queries, r.search_polls, r.metrics.gate_rmse, r.end);
+                println!(
+                    "points={n} trial={trial} elapsed_ms={} samples={} queries={} polls={} rmse={:.12e} end={:?}",
+                    elapsed.as_secs_f64() * 1000.,
+                    r.metrics.samples,
+                    r.nearest_queries,
+                    r.search_polls,
+                    r.metrics.gate_rmse,
+                    r.end
+                );
             }
         }
     }
