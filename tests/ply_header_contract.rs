@@ -107,7 +107,12 @@ fn header_state_and_declaration_errors() {
             "format binary_middle_endian 1.0",
             BAD_HEADER,
         ),
-        ("negative-count", "element vertex 3", "element vertex -3", BAD_HEADER),
+        (
+            "negative-count",
+            "element vertex 3",
+            "element vertex -3",
+            BAD_HEADER,
+        ),
         (
             "overflow-count",
             "element vertex 3",
@@ -318,7 +323,11 @@ fn mixed_mesh_and_unreferenced_point_records_keep_global_indices_and_bits() {
     for colored in [false, true] {
         let output = encode_ply(&[points.clone(), triangle.clone()], colored).unwrap();
         let marker = b"end_header\n";
-        let offset = output.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len();
+        let offset = output
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .unwrap()
+            + marker.len();
         let header = std::str::from_utf8(&output[..offset]).unwrap();
         assert!(header.contains("element vertex 5\n"));
         assert!(header.contains("element face 1\n"));
