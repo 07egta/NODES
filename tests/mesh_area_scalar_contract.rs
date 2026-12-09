@@ -73,11 +73,7 @@ fn tilted_planar_rectangle_has_same_area_for_either_diagonal() {
         ("diagonal BD", vec![[0, 1, 3], [1, 2, 3]]),
         ("mixed winding", vec![[2, 1, 0], [0, 2, 3]]),
     ] {
-        check(
-            name,
-            measure(input(vertices.clone(), faces)).unwrap(),
-            18.,
-        );
+        check(name, measure(input(vertices.clone(), faces)).unwrap(), 18.);
     }
 }
 
@@ -116,7 +112,11 @@ fn zero_area_faces_do_not_change_a_valid_face_sum() {
     let only = input(mesh.vertices.clone(), degenerate.to_vec());
     check("only degenerate faces", measure(only).unwrap(), 0.);
     mesh.triangles.extend(degenerate);
-    check("mixed valid and degenerate", measure(mesh).unwrap(), 2_f64.sqrt());
+    check(
+        "mixed valid and degenerate",
+        measure(mesh).unwrap(),
+        2_f64.sqrt(),
+    );
     check("empty mesh", measure(Mesh::default()).unwrap(), 0.);
 }
 
@@ -151,8 +151,8 @@ fn malformed_input_fails_the_whole_scalar_node() {
 
 fn scaled_triangle(scale: f64, offset: f64) -> Mesh {
     // Both perpendicular legs have length 3*scale.
-    let vertices = [[0., 0., 0.], [2., 1., 2.], [-2., 2., 1.]]
-        .map(|point| point.map(|x| x * scale + offset));
+    let vertices =
+        [[0., 0., 0.], [2., 1., 2.], [-2., 2., 1.]].map(|point| point.map(|x| x * scale + offset));
     input(vertices.to_vec(), vec![[0, 1, 2]])
 }
 
