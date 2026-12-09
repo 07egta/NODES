@@ -20,9 +20,12 @@ fn square() -> Mesh {
 fn append(mut first: Mesh, second: Mesh) -> Mesh {
     let offset = first.vertices.len() as u32;
     first.vertices.extend(second.vertices);
-    first
-        .triangles
-        .extend(second.triangles.into_iter().map(|face| face.map(|v| v + offset)));
+    first.triangles.extend(
+        second
+            .triangles
+            .into_iter()
+            .map(|face| face.map(|v| v + offset)),
+    );
     first
 }
 fn edge_directions(mesh: &Mesh) -> BTreeMap<(u32, u32), Vec<bool>> {
@@ -43,7 +46,10 @@ fn assert_consistent(mesh: &Mesh) {
     }
 }
 fn assert_same_geometry(input: &Mesh, output: &Mesh) {
-    assert_eq!(input.vertices, output.vertices, "unify must not move vertices");
+    assert_eq!(
+        input.vertices, output.vertices,
+        "unify must not move vertices"
+    );
     assert_eq!(input.triangles.len(), output.triangles.len());
     for (before, after) in input.triangles.iter().zip(&output.triangles) {
         let mut before = *before;
@@ -122,8 +128,11 @@ fn disconnected_shells_are_oriented_independently_without_forced_outwardness() {
 fn nonmanifold_edge_is_rejected_without_modifying_the_input() {
     let input = Mesh {
         vertices: vec![
-            [0., 0., 0.], [1., 0., 0.], [0., 1., 0.],
-            [0., -1., 0.], [0., 0., 1.],
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
         ],
         triangles: vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]],
     };
