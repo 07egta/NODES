@@ -1662,3 +1662,7 @@
 ### 2026-12-10 00:54 JST — STEP検証データの候補を新しいmainに再接続
 - Draft [#2075](https://github.com/07egta/NODES/pull/2075) を `c231d3d` に合わせた。署名済み検証候補 `da18bad2fac3e6571ddc632710c30fdbd7d986e3` は新しいmainとの差分が同じテストデータ・出典・ライセンスの23ファイルのみ。[Check](https://github.com/07egta/NODES/actions/runs/48341646970) は待機中で、カーネルのSTEPテストは未実行。
 - [#1905](https://github.com/07egta/NODES/pull/1905) のストリーム切替と新mainのWeaveを同じファイルに競合なく重ねられることを確認。実物の旧Linux版3種類で12例の保存・再読込を比較し、旧 [#562](https://github.com/07egta/NODES/pull/562) の修正版では選ばない側が未接続でも2,050要素を保持。選んだ側が未接続なら既存の保存先を上書きしない。新mainと統合PRの実行を証明するものではなく、動作を確認するための回帰テストを別途作成した。
+
+### 2026-12-10 01:03 JST — STEPの検証データを二重に入れない
+- [#2075](https://github.com/07egta/NODES/pull/2075) の元ファイル案と [#2076](https://github.com/07egta/NODES/pull/2076) のgzip案は、展開後の18点がすべて同じSHA-256だった。作業フォルダー上では1,169,755→239,156バイトだが、同じ18点だけを通常相当の設定でGitパックにした比較は234,671→208,632バイト。どちらも通常のアプリ配布物にSTEPデータは入らない。
+- この規模なら、既存のテスト読込や依存関係を変えない元ファイル案を優先。gzip案を採るなら、出典のロッド径・穴径を[上流の記載](https://github.com/tangency-labs/solidcraft/blob/1c8bc698015bd6cd3194c3b1fdff1db7d6cf8570/tests/step-regressions/README.md)のφ40・φ8に修正し、データを変えずに1案に絞る。両案とも現行候補でのカーネル一式の実行は未確認。
