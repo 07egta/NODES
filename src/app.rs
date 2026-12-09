@@ -4724,7 +4724,12 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
-        let allowed = self.coordinate_popup_allowed()
+        // Resolve before finishing history: a confirmed departure can replace
+        // the whole document, just like the existing unsaved/picker dialogs.
+        let conflict_owns_frame = self.save_conflict.is_some();
+        self.save_conflict_dialog(ctx);
+        let allowed = !conflict_owns_frame
+            && self.coordinate_popup_allowed()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
@@ -4752,7 +4757,8 @@ impl eframe::App for NodesApp {
         // The script editor defers changes while it has focus. Commit valid
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
-            !self.replaced_document_this_frame
+            !conflict_owns_frame
+                && !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
                 && self.save_conflict.is_none()
                 && self.file_picker.is_none()
@@ -4773,7 +4779,7 @@ impl eframe::App for NodesApp {
         self.gui_ipc_tick(
             ctx,
             edited || self.suppress_history,
-            save_shortcut.is_some(),
+            save_shortcut.is_some() || conflict_owns_frame,
         );
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
@@ -4782,8 +4788,6 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
-        let conflict_owns_close = self.save_conflict.is_some();
-        self.save_conflict_dialog(ctx);
         if let Some((text, error, start)) = &self.toast
             && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
         {
@@ -4811,7 +4815,7 @@ impl eframe::App for NodesApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if conflict_owns_close {
+            if conflict_owns_frame || self.save_conflict.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else {
                 self.apply_departing_gcode_drafts(ctx);
