@@ -11,11 +11,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: u32 = 2;
 
-fn input_unit(kind: NodeKind, key: &str) -> Option<&'static str> {
-    // Only reviewed units: engine Point/Circle/Move coordinates share the
-    // model length used by the millimetre STL exporter; rotation uses radians
-    // internally after converting the user-facing degrees.
-    match (kind, key) {
+fn input_unit(kind: NodeKind, input: &crate::model::InputSpec) -> Option<&'static str> {
+    // Match the reviewed, Japanese-first help contract in #1324. An Any
+    // port can hold numbers but does not have a single declared unit.
+    if input.kind != crate::model::DataType::Number {
+        return None;
+    }
+    let annotation = input
+        .label
+        .strip_suffix(')')
+        .or_else(|| input.label.strip_suffix('）'))
+        .and_then(|label| label.rsplit_once(['(', '（']))
+        .map(|(_, unit)| unit);
+    match annotation {
+        Some("rad" | "ラジアン") => return Some("rad"),
+        Some("deg" | "度") => return Some("deg"),
+        Some("mm" | "ミリメートル") => return Some("mm"),
+        _ => {}
+    }
+    match (kind, input.key) {
         (NodeKind::Point | NodeKind::Move, "x" | "y" | "z")
         | (NodeKind::Circle | NodeKind::Sphere | NodeKind::Cylinder | NodeKind::Cone, "radius")
         | (NodeKind::Box, "width" | "depth" | "height")
@@ -23,7 +37,13 @@ fn input_unit(kind: NodeKind, key: &str) -> Option<&'static str> {
         (
             NodeKind::Rotate | NodeKind::Twist | NodeKind::Revolve | NodeKind::RadialArray,
             "angle",
-        ) => Some("deg"),
+        )
+        | (NodeKind::Sine | NodeKind::Wave, "phase")
+        | (NodeKind::Radians, "x") => Some("deg"),
+        (NodeKind::Degrees, "x") => Some("rad"),
+        (NodeKind::Scale, "factor") | (NodeKind::ScaleXyz, "sx" | "sy" | "sz") => Some("1"),
+        (NodeKind::Rotate, "axis") => Some("index"),
+        (NodeKind::Circle, "segments") | (NodeKind::RadialArray, "count") => Some("count"),
         _ => None,
     }
 }
@@ -204,7 +224,7 @@ pub fn catalog() -> Json {
                 .enumerate()
                 .map(|(index, input)| {
                     let access = crate::node_access::for_input(kind, index);
-                    let unit = input_unit(kind, input.key);
+                    let unit = input_unit(kind, input);
                     let accepted_source_types: Vec<_> = source_types
                         .iter()
                         .copied()
@@ -214,6 +234,7 @@ pub fn catalog() -> Json {
                         "id": input.key,
                         "label": input.label,
                         "type": input.kind,
+                        "type_label_ja": input.kind.label(),
                         "unit": unit,
                         "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
                         "access": access.map_or("Unknown", |a| a.label()),
@@ -245,6 +266,8 @@ pub fn catalog() -> Json {
                         | NodeKind::Sphere
                         | NodeKind::Cylinder
                         | NodeKind::Cone => Some("mm"),
+                        NodeKind::Degrees if primary => Some("deg"),
+                        NodeKind::Radians if primary => Some("rad"),
                         _ => None,
                     };
                     json!({
@@ -252,6 +275,7 @@ pub fn catalog() -> Json {
                         "label": output.label,
                         "index": index,
                         "type": output.kind,
+                        "type_label_ja": output.kind.label(),
                         "description": output_description(kind, output.id),
                         "unit": unit,
                         "unit_status": if unit.is_some() { "reviewed" } else { "not_declared" },
@@ -275,6 +299,13 @@ pub fn catalog() -> Json {
                 "label": spec.label,
                 "category": spec.category,
                 "description": spec.description,
+                "keywords": spec.keywords,
+                "input_declaration": if kind == NodeKind::Cluster {
+                    "definition_dependent_slots"
+                } else {
+                    "fixed_by_node_kind"
+                },
+                "evaluation_guaranteed": false,
                 "library_alias": kind.is_library_alias(),
                 "untrusted_graph_allowed": permitted,
                 "unavailable_reason": if permitted { None } else { Some("graph_api_policy") },
@@ -331,15 +362,7 @@ pub fn catalog() -> Json {
         },
         "cad": {
             "direct_object_registry": {"available": false, "dependency_issue": 1063},
-            "commands": [{
-                "id": CadCommand::ExportStl,
-                "existing_command": "nodes-cli export-stl",
-                "available": true,
-                "execution_scope": "explicit_local_cli_paths",
-                "selection": "enabled_explicit_output_nodes",
-                "output_unit": "mm",
-                "request_schema": "cad"
-            }]
+            "commands": CadCommand::ALL.map(cad_command_metadata)
         },
         "schemas": schemas()
     })
@@ -544,6 +567,41 @@ pub enum CadCommand {
 
 impl CadCommand {
     pub const ALL: [Self; 1] = [Self::ExportStl];
+}
+
+// Enumerating the same enum as the request schema prevents advertising a
+// staged GUI action as a callable CAD command. Keep the match exhaustive.
+fn cad_command_metadata(command: CadCommand) -> Json {
+    match command {
+        CadCommand::ExportStl => json!({
+            "id": command,
+            "label_ja": "STLを書き出す",
+            "existing_command": "nodes-cli export-stl",
+            "available": true,
+            "execution_scope": "explicit_local_cli_paths",
+            "selection": "enabled_explicit_output_nodes",
+            "output_unit": "mm",
+            "request_schema": "cad",
+            "cli_arguments": [
+                {"id": "project", "type": "path", "required": true, "default": null},
+                {"id": "request", "type": "path", "required": true, "default": null},
+                {"id": "destination", "type": "path", "required": true, "default": null},
+                {"id": "timeout_ms", "flag": "--timeout-ms", "type": "unsigned_integer",
+                 "unit": "ms", "required": false, "default": null}
+            ],
+            "output": {"type": "file", "format": "binary_stl", "unit": "mm"},
+            "constraints": {
+                "requires_successful_evaluation": true,
+                "requires_explicit_output_node": true,
+                "all_output_nodes_must_be_enabled": true,
+                "all_output_values_must_be_nonempty_meshes": true,
+                "destination_extension": "stl_or_extensionless",
+                "destination_must_differ_from_project_and_request": true,
+                "accepts_paths_in_json": false,
+                "printability_verified": false
+            }
+        }),
+    }
 }
 
 #[derive(Debug, Deserialize)]
