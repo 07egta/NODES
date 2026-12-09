@@ -242,10 +242,7 @@ fn clipboard_events_paste_connected_snapshot_twice_with_independent_ids() {
         expected_b.inputs.insert("a".into(), a2);
         assert_eq!(graph.node(a2), Some(&expected_a));
         assert_eq!(graph.node(b2), Some(&expected_b));
-        assert_eq!(
-            &graph.nodes[..before.nodes.len()],
-            before.nodes.as_slice()
-        );
+        assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
         assert_eq!(evaluated_number(graph, b2), 3.75);
         graph.validate().unwrap();
     }
@@ -270,7 +267,7 @@ fn ctrl_d_connected_selection_keeps_only_original_inbound_external_routes() {
     app.canvas.selected = BTreeSet::from([a, b]);
     shortcut(&ctx, &mut app);
 
-    let graph = &app.project.graph;
+    let graph = &mut app.project.graph;
     let a2 = before.next_id;
     let b2 = a2 + 1;
     let expected_a = expected_copy(before.node(a).unwrap(), a2, [15., 70.]);
@@ -281,11 +278,24 @@ fn ctrl_d_connected_selection_keeps_only_original_inbound_external_routes() {
     assert_eq!(graph.node(b2), Some(&expected_b));
     assert_eq!(graph.node(b2).unwrap().inputs["b"], outside);
     assert_eq!(graph.node(sink).unwrap().inputs["a"], b);
-    assert_eq!(
-        &graph.nodes[..before.nodes.len()],
-        before.nodes.as_slice()
-    );
+    assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
     assert_eq!(graph.nodes.len(), before.nodes.len() + 2);
     assert_eq!(evaluated_number(graph, b2), 18.25);
+    graph.validate().unwrap();
+
+    // Editing the duplicate's own value changes only its internal downstream
+    // result. The explicitly retained external input remains shared.
+    let copied = graph.node_mut(a2).unwrap();
+    copied.params.insert("value".into(), 20.);
+    assert_eq!(evaluated_number(graph, b2), 31.);
+    assert_eq!(evaluated_number(graph, b), 18.25);
+    assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
+
+    // Rewire only the copied Add input; the original wiring is independent.
+    let copied = graph.node_mut(b2).unwrap();
+    copied.inputs.insert("a".into(), outside);
+    assert_eq!(evaluated_number(graph, b2), 22.);
+    assert_eq!(evaluated_number(graph, b), 18.25);
+    assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
     graph.validate().unwrap();
 }
