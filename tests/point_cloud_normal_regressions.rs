@@ -29,11 +29,7 @@ fn grid(curved: bool, nonuniform: bool, outliers: bool) -> (Vec<Point>, Vec<Poin
     for i in 0..25 {
         for j in 0..25 {
             let warp = |v: f64| {
-                if nonuniform {
-                    v * v.abs()
-                } else {
-                    v
-                }
+                if nonuniform { v * v.abs() } else { v }
             };
             let x = warp(i as f64 / 12. - 1.);
             let y = warp(j as f64 / 12. - 1.);
@@ -157,10 +153,7 @@ fn analytic_sphere_and_plane_contamination() {
 #[test]
 fn scale_translation_small_support_and_degeneracy() {
     let (points, truth) = grid(false, false, false);
-    let moved: Vec<_> = points
-        .iter()
-        .map(|p| p.map(|x| x * 1e-3 + 1e6))
-        .collect();
+    let moved: Vec<_> = points.iter().map(|p| p.map(|x| x * 1e-3 + 1e6)).collect();
     let normals = estimate_normals(&moved, 24, &|| false).unwrap();
     assert!(errors(&normals, &truth).1 < 0.001);
     let triangle = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];

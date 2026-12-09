@@ -110,8 +110,8 @@ pub(super) fn estimate(local: &[Point], stop: &dyn Fn() -> bool) -> Result<Point
     for (w, &d) in spatial.iter_mut().zip(&distances) {
         *w = (1. + (d / radius).powi(2)).recip().powi(2);
     }
-    let mut plane = weighted_plane(coords, &spatial[..len])
-        .ok_or("点群から一意な平面を推定できません。")?;
+    let mut plane =
+        weighted_plane(coords, &spatial[..len]).ok_or("点群から一意な平面を推定できません。")?;
 
     // Two bounded IRLS refinements. Center residuals by their median and
     // use Tukey bisquare weights with MAD-derived scale. The floor is in
