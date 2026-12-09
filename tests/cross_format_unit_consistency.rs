@@ -74,14 +74,10 @@ fn near(label: &str, actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-fn check_bounds(
-    label: &str,
-    low: [f64; 3],
-    high: [f64; 3],
-    mm_per_unit: f64,
-    tolerance: f64,
-) {
-    for ((lo, hi), (a, b)) in low.into_iter().zip(high).zip(MM_MIN.into_iter().zip(MM_MAX)) {
+fn check_bounds(label: &str, low: [f64; 3], high: [f64; 3], mm_per_unit: f64, tolerance: f64) {
+    for (axis, (lo, hi)) in low.into_iter().zip(high).enumerate() {
+        let a = MM_MIN[axis];
+        let b = MM_MAX[axis];
         near(label, lo, a / mm_per_unit, tolerance);
         near(label, hi, b / mm_per_unit, tolerance);
         near(label, hi - lo, (b - a) / mm_per_unit, 2.0 * tolerance);
@@ -296,7 +292,11 @@ impl Drop for TempDir {
 
 fn check_ply(bytes: &[u8]) {
     let marker = b"end_header\n";
-    let start = bytes.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len();
+    let start = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap()
+        + marker.len();
     let header = std::str::from_utf8(&bytes[..start]).unwrap();
     assert!(header.contains("format binary_little_endian 1.0\n"));
     assert!(header.contains("comment NODES; units: millimeters\n"));
@@ -318,11 +318,9 @@ fn check_ply(bytes: &[u8]) {
 
 #[test]
 fn normalized_3mf_input_exports_to_other_formats_without_rescaling() {
-    let dir = TempDir(std::env::temp_dir().join(format!(
-        "nodes-cross-format-units-{}",
-        std::process::id()
-    )));
-    fs::create_dir(&dir.0).unwrap();
+    let path = std::env::temp_dir().join(format!("nodes-cross-format-units-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let dir = TempDir(path);
     // Metre-labelled input is converted to mm once, before any writer sees it.
     let mesh = parse_3mf(&package(&raw_box(1000.0), Some("meter")), &go).unwrap();
     check_mesh("3MF metre source", &mesh, 1.0, 1e-7);
