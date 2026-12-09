@@ -210,6 +210,8 @@ fn viewport_grid_header_uses_existing_display_flags_and_spacing() {
             ("グリッド", false, true),
             ("XYZ方向軸", false, false),
             ("command", true, false),
+            ("床XY軸", true, false),
+            ("床XY軸", true, false),
             ("XYZ方向軸", true, true),
         ] {
             let frame = if action == "command" {
@@ -242,6 +244,7 @@ fn viewport_grid_header_uses_existing_display_flags_and_spacing() {
     test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
     test.frame(vec![]);
     let frame = test.frame(vec![]);
+    assert!(visible(&frame, "床XY軸").is_some());
     assert!(visible(&frame, "間隔: 10 mm（固定）").is_some());
     assert!(visible(&frame, "間隔: 自動").is_none());
     assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), project);
