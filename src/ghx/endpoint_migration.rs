@@ -71,7 +71,10 @@ fn parameter_type_guids(inspection: &Report) -> Result<BTreeMap<String, String>,
                     return Err(format!("invalid GHX {field}"));
                 }
                 let type_guid = super::guid(&item.text)?;
-                if types.insert(port.instance_guid.clone(), type_guid).is_some() {
+                if types
+                    .insert(port.instance_guid.clone(), type_guid)
+                    .is_some()
+                {
                     return Err(format!("duplicate GHX {field} index"));
                 }
             }

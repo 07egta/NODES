@@ -405,7 +405,10 @@ fn malformed_modern_parameter_class_slots_are_not_guessed() {
     let report = inspect_endpoints(without_ids.as_bytes()).unwrap();
     assert!(report.parameter_type_guids.is_empty());
     assert_eq!(report.wires[4].source_port_index, Some(1));
-    assert_eq!(report.wires[4].source_evidence, SourceEvidence::ArchivedPort);
+    assert_eq!(
+        report.wires[4].source_evidence,
+        SourceEvidence::ArchivedPort
+    );
 }
 
 #[test]
@@ -419,11 +422,17 @@ fn external_speckle_archive_preserves_real_slider_and_unknown_component() {
     assert_eq!(wire.source_guid, "fadc4348-0eb2-42b5-b744-04478b2a90ae");
     assert_eq!(wire.source_evidence, SourceEvidence::StandaloneSlider);
     assert_eq!(wire.source_port_index, None);
-    assert_eq!(wire.target_port_guid, "d89ad114-fb4c-4bbc-9a0c-d0a430acdbe9");
+    assert_eq!(
+        wire.target_port_guid,
+        "d89ad114-fb4c-4bbc-9a0c-d0a430acdbe9"
+    );
     assert_eq!(wire.target_port_index, Some(0));
     assert_eq!(wire.source_order, 0);
     let unknown = &archive.inspection.objects[2];
-    assert_eq!(unknown.component_guid, "df2b93e2-052d-4be4-bc62-90dc1f169bf6");
+    assert_eq!(
+        unknown.component_guid,
+        "df2b93e2-052d-4be4-bc62-90dc1f169bf6"
+    );
     assert!(unknown.candidate_node.is_none());
     assert_eq!(
         unknown.outputs[0].instance_guid,
