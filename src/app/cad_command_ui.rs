@@ -950,27 +950,17 @@ mod tests {
                 assert!(modal.non_text_enter_action(arg).is_none());
                 assert!(modal.runner.args().is_empty());
             } else {
-                assert!(frame_with_selection(
-                    &ctx,
-                    &mut modal,
-                    &mut graph,
-                    1,
-                    selected,
-                    vec![enter()],
-                )
-                .is_none());
+                assert!(
+                    frame_with_selection(&ctx, &mut modal, &mut graph, 1, selected, vec![enter()],)
+                        .is_none()
+                );
                 assert_eq!(modal.runner.args(), &[Arg::BrepNode(brep)]);
             }
         }
-        assert!(frame_with_selection(
-            &ctx,
-            &mut modal,
-            &mut graph,
-            1,
-            Some(brep),
-            vec![escape()],
-        )
-        .is_none());
+        assert!(
+            frame_with_selection(&ctx, &mut modal, &mut graph, 1, Some(brep), vec![escape()],)
+                .is_none()
+        );
         assert!(!modal.is_open());
         assert_eq!(graph, before);
     }
@@ -999,8 +989,7 @@ mod tests {
             );
         }
         assert_eq!(
-            parse_panel_numeric(point, "-2, 3mm, 1e-1", NumericUnit::Centimeter, &graph)
-                .unwrap(),
+            parse_panel_numeric(point, "-2, 3mm, 1e-1", NumericUnit::Centimeter, &graph).unwrap(),
             Arg::Point([-20., 3., 1.])
         );
         assert_eq!(
@@ -1014,8 +1003,7 @@ mod tests {
             assert!(parse_panel_numeric(point, input, NumericUnit::default(), &graph).is_err());
         }
         assert!(
-            parse_panel_numeric(length, &"1".repeat(257), NumericUnit::default(), &graph)
-                .is_err()
+            parse_panel_numeric(length, &"1".repeat(257), NumericUnit::default(), &graph).is_err()
         );
         let shape = CommandKind::MoveBrep.steps()[0];
         assert!(parse_panel_numeric(shape, "1", NumericUnit::default(), &graph).is_err());
@@ -1062,7 +1050,10 @@ mod tests {
         let Arg::Point(restored) = restored else {
             panic!("expected restored point");
         };
-        assert_eq!(restored.map(f64::to_bits), [-0_f64, 1e-200, -1.].map(f64::to_bits));
+        assert_eq!(
+            restored.map(f64::to_bits),
+            [-0_f64, 1e-200, -1.].map(f64::to_bits)
+        );
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert!(!modal.is_open());
