@@ -183,7 +183,11 @@ fn matching_release_fixture() {
         ("longest-16k", vec![1, 16384], MatchMode::Longest),
         ("cross-2d", vec![128, 128], MatchMode::Cross),
         ("cross-4d", vec![8, 8, 16, 16], MatchMode::Cross),
-        ("cross-singletons", vec![128, 1, 128, 1, 1, 1], MatchMode::Cross),
+        (
+            "cross-singletons",
+            vec![128, 1, 128, 1, 1, 1],
+            MatchMode::Cross,
+        ),
     ] {
         let data = inputs(&lengths);
         let lists: Vec<_> = data.iter().map(Vec::as_slice).collect();
