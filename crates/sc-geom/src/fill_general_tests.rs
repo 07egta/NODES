@@ -199,10 +199,7 @@ fn three_four_five_and_seven_sided_planes_keep_their_boundary_and_curvature() {
             let (Some(&a), Some(&b)) = (vertices.get(k), vertices.get((k + 1) % sides)) else { return Err("no side".into()) };
             let tangent = (b - a).normalized().ok_or("no tangent")?;
             let across = Across { leave: Vec3::Z.cross(tangent), normal: Vec3::Z, bend: Some(Vec3::ZERO) };
-            Ok(ts
-                .iter()
-                .map(|&t| Station { p: a.lerp(b, t), up: Vec3::Z, across: Some(across), corner: t == 0.0, clash: false })
-                .collect())
+            Ok(ts.iter().map(|&t| Station { p: a.lerp(b, t), up: Vec3::Z, across: Some(across), corner: t == 0.0, clash: false }).collect())
         };
         let f = fill_general(sides, &mut sample, &spec(&[Vec3::ZERO])).unwrap();
         assert!(f.deviation <= TOL && f.point_deviation <= TOL, "{sides}: {f:?}");
