@@ -6039,8 +6039,6 @@ fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Opti
 
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
-/// A bulk edit is available only for a real, unconnected numeric parameter
-/// shared by every selected node. Clusters have definition-dependent ports.
 /// Restore only an unconnected numeric input with a declared metadata default.
 /// No-default and connected inputs are deliberately ineligible; this never
 /// changes wires, sibling parameters or saved parameter representations.
@@ -6074,6 +6072,8 @@ fn inspector_numeric_parameter(
     response
 }
 
+/// A bulk edit is available only for a real, unconnected numeric parameter
+/// shared by every selected node. Clusters have definition-dependent ports.
 fn batch_parameter_state(
     graph: &Graph,
     selected: &BTreeSet<NodeId>,
@@ -6567,10 +6567,10 @@ mod live_preview_tests;
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]
 mod numeric_editor_tests;
+
 #[cfg(test)]
 #[path = "default_input_reset_tests.rs"]
 mod default_input_reset_tests;
-
 
 #[cfg(test)]
 #[path = "viewport_cache_tests.rs"]
