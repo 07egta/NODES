@@ -1349,6 +1349,18 @@ fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     let w = v.map(|x| x / m);
     Ok(w.map(|x| x / norm(w)))
 }
+// Both plane intersection outputs use the same axis and angular rejection.
+// n and m have been scaled by exact powers of two by angle_direction.
+// |n x m| / |n| is the component of m along (axis x unit(n)), so
+// computing it without another nearly cancelling dot preserves shallow angles.
+fn plane_intersection_axis(n: [f64; 3], m: [f64; 3]) -> Result<([f64; 3], f64), String> {
+    let d = compensated_cross(n, m);
+    let transverse = norm(d) / norm(n);
+    if transverse / norm(m) <= 1e-12 {
+        return Err("平面が平行または一致しています。".into());
+    }
+    Ok((unit(d)?, transverse))
+}
 fn rotate(v: [f64; 3], axis: [f64; 3], radians: f64) -> Result<[f64; 3], String> {
     let u = unit(axis)?;
     let (s, c) = radians.sin_cos();
@@ -2157,24 +2169,21 @@ pub fn run_item(
             }
         }
         PlaneIntersectionDirection => {
-            let d = cross(unit(v()?)?, unit(w()?)?);
-            if norm(d) <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            return point(unit(d)?);
+            let n = angle_direction(v()?)?;
+            let m = angle_direction(w()?)?;
+            let (axis, _) = plane_intersection_axis(n, m)?;
+            return point(axis);
         }
         PlaneIntersectionPoint => {
-            let (p, n, q, m) = (v()?, unit(w()?)?, xyz(a, 2)?, unit(xyz(a, 3)?)?);
-            let d = cross(n, m);
-            let mag = norm(d);
-            if mag <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            // Solve around p, rather than subtracting the two large global
-            // plane offsets. A shallow crossing magnifies any lost offset.
-            let axis = unit(compensated_cross(n, m))?;
-            let lateral = compensated_cross(axis, n);
-            let distance = compensated_dot(m, sub(q, p)) / compensated_dot(m, lateral);
+            let (p, q) = (v()?, xyz(a, 2)?);
+            let n = angle_direction(w()?)?;
+            let m = angle_direction(xyz(a, 3)?)?;
+            let (axis, transverse) = plane_intersection_axis(n, m)?;
+            // Solve around p instead of subtracting large global plane offsets.
+            // Keep the power-of-two-scaled normal for the signed offset:
+            // independent unitization of the normals can erase shallow angles.
+            let lateral = compensated_cross(axis, unit(n)?);
+            let distance = compensated_dot(m, sub(q, p)) / transverse;
 
             // Keep the origin-nearest representative by removing the
             // component of p along the intersection line.
