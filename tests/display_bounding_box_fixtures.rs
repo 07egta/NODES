@@ -156,7 +156,14 @@ fn empty_invalid_and_unsupported_inputs_are_errors() {
         assert!(run_item(NodeKind::DisplayBoundingBox, &[input], &|| false).is_err());
     }
     assert!(run_item(NodeKind::DisplayBoundingBox, &[], &|| false).is_err());
-    assert!(run_item(NodeKind::DisplayBoundingBox, &[&Value::Point([0.; 3])], &|| true).is_err());
+    assert!(
+        run_item(
+            NodeKind::DisplayBoundingBox,
+            &[&Value::Point([0.; 3])],
+            &|| true
+        )
+        .is_err()
+    );
 }
 
 #[test]
