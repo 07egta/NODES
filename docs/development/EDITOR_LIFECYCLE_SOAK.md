@@ -24,7 +24,7 @@ Optional extended run: set cycles to 10000, record real wall-clock duration, har
 | Signal | Expected/instrumented | Actual result |
 | --- | --- | --- |
 | Three project examples | 04.morph, 01.morph, 02.morph | **Not executed locally** |
-| Create/delete geometry | One Point per cycle, two graph evaluations | **Not executed locally** |
+| Create/delete geometry | One Point per cycle, four graph evaluations (loaded, created, restored creation, deleted) | **Not executed locally** |
 | Undo/Redo | Each creation and deletion checked | **Not executed locally** |
 | Saved work | Save and reload once per cycle | **Not executed locally** |
 | Resource release | History explicitly cleared; temporary files removed | **Runtime memory release / RSS not measured** |
