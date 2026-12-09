@@ -150,9 +150,11 @@ fn diagonal_and_cross_hatches_follow_a_shared_origin() {
     let u = Vec2::from_angle(0.3);
     let mut counts = [0, 0];
     for (a, b) in ss {
-        assert!([a, b].iter().all(|v| {
-            v.x >= -1e-7 && v.x <= 10.0 + 1e-7 && v.y >= -1e-7 && v.y <= 10.0 + 1e-7
-        }));
+        assert!(
+            [a, b].iter().all(|v| {
+                v.x >= -1e-7 && v.x <= 10.0 + 1e-7 && v.y >= -1e-7 && v.y <= 10.0 + 1e-7
+            })
+        );
         let direction = (b - a).normalized().unwrap();
         let index = usize::from(direction.dot(u).abs() < 0.5);
         counts[index] += 1;
@@ -173,7 +175,10 @@ fn model_and_paper_spacing_and_line_width_are_distinct() {
     assert_eq!(a, draw(&r, &frame(10.0), &model));
     assert_eq!(a, draw(&region(200.0, 200.0), &frame(20.0), &paper));
     assert_eq!(a.len(), 5);
-    assert!(a.iter().all(|i| matches!(i, Item::Stroke { width_mm, .. } if *width_mm == 0.25)));
+    assert!(
+        a.iter()
+            .all(|i| matches!(i, Item::Stroke { width_mm, .. } if *width_mm == 0.25))
+    );
 }
 
 #[test]
@@ -192,7 +197,13 @@ fn hatch_dash_phase_survives_holes_and_negative_coordinates() {
         .collect();
     assert_eq!(
         middle,
-        vec![(-5.0, -2.0), (0.0, 1.0), (3.0, 4.0), (6.0, 10.0), (12.0, 15.0)]
+        vec![
+            (-5.0, -2.0),
+            (0.0, 1.0),
+            (3.0, 4.0),
+            (6.0, 10.0),
+            (12.0, 15.0)
+        ]
     );
 }
 
@@ -213,7 +224,10 @@ fn stroke(path: &[Seg2], style: &StrokeStyle, f: &ViewFrame) -> Vec<Item> {
 
 #[test]
 fn dash_run_continues_around_a_polyline_corner() {
-    let path = [line(p(0.0, 0.0), p(3.0, 0.0)), line(p(3.0, 0.0), p(3.0, 9.0))];
+    let path = [
+        line(p(0.0, 0.0), p(3.0, 0.0)),
+        line(p(3.0, 0.0), p(3.0, 9.0)),
+    ];
     let style = StrokeStyle {
         pattern: LinePattern::Dashed,
         ..StrokeStyle::default()
@@ -260,7 +274,11 @@ fn chain_and_custom_pattern_lengths_are_physical_on_paper() {
     };
     let items = stroke(&path, &custom, &frame(10.0));
     assert_eq!(items.len(), 8);
-    assert!(items.iter().all(|i| matches!(i, Item::Stroke { width_mm, .. } if *width_mm == 0.35)));
+    assert!(
+        items
+            .iter()
+            .all(|i| matches!(i, Item::Stroke { width_mm, .. } if *width_mm == 0.35))
+    );
 }
 
 #[test]
@@ -272,7 +290,12 @@ fn solid_fill_and_continuous_stroke_preserve_analytic_arcs() {
         panic!("expected one fill");
     };
     near(region.area(), 100.0 - std::f64::consts::PI * 4.0);
-    assert!(region.holes[0].segs.iter().all(|s| matches!(s, Seg2::Arc { .. })));
+    assert!(
+        region.holes[0]
+            .segs
+            .iter()
+            .all(|s| matches!(s, Seg2::Arc { .. }))
+    );
     let path = [Seg2::Arc {
         center: p(50.0, 50.0),
         radius: 20.0,
@@ -280,7 +303,9 @@ fn solid_fill_and_continuous_stroke_preserve_analytic_arcs() {
         sweep: FRAC_PI_2,
     }];
     let items = stroke(&path, &StrokeStyle::default(), &frame(10.0));
-    assert!(matches!(&items[0], Item::Stroke { path, .. } if matches!(path[0], Seg2::Arc { radius, .. } if radius == 2.0)));
+    assert!(
+        matches!(&items[0], Item::Stroke { path, .. } if matches!(path[0], Seg2::Arc { radius, .. } if radius == 2.0))
+    );
 }
 
 #[test]
@@ -319,9 +344,12 @@ fn invalid_regions_and_patterns_fail_without_output() {
             outer: rect(0.0, 0.0, 10.0, 10.0),
             holes: vec![hole],
         };
-        assert!(emit_hatch(&r, &f, &h, 0.01, &|| false, &mut |_| {
-            panic!("invalid region emitted output")
-        }).is_err());
+        assert!(
+            emit_hatch(&r, &f, &h, 0.01, &|| false, &mut |_| {
+                panic!("invalid region emitted output")
+            })
+            .is_err()
+        );
     }
     let bow_tie = Region2 {
         outer: Loop2::polygon(&[p(0.0, 0.0), p(10.0, 10.0), p(0.0, 10.0), p(10.0, 0.0)]),
@@ -342,15 +370,18 @@ fn invalid_regions_and_patterns_fail_without_output() {
             ..StrokeStyle::default()
         },
     ] {
-        assert!(emit_stroke(
-            &[line(Vec2::ZERO, p(10.0, 0.0))],
-            false,
-            &f,
-            &style,
-            0.01,
-            &|| false,
-            &mut |_| Ok(())
-        ).is_err());
+        assert!(
+            emit_stroke(
+                &[line(Vec2::ZERO, p(10.0, 0.0))],
+                false,
+                &f,
+                &style,
+                0.01,
+                &|| false,
+                &mut |_| Ok(())
+            )
+            .is_err()
+        );
     }
 }
 

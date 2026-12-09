@@ -58,12 +58,7 @@ pub struct StrokeStyle {
 
 impl Default for StrokeStyle {
     fn default() -> Self {
-        Self {
-            width_mm: 0.25,
-            pattern: LinePattern::Continuous,
-            space: PatternSpace::Paper,
-            scale: 1.0,
-        }
+        Self { width_mm: 0.25, pattern: LinePattern::Continuous, space: PatternSpace::Paper, scale: 1.0 }
     }
 }
 
@@ -101,11 +96,7 @@ pub struct Preparation {
 }
 
 fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
+    if condition { Ok(()) } else { Err(message.into()) }
 }
 
 fn paper_point(p: Vec2) -> bool {
@@ -179,10 +170,7 @@ struct Dash {
 
 impl StrokeStyle {
     fn dash(&self, frame: &ViewFrame, multiplier: f64) -> Result<Dash> {
-        require(
-            self.width_mm.is_finite() && self.width_mm > 0.0 && self.width_mm <= MAX_LINE_MM,
-            "線幅は紙面上 0 より大きく 10 mm 以下です。",
-        )?;
+        require(self.width_mm.is_finite() && self.width_mm > 0.0 && self.width_mm <= MAX_LINE_MM, "線幅は紙面上 0 より大きく 10 mm 以下です。")?;
         positive_scale(self.scale)?;
         let raw: &[f64] = match &self.pattern {
             LinePattern::Continuous => &[],
@@ -199,10 +187,7 @@ impl StrokeStyle {
         let factor = self.space.factor(frame) * self.scale * multiplier;
         positive_scale(factor)?;
         let lengths: Vec<f64> = raw.iter().map(|v| v * factor).collect();
-        require(
-            lengths.iter().all(|v| (MIN_PATTERN_MM..=MAX_COORDINATE_MM).contains(v)),
-            "線種の紙面上の長さが範囲外です。",
-        )?;
+        require(lengths.iter().all(|v| (MIN_PATTERN_MM..=MAX_COORDINATE_MM).contains(v)), "線種の紙面上の長さが範囲外です。")?;
         let period = lengths.iter().sum();
         Ok(Dash { lengths, period })
     }
@@ -211,13 +196,7 @@ impl StrokeStyle {
 impl Dash {
     /// Walk ink intervals without allocating a list of repeated dash geometry.
     /// Phase is global: zero is the path or hatch lattice origin.
-    fn walk(
-        &self,
-        start: f64,
-        end: f64,
-        work: &mut Work<'_>,
-        mut ink: impl FnMut(f64, f64) -> Result<()>,
-    ) -> Result<()> {
+    fn walk(&self, start: f64, end: f64, work: &mut Work<'_>, mut ink: impl FnMut(f64, f64) -> Result<()>) -> Result<()> {
         if end - start <= EPS {
             return Ok(());
         }
@@ -264,15 +243,9 @@ fn map_path(path: &[Seg2], frame: &ViewFrame, closed: bool) -> Result<Vec<Seg2>>
         p.check(MAX_COORDINATE_MM).map_err(str::to_owned)?;
         mapped.push(p);
     }
-    require(
-        mapped.windows(2).all(|w| w[0].end().dist(w[1].start()) <= EPS),
-        "紙面上で曲線が連続していません。",
-    )?;
+    require(mapped.windows(2).all(|w| w[0].end().dist(w[1].start()) <= EPS), "紙面上で曲線が連続していません。")?;
     if closed {
-        require(
-            mapped.first().zip(mapped.last()).is_some_and(|(a, b)| a.start().dist(b.end()) <= EPS),
-            "紙面上で輪郭が閉じていません。",
-        )?;
+        require(mapped.first().zip(mapped.last()).is_some_and(|(a, b)| a.start().dist(b.end()) <= EPS), "紙面上で輪郭が閉じていません。")?;
     }
     Ok(mapped)
 }
@@ -312,8 +285,7 @@ fn side(a: Vec2, b: Vec2, p: Vec2) -> i8 {
 }
 
 fn within(a: Vec2, b: Vec2, p: Vec2) -> bool {
-    p.x >= a.x.min(b.x) - EPS && p.x <= a.x.max(b.x) + EPS
-        && p.y >= a.y.min(b.y) - EPS && p.y <= a.y.max(b.y) + EPS
+    p.x >= a.x.min(b.x) - EPS && p.x <= a.x.max(b.x) + EPS && p.y >= a.y.min(b.y) - EPS && p.y <= a.y.max(b.y) + EPS
 }
 
 fn contact(a: Edge, b: Edge) -> bool {
@@ -333,26 +305,12 @@ fn contact(a: Edge, b: Edge) -> bool {
 fn checked_edges(rings: &[Ring<Vec2>], work: &mut Work<'_>) -> Result<Vec<Edge>> {
     let mut edges = Vec::new();
     for (r, ring) in rings.iter().enumerate() {
-        require(
-            ring.len() >= 3 && ring.signed_area().abs() > EPS * EPS,
-            "描画輪郭が退化しています。",
-        )?;
+        require(ring.len() >= 3 && ring.signed_area().abs() > EPS * EPS, "描画輪郭が退化しています。")?;
         for (prev, p, next) in ring.corners() {
-            require(
-                paper_point(*p) && p.dist(*next) > EPS,
-                "描画輪郭の座標または辺が無効です。",
-            )?;
-            require(
-                side(*prev, *p, *next) != 0 || (*prev - *p).dot(*next - *p) <= 0.0,
-                "描画輪郭に折り返しがあります。",
-            )?;
+            require(paper_point(*p) && p.dist(*next) > EPS, "描画輪郭の座標または辺が無効です。")?;
+            require(side(*prev, *p, *next) != 0 || (*prev - *p).dot(*next - *p) <= 0.0, "描画輪郭に折り返しがあります。")?;
         }
-        edges.extend(ring.edges().enumerate().map(|(i, (a, b))| Edge {
-            a: *a,
-            b: *b,
-            ring: r,
-            index: i,
-        }));
+        edges.extend(ring.edges().enumerate().map(|(i, (a, b))| Edge { a: *a, b: *b, ring: r, index: i }));
     }
     for (i, a) in edges.iter().enumerate() {
         for b in &edges[i + 1..] {
@@ -431,10 +389,7 @@ fn hatch_family(
     let v = u.perp();
     let project = |p: Vec2| Vec2::new((p - origin).dot(u), (p - origin).dot(v));
     let local: Vec<_> = edges.iter().map(|e| (project(e.a), project(e.b))).collect();
-    let (lo, hi) = local.iter().flat_map(|(a, b)| [a.y, b.y]).fold(
-        (f64::INFINITY, f64::NEG_INFINITY),
-        |(lo, hi), y| (lo.min(y), hi.max(y)),
-    );
+    let (lo, hi) = local.iter().flat_map(|(a, b)| [a.y, b.y]).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let first = (lo / spacing).ceil() as i64;
     let last = (hi / spacing).floor() as i64;
     if first > last {
@@ -549,10 +504,7 @@ pub fn emit_stroke(
             dash.walk(distance, end, &mut work, |lo, hi| {
                 let x = a.lerp(b, ((lo - distance) / len).clamp(0.0, 1.0));
                 let y = a.lerp(b, ((hi - distance) / len).clamp(0.0, 1.0));
-                if !run.is_empty()
-                    && ((lo - last_ink_end).abs() > EPS
-                        || run.last().is_some_and(|s| s.end().dist(x) > EPS))
-                {
+                if !run.is_empty() && ((lo - last_ink_end).abs() > EPS || run.last().is_some_and(|s| s.end().dist(x) > EPS)) {
                     out.stroke(std::mem::take(&mut run), false, style.width_mm)?;
                 }
                 require(x.dist(y) > EPS, "線種の線が数値精度で退化しました。")?;
