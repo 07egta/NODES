@@ -501,11 +501,7 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
 // tail-relative; reject invalid values instead of relying on saturating casts.
 fn split_index(lists: &[&[Value]]) -> Result<usize, String> {
     let value = setting(lists, 1)?;
-    if !value.is_finite()
-        || value.fract() != 0.
-        || value < 0.
-        || value > i32::MAX as f64
-    {
+    if !value.is_finite() || value.fract() != 0. || value < 0. || value > i32::MAX as f64 {
         return Err("分割位置は 0 以上の 32-bit 整数にしてください。".into());
     }
     Ok(value as usize)
