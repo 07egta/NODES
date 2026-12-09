@@ -208,7 +208,10 @@ pub fn gray_scott(
     stop(cancel)?;
     if initial_a.len() != grid.len()
         || initial_b.len() != grid.len()
-        || initial_a.iter().chain(initial_b).any(|&x| !bounded(x, 0., 1.))
+        || initial_a
+            .iter()
+            .chain(initial_b)
+            .any(|&x| !bounded(x, 0., 1.))
         || !bounded(cfg.diffusion_a, 0., 1.)
         || !bounded(cfg.diffusion_b, 0., 1.)
         || !bounded(cfg.feed, 0., 1.)
@@ -232,10 +235,14 @@ pub fn gray_scott(
                 stop(cancel)?;
             }
             let uvv = a[j] * b[j] * b[j];
-            na[j] = a[j] + cfg.dt * (cfg.diffusion_a * laplacian(grid, &a, j, cfg.boundary)
-                - uvv + cfg.feed * (1. - a[j]));
-            nb[j] = b[j] + cfg.dt * (cfg.diffusion_b * laplacian(grid, &b, j, cfg.boundary)
-                + uvv - (cfg.feed + cfg.kill) * b[j]);
+            na[j] = a[j]
+                + cfg.dt
+                    * (cfg.diffusion_a * laplacian(grid, &a, j, cfg.boundary) - uvv
+                        + cfg.feed * (1. - a[j]));
+            nb[j] = b[j]
+                + cfg.dt
+                    * (cfg.diffusion_b * laplacian(grid, &b, j, cfg.boundary) + uvv
+                        - (cfg.feed + cfg.kill) * b[j]);
             if !bounded(na[j], 0., 10.) || !bounded(nb[j], 0., 10.) {
                 return Err("反応拡散が発散しました。時間刻みを小さくしてください。".into());
             }
@@ -248,8 +255,14 @@ pub fn gray_scott(
 }
 
 const DIRECTIONS: [[i32; 3]; 8] = [
-    [1, 0, 0], [1, 1, 0], [0, 1, 0], [-1, 1, 0],
-    [-1, 0, 0], [-1, -1, 0], [0, -1, 0], [1, -1, 0],
+    [1, 0, 0],
+    [1, 1, 0],
+    [0, 1, 0],
+    [-1, 1, 0],
+    [-1, 0, 0],
+    [-1, -1, 0],
+    [0, -1, 0],
+    [1, -1, 0],
 ];
 
 /// Preserve the historical 2D heading order and append the 18 out-of-plane
@@ -461,7 +474,8 @@ pub fn cell_growth(
 ) -> Result<GrowthResult, String> {
     stop(cancel)?;
     if initial.len() != grid.len()
-        || nutrient.len() != grid.len() || initial.iter().any(|&x| x > 1)
+        || nutrient.len() != grid.len()
+        || initial.iter().any(|&x| x > 1)
         || nutrient.iter().any(|&x| !bounded(x, 0., 1.))
         || !bounded(cfg.probability, 0., 1.)
         || cfg.max_population > grid.len()
@@ -494,10 +508,15 @@ pub fn cell_growth(
             let p = grid.coordinates(j);
             let d = directions[(rng.next() % directions.len() as u64) as usize];
             if let Some(k) = grid.offset(p, d, cfg.boundary)
-                && next[k] == 0 && rng.unit() < cfg.probability * nutrient[k]
+                && next[k] == 0
+                && rng.unit() < cfg.probability * nutrient[k]
             {
                 next[k] = 1;
-                births.push(Birth { parent: j, child: k, step });
+                births.push(Birth {
+                    parent: j,
+                    child: k,
+                    step,
+                });
                 count += 1;
                 if count == cfg.max_population {
                     break;
@@ -507,7 +526,10 @@ pub fn cell_growth(
         std::mem::swap(&mut current, &mut next);
     }
     stop(cancel)?;
-    Ok(GrowthResult { cells: current, births })
+    Ok(GrowthResult {
+        cells: current,
+        births,
+    })
 }
 
 pub fn cell_division(

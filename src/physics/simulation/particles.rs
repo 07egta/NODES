@@ -99,7 +99,10 @@ pub fn ballistic(
             stop(cancel)?;
         }
         let t = i as f64 * dt;
-        let p = add(add(start.position, scale(start.velocity, t)), scale(acceleration, 0.5 * t * t));
+        let p = add(
+            add(start.position, scale(start.velocity, t)),
+            scale(acceleration, 0.5 * t * t),
+        );
         if !valid(p) {
             return Err("粒子の位置が上限を超えました。".into());
         }
@@ -121,7 +124,9 @@ pub fn magnetic_trajectory(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Vec3>, String> {
     stop(cancel)?;
-    if !valid_particle(start) || !valid(field) || !bounded(charge_to_mass, -1e6, 1e6)
+    if !valid_particle(start)
+        || !valid(field)
+        || !bounded(charge_to_mass, -1e6, 1e6)
         || !bounded(dt, 1e-8, 10.)
     {
         return Err("磁場の初期条件が無効です。".into());
@@ -150,10 +155,18 @@ pub fn magnetic_trajectory(
             let a2 = angle * angle;
             (1. - a2 / 6., angle * (0.5 - a2 / 24.))
         } else {
-            (angle.sin() / angle, 2. * (0.5 * angle).sin().powi(2) / angle)
+            (
+                angle.sin() / angle,
+                2. * (0.5 * angle).sin().powi(2) / angle,
+            )
         };
-        let p = add(start.position, add(scale(parallel, t),
-            add(scale(perpendicular, t * sinc), scale(tangent, t * cosc))));
+        let p = add(
+            start.position,
+            add(
+                scale(parallel, t),
+                add(scale(perpendicular, t * sinc), scale(tangent, t * cosc)),
+            ),
+        );
         if !valid(p) {
             return Err("磁場内の位置が上限を超えました。".into());
         }
@@ -201,7 +214,10 @@ pub fn flock(
     let bins = (cfg.side / cfg.radius).floor() as i32;
     let width = cfg.side / f64::from(bins);
     let key = |p: Vec3| p.map(|x| ((x / width).floor() as i32).rem_euclid(bins));
-    let mut current: Vec<_> = initial.iter().map(|&p| box_step(p, cfg.side, BoxMode::Periodic, 3)).collect();
+    let mut current: Vec<_> = initial
+        .iter()
+        .map(|&p| box_step(p, cfg.side, BoxMode::Periodic, 3))
+        .collect();
     let mut next = current.clone();
     let mut visits = 0_usize;
     for _ in 0..cfg.steps {
@@ -254,7 +270,8 @@ pub fn flock(
                             continue;
                         }
                         let q = current[other];
-                        let d = sub(q.position, p.position).map(|x| x - cfg.side * (x / cfg.side).round());
+                        let d = sub(q.position, p.position)
+                            .map(|x| x - cfg.side * (x / cfg.side).round());
                         let r = length(d);
                         if r > cfg.radius {
                             continue;
@@ -271,15 +288,23 @@ pub fn flock(
             let mut v = p.velocity;
             if count > 0 {
                 let inv = 1. / f64::from(count);
-                let steering = add(scale(sub(scale(velocity, inv), v), cfg.alignment),
-                    add(scale(center, inv * cfg.cohesion), scale(away, inv * cfg.separation)));
+                let steering = add(
+                    scale(sub(scale(velocity, inv), v), cfg.alignment),
+                    add(
+                        scale(center, inv * cfg.cohesion),
+                        scale(away, inv * cfg.separation),
+                    ),
+                );
                 v = add(v, scale(steering, cfg.dt));
             }
             let speed = length(v);
             if speed > cfg.max_speed {
                 v = scale(v, cfg.max_speed / speed);
             }
-            let candidate = Particle { position: add(p.position, scale(v, cfg.dt)), velocity: v };
+            let candidate = Particle {
+                position: add(p.position, scale(v, cfg.dt)),
+                velocity: v,
+            };
             if !valid_particle(candidate) {
                 return Err("群体が発散しました。".into());
             }
@@ -322,7 +347,6 @@ fn separation(a: Vec3, b: Vec3, cfg: Sph) -> Vec3 {
     }
 }
 
-
 /// Sparse deterministic broad phase for the finite-support 2D kernel.
 /// Buckets are roughly twice the kernel radius to leave ample rounding
 /// margin. No dense allocation proportional to the domain size.
@@ -335,11 +359,7 @@ struct SphNeighbors {
 }
 
 impl SphNeighbors {
-    fn new(
-        particles: &[Particle],
-        cfg: Sph,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Self, String> {
+    fn new(particles: &[Particle], cfg: Sph, cancel: &dyn Fn() -> bool) -> Result<Self, String> {
         let bins = (cfg.side / (2. * cfg.smoothing)).floor().max(1.) as i32;
         let mut result = Self {
             bins,
@@ -450,7 +470,9 @@ fn density(
 }
 
 fn pressure(rho: &[f64], cfg: Sph) -> Vec<f64> {
-    rho.iter().map(|&r| cfg.sound_speed.powi(2) * (r - cfg.rest_density).max(0.)).collect()
+    rho.iter()
+        .map(|&r| cfg.sound_speed.powi(2) * (r - cfg.rest_density).max(0.))
+        .collect()
 }
 
 /// Limited equal-mass, weakly-compressible 2D SPH; normalized poly6 kernel,
@@ -464,7 +486,8 @@ pub fn sph(
     cancel: &dyn Fn() -> bool,
 ) -> Result<FluidResult, String> {
     stop(cancel)?;
-    if initial.len() > 1024 || !bounded(cfg.side, 0.01, 1e6)
+    if initial.len() > 1024
+        || !bounded(cfg.side, 0.01, 1e6)
         || !bounded(cfg.smoothing, 0.001, cfg.side / 2.)
         || !bounded(cfg.particle_mass, 1e-9, 1e6)
         || !bounded(cfg.rest_density, 1e-9, 1e9)
@@ -472,18 +495,30 @@ pub fn sph(
         || !bounded(cfg.viscosity, 0., 1e4)
         || !bounded(cfg.dt, 1e-8, 1.)
         || cfg.gravity.iter().any(|&x| !bounded(x, -1e6, 1e6))
-        || initial.iter().any(|&p| !in_box(p, cfg.side, 2) || p.position[2] != 0. || p.velocity[2] != 0.)
+        || initial
+            .iter()
+            .any(|&p| !in_box(p, cfg.side, 2) || p.position[2] != 0. || p.velocity[2] != 0.)
         || cfg.dt * cfg.viscosity / cfg.smoothing.powi(2) > 0.1
         || cfg.dt * cfg.sound_speed / cfg.smoothing > 0.2
     {
         return Err("SPH の初期条件または時間刻みが無効です。".into());
     }
-    budget(initial.len().saturating_mul(initial.len()), cfg.steps.saturating_add(1), 3)?;
-    let mut current: Vec<_> = initial.iter().map(|&p| box_step(p, cfg.side, cfg.boundary, 2)).collect();
+    budget(
+        initial.len().saturating_mul(initial.len()),
+        cfg.steps.saturating_add(1),
+        3,
+    )?;
+    let mut current: Vec<_> = initial
+        .iter()
+        .map(|&p| box_step(p, cfg.side, cfg.boundary, 2))
+        .collect();
     let h = cfg.smoothing;
     for _ in 0..cfg.steps {
         stop(cancel)?;
-        let vmax = current.iter().map(|p| length(p.velocity)).fold(0., f64::max);
+        let vmax = current
+            .iter()
+            .map(|p| length(p.velocity))
+            .fold(0., f64::max);
         if cfg.dt * (cfg.sound_speed + vmax) / h > 0.2 {
             return Err("SPH の CFL 制限を超えました。時間刻みを小さくしてください。".into());
         }
@@ -507,11 +542,16 @@ pub fn sph(
                 }
                 let u = 1. - q * q;
                 let grad = scale(d, -24. * u * u / (PI * h.powi(4)));
-                let press = scale(grad, -cfg.particle_mass
-                    * (pressure[i] / rho[i].powi(2) + pressure[j] / rho[j].powi(2)));
+                let press = scale(
+                    grad,
+                    -cfg.particle_mass
+                        * (pressure[i] / rho[i].powi(2) + pressure[j] / rho[j].powi(2)),
+                );
                 let w = 4. * u.powi(3) / (PI * h * h);
-                let visc = scale(sub(b.velocity, a.velocity),
-                    cfg.viscosity * cfg.particle_mass * w / (0.5 * (rho[i] + rho[j]) * h * h));
+                let visc = scale(
+                    sub(b.velocity, a.velocity),
+                    cfg.viscosity * cfg.particle_mass * w / (0.5 * (rho[i] + rho[j]) * h * h),
+                );
                 let pair = add(press, visc);
                 acceleration[i] = add(acceleration[i], pair);
                 acceleration[j] = sub(acceleration[j], pair);
@@ -536,7 +576,11 @@ pub fn sph(
     let rho = density(&current, &neighbors, cfg, cancel)?;
     let pressure = pressure(&rho, cfg);
     stop(cancel)?;
-    Ok(FluidResult { particles: current, density: rho, pressure })
+    Ok(FluidResult {
+        particles: current,
+        density: rho,
+        pressure,
+    })
 }
 
 #[cfg(test)]
