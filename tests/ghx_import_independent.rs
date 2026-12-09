@@ -12,8 +12,7 @@ const UNKNOWN: &[u8] =
     include_bytes!("fixtures/ghx-import-independent/unknown-ordered-outputs.ghx");
 const DANGLING: &[u8] =
     include_bytes!("fixtures/ghx-import-independent/unknown-dangling-output.ghx");
-const MISSING: &[u8] =
-    include_bytes!("fixtures/ghx-import-independent/missing-scalar-default.ghx");
+const MISSING: &[u8] = include_bytes!("fixtures/ghx-import-independent/missing-scalar-default.ghx");
 const RANGE_A: &[u8] = include_bytes!("fixtures/ghx-import-independent/slider-range-a.ghx");
 const RANGE_B: &[u8] = include_bytes!("fixtures/ghx-import-independent/slider-range-b.ghx");
 
@@ -35,7 +34,10 @@ fn assert_values(project: &Project) {
     for (node, value) in graph.nodes.iter().zip(&expected) {
         let tree = evaluation.outputs[&node.id].as_ref().unwrap();
         assert_eq!(tree.branches.len(), 1);
-        assert_eq!(tree.branches.values().flatten().collect::<Vec<_>>(), vec![value]);
+        assert_eq!(
+            tree.branches.values().flatten().collect::<Vec<_>>(),
+            vec![value]
+        );
     }
 }
 
@@ -116,7 +118,10 @@ fn unknown_name_collision_keeps_distinct_outputs_order_and_missing_endpoint() {
         assert_eq!(report.summary.unmapped_objects, 1);
         assert_eq!(report.summary.nonzero_library_ids, 1);
         assert_eq!(report.summary.connections, 5);
-        assert_eq!(report.summary.resolved_connections, if dangling { 4 } else { 5 });
+        assert_eq!(
+            report.summary.resolved_connections,
+            if dangling { 4 } else { 5 }
+        );
         assert_eq!(report.summary.unresolved_connections, usize::from(dangling));
         let unknown = &report.objects[0];
         assert_eq!(unknown.name, "Addition");
@@ -152,16 +157,28 @@ fn unknown_name_collision_keeps_distinct_outputs_order_and_missing_endpoint() {
             assert_eq!(wire.source_order, order);
             assert_eq!(wire.source_guid, guid(instance));
         }
-        assert!(report.diagnostics.iter().any(|d| d.contains("unsupported object #0")));
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("unsupported object #0"))
+        );
         assert_eq!(
-            report.diagnostics.iter().any(|d| d.contains("unresolved source")),
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("unresolved source")),
             dangling
         );
         let json = serde_json::to_value(&report).unwrap();
         let details = json["objects"][0]["details"].to_string();
         assert!(details.contains("opaque <data> & retained"));
         assert!(details.contains("VendorPayload"));
-        assert!(ghx::convert(bytes).unwrap_err().contains("unsupported object"));
+        assert!(
+            ghx::convert(bytes)
+                .unwrap_err()
+                .contains("unsupported object")
+        );
     }
 }
 
@@ -173,7 +190,11 @@ fn missing_default_is_not_replaced_by_native_default() {
     assert_eq!(report.objects[0].inputs[0].sources, vec![guid(1100)]);
     assert!(report.objects[0].inputs[2].sources.is_empty());
     assert!(report.diagnostics.is_empty());
-    assert!(ghx::convert(MISSING).unwrap_err().contains("missing explicit scalar default"));
+    assert!(
+        ghx::convert(MISSING)
+            .unwrap_err()
+            .contains("missing explicit scalar default")
+    );
 }
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -238,12 +259,27 @@ fn gh_binary_extension_is_rejected_before_xml_or_destination_write() {
     let report = temp.0.join("existing.json");
     fs::write(&report, b"sentinel").unwrap();
     // Not a valid GH archive: verifies extension policy, not a binary decoder.
-    for (i, bytes) in [b"\x00\x01\x02\xff".as_slice(), GRAPH].into_iter().enumerate() {
+    for (i, bytes) in [b"\x00\x01\x02\xff".as_slice(), GRAPH]
+        .into_iter()
+        .enumerate()
+    {
         let source = temp.0.join(format!("probe-{i}.gh"));
         fs::write(&source, bytes).unwrap();
-        assert!(ghx::convert_path(&source).unwrap_err().contains("only .ghx"));
-        assert!(ghx::convert_file(&source, &target).unwrap_err().contains("only .ghx"));
-        assert!(ghx::inspect_file(&source, &report).unwrap_err().contains("only .ghx"));
+        assert!(
+            ghx::convert_path(&source)
+                .unwrap_err()
+                .contains("only .ghx")
+        );
+        assert!(
+            ghx::convert_file(&source, &target)
+                .unwrap_err()
+                .contains("only .ghx")
+        );
+        assert!(
+            ghx::inspect_file(&source, &report)
+                .unwrap_err()
+                .contains("only .ghx")
+        );
         assert_eq!(fs::read(&target).unwrap(), before);
         assert_eq!(fs::read(&report).unwrap(), b"sentinel");
         assert_eq!(fs::read(&source).unwrap(), bytes);
@@ -264,5 +300,8 @@ fn reproducer_distinct_slider_metadata_collapses_to_same_native_project() {
     let first_native = ghx::convert(RANGE_A).unwrap();
     let second_native = ghx::convert(RANGE_B).unwrap();
     assert_eq!(first_native.graph.nodes[0].params["value"], 5.);
-    assert_eq!(first_native, second_native, "current metadata-loss reproducer");
+    assert_eq!(
+        first_native, second_native,
+        "current metadata-loss reproducer"
+    );
 }
