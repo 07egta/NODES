@@ -19,7 +19,10 @@ Explicit enabled Output nodes must contain nonempty Mesh values.\n\
 CPU orthographic mesh illustration; no material, lighting or viewport effects.\n";
 
 fn number(value: &OsString) -> Result<usize, String> {
-    value.to_str().and_then(|s| s.parse().ok()).ok_or_else(|| "Expected an unsigned integer.".into())
+    value
+        .to_str()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "Expected an unsigned integer.".into())
 }
 
 fn run(args: &[OsString]) -> Result<image_export::Report, String> {
@@ -54,7 +57,8 @@ fn run(args: &[OsString]) -> Result<image_export::Report, String> {
             "--samples" => options.samples = number(value)?,
             "--tile" => options.tile_side = number(value)?,
             "--memory-mib" => {
-                options.memory_bytes = number(value)?.checked_mul(1024 * 1024)
+                options.memory_bytes = number(value)?
+                    .checked_mul(1024 * 1024)
                     .ok_or("Memory budget overflow.")?;
             }
             "--timeout-ms" => timeout = Duration::from_millis(number(value)? as u64),
@@ -85,7 +89,9 @@ fn run(args: &[OsString]) -> Result<image_export::Report, String> {
         if node.off {
             return Err(format!("Output {} is disabled.", node.id));
         }
-        let tree = evaluation.outputs.get(&node.id)
+        let tree = evaluation
+            .outputs
+            .get(&node.id)
             .ok_or_else(|| format!("Output {} has no evaluation.", node.id))?
             .as_ref()
             .map_err(|e| format!("Output {}: {e}", node.id))?;
@@ -95,7 +101,12 @@ fn run(args: &[OsString]) -> Result<image_export::Report, String> {
         for value in tree.branches.values().flatten() {
             match value {
                 Value::Mesh(mesh) => meshes.push(mesh.as_ref()),
-                _ => return Err(format!("Output {} requires explicit mesh conversion.", node.id)),
+                _ => {
+                    return Err(format!(
+                        "Output {} requires explicit mesh conversion.",
+                        node.id
+                    ));
+                }
             }
         }
     }
@@ -103,7 +114,12 @@ fn run(args: &[OsString]) -> Result<image_export::Report, String> {
         return Err("Connect meshes to explicit Output nodes.".into());
     }
     // Reject failed unrelated nodes as well: never publish a partial evaluation.
-    if project.graph.nodes.iter().any(|n| !matches!(evaluation.outputs.get(&n.id), Some(Ok(_)))) {
+    if project
+        .graph
+        .nodes
+        .iter()
+        .any(|n| !matches!(evaluation.outputs.get(&n.id), Some(Ok(_))))
+    {
         return Err("Graph evaluation contains failed or missing node results.".into());
     }
     image_export::save_meshes_png(destination, &meshes, options, cancel)
@@ -117,17 +133,20 @@ fn main() -> ExitCode {
     }
     match run(&args) {
         Ok(report) => {
-            println!("{}", serde_json::json!({
-                "ok": true,
-                "format": "png",
-                "renderer": "cpu_mesh_orthographic",
-                "width": report.width,
-                "height": report.height,
-                "triangles": report.triangles,
-                "tile_side": report.tile_side,
-                "tile_count": report.tile_count,
-                "estimated_peak_export_bytes": report.estimated_peak_bytes
-            }));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "format": "png",
+                    "renderer": "cpu_mesh_orthographic",
+                    "width": report.width,
+                    "height": report.height,
+                    "triangles": report.triangles,
+                    "tile_side": report.tile_side,
+                    "tile_count": report.tile_count,
+                    "estimated_peak_export_bytes": report.estimated_peak_bytes
+                })
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {

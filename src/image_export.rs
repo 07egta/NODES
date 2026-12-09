@@ -126,7 +126,10 @@ fn plan(options: Options, triangles: usize) -> Result<Report, String> {
 
 fn check_cancel(cancel: &impl Fn() -> bool) -> io::Result<()> {
     if cancel() {
-        Err(io::Error::new(io::ErrorKind::Interrupted, "Image export cancelled"))
+        Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Image export cancelled",
+        ))
     } else {
         Ok(())
     }
@@ -176,7 +179,10 @@ fn basis(view: View) -> [[f64; 3]; 3] {
 fn points(mesh: &Mesh, indices: [u32; 3]) -> Result<[[f64; 3]; 3], String> {
     let mut result = [[0.0; 3]; 3];
     for (point, index) in result.iter_mut().zip(indices) {
-        *point = *mesh.vertices.get(index as usize).ok_or("Invalid mesh index.")?;
+        *point = *mesh
+            .vertices
+            .get(index as usize)
+            .ok_or("Invalid mesh index.")?;
         if !point.iter().all(|x| x.is_finite() && x.abs() <= 1.0e14) {
             return Err("Mesh coordinate is non-finite or outside the supported range.".into());
         }
@@ -194,7 +200,8 @@ fn prepare(
         if mesh.triangles.is_empty() || mesh.vertices.is_empty() {
             return Err("Empty mesh in the requested scene.");
         }
-        n.checked_add(mesh.triangles.len()).ok_or("Triangle count overflow.")
+        n.checked_add(mesh.triangles.len())
+            .ok_or("Triangle count overflow.")
     })?;
     let report = plan(options, count)?;
     let axes = basis(options.view);
@@ -380,8 +387,7 @@ fn render_png(
                 check_cancel(cancel)?;
                 for dx in 0..tw {
                     let offset = dy * stride + 1 + (x + dx) * 4;
-                    band[offset..offset + 4]
-                        .copy_from_slice(&resolve.pixel(&rgba, sw, dx, dy));
+                    band[offset..offset + 4].copy_from_slice(&resolve.pixel(&rgba, sw, dx, dy));
                 }
             }
         }
@@ -426,7 +432,11 @@ const fn crc_table() -> [u32; 256] {
         let mut c = i as u32;
         let mut bit = 0;
         while bit < 8 {
-            c = if c & 1 == 0 { c >> 1 } else { 0xedb8_8320 ^ (c >> 1) };
+            c = if c & 1 == 0 {
+                c >> 1
+            } else {
+                0xedb8_8320 ^ (c >> 1)
+            };
             bit += 1;
         }
         table[i] = c;
@@ -496,7 +506,11 @@ impl<W: Write> Png<W> {
 
     fn finish(mut self) -> io::Result<()> {
         let checksum = ((self.b << 16) | self.a).to_be_bytes();
-        chunk(&mut self.writer, b"IDAT", &[&[1, 0, 0, 255, 255], &checksum])?;
+        chunk(
+            &mut self.writer,
+            b"IDAT",
+            &[&[1, 0, 0, 255, 255], &checksum],
+        )?;
         chunk(&mut self.writer, b"IEND", &[])
     }
 }
@@ -542,13 +556,22 @@ mod tests {
         assert!(image.pixels().any(|p| p[3] > 0 && p[3] < 255));
         // Transparent edges store straight colour, not premultiplied black.
         assert!(image.pixels().filter(|p| p[3] > 0).all(|p| p[0] >= 233));
-        let opaque = render(&mesh, Options {
-            background: Background::Solid([255, 0, 0]),
-            ..options
-        });
+        let opaque = render(
+            &mesh,
+            Options {
+                background: Background::Solid([255, 0, 0]),
+                ..options
+            },
+        );
         assert_eq!(opaque.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert!(opaque.pixels().all(|p| p[3] == 255));
-        let single = render(&mesh, Options { samples: 1, ..options });
+        let single = render(
+            &mesh,
+            Options {
+                samples: 1,
+                ..options
+            },
+        );
         assert!(single.pixels().all(|p| matches!(p[3], 0 | 255)));
     }
 
@@ -556,11 +579,28 @@ mod tests {
     fn tile_boundaries_match_single_frame_for_aligned_scene() {
         let mesh = triangle();
         let options = settings();
-        let whole = render(&mesh, Options { tile_side: 128, ..options });
-        let tiled = render(&mesh, Options { tile_side: 16, ..options });
+        let whole = render(
+            &mesh,
+            Options {
+                tile_side: 128,
+                ..options
+            },
+        );
+        let tiled = render(
+            &mesh,
+            Options {
+                tile_side: 16,
+                ..options
+            },
+        );
         for (a, b) in whole.pixels().zip(tiled.pixels()) {
             assert_eq!(a[3], b[3]);
-            assert!(a.0[..3].iter().zip(&b.0[..3]).all(|(a, b)| a.abs_diff(*b) <= 1));
+            assert!(
+                a.0[..3]
+                    .iter()
+                    .zip(&b.0[..3])
+                    .all(|(a, b)| a.abs_diff(*b) <= 1)
+            );
         }
     }
 
@@ -578,18 +618,34 @@ mod tests {
         assert!(report.estimated_peak_bytes <= opts.memory_bytes);
         assert!(report.estimated_peak_bytes < opts.width * opts.height * 4);
         assert!(report.tile_count > 1);
-        assert!(plan(Options { memory_bytes: OVERHEAD, ..opts }, 100).is_err());
-        assert!(plan(Options { width: usize::MAX, ..opts }, 100).is_err());
+        assert!(
+            plan(
+                Options {
+                    memory_bytes: OVERHEAD,
+                    ..opts
+                },
+                100
+            )
+            .is_err()
+        );
+        assert!(
+            plan(
+                Options {
+                    width: usize::MAX,
+                    ..opts
+                },
+                100
+            )
+            .is_err()
+        );
         assert!(plan(Options { samples: 3, ..opts }, 100).is_err());
         assert!(plan(opts, MAX_TRIANGLES + 1).is_err());
     }
 
     #[test]
     fn cancellation_during_stream_keeps_previous_destination() {
-        let directory = std::env::temp_dir().join(format!(
-            "nodes-image-export-cancel-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("nodes-image-export-cancel-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let path = directory.join("design.png");
         std::fs::write(&path, b"previous complete output").unwrap();
