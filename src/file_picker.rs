@@ -674,12 +674,13 @@ fn windows_path_error(path: &Path) -> Option<&'static str> {
         let numbered = upper
             .strip_prefix("COM")
             .or_else(|| upper.strip_prefix("LPT"));
-        if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            || matches!(
-                numbered,
-                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-            )
-        {
+        if matches!(
+            upper.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || matches!(
+            numbered,
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        ) {
             return Some("Windows で予約された名前は指定できません。");
         }
         // Avoid Win32 aliases caused by trimming a trailing space or dot.
@@ -1061,7 +1062,7 @@ mod directory_listing_tests {
         let dir = temp_directory("long-unicode");
         let mut nested = dir.0.clone();
         for _ in 0..5 {
-            nested.push(format!("設計 🧩 {}", "x".repeat(65)));
+            nested.push(format!("設計 🧩　（Ａ） {}", "x".repeat(65)));
         }
         fs::create_dir_all(&nested).unwrap();
         let project = nested.join("作品 🧩 data.MORPH");

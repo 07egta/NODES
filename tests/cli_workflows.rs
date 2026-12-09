@@ -941,7 +941,7 @@ fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_gr
 #[test]
 fn unicode_space_and_long_paths_preserve_project_asset_and_output() {
     let temp = TemporaryDirectory::new();
-    let ordinary = temp.path("設計 🧩 data");
+    let ordinary = temp.path("設計 🧩　（Ａ） data");
     fs::create_dir(&ordinary).unwrap();
     let mut long = ordinary.clone();
     for _ in 0..5 {
@@ -952,9 +952,9 @@ fn unicode_space_and_long_paths_preserve_project_asset_and_output() {
     assert!(long.to_str().unwrap().encode_utf16().count() > 260);
 
     for directory in [ordinary, long] {
-        let project_path = directory.join("作品 🧩 data.morph");
-        let asset_path = directory.join("素材 🧩 data.OBJ");
-        let output_path = directory.join("出力 🧩 data.STL");
+        let project_path = directory.join("作品 🧩　（Ａ） data.morph");
+        let asset_path = directory.join("素材 🧩　（Ａ） data.OBJ");
+        let output_path = directory.join("出力 🧩　（Ａ） data.STL");
         let mut project = Project::new("path fixture", mesh_graph(true));
         persistence::save(&project_path, &project).unwrap();
         assert_eq!(persistence::load(&project_path).unwrap(), project);
