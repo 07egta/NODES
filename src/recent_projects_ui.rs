@@ -145,9 +145,9 @@ impl RecentProjects {
                 // The full name and path remain available even when truncated.
                 let remove_width = 56.;
                 let height = ui.spacing().interact_size.y;
-                let width =
-                    (ui.available_width().min(360.) - remove_width - ui.spacing().item_spacing.x)
-                        .max(1.);
+                let available = ui.available_width().min(360.);
+                let spacing = ui.spacing().item_spacing.x;
+                let width = (available - remove_width - spacing).max(1.);
                 let open = ui
                     .add_enabled_ui(exists, |ui| {
                         ui.add_sized([width, height], egui::Button::new(label).truncate())
@@ -287,7 +287,7 @@ mod tests {
     fn recent_projects_moved_file_keeps_old_row_until_explicit_removal() {
         let scratch = Scratch::new();
         let original = scratch.file("移動前.morph");
-        let destination = scratch.0.join("移動後.morph");
+        let destination = absolute_path(&scratch.0.join("移動後.morph")).unwrap();
         let mut history = RecentProjects::from_setting(None, false);
         history.record(&original).unwrap();
 
@@ -315,7 +315,7 @@ mod tests {
         let first = scratch.file(&name);
         let other_dir = scratch.0.join("other");
         std::fs::create_dir(&other_dir).unwrap();
-        let second = other_dir.join(&name);
+        let second = absolute_path(&other_dir.join(&name)).unwrap();
         std::fs::write(&second, b"another fixture").unwrap();
 
         let mut history = RecentProjects::from_setting(None, false);
@@ -334,6 +334,68 @@ mod tests {
         assert_eq!(loaded.paths, vec![second.clone()]);
         assert_eq!(std::fs::read(&first).unwrap(), b"fixture project");
         assert_eq!(std::fs::read(&second).unwrap(), b"another fixture");
+    }
+
+    #[test]
+    fn recent_projects_long_missing_row_keeps_remove_clickable() {
+        let scratch = Scratch::new();
+        let name = format!("{}作品.morph", "long_name_".repeat(8));
+        let missing = absolute_path(&scratch.0.join(name)).unwrap();
+        let mut history = RecentProjects::from_setting(None, false);
+        history.record(&missing).unwrap();
+        let ctx = egui::Context::default();
+
+        let frame = |events: Vec<egui::Event>| {
+            let mut action = None;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340., 240.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        action = history.menu(ui);
+                    });
+                },
+            );
+            (output, action)
+        };
+
+        fn remove_center(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "除去" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(remove_center),
+                _ => None,
+            }
+        }
+
+        let (output, action) = frame(vec![]);
+        assert!(action.is_none());
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                remove_center(&shape.shape).filter(|pos| shape.clip_rect.contains(*pos))
+            })
+            .expect("long missing row must expose a visible remove button");
+        assert!(pos.x >= 0. && pos.x < 340.);
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![press(true)]);
+        let (_, action) = frame(vec![press(false)]);
+        assert!(matches!(action, Some(Action::Remove(path)) if path == missing));
+        assert_eq!(history.paths, vec![missing]);
     }
 
     #[test]
