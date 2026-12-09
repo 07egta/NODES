@@ -572,7 +572,8 @@ impl GraphCanvas {
     /// Discard gestures that refer to a previous graph snapshot.
     pub fn restore_graph(&mut self, graph: &nodes::model::Graph) {
         self.node_indices.update(&graph.nodes);
-        self.selected.retain(|id| self.node_indices.get(*id).is_some());
+        self.selected
+            .retain(|id| self.node_indices.get(*id).is_some());
         self.connecting = None;
         self.clear_node_drag();
         self.middle_pan_pointer = None;
@@ -4731,8 +4732,7 @@ mod premium_tests {
                     project.pan,
                     zoom,
                 );
-                let mut frame =
-                    |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
+                let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
                 frame(vec![egui::Event::PointerMoved(start)]);
                 frame(vec![primary_event(start, true)]);
                 for offset in offsets {
@@ -4771,8 +4771,12 @@ mod premium_tests {
         frame(vec![egui::Event::PointerMoved(start)]);
         frame(vec![primary_event(start, true)]);
         frame(vec![egui::Event::PointerMoved(start + egui::vec2(18., 0.))]);
-        frame(vec![egui::Event::PointerMoved(start + egui::vec2(1_000., 0.))]);
-        frame(vec![egui::Event::PointerMoved(start + egui::vec2(1_200., 0.))]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(1_000., 0.),
+        )]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(1_200., 0.),
+        )]);
         frame(vec![primary_event(start + egui::vec2(1_300., 0.), false)]);
         assert_eq!(project.graph.node(second).unwrap().position, [1_640., 120.]);
         assert_eq!(project.graph.node(first).unwrap().position, [60., 120.]);
@@ -4790,7 +4794,9 @@ mod premium_tests {
         let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
         frame(vec![egui::Event::PointerMoved(start)]);
         frame(vec![primary_event(start, true)]);
-        frame(vec![egui::Event::PointerMoved(start + egui::vec2(20., 30.))]);
+        frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(20., 30.),
+        )]);
         frame(vec![
             primary_event(end, false),
             egui::Event::PointerMoved(rect.min + egui::vec2(750., 450.)),
@@ -4862,7 +4868,9 @@ mod premium_tests {
             modifiers: egui::Modifiers::NONE,
         };
         let mut frame = |events| wire_frame(&ctx, &mut canvas, &mut project, false, events);
-        frame(vec![egui::Event::PointerMoved(start - egui::vec2(300., 0.))]);
+        frame(vec![egui::Event::PointerMoved(
+            start - egui::vec2(300., 0.),
+        )]);
         frame(vec![egui::Event::PointerMoved(start), middle(start, true)]);
         frame(vec![egui::Event::PointerMoved(start + egui::vec2(20., 5.))]);
         frame(vec![
