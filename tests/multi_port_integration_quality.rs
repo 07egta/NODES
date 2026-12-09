@@ -51,7 +51,9 @@ fn fixture(count: usize) -> PortProject {
     assert!(count >= 8 && (count - SOURCES).is_multiple_of(4));
     let mut graph = Graph::default();
     for source in 0..SOURCES {
-        let id = graph.add(NodeKind::Point, [0., source as f32 * 100.]).unwrap();
+        let id = graph
+            .add(NodeKind::Point, [0., source as f32 * 100.])
+            .unwrap();
         assert_eq!(id, source as NodeId);
         graph
             .bake_node(id, &sparse(points(source).map(Value::Point)))
@@ -300,8 +302,8 @@ fn native_copy_ai_edit_cluster_and_normal_save_reopen() {
         edited.outputs[&last].as_ref().unwrap(),
         &numbers(0, [2., 2., 1.])
     );
-    let inner = cluster::group_nodes(&mut normal.graph, &[start, start + 1, start + 2], "Inner")
-        .unwrap();
+    let inner =
+        cluster::group_nodes(&mut normal.graph, &[start, start + 1, start + 2], "Inner").unwrap();
     let outer = cluster::group_nodes(&mut normal.graph, &[inner, last], "Outer").unwrap();
     let before = normal.graph.clone();
     assert!(graph_api::apply(&mut normal.graph, &request).is_err());
@@ -310,10 +312,8 @@ fn native_copy_ai_edit_cluster_and_normal_save_reopen() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "nodes-quality-{}-{stamp}",
-        std::process::id()
-    )));
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("nodes-quality-{}-{stamp}", std::process::id())));
     std::fs::create_dir(&scratch.0).unwrap();
     let path = scratch.0.join("normal.morph");
     persistence::save(&path, &normal).unwrap();
