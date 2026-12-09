@@ -73,7 +73,11 @@ fn check_vessel(values: &[Value], expected: &Json) {
     let mut edges = BTreeMap::new();
     for &[a, b, c] in &mesh.triangles {
         assert!(a != b && b != c && c != a);
-        assert!([a, b, c].iter().all(|&i| (i as usize) < mesh.vertices.len()));
+        assert!(
+            [a, b, c]
+                .iter()
+                .all(|&i| (i as usize) < mesh.vertices.len())
+        );
         for (x, y) in [(a, b), (b, c), (c, a)] {
             *edges.entry((x.min(y), x.max(y))).or_insert(0_u32) += 1;
         }
