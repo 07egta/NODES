@@ -143,7 +143,9 @@ mod tests {
     fn legacy_grid(mesh: &Mesh, cell: f64) -> Grid {
         let mut grid = Grid::new();
         for (i, t) in mesh.triangles.iter().enumerate() {
-            let Some(tri) = triangle(mesh, t) else { continue };
+            let Some(tri) = triangle(mesh, t) else {
+                continue;
+            };
             let CellBounds { lo, hi } = CellBounds::from_triangle(tri, cell);
             for x in lo[0]..=hi[0] {
                 for y in lo[1]..=hi[1] {
@@ -288,10 +290,7 @@ mod tests {
         let mut mesh = Mesh::default();
         for i in 0..4096 {
             let x = f64::from(i) * 10.;
-            push_triangle(
-                &mut mesh,
-                [[x, 0., 0.], [x + 7., 7., 0.], [x, 0., 7.]],
-            );
+            push_triangle(&mut mesh, [[x, 0., 0.], [x + 7., 7., 0.], [x, 0., 7.]]);
         }
         let queries: Vec<_> = mesh
             .triangles
