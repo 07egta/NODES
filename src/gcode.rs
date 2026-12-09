@@ -345,7 +345,10 @@ pub(crate) fn bounds(points: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), String
 
 pub(crate) fn planned_layers(height: f64, layer: f64) -> Result<usize, String> {
     if !height.is_finite() || !layer.is_finite() || layer <= 0.0 {
-        return Err("形状の高さと層の高さに有限の数値を指定してください。層の高さは正の値が必要です。".into());
+        return Err(
+            "形状の高さと層の高さに有限の数値を指定してください。層の高さは正の値が必要です。"
+                .into(),
+        );
     }
     let mut count = 0usize;
     while (count as f64 + 0.5) * layer < height {
@@ -908,18 +911,19 @@ mod tests {
     #[test]
     fn resample_rejects_invalid_and_over_budget_counts_before_allocation() {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        for spacing in [
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            0.0,
-            -0.0,
-            -1.0,
-        ] {
-            assert!(resample_ring(&square, spacing).unwrap_err().contains("間隔"));
+        for spacing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, -1.0] {
+            assert!(
+                resample_ring(&square, spacing)
+                    .unwrap_err()
+                    .contains("間隔")
+            );
         }
         for spacing in [f64::from_bits(1), 1.0e-6] {
-            assert!(resample_ring(&square, spacing).unwrap_err().contains("上限"));
+            assert!(
+                resample_ring(&square, spacing)
+                    .unwrap_err()
+                    .contains("上限")
+            );
         }
         let large = [[0.0, 0.0], [1.0e6, 0.0], [1.0e6, 1.0e6], [0.0, 1.0e6]];
         assert!(resample_ring(&large, 0.2).unwrap_err().contains("上限"));
