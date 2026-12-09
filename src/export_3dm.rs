@@ -157,7 +157,10 @@ pub fn encode_scene(
 pub fn write_meshes(path: &Path, meshes: &[Mesh]) -> Result<u64, String> {
     let (bytes, warnings) = encode_meshes(meshes)?;
     if !warnings.is_empty() {
-        return Err(format!("3DM: 書き出しを中止しました。{}", warnings.join(" ")));
+        return Err(format!(
+            "3DM: 書き出しを中止しました。{}",
+            warnings.join(" ")
+        ));
     }
     persistence::atomic_write(path, |file| file.write_all(&bytes))?;
     u64::try_from(bytes.len()).map_err(|_| "3DM: ファイルの大きさを表せませんでした。".to_string())
@@ -226,7 +229,8 @@ fn append_meshes(
             ));
         }
         for (face_index, triangle) in mesh.triangles.iter().enumerate() {
-            let [Some(a), Some(b), Some(c)] = triangle.map(|index| mesh.vertices.get(index as usize))
+            let [Some(a), Some(b), Some(c)] =
+                triangle.map(|index| mesh.vertices.get(index as usize))
             else {
                 return Err(invalid_indices(source_index));
             };
