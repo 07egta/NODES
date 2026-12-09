@@ -118,9 +118,7 @@ fn nonuniform_rational_arc_inverse_matches_angle_and_native_clock() {
         [2.5, 6.5],
         [6.5, 2.5],
     ] {
-        let curve = base
-            .subcurve((start - 2.) / 8., (end - 2.) / 8.)
-            .unwrap();
+        let curve = base.subcurve((start - 2.) / 8., (end - 2.) / 8.).unwrap();
         let table = curve.length_table(&|| false).unwrap();
         let a = angle_at_native(start);
         let b = angle_at_native(end);
@@ -132,9 +130,7 @@ fn nonuniform_rational_arc_inverse_matches_angle_and_native_clock() {
             1.
         );
         let mut previous = 0.;
-        for f in [
-            0.001, 0.02, 0.125, 0.25, 0.49, 0.5, 0.51, 0.75, 0.9, 0.999,
-        ] {
+        for f in [0.001, 0.02, 0.125, 0.25, 0.49, 0.5, 0.51, 0.75, 0.9, 0.999] {
             // Distances come from the independent formula, not table.total().
             let s = exact_length * f;
             let t = table.parameter(&curve, s, &|| false).unwrap();
@@ -164,9 +160,8 @@ fn nonuniform_rational_arc_inverse_matches_angle_and_native_clock() {
 #[test]
 fn stationary_endpoint_inverse_has_analytic_parameter_not_just_point() {
     // C(t) = (9*t^2, 0, 0), so the speed is zero at the start.
-    let base = CurveGeometry::nurbs(
-        NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [9., 0., 0.]]).unwrap(),
-    );
+    let base =
+        CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [9., 0., 0.]]).unwrap());
     for reversed in [false, true] {
         let curve = if reversed {
             base.reversed()
