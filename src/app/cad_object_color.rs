@@ -104,7 +104,7 @@ pub(super) fn show(
             }
         }
         if let Some(mut editing) = draft.take() {
-            ui.label("RGBA（0–255）");
+            ui.label("RGBA (0-255)");
             ui.horizontal(|ui| {
                 for (channel, label) in editing.rgba.iter_mut().zip(["R ", "G ", "B ", "A "]) {
                     ui.add(egui::DragValue::new(channel).range(0..=255).prefix(label));
