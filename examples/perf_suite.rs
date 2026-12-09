@@ -62,10 +62,7 @@ fn check_eval(e: &Evaluation, n: usize, cached: usize) {
     assert_eq!((e.computed, e.cached), (n - cached, cached));
     assert_eq!(e.outputs.len(), n);
     assert!(e.outputs.values().all(Result::is_ok));
-    let value = e.outputs[&((n - 1) as NodeId)]
-        .as_ref()
-        .unwrap()
-        .branches[&vec![0]][0]
+    let value = e.outputs[&((n - 1) as NodeId)].as_ref().unwrap().branches[&vec![0]][0]
         .number()
         .unwrap();
     assert_eq!(value, n as f64 + 1.);
@@ -113,13 +110,7 @@ fn check_area(result: &(f64, [f64; 3]), side: usize) {
     near(result.1[2], 0.);
 }
 
-fn run(
-    case: &str,
-    scale: usize,
-    samples: usize,
-    warmups: usize,
-    dir: &Path,
-) -> (Json, Vec<f64>) {
+fn run(case: &str, scale: usize, samples: usize, warmups: usize, dir: &Path) -> (Json, Vec<f64>) {
     let n = [100, 1_000, 10_000][scale];
     let side = [16, 128, 400][scale];
     let stop = &|| false;
@@ -159,8 +150,7 @@ fn run(
                     || {
                         (0..count)
                             .map(|i| {
-                                data_tree::branch(black_box(&tree), &[7, i as u32])
-                                    .unwrap()[0]
+                                data_tree::branch(black_box(&tree), &[7, i as u32]).unwrap()[0]
                                     .number()
                                     .unwrap()
                             })
@@ -334,7 +324,10 @@ fn run(
                     },
                 )
             };
-            (json!({"vertices": mesh.vertices.len(), "triangles": mesh.triangles.len()}), times)
+            (
+                json!({"vertices": mesh.vertices.len(), "triangles": mesh.triangles.len()}),
+                times,
+            )
         }
         "project_save" | "project_load" => {
             let project = Project::new("fixed benchmark", chain(n));
@@ -425,11 +418,8 @@ fn peak_memory() -> Option<(u64, &'static str)> {
         #[link_name = "GetCurrentProcess"]
         fn get_current_process() -> *mut c_void;
         #[link_name = "K32GetProcessMemoryInfo"]
-        fn get_process_memory_info(
-            process: *mut c_void,
-            counters: *mut Counters,
-            size: u32,
-        ) -> i32;
+        fn get_process_memory_info(process: *mut c_void, counters: *mut Counters, size: u32)
+        -> i32;
     }
 
     let size = std::mem::size_of::<Counters>() as u32;
@@ -441,8 +431,10 @@ fn peak_memory() -> Option<(u64, &'static str)> {
     // SAFETY: the pseudo-handle is the current process; the writable buffer
     // matches the documented C layout and is valid for exactly size bytes.
     let ok = unsafe { get_process_memory_info(get_current_process(), &mut counters, size) };
-    (ok != 0 && counters.sizes[0] > 0)
-        .then_some((counters.sizes[0] as u64, "Windows PeakWorkingSetSize (bytes)"))
+    (ok != 0 && counters.sizes[0] > 0).then_some((
+        counters.sizes[0] as u64,
+        "Windows PeakWorkingSetSize (bytes)",
+    ))
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -452,7 +444,11 @@ fn peak_memory() -> Option<(u64, &'static str)> {
 
 fn main() {
     let args: Vec<_> = std::env::args().collect();
-    assert_eq!(args.len(), 6, "case scale samples warmups new-empty-directory");
+    assert_eq!(
+        args.len(),
+        6,
+        "case scale samples warmups new-empty-directory"
+    );
     let scale: usize = args[2].parse().unwrap();
     let samples: usize = args[3].parse().unwrap();
     let warmups: usize = args[4].parse().unwrap();
