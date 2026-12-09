@@ -78,8 +78,8 @@ fn check_mm_export(text: &str) {
 fn roundtrip(unit: &str, source: &str) {
     let mut text = source.to_owned();
     for phase in ["import", "roundtrip1", "roundtrip2"] {
-        let bodies = step_import(&text, &|| false)
-            .unwrap_or_else(|error| panic!("{unit}/{phase}: {error}"));
+        let bodies =
+            step_import(&text, &|| false).unwrap_or_else(|error| panic!("{unit}/{phase}: {error}"));
         let [body] = bodies.as_slice() else {
             panic!("{unit}/{phase}: expected one native solid");
         };
@@ -110,7 +110,10 @@ fn step_cm_box_roundtrip() {
 
 #[test]
 fn step_m_box_roundtrip() {
-    roundtrip("m", include_str!("fixtures/step/units_roundtrip/box_m.step"));
+    roundtrip(
+        "m",
+        include_str!("fixtures/step/units_roundtrip/box_m.step"),
+    );
 }
 
 #[test]
