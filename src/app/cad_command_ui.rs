@@ -1123,10 +1123,7 @@ mod tests {
             .runner
             .start_with_args(CommandKind::Line, &line, &project.graph, 1, [0.; 2])
             .unwrap();
-        let request = modal
-            .runner
-            .request_preview(&project.graph, 1, None)
-            .unwrap();
+        let request = modal.runner.request_preview(&project.graph, 1, None).unwrap();
         assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
         modal.runner.confirm(&mut project.graph, 1).unwrap();
         let before = project.clone();
@@ -1269,10 +1266,12 @@ mod tests {
         let items = modal.preview.as_ref().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(&items[0].tree, modal.runner.preview().unwrap());
+        let cached_items = Arc::downgrade(items);
         assert!(modal.preview_presented);
         assert_eq!(graph, before);
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert_cancelled_modal(&modal);
+        assert!(cached_items.upgrade().is_none());
         assert!(modal.job.is_none());
         assert!(modal.runner.confirm(&mut graph, 1).is_err());
         assert!(modal.runner.history().is_empty());
@@ -1359,5 +1358,84 @@ mod tests {
             assert_cancelled_modal(&modal);
             assert_eq!(graph, before);
         }
+    }
+
+    #[test]
+    fn cancel_fixture_click_visible_cancel_button_discards_draft() {
+        fn find_button(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "終了 / 取消 (Esc)" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_button),
+                _ => None,
+            }
+        }
+
+        fn draw(
+            ctx: &egui::Context,
+            modal: &mut CommandUi,
+            graph: &mut Graph,
+            events: Vec<egui::Event>,
+        ) -> egui::FullOutput {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    modal.poll(ctx);
+                    assert!(modal.show(ctx, graph, 1, None, None, [0.; 2]).is_none());
+                },
+            )
+        }
+
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        graph.add(nodes::model::NodeKind::Point, [3., 4.]).unwrap();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Box, &graph, 1, [0.; 2])
+            .unwrap();
+        modal.runner.submit(Arg::Point([1., 2., 3.])).unwrap();
+        modal.entry = "27".into();
+        modal.numeric_unit = NumericUnit::Centimeter;
+        let _ = draw(&ctx, &mut modal, &mut graph, vec![]);
+        let output = draw(&ctx, &mut modal, &mut graph, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| find_button(&shape.shape))
+            .expect("cancel button must be visible");
+        let _ = draw(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        for pressed in [true, false] {
+            let _ = draw(
+                &ctx,
+                &mut modal,
+                &mut graph,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert_cancelled_modal(&modal);
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, before);
     }
 }
