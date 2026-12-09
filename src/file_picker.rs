@@ -717,7 +717,9 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
     let name = path.file_name().ok_or_else(invalid)?.to_string_lossy();
     if name.trim().is_empty()
         || name.ends_with([' ', '.'])
-        || name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        || name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
     {
         return Err(invalid());
     }
@@ -734,7 +736,10 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
         .strip_prefix("COM")
         .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|suffix| {
-            matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
         })
     {
         return Err(invalid());
@@ -744,9 +749,15 @@ fn validate_export_filename(path: &Path) -> Result<(), String> {
 
 fn export_access_error(path: &Path, error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
-        format!("書き出し先へのアクセスが拒否されました。権限を確認してください: {}", path.display())
+        format!(
+            "書き出し先へのアクセスが拒否されました。権限を確認してください: {}",
+            path.display()
+        )
     } else {
-        format!("書き出し先を確認できませんでした: {}: {error}", path.display())
+        format!(
+            "書き出し先を確認できませんでした: {}: {error}",
+            path.display()
+        )
     }
 }
 
@@ -760,13 +771,19 @@ pub(crate) fn export_destination_exists(path: &Path) -> Result<bool, String> {
         .unwrap_or_else(|| Path::new("."));
     let directory = fs::metadata(parent).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
-            format!("書き出し先のフォルダーが見つかりません: {}", parent.display())
+            format!(
+                "書き出し先のフォルダーが見つかりません: {}",
+                parent.display()
+            )
         } else {
             export_access_error(parent, &error)
         }
     })?;
     if !directory.is_dir() {
-        return Err(format!("書き出し先がフォルダーではありません: {}", parent.display()));
+        return Err(format!(
+            "書き出し先がフォルダーではありません: {}",
+            parent.display()
+        ));
     }
     // A Windows directory's read-only attribute is not a write permission check.
     #[cfg(unix)]
@@ -1279,8 +1296,16 @@ mod directory_listing_tests {
                 ));
             }
             for invalid in [
-                "bad?.stl", "bad*.stl", "bad|name", "bad\u{0001}name",
-                "part.", "part ", "CON", "NUL.stl", "LPT1.stl", "COM².stl",
+                "bad?.stl",
+                "bad*.stl",
+                "bad|name",
+                "bad\u{0001}name",
+                "part.",
+                "part ",
+                "CON",
+                "NUL.stl",
+                "LPT1.stl",
+                "COM².stl",
                 "wrong.txt",
             ] {
                 let mut picker = FilePicker::new(task, directory.0.clone(), invalid.into());
@@ -1326,7 +1351,8 @@ mod directory_listing_tests {
         let directory = temp_directory("export-destination-cancel");
         let path = directory.0.join("existing.stl");
         fs::write(&path, b"keep").unwrap();
-        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "existing".into());
+        let mut picker =
+            FilePicker::new(FileTask::ExportStl, directory.0.clone(), "existing".into());
         assert!(picker.choose().is_none());
         let ctx = egui::Context::default();
         assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
@@ -1343,7 +1369,8 @@ mod directory_listing_tests {
         drop(picker);
 
         fs::create_dir(directory.0.join("collision.stl")).unwrap();
-        let mut picker = FilePicker::new(FileTask::ExportStl, directory.0.clone(), "collision".into());
+        let mut picker =
+            FilePicker::new(FileTask::ExportStl, directory.0.clone(), "collision".into());
         assert!(picker.choose().is_none());
         assert!(picker.error.as_ref().unwrap().contains("通常のファイル"));
         assert!(picker.overwrite.is_none());
@@ -1354,9 +1381,11 @@ mod directory_listing_tests {
         let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert!(export_access_error(Path::new("part.stl"), &error).contains("アクセスが拒否"));
         let directory = temp_directory("export-destination-missing");
-        assert!(export_destination_exists(&directory.0.join("missing/part.stl"))
-            .unwrap_err()
-            .contains("見つかりません"));
+        assert!(
+            export_destination_exists(&directory.0.join("missing/part.stl"))
+                .unwrap_err()
+                .contains("見つかりません")
+        );
     }
 
     #[cfg(unix)]
@@ -1376,7 +1405,11 @@ mod directory_listing_tests {
         let missing = directory.0.join("missing.stl");
         let link = directory.0.join("link.stl");
         symlink(&missing, &link).unwrap();
-        assert!(export_destination_exists(&link).unwrap_err().contains("通常のファイル"));
+        assert!(
+            export_destination_exists(&link)
+                .unwrap_err()
+                .contains("通常のファイル")
+        );
         assert!(!missing.exists());
     }
 

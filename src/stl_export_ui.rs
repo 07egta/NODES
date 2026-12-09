@@ -1324,7 +1324,11 @@ mod split_overwrite_tests {
         ui.approve_split_overwrite(&src);
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
-        assert!(std::fs::read(&base).unwrap().starts_with(b"NODES binary STL"));
+        assert!(
+            std::fs::read(&base)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
         assert!(ui.quick(&src).is_none());
         assert!(ui.split_overwrite.is_none());
         assert!(ui.take_output_stl_success());
