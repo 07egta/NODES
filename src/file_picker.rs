@@ -1025,7 +1025,14 @@ mod directory_listing_tests {
                 Some(NodeKind::ExactStepImport)
             );
         }
-        for name in ["model.STL", "model.OBJ", "model.3mf", "model.3dm", "model.GLTF", "model.glb"] {
+        for name in [
+            "model.STL",
+            "model.OBJ",
+            "model.3mf",
+            "model.3dm",
+            "model.GLTF",
+            "model.glb",
+        ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
             assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));

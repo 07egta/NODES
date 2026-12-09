@@ -47,8 +47,7 @@ enum FileReadError {
     Cancelled,
 }
 
-const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB を選んでください。";
+const NO_FILE: &str = "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -94,8 +93,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if path.is_empty() {
         return Err(NO_FILE.into());
     }
-    let format = format_of(Path::new(path))
-        .ok_or("STL・OBJ・3MF・3DM・glTF・GLB 以外のファイルは読み込めません。拡張子を確認してください。")?;
+    let format = format_of(Path::new(path)).ok_or(
+        "STL・OBJ・3MF・3DM・glTF・GLB 以外のファイルは読み込めません。拡張子を確認してください。",
+    )?;
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
