@@ -159,9 +159,8 @@ fn assert_export(report: &Json, file: &Path, argument: &Path, multiple: bool) {
     let mut small = 0;
     let mut large = 0;
     for facet in bytes[84..].chunks_exact(50) {
-        let x = [12, 24, 36].map(|offset| {
-            f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap()).abs()
-        });
+        let x = [12, 24, 36]
+            .map(|offset| f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap()).abs());
         if x == [3.0; 3] {
             small += 1;
         } else if x == [7.0; 3] {
@@ -242,7 +241,13 @@ fn missing_parent_and_directory_destination_fail_without_side_effects() {
     fs::write(&sentinel, b"directory sentinel").unwrap();
     let before = entries(&fixture.0);
     for path in [&missing, &directory] {
-        failure(&fixture.0, "export-stl", &[&source, path], 1, "export_failed");
+        failure(
+            &fixture.0,
+            "export-stl",
+            &[&source, path],
+            1,
+            "export_failed",
+        );
     }
     assert!(!missing_parent.exists());
     assert!(directory.is_dir());
@@ -311,7 +316,12 @@ fn windows_exclusive_handle_denies_replacement_and_retry_succeeds() {
         .open(&destination)
         .unwrap();
     // Prove that this handle actually prevents another writer from opening it.
-    assert!(fs::OpenOptions::new().write(true).open(&destination).is_err());
+    assert!(
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&destination)
+            .is_err()
+    );
     let before = entries(&fixture.0);
     failure(
         &fixture.0,
@@ -354,7 +364,10 @@ fn unix_denied_parent_preserves_destination_and_creates_no_output() {
     };
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
     let probe = directory.join("permission-probe");
-    let probe_result = fs::OpenOptions::new().write(true).create_new(true).open(&probe);
+    let probe_result = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
     match probe_result {
         Ok(file) => {
             // Root or a privileged runner can bypass mode bits. Never count
@@ -369,7 +382,13 @@ fn unix_denied_parent_preserves_destination_and_creates_no_output() {
     }
     let before = entries(&directory);
     for path in [&existing, &fresh] {
-        failure(&fixture.0, "export-stl", &[&source, path], 1, "export_failed");
+        failure(
+            &fixture.0,
+            "export-stl",
+            &[&source, path],
+            1,
+            "export_failed",
+        );
     }
     assert_eq!(fs::read(existing).unwrap(), b"existing bytes");
     assert!(!fresh.exists());
