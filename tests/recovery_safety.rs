@@ -339,11 +339,7 @@ fn independent_sessions_save_rotate_and_clear_without_clobbering() {
     let before = second_files.each_ref().map(|path| fs::read(path).unwrap());
     let damaged = first.path().to_path_buf();
     fs::write(&damaged, b"interrupted payload").unwrap();
-    assert!(
-        first
-            .save_or_rotate(&legacy, &project("A3", 6.))
-            .unwrap()
-    );
+    assert!(first.save_or_rotate(&legacy, &project("A3", 6.)).unwrap());
     first.clear().unwrap();
 
     for (path, bytes) in second_files.iter().zip(before) {
