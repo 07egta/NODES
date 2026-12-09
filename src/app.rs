@@ -7275,3 +7275,7 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "node_drag_history_tests.rs"]
+mod node_drag_history_tests;
