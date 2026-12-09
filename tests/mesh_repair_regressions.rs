@@ -446,6 +446,119 @@ fn a_reversed_inner_shell_still_subtracts_volume() {
     assert_volume_and_roundtrip(&outer, (64. - 1.) / 6.);
 }
 
+#[test]
+fn remesh_rejects_a_target_edge_longer_than_the_input_quickly() {
+    // A 1 mm cube remeshed to 100 m edges used to collapse into hub vertices and take minutes.
+    let small = cube(1., [0., 0., 0.]);
+    let started = std::time::Instant::now();
+    let error = nodes::mesh_tools::remesh(&small, 1e5, 5, &|| false).unwrap_err();
+    assert!(error.contains("形状の大きさ"), "{error}");
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "took {:?}",
+        started.elapsed()
+    );
+    // A normal target on the same cube still remeshes.
+    assert!(nodes::mesh_tools::remesh(&small, 0.5, 2, &|| false).is_ok());
+}
+
+/// Regression tests moved from mesh_closest_distance_ranking.rs.
+mod mesh_closest_distance_ranking {
+    use nodes::engine::Evaluator;
+    use nodes::model::{NodeKind as K, Value};
+    use nodes::persistence::decode_project;
+
+    #[test]
+    fn saved_mesh_nearest_distinguishes_gap_edges_regardless_of_face_order() {
+        let p =
+            decode_project(include_bytes!("fixtures/mesh_closest_normal_offset.morph")).unwrap();
+        let saved = serde_json::to_vec(&p).unwrap();
+        let reopened = decode_project(&saved).unwrap();
+        let r = Evaluator::default().evaluate(&reopened.graph, &|| false);
+        for (id, expected) in [
+            (13, [0.001, 0., 0.]), // Far, left triangle enumerated first
+            (14, [0.001, 0., 0.]), // Far, right triangle enumerated first
+            (16, [0.001, 0., 0.]), // Near control
+            (18, [0., 0., 0.]),    // True tie selects the first triangle
+            (19, [0.001, 0., 0.]), // True tie in the opposite order
+        ] {
+            assert_eq!(p.graph.node(id).unwrap().kind, K::MeshClosest);
+            let v = &r.outputs[&id].as_ref().unwrap().branches[&vec![0]];
+            assert!(
+                matches!(v.as_slice(), [Value::Point(point)] if *point == expected),
+                "{id}: {v:?}"
+            );
+        }
+    }
+}
+
+/// Regression tests moved from mesh_face_slope_precision.rs.
+mod mesh_face_slope_precision {
+    use nodes::engine::Evaluator;
+    use nodes::gh_params_mesh::run_item;
+    use nodes::model::{Graph, Mesh, NodeKind as K, Value};
+    use nodes::persistence::{Project, decode_project};
+    use std::sync::Arc;
+
+    #[test]
+    fn saved_shallow_triangles_keep_their_nonzero_slope() {
+        let mut g = Graph::default();
+        let mut cases = Vec::new();
+        for height in [1e-7_f64, 1e-8_f64] {
+            for reverse in [false, true] {
+                let triangle = g.add(K::MeshTriangleFrom3, [0.; 2]).unwrap();
+                let mut coords = [[0., 0., 0.], [10., 0., height], [0., 10., 0.]];
+                if reverse {
+                    coords.swap(1, 2);
+                }
+                for (xyz, port) in coords.into_iter().zip(["a", "b", "c"]) {
+                    let point = g.add(K::Point, [0.; 2]).unwrap();
+                    for (key, value) in ["x", "y", "z"].into_iter().zip(xyz) {
+                        g.node_mut(point).unwrap().params.insert(key.into(), value);
+                    }
+                    g.connect(point, triangle, port).unwrap();
+                }
+                let slope = g.add(K::MeshFaceSlope, [0.; 2]).unwrap();
+                g.connect(triangle, slope, "mesh").unwrap();
+                let angle = (height / 10.).atan().to_degrees();
+                cases.push((slope, if reverse { 180. - angle } else { angle }));
+            }
+        }
+        let saved = serde_json::to_vec(&Project::new("Face slope precision", g)).unwrap();
+        let graph = decode_project(&saved).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        for (slope, expected) in cases {
+            let measured = result.outputs[&slope].as_ref().unwrap().branches[&vec![0]][0]
+                .number()
+                .unwrap();
+            assert!(
+                (measured - expected).abs() < 1e-12,
+                "{measured} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_and_undefined_face_angles_keep_existing_behavior() {
+        for (points, order, angle) in [
+            ([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [0, 1, 2], 0.),
+            ([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], [0, 2, 1], 180.),
+            ([[0., 0., 0.], [0., 1., 0.], [0., 0., 1.]], [0, 1, 2], 90.),
+            ([[0., 0., 0.], [1., 0., 1.], [0., 1., 0.]], [0, 1, 2], 45.),
+            ([[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]], [0, 1, 2], 90.),
+        ] {
+            let mesh = Value::Mesh(Arc::new(Mesh {
+                vertices: points.to_vec(),
+                triangles: vec![order],
+            }));
+            let measured = run_item(K::MeshFaceSlope, &[&mesh], &|| false).unwrap()[0]
+                .number()
+                .unwrap();
+            assert!((measured - angle).abs() < 1e-12);
+        }
+    }
+}
+
 /// Regression tests moved from mesh_volume_centroid_topology.rs.
 mod mesh_volume_centroid_topology {
     use nodes::engine::Evaluator;
