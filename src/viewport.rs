@@ -741,12 +741,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused
-                && self.box_select_enabled
-                && items.is_some()
-                && self.cage_overlay.is_none()
-                && !gumball_used;
+        let box_available = focused
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !gumball_used;
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
