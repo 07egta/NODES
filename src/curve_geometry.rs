@@ -2503,8 +2503,8 @@ mod arc_length_batch_tests {
         }
 
         let radius = 24.;
-        let arc = CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., PI / 2.)
-            .unwrap();
+        let arc =
+            CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., PI / 2.).unwrap();
         let table = arc.length_table(&|| false).unwrap();
         assert!((table.total() - radius * PI / 2.).abs() < 1e-8);
         let mut cursor = table.cursor(&arc);
@@ -2636,7 +2636,11 @@ mod arc_length_batch_tests {
         for [a, r] in [[0., 0.], [f64::NAN, 1e-9], [-1., 1e-9], [1., 1e-9]] {
             assert!(curve.length_table_with_tolerance(a, r, &|| false).is_err());
         }
-        assert!(curve.length_table_with_tolerance(1e-12, 1e-12, &|| true).is_err());
+        assert!(
+            curve
+                .length_table_with_tolerance(1e-12, 1e-12, &|| true)
+                .is_err()
+        );
 
         let mut table = LengthTable::new(9, DEFAULT_ARC_TOLERANCE);
         let big = 2_f64.powi(53);
@@ -2661,8 +2665,7 @@ mod arc_length_batch_tests {
         for i in 1..512 {
             let target = leaf.len * i as f64 / 512.;
             let mut work = 0;
-            let a = bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None)
-                .unwrap();
+            let a = bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None).unwrap();
             plain_work += work;
             work = 0;
             let b = bisect_arc_inverse(
@@ -2697,8 +2700,7 @@ mod arc_length_batch_tests {
             if let Some(t) = try_arc_inverse(leaf, &curve, target, &|| false).unwrap() {
                 let mut work = 0;
                 let reference =
-                    bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None)
-                        .unwrap();
+                    bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None).unwrap();
                 assert!((t - reference).abs() <= (leaf.hi - leaf.lo) / 2_f64.powi(41));
                 accepted += 1;
             }
@@ -2729,8 +2731,7 @@ mod arc_length_batch_tests {
             let prefix = if j == 0 { 0. } else { table.leaves[j - 1].end };
             let mut work = 0;
             black_box(
-                bisect_arc_inverse(leaf, &curve, s - prefix, &|| false, &mut work, None)
-                    .unwrap(),
+                bisect_arc_inverse(leaf, &curve, s - prefix, &|| false, &mut work, None).unwrap(),
             );
         }
         let baseline = start.elapsed();
