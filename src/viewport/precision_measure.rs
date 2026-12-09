@@ -120,13 +120,17 @@ fn label(value: f64, kind: Kind) -> String {
     }
 }
 
-fn detailed_label(value: f64, kind: Kind) -> String {
-    let unit = kind.unit();
+// Preserve the existing detailed precision, without the unit for numeric paste.
+fn detailed_number(value: f64) -> String {
     if value != 0.0 && !(0.001..1.0e9).contains(&value) {
-        format!("{value:e} {unit}")
+        format!("{value:e}")
     } else {
-        format!("{value} {unit}")
+        format!("{value}")
     }
+}
+
+fn detailed_label(value: f64, kind: Kind) -> String {
+    format!("{} {}", detailed_number(value), kind.unit())
 }
 
 impl Measurement {
@@ -296,6 +300,49 @@ impl PrecisionMeasure {
         }
     }
 
+    // An old result is never a substitute for a pending or failed measurement.
+    fn confirmed_result(&self) -> Option<Measurement> {
+        if self.capturing() || self.error.is_some() {
+            return None;
+        }
+        self.result
+            .filter(|result| result.kind == self.kind && result.value.is_finite())
+    }
+
+    fn numeric_input_changed(&mut self) {
+        // Editing numeric coordinates invalidates their previous result, but
+        // does not interfere with an independent in-progress 3D capture.
+        if !self.capturing() {
+            self.clear();
+        }
+    }
+
+    fn result_controls(&self, ui: &mut egui::Ui) -> egui::Response {
+        let result = self.confirmed_result();
+        if let Some(result) = result {
+            ui.label(format!(
+                "計測結果（確定時の座標・詳細値）: {}",
+                result.display_text(true)
+            ));
+        } else if self.error.is_some() && !self.capturing() {
+            ui.label("計測結果: 失敗");
+        } else {
+            ui.label("計測結果: 未確定");
+        }
+        if let Some(error) = self.error {
+            ui.colored_label(crate::theme::error(), error);
+        }
+        let copy = ui
+            .add_enabled(result.is_some(), egui::Button::new("数値をコピー"))
+            .on_hover_text("丸め前の数値のみ。単位と近似の印は含まれません。");
+        if copy.clicked()
+            && let Some(result) = result
+        {
+            ui.ctx().copy_text(detailed_number(result.value));
+        }
+        copy
+    }
+
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
         let previous_kind = self.kind;
         ui.horizontal_wrapped(|ui| {
@@ -303,7 +350,7 @@ impl PrecisionMeasure {
             ui.selectable_value(&mut self.kind, Kind::Angle, "角度");
             ui.selectable_value(&mut self.kind, Kind::Radius, "半径");
         });
-        if self.kind != previous_kind && self.capturing() {
+        if self.kind != previous_kind {
             self.clear();
         }
         ui.horizontal_wrapped(|ui| {
@@ -328,9 +375,15 @@ impl PrecisionMeasure {
             Kind::Radius => &["中心", "円周上の点"],
         };
         ui.label("X,Y,Z（mm・指数表記可）。形状は変更しません。");
+        let mut edited = false;
         for (name, input) in names.iter().zip(&mut self.inputs) {
             ui.label(*name);
-            ui.add(egui::TextEdit::singleline(input).hint_text("0,0,0"));
+            edited |= ui
+                .add(egui::TextEdit::singleline(input).hint_text("0,0,0"))
+                .changed();
+        }
+        if edited {
+            self.numeric_input_changed();
         }
         ui.horizontal(|ui| {
             if ui.button("計測").clicked() {
@@ -351,15 +404,7 @@ impl PrecisionMeasure {
                 self.clear();
             }
         });
-        if let Some(result) = self.result {
-            ui.label(format!(
-                "計測結果（確定時の座標・詳細値）: {}",
-                result.display_text(true)
-            ));
-        }
-        if let Some(error) = self.error {
-            ui.colored_label(crate::theme::error(), error);
-        }
+        let _ = self.result_controls(ui);
     }
 
     pub(super) fn paint(
@@ -599,11 +644,7 @@ mod tests {
             distance: 100.0,
         };
         let cases = [
-            (
-                [[0.0; 3], [10.0, 0.0, 0.0], [0.0; 3]],
-                "距離 10.0 mm",
-                true,
-            ),
+            ([[0.0; 3], [10.0, 0.0, 0.0], [0.0; 3]], "距離 10.0 mm", true),
             (
                 [[1000.0, 0.0, 0.0], [1010.0, 0.0, 0.0], [0.0; 3]],
                 "計測結果: 距離 10.0 mm",
@@ -644,6 +685,138 @@ mod tests {
             } else {
                 assert!(readout.min.y > 270.0);
             }
+        }
+    }
+
+    #[test]
+    fn copy_number_preserves_detailed_precision_and_units_stay_in_display() {
+        for kind in [Kind::Distance, Kind::Angle, Kind::Radius] {
+            for value in [0.0, 1e-200, 0.123456789, 90.0, 1e14 + 0.25] {
+                let result = Measurement {
+                    kind,
+                    points: [[0.0; 3]; 3],
+                    value,
+                    approximate: true,
+                };
+                let copied = detailed_number(result.value);
+                assert_eq!(copied.parse::<f64>().unwrap().to_bits(), value.to_bits());
+                assert_eq!(
+                    result.display_text(true),
+                    format!("{} 近似 {copied} {}", kind.name(), kind.unit())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pending_failed_edited_and_cleared_results_cannot_be_copied() {
+        let mut m = PrecisionMeasure::default();
+        assert!(m.confirmed_result().is_none());
+        m.begin_capture();
+        m.capture_hit(Some(([0.0; 3], false)), 7);
+        assert!(m.confirmed_result().is_none());
+        m.capture_hit(None, 7);
+        assert!(m.confirmed_result().is_none());
+        m.capture_hit(Some(([3.0, 4.0, 12.0], false)), 7);
+        assert_eq!(m.confirmed_result().unwrap().value, 13.0);
+        m.numeric_input_changed();
+        assert!(m.confirmed_result().is_none());
+        m.kind = Kind::Radius;
+        m.begin_capture();
+        m.capture_hit(Some(([0.0; 3], false)), 8);
+        m.capture_hit(Some(([0.0; 3], false)), 8);
+        assert!(m.error.is_some());
+        assert!(!m.capturing());
+        assert!(m.confirmed_result().is_none());
+        m.clear();
+        assert!(m.confirmed_result().is_none());
+    }
+
+    // Exercise the actual egui button and clipboard output, not OS clipboard
+    // ownership (which requires an interactive Windows desktop).
+    fn result_frame(
+        m: &PrecisionMeasure,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Pos2) {
+        let mut center = Pos2::ZERO;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    center = m.result_controls(ui).rect.center();
+                });
+            },
+        );
+        (output, center)
+    }
+
+    #[test]
+    fn result_display_and_actual_copy_button_fixture() {
+        let points = [[0.0; 3], [0.123456789, 0.0, 0.0], [0.0; 3]];
+        let mut result = measure(Kind::Distance, points).unwrap();
+        result.approximate = true;
+        let cases = [
+            (
+                PrecisionMeasure {
+                    result: Some(result),
+                    ..Default::default()
+                },
+                "計測結果（確定時の座標・詳細値）: 距離 近似 0.123456789 mm",
+                Some("0.123456789"),
+            ),
+            (
+                PrecisionMeasure::default(),
+                "計測結果: 未確定",
+                None,
+            ),
+            (
+                PrecisionMeasure {
+                    error: Some("計測失敗"),
+                    ..Default::default()
+                },
+                "計測結果: 失敗",
+                None,
+            ),
+            (
+                PrecisionMeasure {
+                    capture: Some(Capture::default()),
+                    ..Default::default()
+                },
+                "計測結果: 未確定",
+                None,
+            ),
+        ];
+        for (m, expected, clipboard) in cases {
+            let ctx = egui::Context::default();
+            let (initial, center) = result_frame(&m, &ctx, Vec::new());
+            assert!(initial.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+            }));
+            let event = |pressed| egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (pressed, _) =
+                result_frame(&m, &ctx, vec![egui::Event::PointerMoved(center), event(true)]);
+            let (released, _) = result_frame(&m, &ctx, vec![event(false)]);
+            let copies: Vec<_> = pressed
+                .platform_output
+                .commands
+                .iter()
+                .chain(&released.platform_output.commands)
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(copies, clipboard.into_iter().collect::<Vec<_>>());
         }
     }
 
