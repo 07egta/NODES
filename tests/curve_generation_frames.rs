@@ -133,12 +133,22 @@ fn empty_spline_branches_are_empty_instead_of_errors() {
         ),
         (
             K::CurveWeightedNurbs,
-            vec![&empty[..], &empty[..], &empty[..], &degree[..], &segments[..]],
+            vec![
+                &empty[..],
+                &empty[..],
+                &empty[..],
+                &degree[..],
+                &segments[..],
+            ],
         ),
     ] {
         assert!(run_list(kind, &lists, &|| false).unwrap().is_empty());
     }
-    let pts = [point([0., 0., 0.]), point([1., 0., 0.]), point([2., 1., 0.])];
+    let pts = [
+        point([0., 0., 0.]),
+        point([1., 0., 0.]),
+        point([2., 1., 0.]),
+    ];
     assert!(run_list(K::CurveWeightedNurbs, &[&pts], &|| false).is_err());
 }
 
