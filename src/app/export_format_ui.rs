@@ -148,7 +148,10 @@ mod tests {
 
     #[test]
     fn export_format_catalog_matches_all_existing_mesh_formats_once() {
-        let entries: Vec<_> = GROUPS.iter().flat_map(|(_, entries)| entries.iter()).collect();
+        let entries: Vec<_> = GROUPS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .collect();
         assert_eq!(entries.len(), OutputFormat::ALL.len() + 4);
         for format in OutputFormat::ALL {
             let matching: Vec<_> = entries
@@ -156,7 +159,11 @@ mod tests {
                 .filter(|entry| entry.route == Route::Mesh(format))
                 .collect();
             assert_eq!(matching.len(), 1);
-            assert!(matching[0].title.contains(&format!(".{}", format.extension())));
+            assert!(
+                matching[0]
+                    .title
+                    .contains(&format!(".{}", format.extension()))
+            );
             assert_eq!(matching[0].shapes, MESH);
         }
         for route in [Route::Step, Route::Iges, Route::Rhino, Route::VaseGcode] {

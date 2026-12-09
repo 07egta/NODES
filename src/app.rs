@@ -4014,7 +4014,8 @@ impl NodesApp {
             return;
         }
         let step_ready = self.command_context().step_export_ready;
-        if let Some(format) = export_format_ui::show(ctx, &mut self.export_formats_open, step_ready) {
+        if let Some(format) = export_format_ui::show(ctx, &mut self.export_formats_open, step_ready)
+        {
             use export_format_ui::Route;
             match format {
                 Route::Mesh(format) => self.stl_export.open_format(format),
