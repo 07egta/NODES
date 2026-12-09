@@ -1005,7 +1005,10 @@ mod generation_regressions {
             Value::Number(5.),
             Value::Number(seed as f64),
         ];
-        run_item(NodeKind::Random, &args.iter().collect::<Vec<_>>(), &|| false).unwrap()
+        run_item(NodeKind::Random, &args.iter().collect::<Vec<_>>(), &|| {
+            false
+        })
+        .unwrap()
     }
 
     #[test]

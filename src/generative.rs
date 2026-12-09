@@ -433,11 +433,7 @@ pub(crate) fn estimate(kind: NodeKind, a: &[&Value]) -> Result<(usize, usize), S
         HexPanels => grid_count(count(a, 0, 64)?, count(a, 1, 64)?, 0)?,
         GridArray => grid_count(count(a, 1, 32)?, count(a, 2, 32)?, 0)?,
         TriPanels => 2 * count(a, 0, 32)? * count(a, 1, 32)?,
-        RadialGrid => grid_count(
-            count(a, 0, MAX_ITEMS - 1)?,
-            count(a, 1, MAX_ITEMS - 1)?,
-            1,
-        )?,
+        RadialGrid => grid_count(count(a, 0, MAX_ITEMS - 1)?, count(a, 1, MAX_ITEMS - 1)?, 1)?,
         FractalTree => (1usize << count(a, 3, 10)?) - 1,
         PopulateMesh => count(a, 1, MAX_ITEMS)?,
         CurveArray => count(a, 2, 128)?,
