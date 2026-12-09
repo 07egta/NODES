@@ -34,8 +34,7 @@ fn sphere_resolution_against_analytic_radius_and_volume() {
     let extent = 2.3;
     let exact_volume = 4.0 * PI * radius.powi(3) / 3.0;
     for (res, volume_tolerance) in [(16, 0.15), (32, 0.05), (48, 0.025)] {
-        let mesh = mesh_field(extent, res, |p| Ok(sphere_sdf(p, radius)), &|| false)
-            .unwrap();
+        let mesh = mesh_field(extent, res, |p| Ok(sphere_sdf(p, radius)), &|| false).unwrap();
         check_topology(&mesh);
         let error = mesh
             .vertices
@@ -44,7 +43,9 @@ fn sphere_resolution_against_analytic_radius_and_volume() {
             .fold(0.0_f64, f64::max);
         let pitch = 2.0 * extent / res as f64;
         let relative_volume = (volume(&mesh).abs() - exact_volume).abs() / exact_volume;
-        println!("sphere res={res} max_vertex_error={error} relative_volume_error={relative_volume}");
+        println!(
+            "sphere res={res} max_vertex_error={error} relative_volume_error={relative_volume}"
+        );
         assert!(error <= 3.0 * pitch * pitch / radius);
         assert!(relative_volume <= volume_tolerance);
     }
@@ -67,7 +68,10 @@ fn clipped_gyroid_band_is_audited_at_two_resolutions() {
             .iter()
             .map(|&p| field(p).abs())
             .fold(0.0_f64, f64::max);
-        println!("gyroid res={res} max_level_residual={error} faces={}", mesh.triangles.len());
+        println!(
+            "gyroid res={res} max_level_residual={error} faces={}",
+            mesh.triangles.len()
+        );
         // Conservative continuity-based bound on sampled residual, not a
         // Hausdorff bound or a wall-thickness/printability certificate.
         let pitch = 4.0 / res as f64;
