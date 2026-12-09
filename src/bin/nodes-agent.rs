@@ -54,8 +54,10 @@ impl Budget {
 
     fn commit(&self) -> Result<(), String> {
         self.check()?;
-        self.cancelled.compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| ()).map_err(|_| "cancelled before commit".into())
+        self.cancelled
+            .compare_exchange(RUNNING, COMPLETED, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| ())
+            .map_err(|_| "cancelled before commit".into())
     }
 
     fn check(&self) -> Result<(), String> {
@@ -150,8 +152,10 @@ struct Workspace {
 impl Workspace {
     fn new(graph: Graph, permissions: Permissions) -> Result<Self, String> {
         validate_workspace(&graph)?;
-        let epoch = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(|_| "system clock before epoch")?.as_nanos();
+        let epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "system clock before epoch")?
+            .as_nanos();
         Ok(Self {
             project: format!("local-{}-{epoch}", std::process::id()),
             graph,
@@ -184,7 +188,12 @@ impl Workspace {
                 let page: CatalogPage = decode(args)?;
                 let catalog = graph_api::catalog();
                 let total = catalog.nodes.len();
-                let nodes: Vec<_> = catalog.nodes.into_iter().skip(page.offset).take(PAGE).collect();
+                let nodes: Vec<_> = catalog
+                    .nodes
+                    .into_iter()
+                    .skip(page.offset)
+                    .take(PAGE)
+                    .collect();
                 Ok(json!({
                     "api_version": catalog.api_version, "total": total,
                     "next_offset": next_offset(page.offset, nodes.len(), total), "nodes": nodes
@@ -203,8 +212,14 @@ impl Workspace {
                 let arg: GraphPage = decode(args)?;
                 self.verify(&arg.project, arg.revision)?;
                 let total = self.graph.nodes.len();
-                let nodes: Vec<_> = self.graph.nodes.iter().skip(arg.offset).take(PAGE)
-                    .map(node_json).collect();
+                let nodes: Vec<_> = self
+                    .graph
+                    .nodes
+                    .iter()
+                    .skip(arg.offset)
+                    .take(PAGE)
+                    .map(node_json)
+                    .collect();
                 Ok(json!({
                     "revision": self.revision, "total": total,
                     "next_offset": next_offset(arg.offset, nodes.len(), total), "nodes": nodes
@@ -227,8 +242,11 @@ impl Workspace {
                 if request.edits.is_empty() || request.edits.len() > MAX_EDITS {
                     return Err("transaction must contain 1 to 128 edits".into());
                 }
-                let additions = request.edits.iter()
-                    .filter(|edit| matches!(edit, graph_api::Edit::Add { .. })).count();
+                let additions = request
+                    .edits
+                    .iter()
+                    .filter(|edit| matches!(edit, graph_api::Edit::Add { .. }))
+                    .count();
                 if self.graph.nodes.len().saturating_add(additions) > MAX_NODES {
                     return Err("transaction may exceed workspace node limit".into());
                 }
@@ -239,8 +257,10 @@ impl Workspace {
                 let aliases = graph_api::apply(&mut candidate, &request)?;
                 validate_workspace(&candidate)?;
                 let revision = self.revision.checked_add(1).ok_or("revision exhausted")?;
-                let aliases: BTreeMap<_, _> = aliases.into_iter()
-                    .map(|(alias, id)| (alias, id.to_string())).collect();
+                let aliases: BTreeMap<_, _> = aliases
+                    .into_iter()
+                    .map(|(alias, id)| (alias, id.to_string()))
+                    .collect();
                 let result = json!({"revision": revision, "aliases": aliases, "committed": true});
                 budget.commit()?;
                 self.graph = candidate;
@@ -257,16 +277,22 @@ impl Workspace {
                     return Err("evaluation cancelled".into());
                 }
                 let mut weight = 0usize;
-                for tree in evaluation.outputs.values().filter_map(|result| result.as_ref().ok()) {
+                for tree in evaluation
+                    .outputs
+                    .values()
+                    .filter_map(|result| result.as_ref().ok())
+                {
                     budget.check()?;
                     weight = weight.saturating_add(tree.weight());
                     if weight > MAX_RETAINED_WEIGHT {
                         return Err("evaluated data exceeds retention budget".into());
                     }
                 }
-                let report = nodes::diagnostics::diagnose_cancellable(
-                    &self.graph, &evaluation, || budget.stopped(),
-                ).ok_or("diagnostics cancelled")?;
+                let report =
+                    nodes::diagnostics::diagnose_cancellable(&self.graph, &evaluation, || {
+                        budget.stopped()
+                    })
+                    .ok_or("diagnostics cancelled")?;
                 let result = json!({
                     "revision": self.revision, "summary": report.summary,
                     "manufacturability_verified": false
@@ -279,9 +305,11 @@ impl Workspace {
                 let arg: GraphPage = decode(args)?;
                 self.verify(&arg.project, arg.revision)?;
                 let evaluated = self.evaluation()?;
-                let errors: Vec<_> = evaluated.outputs.iter().filter_map(|(id, result)| {
-                    result.as_ref().err().map(|error| (id, error))
-                }).collect();
+                let errors: Vec<_> = evaluated
+                    .outputs
+                    .iter()
+                    .filter_map(|(id, result)| result.as_ref().err().map(|error| (id, error)))
+                    .collect();
                 let total = errors.len();
                 let items: Vec<_> = errors.into_iter().skip(arg.offset).take(PAGE)
                     .map(|(id, error)| json!({
@@ -297,8 +325,12 @@ impl Workspace {
                 let arg: NodeArg = decode(args)?;
                 self.verify(&arg.project, arg.revision)?;
                 let id = node_id(&arg.node)?;
-                let tree = self.evaluation()?.outputs.get(&id)
-                    .ok_or("no evaluated output for node")?.as_ref()
+                let tree = self
+                    .evaluation()?
+                    .outputs
+                    .get(&id)
+                    .ok_or("no evaluated output for node")?
+                    .as_ref()
                     .map_err(|_| "node evaluation failed; see agent_errors")?;
                 let mut kinds = BTreeMap::<String, usize>::new();
                 let mut mesh_vertices = 0usize;
@@ -356,8 +388,12 @@ impl Workspace {
                 if evaluation.outputs.values().any(Result::is_err) {
                     return Err("export requires an evaluation with no node errors".into());
                 }
-                let tree = evaluation.outputs.get(&id).ok_or("unknown output")?
-                    .as_ref().map_err(|_| "node evaluation failed")?;
+                let tree = evaluation
+                    .outputs
+                    .get(&id)
+                    .ok_or("unknown output")?
+                    .as_ref()
+                    .map_err(|_| "node evaluation failed")?;
                 let mut bodies: Vec<Mesh> = Vec::new();
                 let mut size = 0usize;
                 for item in tree.branches.values().flatten() {
@@ -365,8 +401,10 @@ impl Workspace {
                     let CadValue::Mesh(mesh) = item else {
                         return Err("only explicit mesh values can be exported".into());
                     };
-                    size = size.saturating_add(mesh.vertices.len())
-                        .saturating_add(mesh.triangles.len()).saturating_add(1);
+                    size = size
+                        .saturating_add(mesh.vertices.len())
+                        .saturating_add(mesh.triangles.len())
+                        .saturating_add(1);
                     if size > MAX_EXPORT_ITEMS {
                         return Err("inline export exceeds mesh budget".into());
                     }
@@ -397,8 +435,11 @@ impl Workspace {
 }
 
 fn node_json(node: &nodes::model::Node) -> Value {
-    let inputs: BTreeMap<_, _> = node.inputs.iter()
-        .map(|(key, source)| (key, source.to_string())).collect();
+    let inputs: BTreeMap<_, _> = node
+        .inputs
+        .iter()
+        .map(|(key, source)| (key, source.to_string()))
+        .collect();
     json!({
         "id": node.id.to_string(), "kind": node.kind, "params": node.params,
         "inputs": inputs, "disabled": node.off, "position": node.position
@@ -416,26 +457,47 @@ fn edit_schema() -> Value {
         "minItems": 2, "maxItems": 2});
     let kind = json!({"type": "string"});
     let variants = [
-        object(json!({"op":{"const":"add"}, "alias":alias, "kind":kind,
-            "position":position}), &["op", "alias", "kind", "position"]),
-        object(json!({"op":{"const":"connect"}, "from":alias, "to":alias,
-            "input":alias}), &["op", "from", "to", "input"]),
-        object(json!({"op":{"const":"set"}, "node":alias, "input":alias,
-            "value":{"type":"number"}}), &["op", "node", "input", "value"]),
-        object(json!({"op":{"const":"disconnect"}, "to":alias, "input":alias}),
-            &["op", "to", "input"]),
-        object(json!({"op":{"const":"reset"}, "node":alias, "input":alias}),
-            &["op", "node", "input"]),
-        object(json!({"op":{"const":"move"}, "node":alias, "position":position}),
-            &["op", "node", "position"]),
-        object(json!({"op":{"const":"remove"}, "node":alias}), &["op", "node"]),
+        object(
+            json!({"op":{"const":"add"}, "alias":alias, "kind":kind,
+            "position":position}),
+            &["op", "alias", "kind", "position"],
+        ),
+        object(
+            json!({"op":{"const":"connect"}, "from":alias, "to":alias,
+            "input":alias}),
+            &["op", "from", "to", "input"],
+        ),
+        object(
+            json!({"op":{"const":"set"}, "node":alias, "input":alias,
+            "value":{"type":"number"}}),
+            &["op", "node", "input", "value"],
+        ),
+        object(
+            json!({"op":{"const":"disconnect"}, "to":alias, "input":alias}),
+            &["op", "to", "input"],
+        ),
+        object(
+            json!({"op":{"const":"reset"}, "node":alias, "input":alias}),
+            &["op", "node", "input"],
+        ),
+        object(
+            json!({"op":{"const":"move"}, "node":alias, "position":position}),
+            &["op", "node", "position"],
+        ),
+        object(
+            json!({"op":{"const":"remove"}, "node":alias}),
+            &["op", "node"],
+        ),
     ];
-    object(json!({
-        "project": {"type":"string", "minLength":1,"maxLength":128}, "revision": {"type":"integer", "minimum":0},
-        "request": object(json!({"api_version":{"const":graph_api::API_VERSION},
-            "edits":{"type":"array", "minItems":1, "maxItems":MAX_EDITS,
-                "items":{"oneOf":variants}}}), &["api_version", "edits"])
-    }), &["project", "revision", "request"])
+    object(
+        json!({
+            "project": {"type":"string", "minLength":1,"maxLength":128}, "revision": {"type":"integer", "minimum":0},
+            "request": object(json!({"api_version":{"const":graph_api::API_VERSION},
+                "edits":{"type":"array", "minItems":1, "maxItems":MAX_EDITS,
+                    "items":{"oneOf":variants}}}), &["api_version", "edits"])
+        }),
+        &["project", "revision", "request"],
+    )
 }
 
 fn tool(name: &str, description: &str, schema: Value, read_only: bool) -> Value {
@@ -450,47 +512,99 @@ fn output_schema(name: &str) -> Value {
     let boolean = json!({"type":"boolean"});
     let pagination = json!({"type":["integer","null"],"minimum":0});
     match name {
-        "agent_catalog" => object(json!({
-            "api_version":integer,"total":integer,"next_offset":pagination,
-            "nodes":{"type":"array","items":{"type":"object"}}
-        }), &["api_version","total","next_offset","nodes"]),
-        "agent_status" => object(json!({
-            "project":string,"revision":integer,"node_count":integer,
-            "edit_allowed":boolean,"export_allowed":boolean,"evaluated":boolean,
-            "persistent":{"const":false}
-        }), &["project","revision","node_count","edit_allowed","export_allowed","evaluated","persistent"]),
-        "agent_graph" => object(json!({
-            "revision":integer,"total":integer,"next_offset":pagination,
-            "nodes":{"type":"array","items":{"type":"object"}}
-        }), &["revision","total","next_offset","nodes"]),
-        "agent_node" => object(json!({
-            "revision":integer,"node":{"type":"object"}
-        }), &["revision","node"]),
-        "agent_edit" => object(json!({
-            "revision":integer,"aliases":{"type":"object","additionalProperties":{"type":"string"}},
-            "committed":{"const":true}
-        }), &["revision","aliases","committed"]),
-        "agent_evaluate" => object(json!({
-            "revision":integer,"summary":{"type":"object"},
-            "manufacturability_verified":{"const":false}
-        }), &["revision","summary","manufacturability_verified"]),
-        "agent_errors" => object(json!({
-            "revision":integer,"total":integer,"next_offset":pagination,
-            "errors":{"type":"array","items":{"type":"object"}}
-        }), &["revision","total","next_offset","errors"]),
-        "agent_geometry" => object(json!({
-            "revision":integer,"node":string,"branch_count":integer,"item_count":integer,
-            "types":{"type":"object","additionalProperties":integer},
-            "mesh_vertices":integer,"mesh_triangles":integer,
-            "sampled_bounds":{"type":["array","null"],"items":{"type":"array",
-                "items":{"type":"number"},"minItems":3,"maxItems":3},"minItems":2,"maxItems":2},
-            "geometry_items_omitted_from_bounds":integer,"manufacturability_verified":{"const":false}
-        }), &["revision","node","branch_count","item_count","types","mesh_vertices","mesh_triangles",
-            "sampled_bounds","geometry_items_omitted_from_bounds","manufacturability_verified"]),
-        "agent_export_3mf" => object(json!({
-            "revision":integer,"format":{"const":"3mf"},"encoding":{"const":"hex"},
-            "byte_count":integer,"data":string,"file_written":{"const":false}
-        }), &["revision","format","encoding","byte_count","data","file_written"]),
+        "agent_catalog" => object(
+            json!({
+                "api_version":integer,"total":integer,"next_offset":pagination,
+                "nodes":{"type":"array","items":{"type":"object"}}
+            }),
+            &["api_version", "total", "next_offset", "nodes"],
+        ),
+        "agent_status" => object(
+            json!({
+                "project":string,"revision":integer,"node_count":integer,
+                "edit_allowed":boolean,"export_allowed":boolean,"evaluated":boolean,
+                "persistent":{"const":false}
+            }),
+            &[
+                "project",
+                "revision",
+                "node_count",
+                "edit_allowed",
+                "export_allowed",
+                "evaluated",
+                "persistent",
+            ],
+        ),
+        "agent_graph" => object(
+            json!({
+                "revision":integer,"total":integer,"next_offset":pagination,
+                "nodes":{"type":"array","items":{"type":"object"}}
+            }),
+            &["revision", "total", "next_offset", "nodes"],
+        ),
+        "agent_node" => object(
+            json!({
+                "revision":integer,"node":{"type":"object"}
+            }),
+            &["revision", "node"],
+        ),
+        "agent_edit" => object(
+            json!({
+                "revision":integer,"aliases":{"type":"object","additionalProperties":{"type":"string"}},
+                "committed":{"const":true}
+            }),
+            &["revision", "aliases", "committed"],
+        ),
+        "agent_evaluate" => object(
+            json!({
+                "revision":integer,"summary":{"type":"object"},
+                "manufacturability_verified":{"const":false}
+            }),
+            &["revision", "summary", "manufacturability_verified"],
+        ),
+        "agent_errors" => object(
+            json!({
+                "revision":integer,"total":integer,"next_offset":pagination,
+                "errors":{"type":"array","items":{"type":"object"}}
+            }),
+            &["revision", "total", "next_offset", "errors"],
+        ),
+        "agent_geometry" => object(
+            json!({
+                "revision":integer,"node":string,"branch_count":integer,"item_count":integer,
+                "types":{"type":"object","additionalProperties":integer},
+                "mesh_vertices":integer,"mesh_triangles":integer,
+                "sampled_bounds":{"type":["array","null"],"items":{"type":"array",
+                    "items":{"type":"number"},"minItems":3,"maxItems":3},"minItems":2,"maxItems":2},
+                "geometry_items_omitted_from_bounds":integer,"manufacturability_verified":{"const":false}
+            }),
+            &[
+                "revision",
+                "node",
+                "branch_count",
+                "item_count",
+                "types",
+                "mesh_vertices",
+                "mesh_triangles",
+                "sampled_bounds",
+                "geometry_items_omitted_from_bounds",
+                "manufacturability_verified",
+            ],
+        ),
+        "agent_export_3mf" => object(
+            json!({
+                "revision":integer,"format":{"const":"3mf"},"encoding":{"const":"hex"},
+                "byte_count":integer,"data":string,"file_written":{"const":false}
+            }),
+            &[
+                "revision",
+                "format",
+                "encoding",
+                "byte_count",
+                "data",
+                "file_written",
+            ],
+        ),
         _ => json!({"type":"object"}),
     }
 }
@@ -500,27 +614,61 @@ fn tools(permissions: Permissions) -> Vec<Value> {
     let revision = json!({"type": "integer", "minimum": 0});
     let offset = json!({"type": "integer", "minimum": 0});
     let node = json!({"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"});
-    let revision_schema = object(json!({"project":project,"revision":revision}),
-        &["project","revision"]);
-    let page_schema = object(json!({"project":project,"revision":revision,"offset":offset}),
-        &["project","revision"]);
-    let node_schema = object(json!({"project":project,"revision":revision,"node":node}),
-        &["project","revision","node"]);
+    let revision_schema = object(
+        json!({"project":project,"revision":revision}),
+        &["project", "revision"],
+    );
+    let page_schema = object(
+        json!({"project":project,"revision":revision,"offset":offset}),
+        &["project", "revision"],
+    );
+    let node_schema = object(
+        json!({"project":project,"revision":revision,"node":node}),
+        &["project", "revision", "node"],
+    );
     let mut result = vec![
-        tool("agent_catalog", "Page of permitted native node types and inputs.",
-            object(json!({"offset":offset}), &[]), true),
-        tool("agent_status", "Get the explicit local workspace handle and its revision.",
-            object(json!({}), &[]), true),
-        tool("agent_graph", "Page of nodes, parameters and connections at a revision.",
-            page_schema.clone(), true),
-        tool("agent_node", "Read a native node and its parameters.",
-            node_schema.clone(), true),
-        tool("agent_evaluate", "Evaluate the named workspace revision; no file is written.",
-            revision_schema, true),
-        tool("agent_errors", "Page of errors from the current evaluated revision.",
-            page_schema, true),
-        tool("agent_geometry", "Get output types, mesh counts and sampled point/curve/mesh bounds; not geometry certification.",
-            node_schema.clone(), true),
+        tool(
+            "agent_catalog",
+            "Page of permitted native node types and inputs.",
+            object(json!({"offset":offset}), &[]),
+            true,
+        ),
+        tool(
+            "agent_status",
+            "Get the explicit local workspace handle and its revision.",
+            object(json!({}), &[]),
+            true,
+        ),
+        tool(
+            "agent_graph",
+            "Page of nodes, parameters and connections at a revision.",
+            page_schema.clone(),
+            true,
+        ),
+        tool(
+            "agent_node",
+            "Read a native node and its parameters.",
+            node_schema.clone(),
+            true,
+        ),
+        tool(
+            "agent_evaluate",
+            "Evaluate the named workspace revision; no file is written.",
+            revision_schema,
+            true,
+        ),
+        tool(
+            "agent_errors",
+            "Page of errors from the current evaluated revision.",
+            page_schema,
+            true,
+        ),
+        tool(
+            "agent_geometry",
+            "Get output types, mesh counts and sampled point/curve/mesh bounds; not geometry certification.",
+            node_schema.clone(),
+            true,
+        ),
     ];
     if permissions.edit {
         result.push(tool("agent_edit",
@@ -528,17 +676,20 @@ fn tools(permissions: Permissions) -> Vec<Value> {
             edit_schema(), false));
     }
     if permissions.export {
-        result.push(tool("agent_export_3mf",
+        result.push(tool(
+            "agent_export_3mf",
             "Return bounded 3MF bytes as hex; never writes a file.",
-            node_schema, true));
+            node_schema,
+            true,
+        ));
     }
     result
 }
 
 fn available(name: &str, permissions: Permissions) -> bool {
     match name {
-        "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" |
-        "agent_evaluate" | "agent_errors" | "agent_geometry" => true,
+        "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
+        | "agent_errors" | "agent_geometry" => true,
         "agent_edit" => permissions.edit,
         "agent_export_3mf" => permissions.export,
         _ => false,
@@ -582,10 +733,13 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
         return rpc_error(id, -32602, "clientCapabilities object required");
     }
     match method {
-        "server/discover" => rpc_result(id, json!({
-            "supportedVersions":[VERSION],"capabilities":{"tools":{}},
-            "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
-        })),
+        "server/discover" => rpc_result(
+            id,
+            json!({
+                "supportedVersions":[VERSION],"capabilities":{"tools":{}},
+                "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
+            }),
+        ),
         "ping" => rpc_result(id, json!({})),
         "tools/list" => {
             if params.get("cursor").is_some() {
@@ -598,11 +752,17 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                 return rpc_error(id, -32602, "tool name required");
             };
             if !available(name, workspace.permissions) {
-                eprintln!("{}", json!({"event":"agent_tool_denied","revision":workspace.revision}));
+                eprintln!(
+                    "{}",
+                    json!({"event":"agent_tool_denied","revision":workspace.revision})
+                );
                 return rpc_error(id, -32602, "unknown or unavailable tool");
             }
             let before = workspace.revision;
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let outcome = workspace.call(name, args, budget).and_then(|value| {
                 if budget.cancelled.load(Ordering::Acquire) != COMPLETED {
                     budget.check()?;
@@ -610,18 +770,27 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
                 Ok(value)
             });
             // Do not log project paths, node values, request IDs or arguments.
-            eprintln!("{}", json!({"event":"agent_tool","tool":name,
+            eprintln!(
+                "{}",
+                json!({"event":"agent_tool","tool":name,
                 "revision_before":before,"revision_after":workspace.revision,
-                "ok":outcome.is_ok(),"elapsed_ms":budget.start.elapsed().as_millis()}));
+                "ok":outcome.is_ok(),"elapsed_ms":budget.start.elapsed().as_millis()})
+            );
             let (value, failed) = match outcome {
                 Ok(value) => (value, false),
-                Err(error) => (json!({"error":error.chars().take(1024).collect::<String>()}), true),
+                Err(error) => (
+                    json!({"error":error.chars().take(1024).collect::<String>()}),
+                    true,
+                ),
             };
             let text = value.to_string();
             if text.len() > MAX_RESPONSE / 3 {
-                return rpc_result(id, json!({"isError":true,"content":[
-                    {"type":"text","text":"tool response exceeds size limit"}
-                ]}));
+                return rpc_result(
+                    id,
+                    json!({"isError":true,"content":[
+                        {"type":"text","text":"tool response exceeds size limit"}
+                    ]}),
+                );
             }
             // Error payloads do not claim to match the successful output schema.
             let result = if failed {
@@ -649,7 +818,10 @@ struct Job {
 fn write_response(response: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
     if bytes.len() > MAX_RESPONSE {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "response too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "response too large",
+        ));
     }
     let mut out = io::stdout().lock();
     out.write_all(&bytes)?;
@@ -661,12 +833,17 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
     let mut input = io::stdin().lock();
     loop {
         let mut line = Vec::new();
-        let count = (&mut input).take((MAX_LINE + 1) as u64).read_until(b'\n', &mut line)?;
+        let count = (&mut input)
+            .take((MAX_LINE + 1) as u64)
+            .read_until(b'\n', &mut line)?;
         if count == 0 {
             return Ok(());
         }
         if count > MAX_LINE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "request too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request too large",
+            ));
         }
         let message: Value = match serde_json::from_slice(&line) {
             Ok(message) => message,
@@ -679,14 +856,21 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             write_response(&rpc_error(Value::Null, -32600, "Invalid Request"))?;
             continue;
         }
-        let mut slot = active.lock().map_err(|_| io::Error::other("active request poisoned"))?;
+        let mut slot = active
+            .lock()
+            .map_err(|_| io::Error::other("active request poisoned"))?;
         let Some(id) = message.get("id").cloned() else {
             if message["method"] == "notifications/cancelled"
                 && let Some(current) = slot.as_ref()
                 && message["params"]["requestId"] == current.id
             {
                 // A transaction that already crossed its commit point is complete.
-                let _ = current.cancelled.compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
+                let _ = current.cancelled.compare_exchange(
+                    RUNNING,
+                    CANCELLED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
             }
             // Notifications never receive a response.
             continue;
@@ -706,8 +890,12 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             continue;
         }
         let budget = Budget::new();
-        *slot = Some(Active { id, cancelled: Arc::clone(&budget.cancelled) });
-        sender.send(Job { message, budget })
+        *slot = Some(Active {
+            id,
+            cancelled: Arc::clone(&budget.cancelled),
+        });
+        sender
+            .send(Job { message, budget })
             .map_err(|_| io::Error::other("workspace stopped"))?;
     }
 }
@@ -721,13 +909,17 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
         let response = dispatch(&mut workspace, &job.message, &job.budget);
         // Finish the reply and release the active slot under the same lock so
         // sequential clients do not observe a false busy result.
-        let mut slot = active.lock().map_err(|_| io::Error::other("active request poisoned"))?;
+        let mut slot = active
+            .lock()
+            .map_err(|_| io::Error::other("active request poisoned"))?;
         if job.budget.cancelled.load(Ordering::Acquire) != CANCELLED {
             write_response(&response)?;
         }
         *slot = None;
     }
-    reader.join().map_err(|_| io::Error::other("reader panicked"))?
+    reader
+        .join()
+        .map_err(|_| io::Error::other("reader panicked"))?
 }
 
 fn launch() -> Result<Workspace, String> {
@@ -744,7 +936,8 @@ fn launch() -> Result<Workspace, String> {
             return Err("only one startup project is allowed".into());
         }
     }
-    let source = source.ok_or("usage: nodes-agent [--allow-edit] [--allow-export] --empty | PROJECT.morph")?;
+    let source = source
+        .ok_or("usage: nodes-agent [--allow-edit] [--allow-export] --empty | PROJECT.morph")?;
     let project = if source == "--empty" {
         Project::new("Agent workspace", Graph::default())
     } else {
@@ -800,7 +993,14 @@ mod tests {
         let mut ws = workspace(false, false);
         assert!(call(&mut ws, "agent_edit", edit(0, box_edit())).is_err());
         assert!(call(&mut ws, "agent_export_3mf", json!({})).is_err());
-        assert!(call(&mut ws, "agent_status", json!({"project":"local","path":"secret"})).is_err());
+        assert!(
+            call(
+                &mut ws,
+                "agent_status",
+                json!({"project":"local","path":"secret"})
+            )
+            .is_err()
+        );
         assert!(call(&mut ws, "agent_status", json!({"project":"unknown"})).is_err());
         assert_eq!(ws.revision, 0);
     }
@@ -843,13 +1043,19 @@ mod tests {
             start: Instant::now() - TIMEOUT,
             cancelled: Arc::new(AtomicU8::new(RUNNING)),
         };
-        assert!(ws.call("agent_edit", edit(0, box_edit()), &expired).is_err());
+        assert!(
+            ws.call("agent_edit", edit(0, box_edit()), &expired)
+                .is_err()
+        );
         assert_eq!(ws.revision, 0);
         let budget = Budget::new();
         assert!(budget.commit().is_ok());
-        assert!(budget.cancelled.compare_exchange(
-            RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire
-        ).is_err());
+        assert!(
+            budget
+                .cancelled
+                .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        );
         assert_eq!(budget.cancelled.load(Ordering::Acquire), COMPLETED);
     }
 
@@ -858,17 +1064,30 @@ mod tests {
         let mut ws = workspace(false, false);
         let budget = Budget::new();
         let missing = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
-        assert_eq!(dispatch(&mut ws, &missing, &budget)["error"]["code"], -32602);
+        assert_eq!(
+            dispatch(&mut ws, &missing, &budget)["error"]["code"],
+            -32602
+        );
         let mut unsupported = rpc("server/discover", json!({}));
-        unsupported["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
-        assert_eq!(dispatch(&mut ws, &unsupported, &budget)["error"]["code"], -32022);
+        unsupported["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] =
+            json!("2025-11-25");
+        assert_eq!(
+            dispatch(&mut ws, &unsupported, &budget)["error"]["code"],
+            -32022
+        );
         let response = dispatch(&mut ws, &rpc("server/discover", json!({})), &budget);
         assert_eq!(response["result"]["resultType"], "complete");
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
         assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
-        let forbidden = rpc("tools/call", json!({"name":"agent_edit","arguments":edit(0,box_edit())}));
-        assert_eq!(dispatch(&mut ws, &forbidden, &budget)["error"]["code"], -32602);
+        let forbidden = rpc(
+            "tools/call",
+            json!({"name":"agent_edit","arguments":edit(0,box_edit())}),
+        );
+        assert_eq!(
+            dispatch(&mut ws, &forbidden, &budget)["error"]["code"],
+            -32602
+        );
     }
 
     #[test]
@@ -878,16 +1097,29 @@ mod tests {
         let id = result["aliases"]["box"].as_str().unwrap();
         let node = json!({"project":"local","revision":1,"node":id});
         assert!(call(&mut ws, "agent_geometry", node.clone()).is_err());
-        call(&mut ws, "agent_evaluate", json!({"project":"local","revision":1})).unwrap();
+        call(
+            &mut ws,
+            "agent_evaluate",
+            json!({"project":"local","revision":1}),
+        )
+        .unwrap();
         let geometry = call(&mut ws, "agent_geometry", node.clone()).unwrap();
         assert_eq!(geometry["mesh_triangles"], 12);
         assert!(geometry["sampled_bounds"].is_array());
         let export = call(&mut ws, "agent_export_3mf", node.clone()).unwrap();
         assert_eq!(export["file_written"], false);
         assert!(export["data"].as_str().unwrap().starts_with("504b0304"));
-        call(&mut ws, "agent_edit", edit(1, json!([
-            {"op":"move","node":id,"position":[10,20]}
-        ]))).unwrap();
+        call(
+            &mut ws,
+            "agent_edit",
+            edit(
+                1,
+                json!([
+                    {"op":"move","node":id,"position":[10,20]}
+                ]),
+            ),
+        )
+        .unwrap();
         assert!(ws.evaluated.is_none());
         assert!(call(&mut ws, "agent_geometry", node).is_err());
     }
@@ -897,9 +1129,12 @@ mod tests {
         let mut ws = workspace(true, false);
         let response = call(&mut ws, "agent_catalog", json!({"offset":usize::MAX})).unwrap();
         assert_eq!(response["next_offset"], Value::Null);
-        let malformed = edit(0, json!([
-            {"op":"add","alias":"box","kind":"box","position":[0,0],"path":"secret"}
-        ]));
+        let malformed = edit(
+            0,
+            json!([
+                {"op":"add","alias":"box","kind":"box","position":[0,0],"path":"secret"}
+            ]),
+        );
         assert!(call(&mut ws, "agent_edit", malformed).is_err());
         assert_eq!(ws.revision, 0);
         assert!(node_id("01").is_err());

@@ -129,10 +129,22 @@ fn stdio_transaction_parameters_wires_and_evaluation() {
     let n = data["aliases"]["n"].as_str().unwrap();
     let sum = data["aliases"]["sum"].as_str().unwrap();
 
-    let node = server.tool("agent_node", json!({"project":project,"revision":1,"node":n}));
-    assert_eq!(node["result"]["structuredContent"]["node"]["params"]["value"], 42.0);
-    let node = server.tool("agent_node", json!({"project":project,"revision":1,"node":sum}));
-    assert_eq!(node["result"]["structuredContent"]["node"]["inputs"]["a"], n);
+    let node = server.tool(
+        "agent_node",
+        json!({"project":project,"revision":1,"node":n}),
+    );
+    assert_eq!(
+        node["result"]["structuredContent"]["node"]["params"]["value"],
+        42.0
+    );
+    let node = server.tool(
+        "agent_node",
+        json!({"project":project,"revision":1,"node":sum}),
+    );
+    assert_eq!(
+        node["result"]["structuredContent"]["node"]["inputs"]["a"],
+        n
+    );
     let result = server.tool("agent_edit", edits);
     assert_eq!(result["result"]["isError"], true);
 
@@ -144,5 +156,8 @@ fn stdio_transaction_parameters_wires_and_evaluation() {
         "agent_geometry",
         json!({"project":project,"revision":1,"node":sum}),
     );
-    assert_eq!(geometry["result"]["structuredContent"]["types"]["Number"], 1);
+    assert_eq!(
+        geometry["result"]["structuredContent"]["types"]["Number"],
+        1
+    );
 }
