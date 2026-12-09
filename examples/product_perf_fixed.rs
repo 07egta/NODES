@@ -83,7 +83,10 @@ fn geometry_case(count: usize, out: &mut Vec<Json>) {
     });
     for (index, group) in curves.iter().enumerate() {
         let x = 2. + (index % 3) as f64;
-        assert!(!group.is_empty(), "overlapping non-coplanar boxes must meet");
+        assert!(
+            !group.is_empty(),
+            "overlapping non-coplanar boxes must meet"
+        );
         for curve in group {
             assert!(curve.points.len() >= 2);
             for point in &curve.points {
@@ -117,10 +120,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-product-perf-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-product-perf-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -182,9 +183,7 @@ fn grid_io(cells: u32, out: &mut Vec<Json>) {
             .map(|tri| {
                 let [a, b, c] = tri.map(|i| loaded.vertices[i as usize]);
                 assert!(a[2] == 0. && b[2] == 0. && c[2] == 0.);
-                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
-                    .abs()
-                    * 0.5
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5
             })
             .sum::<f64>();
         assert_eq!(area, f64::from(cells) * f64::from(cells));
