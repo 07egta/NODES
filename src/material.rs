@@ -103,7 +103,9 @@ impl TextureSlot {
 
     pub const fn accepts_channel(self, channel: TextureChannel) -> bool {
         match self {
-            Self::BaseColor | Self::Emission | Self::Normal => matches!(channel, TextureChannel::Rgb),
+            Self::BaseColor | Self::Emission | Self::Normal => {
+                matches!(channel, TextureChannel::Rgb)
+            }
             Self::Roughness | Self::Metallic | Self::Opacity | Self::Transmission => {
                 !matches!(channel, TextureChannel::Rgb)
             }
@@ -128,8 +130,7 @@ impl TextureReference {
         if self.asset.is_empty()
             || self.asset.len() > MAX_TEXTURE_REFERENCE_BYTES
             || self.asset.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '\\' | ':' | '?' | '#' | '<' | '>' | '|' | '*' | '"')
+                c.is_control() || matches!(c, '\\' | ':' | '?' | '#' | '<' | '>' | '|' | '*' | '"')
             })
             || self.asset.split('/').any(|part| {
                 part.is_empty()
@@ -417,7 +418,9 @@ impl MaterialLibrary {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (MaterialId, &MaterialDefinition)> {
-        self.definitions.iter().map(|(&id, definition)| (id, definition))
+        self.definitions
+            .iter()
+            .map(|(&id, definition)| (id, definition))
     }
 
     /// Validate the replacement before changing any shared user's appearance.
@@ -610,7 +613,10 @@ mod tests {
         let rgb = reference("textures/色.png", TextureChannel::Rgb);
         rgb.validate(TextureSlot::BaseColor).unwrap();
         rgb.validate(TextureSlot::Normal).unwrap();
-        assert_eq!(TextureSlot::BaseColor.color_space(), TextureColorSpace::Srgb);
+        assert_eq!(
+            TextureSlot::BaseColor.color_space(),
+            TextureColorSpace::Srgb
+        );
         assert_eq!(
             TextureSlot::Normal.color_space(),
             TextureColorSpace::LinearData
@@ -644,7 +650,9 @@ mod tests {
         ] {
             assert_eq!(
                 reference(path, TextureChannel::Rgb).validate(TextureSlot::BaseColor),
-                Err(MaterialError::InvalidTextureReference(TextureSlot::BaseColor)),
+                Err(MaterialError::InvalidTextureReference(
+                    TextureSlot::BaseColor
+                )),
                 "{path:?}"
             );
         }
@@ -694,7 +702,11 @@ mod tests {
         library.replace(id, edited).unwrap();
         for node in [a, b] {
             assert_eq!(
-                library.material_for_node(node).unwrap().parameters.roughness,
+                library
+                    .material_for_node(node)
+                    .unwrap()
+                    .parameters
+                    .roughness,
                 0.1
             );
         }
@@ -754,7 +766,9 @@ mod tests {
             );
         }
         assert_eq!(
-            library.insert(MaterialDefinition::new("a".repeat(MAX_MATERIAL_NAME_BYTES + 1))),
+            library.insert(MaterialDefinition::new(
+                "a".repeat(MAX_MATERIAL_NAME_BYTES + 1)
+            )),
             Err(MaterialError::InvalidName)
         );
         for _ in 0..MAX_MATERIALS {
@@ -786,10 +800,7 @@ mod tests {
     #[test]
     fn viewport_capability_does_not_promise_unimplemented_rendering() {
         for feature in MaterialFeature::ALL {
-            assert_eq!(
-                current_viewport_support(feature),
-                ViewportSupport::DataOnly
-            );
+            assert_eq!(current_viewport_support(feature), ViewportSupport::DataOnly);
         }
     }
 }
