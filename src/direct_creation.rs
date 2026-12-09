@@ -330,7 +330,9 @@ fn native_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
 fn bridge_curve(c: &Curve, must_close: bool, stop: Stop) -> R<()> {
     native_curve(c, must_close, stop)?;
     if !c.closed && kb::curve_pieces(c, stop)?.1 {
-        return Err("開いた曲線がカーネルの許容差で閉曲線と判定されます。端点を離してください。".into());
+        return Err(
+            "開いた曲線がカーネルの許容差で閉曲線と判定されます。端点を離してください。".into(),
+        );
     }
     Ok(())
 }
