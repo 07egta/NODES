@@ -52,37 +52,64 @@ fn axis_mirror(g: &mut Graph, source: NodeId, axis: usize) -> NodeId {
     )
 }
 
-// Plane 3x + 4y = 2; signed distance is (3x + 4y - 2)/5.
+// Plane 3x + 4y + 12z = 38; normal length is 13.
 // Independent rational formula, not the production rotation/mirror code.
+fn plane_side(p: P) -> f64 {
+    3. * p[0] + 4. * p[1] + 12. * p[2] - 38.
+}
+
 fn oracle(p: P) -> P {
-    let k = 2. * (3. * p[0] + 4. * p[1] - 2.) / 25.;
-    [p[0] - 3. * k, p[1] - 4. * k, p[2]]
+    let k = 2. * plane_side(p) / 169.;
+    [p[0] - 3. * k, p[1] - 4. * k, p[2] - 12. * k]
 }
 
 // Existing Move/Rotate/Mirror/Rotate/Move graph. This is a composition,
 // not proof that main exposes a native arbitrary-plane Mirror input.
 fn oblique(g: &mut Graph, source: NodeId) -> NodeId {
-    let a = 4_f64.atan2(3.).to_degrees();
-    let local = linked(g, source, NodeKind::Move, &[("x", -2.), ("y", 1.)]);
-    let aligned = linked(
+    let azimuth = 4_f64.atan2(3.).to_degrees();
+    let elevation = 12_f64.atan2(5.).to_degrees();
+    let local = linked(
+        g,
+        source,
+        NodeKind::Move,
+        &[("x", -2.), ("y", 1.), ("z", -3.)],
+    );
+    let aligned_xy = linked(
         g,
         local,
         NodeKind::Rotate,
-        &[("axis", 2.), ("angle", -a)],
+        &[("axis", 2.), ("angle", -azimuth)],
+    );
+    let aligned = linked(
+        g,
+        aligned_xy,
+        NodeKind::Rotate,
+        &[("axis", 1.), ("angle", elevation)],
     );
     let reflected = axis_mirror(g, aligned, 0);
-    let rotated = linked(
+    let rotated_y = linked(
         g,
         reflected,
         NodeKind::Rotate,
-        &[("axis", 2.), ("angle", a)],
+        &[("axis", 1.), ("angle", -elevation)],
     );
-    linked(g, rotated, NodeKind::Move, &[("x", 2.), ("y", -1.)])
+    let rotated = linked(
+        g,
+        rotated_y,
+        NodeKind::Rotate,
+        &[("axis", 2.), ("angle", azimuth)],
+    );
+    linked(
+        g,
+        rotated,
+        NodeKind::Move,
+        &[("x", 2.), ("y", -1.), ("z", 3.)],
+    )
 }
 
 #[test]
 fn coordinate_planes_and_oblique_fixed_point() {
-    for p in [[5., -2., 7.], [-6., 3., -1.], [2., -1., 9.]] {
+    for p in [[5., -2., 7.], [-6., 3., -1.], [6., -4., 3.]] {
         let mut g = Graph::default();
         let source = add(
             &mut g,
@@ -109,7 +136,7 @@ fn coordinate_planes_and_oblique_fixed_point() {
         };
         point_near(*a, oracle(p));
         point_near(*b, p);
-        near(3. * a[0] + 4. * a[1] - 2., -(3. * p[0] + 4. * p[1] - 2.));
+        near(plane_side(*a), -plane_side(p));
     }
 }
 
@@ -256,17 +283,22 @@ fn check_solid(b: &BrepValue, lo: P, hi: P) {
 fn exact_mirror(source: &Value, axis: usize) -> Value {
     let axis = Value::Number(axis as f64);
     let keep = Value::Number(0.);
-    let mut out = nurbs_nodes::run(NodeKind::ExactMirror, &[source, &axis, &keep], &|| false)
-        .unwrap();
+    let mut out =
+        nurbs_nodes::run(NodeKind::ExactMirror, &[source, &axis, &keep], &|| false).unwrap();
     assert_eq!(out.len(), 1);
     out.remove(0)
 }
 
 #[test]
 fn native_brep_box_reflection_preserves_topology_bounds_and_face_orientation() {
-    let source = Value::Brep(Arc::new(kernel_bridge::box_solid(3., 5., 7., &|| false).unwrap()));
-    let lo = [-1.5, -2.5, 0.];
-    let hi = [1.5, 2.5, 7.];
+    // Off-axis placement prevents an erroneous identity mirror from passing
+    // the X or Y bounds checks of a centered symmetric box.
+    let box_body = kernel_bridge::box_solid(3., 5., 7., &|| false).unwrap();
+    let source = Value::Brep(Arc::new(
+        kernel_bridge::translate(&box_body, [8., -6., 4.], &|| false).unwrap(),
+    ));
+    let lo = [6.5, -8.5, 4.];
+    let hi = [9.5, -3.5, 11.];
     let Value::Brep(original) = &source else {
         panic!("expected B-rep");
     };
