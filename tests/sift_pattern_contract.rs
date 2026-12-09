@@ -20,13 +20,8 @@ fn n(value: f64) -> nodes::data_tree::Slot<Value> {
 #[test]
 fn default_two_outputs_preserve_positions_and_original_null() {
     let items = [n(10.), Null, n(30.), n(40.), n(50.)];
-    let actual = sift_pattern_branch(
-        &items,
-        &numbers(&[1., 0.]),
-        DEFAULT_OUTPUT_COUNT,
-        &|| false,
-    )
-    .unwrap();
+    let actual =
+        sift_pattern_branch(&items, &numbers(&[1., 0.]), DEFAULT_OUTPUT_COUNT, &|| false).unwrap();
     assert_eq!(
         actual,
         [
