@@ -154,6 +154,19 @@ mod tests {
     }
 
     #[test]
+    fn stale_target_after_layer_rename_rejects_old_path_and_uses_default() {
+        let mut p = document();
+        p.cad_set_layer_style("旧/子", CadLayerStyle::default()).unwrap();
+        let mut target = CreationLayer::default();
+        target.set(&p, "旧/子").unwrap();
+        p.cad_move_layer("旧", "新").unwrap();
+        assert_eq!(target.current(&p), DEFAULT_CREATION_LAYER);
+        assert!(target.set(&p, "旧/子").is_err());
+        let id = insert(&mut target, &mut p, 9.0);
+        assert_eq!(p.cad_scene.get(id).unwrap().metadata().layer, "Default");
+    }
+
+    #[test]
     fn reset_and_invalid_destination_are_deterministic() {
         let mut p = document();
         let mut target = CreationLayer::default();
