@@ -1658,3 +1658,7 @@
 - `main` は署名済み `c231d3d76b5c0d76d6397195c12e897f20812e26`。[#1713](https://github.com/07egta/NODES/pull/1713)／[#1733](https://github.com/07egta/NODES/pull/1733)／[#1734](https://github.com/07egta/NODES/pull/1734)／[#1755](https://github.com/07egta/NODES/pull/1755) のテスト4件と [#1706](https://github.com/07egta/NODES/pull/1706) のWeave変更が入った。[新しいmainのCheck](https://github.com/07egta/NODES/actions/runs/48339122104) の結果と配布物は未確認。
 - 同一Linux機で、直前main `ce63f51c` と、Weaveソースが新mainと一致する旧 #1706 の実物 `783b3e70` を比較。35小例で全出力が一致。長い疎なパターンは保存・再読込後の件数・総和・7地点も一致し、各9回のノード処理時間中央値は2,048件で約11.0→0.30 ms、8,192件で約166.9→1.23 ms。特定の入力と2種類の実行物での測定であり、新しいmainそのもの・一般入力・Windowsの速度は未確認。
 - #2072〜#2075 と #918 の検証対象は旧main上の候補。現在のmainの結果として扱わず、STEPの追加検証を残す。
+
+### 2026-12-10 00:54 JST — STEP検証データの候補を新しいmainに再接続
+- Draft [#2075](https://github.com/07egta/NODES/pull/2075) を `c231d3d` に合わせた。署名済み検証候補 `da18bad2fac3e6571ddc632710c30fdbd7d986e3` は新しいmainとの差分が同じテストデータ・出典・ライセンスの23ファイルのみ。[Check](https://github.com/07egta/NODES/actions/runs/48341646970) は待機中で、カーネルのSTEPテストは未実行。
+- [#1905](https://github.com/07egta/NODES/pull/1905) のストリーム切替と新mainのWeaveを同じファイルに競合なく重ねられることを確認。実物の旧Linux版3種類で12例の保存・再読込を比較し、旧 [#562](https://github.com/07egta/NODES/pull/562) の修正版では選ばない側が未接続でも2,050要素を保持。選んだ側が未接続なら既存の保存先を上書きしない。新mainと統合PRの実行を証明するものではなく、動作を確認するための回帰テストを別途作成した。
