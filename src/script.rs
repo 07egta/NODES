@@ -297,7 +297,10 @@ fn validate_inputs(
     let mut weight = 0usize;
     for (index, list) in inputs.numbers.iter().enumerate() {
         if list.len() > MAX_ITEMS {
-            return Err(format!("入力 {} のリストが長すぎます。", ["a", "b", "c", "d"][index]));
+            return Err(format!(
+                "入力 {} のリストが長すぎます。",
+                ["a", "b", "c", "d"][index]
+            ));
         }
         for number in list {
             check()?;
@@ -350,7 +353,10 @@ fn validate_inputs(
                         }
                     }
                 }
-                Value::Surface(_) | Value::Solid(_) | Value::Brep(_) | Value::Cage(_)
+                Value::Surface(_)
+                | Value::Solid(_)
+                | Value::Brep(_)
+                | Value::Cage(_)
                 | Value::Gcode(_) => {
                     return Err("精密形状・Gコードはスクリプトで未対応です。".into());
                 }
@@ -764,7 +770,9 @@ fn merged(budget: &NativeBudget, parts: &[Arc<Mesh>]) -> ScriptResult<SMesh> {
         for chunk in part.triangles.chunks(256) {
             budget.check()?;
             out.triangles.extend(
-                chunk.iter().map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+                chunk
+                    .iter()
+                    .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
             );
         }
     }
@@ -853,7 +861,9 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
 fn output_tree(result: Dynamic, control: &RunControl) -> Result<Tree, String> {
     let mut branches = BTreeMap::new();
     if result.is::<Map>() {
-        let mut map = result.try_cast::<Map>().ok_or("出力を読み取れませんでした。")?;
+        let mut map = result
+            .try_cast::<Map>()
+            .ok_or("出力を読み取れませんでした。")?;
         if map.len() != 1 {
             return Err("複数結果は #{outputs: [...]} で指定してください。".into());
         }
@@ -862,7 +872,9 @@ fn output_tree(result: Dynamic, control: &RunControl) -> Result<Tree, String> {
             .and_then(|value| value.try_cast::<Array>())
             .ok_or("複数結果は #{outputs: [...]} で指定してください。")?;
         if outputs.is_empty() || outputs.len() > MAX_OUTPUT_BRANCHES {
-            return Err(format!("出力の枝は 1 〜 {MAX_OUTPUT_BRANCHES} 個にしてください。"));
+            return Err(format!(
+                "出力の枝は 1 〜 {MAX_OUTPUT_BRANCHES} 個にしてください。"
+            ));
         }
         for (index, output) in outputs.into_iter().enumerate() {
             control.check()?;
@@ -913,11 +925,17 @@ fn single_value(d: &Dynamic) -> Result<Value, String> {
         return Ok(Value::Number(i as f64));
     }
     if d.is::<SPoint>() {
-        return d.clone().try_cast::<SPoint>().map(|p| Value::Point(p.0))
+        return d
+            .clone()
+            .try_cast::<SPoint>()
+            .map(|p| Value::Point(p.0))
             .ok_or_else(|| "点の出力を読み取れませんでした。".into());
     }
     if d.is::<SMesh>() {
-        return d.clone().try_cast::<SMesh>().map(|m| Value::Mesh(m.0))
+        return d
+            .clone()
+            .try_cast::<SMesh>()
+            .map(|m| Value::Mesh(m.0))
             .ok_or_else(|| "メッシュの出力を読み取れませんでした。".into());
     }
     Err(format!(

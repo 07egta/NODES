@@ -108,8 +108,7 @@ fn runtime_and_parse_errors_include_location_when_available() {
 
 #[test]
 fn native_array_budget_is_cumulative() {
-    let error = run("for i in 0..100 { let x = linspace(0, 1, 16384); } 1")
-        .unwrap_err();
+    let error = run("for i in 0..100 { let x = linspace(0, 1, 16384); } 1").unwrap_err();
     assert!(error.contains("合計") || error.contains("上限"), "{error}");
 }
 
