@@ -115,10 +115,7 @@ mod tests {
             ("out:displaygeometry", "出力:ひょうじけいじょう"),
             ("out:brep", "出力:げんみつb-rep"),
         ] {
-            assert_eq!(
-                rank(&base, a, &recent, None),
-                rank(&base, b, &recent, None)
-            );
+            assert_eq!(rank(&base, a, &recent, None), rank(&base, b, &recent, None));
         }
     }
 
