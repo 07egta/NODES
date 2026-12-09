@@ -92,11 +92,19 @@ fn graph_evaluation_preserves_sparse_paths_and_explicit_empty_branches() {
 
     let head = graph.add(K::SetSplitHead, [0.; 2]).unwrap();
     graph.connect(source, head, "list").unwrap();
-    graph.node_mut(head).unwrap().params.insert("index".into(), 2.);
+    graph
+        .node_mut(head)
+        .unwrap()
+        .params
+        .insert("index".into(), 2.);
 
     let tail = graph.add(K::SetSplitTail, [0.; 2]).unwrap();
     graph.connect(source, tail, "list").unwrap();
-    graph.node_mut(tail).unwrap().params.insert("index".into(), 2.);
+    graph
+        .node_mut(tail)
+        .unwrap()
+        .params
+        .insert("index".into(), 2.);
 
     let result = Evaluator::default().evaluate(&graph, &|| false);
     assert_eq!(
