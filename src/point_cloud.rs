@@ -943,16 +943,16 @@ mod tests {
         let mut scratch = NeighborScratch::default();
         let mut fresh_visits = 0;
         let mut reused_visits = 0;
-        for i in 0..points.len() {
+        for (i, point) in points.iter().enumerate() {
             let k = if i % 2 == 0 { 128 } else { 3 };
             let expected = tree
-                .nearest_k_budgeted(points[i], k, Some(i), &mut fresh_visits, &|| false)
+                .nearest_k_budgeted(*point, k, Some(i), &mut fresh_visits, &|| false)
                 .unwrap();
             let heap_capacity = scratch.heap.capacity();
             let output_capacity = scratch.sorted.capacity();
             let actual = tree
                 .nearest_k_reuse(
-                    points[i],
+                    *point,
                     k,
                     Some(i),
                     &mut reused_visits,
