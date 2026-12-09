@@ -446,7 +446,7 @@ fn a_legacy_plane_surface_archive_still_imports() {
 }
 
 #[test]
-fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
+fn a_perturbed_nurbs_box_imports_as_a_closed_body_without_meshing() {
     let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
     let decoded = RhinoCodec
         .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
@@ -513,9 +513,21 @@ fn a_nurbs_brep_is_refused_with_a_japanese_warning_without_meshing() {
     let mut encoded = Vec::new();
     plan.write_to(&mut encoded).expect("bowed B-rep encodes");
 
-    let error = parse_3dm_breps(&encoded, &|| false).expect_err("a bowed face is refused");
-    assert!(error.contains("平面でない面"), "{error}");
-    assert!(error.contains("メッシュには変換しません"), "{error}");
+    let breps = parse_3dm_breps(&encoded, &|| false)
+        .expect("the bowed NURBS face is now read as an exact curved B-rep");
+    assert_eq!(breps.len(), 1);
+    let brep = &breps[0];
+    assert_eq!(brep.face_count(), 6);
+    assert!(brep.is_closed(), "the bowed box stays a closed solid");
+    assert!(brep.native_is_closed(), "the native shell is closed");
+    assert!(
+        !brep.body().is_mesh(),
+        "the curved body is never replaced by a mesh"
+    );
+    assert!(
+        !brep.preview().triangles.is_empty(),
+        "the curved face is tessellated for display"
+    );
 }
 
 #[test]
@@ -550,122 +562,6 @@ fn a_mesh_only_3dm_is_refused_by_the_brep_reader_with_a_japanese_error() {
     let error = parse_3dm_breps(&bytes, &|| false).expect_err("mesh-only archive is refused");
     assert!(error.contains("メッシュのみ"), "{error}");
     assert!(error.contains("B-rep"), "{error}");
-}
-
-#[test]
-fn a_bowed_nurbs_brep_imports_as_a_closed_body_without_meshing() {
-    let (bytes, _) = encode_scene(&[], &[box_brep()]).expect("box B-rep encodes");
-    let decoded = RhinoCodec
-        .decode(&mut Cursor::new(&bytes), &DecodeOptions::default())
-        .expect("archive decodes");
-    let (mut ir, _, _) = decoded.into_parts();
-    let index = ir
-        .model
-        .surfaces
-        .iter()
-        .position(|surface| {
-            matches!(
-                surface.geometry,
-                SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(_))
-            )
-        })
-        .expect("a plane");
-    let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) =
-        &ir.model.surfaces[index].geometry
-    else {
-        panic!("a plane");
-    };
-    let origin = plane.origin().get();
-    let normal = *plane.frame().axis().as_raw();
-    let u_axis = *plane.frame().reference().as_raw();
-    let v_axis = cadmpeg_ir::math::Vector3::new(
-        normal.y * u_axis.z - normal.z * u_axis.y,
-        normal.z * u_axis.x - normal.x * u_axis.z,
-        normal.x * u_axis.y - normal.y * u_axis.x,
-    );
-    let mut limits = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-    for point in &ir.model.points {
-        let point = point.position().get();
-        let delta = [point.x - origin.x, point.y - origin.y, point.z - origin.z];
-        for (axis, direction) in [(0, u_axis), (1, v_axis)] {
-            let value = delta[0] * direction.x + delta[1] * direction.y + delta[2] * direction.z;
-            limits[axis][0] = limits[axis][0].min(value);
-            limits[axis][1] = limits[axis][1].max(value);
-        }
-    }
-    let at = |u: f64, v: f64| {
-        Point3::new(
-            origin.x + u * u_axis.x + v * v_axis.x,
-            origin.y + u * u_axis.y + v * v_axis.y,
-            origin.z + u * u_axis.z + v * v_axis.z,
-        )
-    };
-    // Lift one pole slightly off the plane so this stays a genuinely non-planar NURBS face.
-    // A truly flat degree-1 NURBS face is now read as its exact plane. The bow is small enough
-    // that the writer's pcurve agreement check still accepts the fixture.
-    let bow = 0.0002;
-    let bowed = |u: f64, v: f64| {
-        let base = at(u, v);
-        Point3::new(
-            base.x + bow * normal.x,
-            base.y + bow * normal.y,
-            base.z + bow * normal.z,
-        )
-    };
-    let (u0, u1) = (limits[0][0], limits[0][1]);
-    let (v0, v1) = (limits[1][0], limits[1][1]);
-    let grid = NurbsPoleGrid::Polynomial {
-        rows: vec![
-            vec![
-                FinitePoint3::new(at(u0, v0)).expect("finite"),
-                FinitePoint3::new(at(u0, v1)).expect("finite"),
-            ],
-            vec![
-                FinitePoint3::new(at(u1, v0)).expect("finite"),
-                FinitePoint3::new(bowed(u1, v1)).expect("finite"),
-            ],
-        ],
-    };
-    let nurbs = NurbsSurface::new(
-        NurbsSurfaceAxis::new(1, vec![u0, u0, u1, u1], false),
-        NurbsSurfaceAxis::new(1, vec![v0, v0, v1, v1], false),
-        grid,
-        false,
-    )
-    .expect("NURBS plane patch");
-    ir.model.surfaces[index].geometry =
-        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs));
-    // The decoded archive keeps source-object associations that the writer will not copy.
-    for curve in &mut ir.model.curves {
-        curve.source_object = None;
-    }
-    for surface in &mut ir.model.surfaces {
-        surface.source_object = None;
-    }
-    let plan = RhinoCodec
-        .plan(
-            EncodeInput::new(&ir, None),
-            TargetRequest::Explicit("rhino:archive-70"),
-        )
-        .expect("write plan");
-    let mut encoded = Vec::new();
-    plan.write_to(&mut encoded).expect("NURBS B-rep encodes");
-
-    let breps = parse_3dm_breps(&encoded, &|| false)
-        .expect("a bowed NURBS face is now read as an exact curved B-rep");
-    assert_eq!(breps.len(), 1);
-    let brep = &breps[0];
-    assert_eq!(brep.face_count(), 6);
-    assert!(brep.is_closed(), "the bowed box stays a closed solid");
-    assert!(brep.native_is_closed(), "the native shell is closed");
-    assert!(
-        !brep.body().is_mesh(),
-        "the curved body is never replaced by a mesh"
-    );
-    assert!(
-        !brep.preview().triangles.is_empty(),
-        "the curved face is tessellated for display"
-    );
 }
 
 #[test]
