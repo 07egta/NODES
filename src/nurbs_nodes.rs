@@ -1199,7 +1199,9 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::ExactBrepBrep => {
             let (a, b) = (brep(a, 0)?, brep(a, 1)?);
             if Arc::ptr_eq(a, b) {
-                return Err("同一 B-rep の重複面は交線・孤立点として表現できないため未対応です。".into());
+                return Err(
+                    "同一 B-rep の重複面は交線・孤立点として表現できないため未対応です。".into(),
+                );
             }
             Ok(kb::brep_brep(a, b, stop)?
                 .into_iter()
