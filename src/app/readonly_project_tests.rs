@@ -98,6 +98,9 @@ fn cold_open_readonly_source_routes_save_and_preserves_source() {
     assert!(!app.save_to(root.0.join(".").join("source.morph")));
     let missing = root.0.join("missing").join("copy.morph");
     assert!(!app.save_to(missing));
+    let (message, error, _) = app.toast.as_ref().unwrap();
+    assert!(*error);
+    assert!(message.contains("書き込み可能な場所へ別名で保存"));
     assert!(app.source_read_only && app.dirty);
     assert_eq!(app.file_path.as_deref(), Some(source.as_path()));
     assert_eq!(app.project, edited);
