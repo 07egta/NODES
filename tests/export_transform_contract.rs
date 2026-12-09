@@ -85,7 +85,9 @@ fn binary_stl_vertices(bytes: &[u8]) -> Vec<[f64; 3]> {
     assert_eq!(count, 4);
     assert_eq!(bytes.len(), 84 + count * 50);
     bytes[84..]
-        .chunks_exact(50)
+        .as_chunks::<50>()
+        .0
+        .iter()
         .flat_map(|facet| {
             (0..3).map(move |vertex| {
                 std::array::from_fn(|axis| {
