@@ -1376,8 +1376,7 @@ impl GraphCanvas {
                                 id,
                                 Sense::click(),
                             );
-                            if hit.secondary_clicked() || (owns_menu && midpoint_menu.is_none())
-                            {
+                            if hit.secondary_clicked() || (owns_menu && midpoint_menu.is_none()) {
                                 midpoint_menu = Some(hit.clone());
                             }
                             if near && hit.clicked() {
@@ -3097,7 +3096,10 @@ fn wire_context_menu(
                 let pin_label = if targets.len() == 1 {
                     "値のプローブを固定".to_owned()
                 } else {
-                    format!("プローブ #{} → #{} / {}", target.from, target.to, target.key)
+                    format!(
+                        "プローブ #{} → #{} / {}",
+                        target.from, target.to, target.key
+                    )
                 };
                 let cut_label = if targets.len() == 1 {
                     "このワイヤを切断".to_owned()
