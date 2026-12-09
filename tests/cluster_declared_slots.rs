@@ -140,8 +140,7 @@ fn rejects_direct_wires_to_undeclared_root_and_inner_slots() -> Result<(), Strin
 fn malformed_part_rejected_before_import_changes_destination() -> Result<(), String> {
     let (mut graph, _, _) = fixture()?;
     let valid = cluster::export_part(&graph, 2)?;
-    let mut file: cluster::PartFile =
-        serde_json::from_str(&valid).map_err(|e| e.to_string())?;
+    let mut file: cluster::PartFile = serde_json::from_str(&valid).map_err(|e| e.to_string())?;
     let parent = file
         .clusters
         .iter_mut()
