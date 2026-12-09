@@ -63,8 +63,7 @@ impl FloatingPanel {
             // or clearing unrelated widgets' memory. The next frame is resizable.
             let rect = ctx.content_rect();
             let inset = egui::vec2(16. + offset, 56. + offset);
-            let room = (rect.size() - inset - egui::vec2(24., 44.))
-                .max(egui::vec2(32., 32.));
+            let room = (rect.size() - inset - egui::vec2(24., 44.)).max(egui::vec2(32., 32.));
             window = window
                 .fixed_pos(rect.min + inset)
                 .fixed_size(size.min(room));
@@ -117,16 +116,34 @@ mod tests {
         let ctx = egui::Context::default();
         let unrelated = Id::new("unrelated_dialog_state");
         ctx.data_mut(|data| {
-            data.insert_persisted(Id::new("library"), PanelState { rect: rect(1., 400.) });
-            data.insert_persisted(Id::new("workspace"), PanelState { rect: rect(9000., 400.) });
-            data.insert_persisted(unrelated, PanelState { rect: rect(123., 456.) });
+            data.insert_persisted(
+                Id::new("library"),
+                PanelState {
+                    rect: rect(1., 400.),
+                },
+            );
+            data.insert_persisted(
+                Id::new("workspace"),
+                PanelState {
+                    rect: rect(9000., 400.),
+                },
+            );
+            data.insert_persisted(
+                unrelated,
+                PanelState {
+                    rect: rect(123., 456.),
+                },
+            );
             data.insert_temp(Id::new("non_layout_preference"), 42_u32);
         });
         reset_geometry(&ctx);
         for name in SIDE_PANELS {
             assert!(PanelState::load(&ctx, Id::new(name)).is_none());
         }
-        assert_eq!(PanelState::load(&ctx, unrelated).unwrap().size(), egui::vec2(123., 456.));
+        assert_eq!(
+            PanelState::load(&ctx, unrelated).unwrap().size(),
+            egui::vec2(123., 456.)
+        );
         assert_eq!(
             ctx.data(|data| data.get_temp::<u32>(Id::new("non_layout_preference"))),
             Some(42)
@@ -173,12 +190,9 @@ mod tests {
         reset_geometry(&ctx);
         for panel in FloatingPanel::ALL {
             assert!(
-                egui::collapsing_header::CollapsingState::load(
-                    &ctx,
-                    panel.id().with("collapsing")
-                )
-                .unwrap()
-                .is_open()
+                egui::collapsing_header::CollapsingState::load(&ctx, panel.id().with("collapsing"))
+                    .unwrap()
+                    .is_open()
             );
             assert!(panel.take_pending(&ctx));
             assert!(!panel.take_pending(&ctx));
@@ -217,7 +231,10 @@ mod tests {
         }
         let after = ctx.memory(|memory| memory.area_rect(panel.id())).unwrap();
         assert!(after.width() < before.width() && after.height() < before.height());
-        assert!(rect(640., 480.).expand(1.).contains_rect(after), "{after:?}");
+        assert!(
+            rect(640., 480.).expand(1.).contains_rect(after),
+            "{after:?}"
+        );
         assert!(!panel.take_pending(&ctx));
         // A panel that was never opened is still pending; opening values did
         // not consume the reset intended for help/diagnostics/control.

@@ -6613,7 +6613,10 @@ mod tests {
             assert_eq!(app.show_workspace, workspace);
             assert_eq!(app.show_inspector, mode != WorkspaceMode::Presentation);
             // A small screen may temporarily hide the library, not change its choice.
-            assert_eq!(visible_panels(false, library, workspace, 640.), (false, true));
+            assert_eq!(
+                visible_panels(false, library, workspace, 640.),
+                (false, true)
+            );
             assert_eq!(
                 visible_panels(false, library, workspace, 1600.),
                 (library, workspace)
