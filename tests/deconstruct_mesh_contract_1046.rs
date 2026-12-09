@@ -128,10 +128,7 @@ fn absent_normals_and_empty_mesh_have_distinct_native_results() {
         .unwrap();
     assert!(missing.source_vertex_normals.is_none());
     assert!(missing.source_colours_rgb.is_none());
-    assert_eq!(
-        missing.source_faces_abcd,
-        vec![[0, 1, 2, 2], [0, 3, 1, 1]]
-    );
+    assert_eq!(missing.source_faces_abcd, vec![[0, 1, 2, 2], [0, 3, 1, 1]]);
     let normals = legacy(K::MeshVertexNormals, &input(missing));
     assert_eq!(normals.len(), 5);
     assert_eq!(normals[4], Value::Point([0.; 3]));
