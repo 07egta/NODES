@@ -688,7 +688,8 @@ mod tests {
     fn bundled_font_covers_representative_japanese_ui_at_fractional_dpi() {
         let ctx = egui::Context::default();
         configure(&ctx, Mode::Melt);
-        let sample = "ファイル 編集 表示 ヘルプ 曲線 精密曲面 点群 選択 接続 書き出し 未保存 詳細設定";
+        let sample =
+            "ファイル 編集 表示 ヘルプ 曲線 精密曲面 点群 選択 接続 書き出し 未保存 詳細設定";
         for dpi in [1., 1.25, 1.5, 1.75, 2.] {
             let mut raw = egui::RawInput::default();
             raw.viewports

@@ -3291,9 +3291,7 @@ impl NodesApp {
                 }
                 let fraction = if self.show_inspector { 0.48 } else { 0.90 };
                 let remaining_height = ui.available_height().max(0.);
-                let h = (remaining_height * fraction)
-                    .max(48.)
-                    .min(remaining_height);
+                let h = (remaining_height * fraction).max(48.).min(remaining_height);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -6350,9 +6348,18 @@ mod tests {
         assert_eq!(visible_panels(false, true, true, 683.), (false, true));
         let (library, workspace) = toggle_library_panel(false, true, true, 683.);
         assert_eq!((library, workspace), (true, false));
-        assert_eq!(visible_panels(false, library, workspace, 683.), (true, false));
-        assert_eq!(toggle_library_panel(false, true, false, 683.), (false, false));
-        assert_eq!(toggle_library_panel(false, false, true, 1100.), (true, true));
+        assert_eq!(
+            visible_panels(false, library, workspace, 683.),
+            (true, false)
+        );
+        assert_eq!(
+            toggle_library_panel(false, true, false, 683.),
+            (false, false)
+        );
+        assert_eq!(
+            toggle_library_panel(false, false, true, 1100.),
+            (true, true)
+        );
         assert_eq!(toggle_library_panel(true, false, true, 683.), (true, false));
         assert_eq!(visible_panels(false, true, true, 1100.), (true, true));
     }

@@ -390,9 +390,7 @@ pub fn tool_button(
         StrokeKind::Inside,
     );
     paint_toolbar_state(ui, &resp, on);
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, label));
     let ink = if !enabled {
         theme::MELT_DIM.gamma_multiply(0.5)
     } else if on {
