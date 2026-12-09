@@ -85,7 +85,9 @@ pub fn torus_cage(
         || major_radius - minor_radius <= kb::tol::ABS
         || major_radius + minor_radius > kb::limits::MAX_COORDINATE
     {
-        return Err("トーラスの主半径・副半径が無効です。穴のある正の寸法を指定してください。".into());
+        return Err(
+            "トーラスの主半径・副半径が無効です。穴のある正の寸法を指定してください。".into(),
+        );
     }
     let profile: Vec<[f64; 2]> = (0..minor_segments)
         .map(|i| {

@@ -109,7 +109,10 @@ fn periodic_torus_control_and_preview_are_distinct_geometries() {
                 .iter()
                 .all(|&p| torus_residual(p, 30., 8.) < 1e-10)
         );
-        closed_genus_one(cage.vertices().len(), cage.faces().iter().map(Vec::as_slice));
+        closed_genus_one(
+            cage.vertices().len(),
+            cage.faces().iter().map(Vec::as_slice),
+        );
         let mesh = cage.preview();
         assert_eq!(mesh.vertices.len(), segments * segments * 64);
         assert_eq!(mesh.triangles.len(), segments * segments * 128);
@@ -190,7 +193,10 @@ fn hollow_tube_topology_creases_and_baked_roundtrip() {
             assert!(cage.creases().contains(&(a.min(b), a.max(b))));
         }
     }
-    closed_genus_one(cage.vertices().len(), cage.faces().iter().map(Vec::as_slice));
+    closed_genus_one(
+        cage.vertices().len(),
+        cage.faces().iter().map(Vec::as_slice),
+    );
     let mesh = cage.preview();
     closed_genus_one(
         mesh.vertices.len(),
@@ -206,7 +212,9 @@ fn hollow_tube_topology_creases_and_baked_roundtrip() {
         .iter()
         .position(|e| !cage.creases().contains(e))
         .unwrap();
-    let cage = cage.semi_sharp_crease(&[free_edge], 2.5, &|| false).unwrap();
+    let cage = cage
+        .semi_sharp_crease(&[free_edge], 2.5, &|| false)
+        .unwrap();
     let refined = cage.subdivide(&|| false).unwrap();
     assert_eq!(refined.creases().len(), 8 * n);
     assert_eq!(refined.semi_sharp_edges().len(), 2);
@@ -275,7 +283,10 @@ fn unequal_periodic_dimensions_preserve_both_seams() {
     assert_eq!(cage.faces()[u - 1], u_seam);
     assert_eq!(cage.faces()[(v - 1) * u], v_seam);
     assert_eq!(cage.faces()[u * v - 1], both_seams);
-    closed_genus_one(cage.vertices().len(), cage.faces().iter().map(Vec::as_slice));
+    closed_genus_one(
+        cage.vertices().len(),
+        cage.faces().iter().map(Vec::as_slice),
+    );
     let mesh = cage.preview();
     closed_genus_one(
         mesh.vertices.len(),
