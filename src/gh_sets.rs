@@ -272,7 +272,13 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             DataType::Any,
             [
                 g("tree", "ツリー", DataType::Any),
-                i("offset", "オフセット", -1., i32::MIN as f64, i32::MAX as f64)
+                i(
+                    "offset",
+                    "オフセット",
+                    -1.,
+                    i32::MIN as f64,
+                    i32::MAX as f64
+                )
             ]
         ),
         _ => None,
