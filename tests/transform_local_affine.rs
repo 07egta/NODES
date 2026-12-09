@@ -182,8 +182,7 @@ fn saved_graph_multiple_shapes_uses_existing_matching() {
 
 #[test]
 fn exact_curve_basis_survives_local_nonuniform_scaling() {
-    let geometry =
-        nodes::curve_geometry::CurveGeometry::circle([0.; 3], [0., 0., 1.], 2.).unwrap();
+    let geometry = nodes::curve_geometry::CurveGeometry::circle([0.; 3], [0., 0., 1.], 2.).unwrap();
     let source = Value::Curve(Arc::new(nodes::model::Curve {
         points: vec![[2., 0., 0.], [0., 2., 0.], [-2., 0., 0.], [0., -2., 0.]],
         closed: true,

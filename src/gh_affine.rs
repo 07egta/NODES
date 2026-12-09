@@ -196,9 +196,7 @@ pub(crate) fn map_oriented(
 ) -> Result<Value, String> {
     cancelled(stop)?;
     let mut mapped = map_affine_shape(value, f, stop)?;
-    if reverse
-        && let Value::Mesh(mesh) = &mut mapped
-    {
+    if reverse && let Value::Mesh(mesh) = &mut mapped {
         // The affine mapper just allocated this mesh. make_mut avoids a second
         // copy when uniquely owned; cancellation never exposes partial output.
         for chunk in Arc::make_mut(mesh).triangles.chunks_mut(512) {
