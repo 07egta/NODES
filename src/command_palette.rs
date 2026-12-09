@@ -815,7 +815,11 @@ mod tests {
                 };
                 let expected = legacy_results(query, &context);
                 assert_eq!(palette.results(&context), expected, "{query}: {mask}");
-                assert_eq!(palette.results(&context), expected, "cached {query}: {mask}");
+                assert_eq!(
+                    palette.results(&context),
+                    expected,
+                    "cached {query}: {mask}"
+                );
             }
         }
         let palette = CommandPalette {

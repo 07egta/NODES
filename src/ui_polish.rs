@@ -810,7 +810,11 @@ mod prefixed_command_search_tests {
             }
         }
         for query in queries {
-            assert_eq!(rank_commands(&query), legacy_rank_commands(&query), "{query}");
+            assert_eq!(
+                rank_commands(&query),
+                legacy_rank_commands(&query),
+                "{query}"
+            );
         }
     }
 
