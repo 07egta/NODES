@@ -791,3 +791,43 @@ fn node_preview_toggle_multiple_output_nodes_keep_results_and_mode_contracts() {
     assert!(!test.app.stale());
     assert!(test.app.result_trees().is_ok());
 }
+#[test]
+fn node_preview_toggle_history_tracks_presentation_without_recalculation() {
+    let mut test = PreviewTest::new(12);
+    let output = test.output;
+    test.app.canvas.select_only(output);
+    test.app.preview_mode = 2;
+    let before = test.app.project.clone();
+    let mesh = test.mesh();
+    let serial = test.app.evaluation_serial;
+    let revision = test.app.revision;
+    let mut tracker = EditTracker::new(&test.app.project);
+    let mut history = History::default();
+
+    tracker.begin(&test.app.project, false);
+    test.app.toggle_preview_selected();
+    assert_ne!(
+        test.app.project.graph.node(output).unwrap().preview,
+        before.graph.node(output).unwrap().preview
+    );
+    assert_eq!(
+        tracker.finish(&test.app.project, false, false, &mut history),
+        (true, false),
+        "preview is a persisted undoable edit, not an evaluation input",
+    );
+    assert!(history.can_undo());
+    assert!(!test.app.stale());
+    assert_eq!(test.app.revision, revision);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+
+    assert!(history.undo(&mut test.app.project));
+    assert_eq!(test.app.project, before);
+    assert!(!history.can_undo());
+    assert!(history.can_redo());
+    assert!(history.redo(&mut test.app.project));
+    assert_ne!(test.app.project, before);
+    assert_eq!(test.app.revision, revision);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+}
