@@ -765,7 +765,11 @@ mod tests {
         let stop = AtomicBool::new(false);
         for (available, expected_calls, expected_backend) in [
             (false, 0, Backend::CpuForced),
-            (true, 1, Backend::CpuFallback(AcceleratorFailure::DeviceLost)),
+            (
+                true,
+                1,
+                Backend::CpuFallback(AcceleratorFailure::DeviceLost),
+            ),
         ] {
             let route = cache.prepare_route(
                 Mode::Auto,
