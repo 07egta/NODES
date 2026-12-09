@@ -174,7 +174,10 @@ fn isolated_phase(root: &Path, phase: &str) {
             assert_unknown(&after);
             assert!(after.lines().any(|line| line == "# keep this comment"));
             assert_eq!(
-                after.lines().filter(|line| line.starts_with("wire_focus=")).count(),
+                after
+                    .lines()
+                    .filter(|line| line.starts_with("wire_focus="))
+                    .count(),
                 1
             );
             let snapshot = ui_polish::SettingsSnapshot::load();

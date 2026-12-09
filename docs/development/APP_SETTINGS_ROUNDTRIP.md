@@ -1,6 +1,6 @@
 # Existing application settings restart contract
 
-Base audited: `dac48aa80d8bcca6874aae5bbde51c106a82bd45`. Draft only; do not merge.
+Base audited: `dac48aa80d8bcca6874aae5bbde51c106a82bd45`. Updated against `852119adf2f7ac651a8f53c85f3f101fd5e9b7c3` (53 new main commits; settings-related application APIs unchanged). Draft only; do not merge.
 
 ## Existing scope
 
@@ -19,6 +19,6 @@ cargo test --locked --bin NODES ui_polish::tests::settings_write_preserves_unrea
 
 The first test uses four bounded test subprocesses and a unique temporary profile. It calls the actual normal-launch app constructor, real existing theme/grid/workspace/shelf actions, and the same disk writers used by navigation, hover, scale and wire UI controls. It checks edited settings after a new process, per-mode panel layout, unknown/malformed lines, duplicate-key replacement, malformed-value fallbacks and selective repair. It checks no-op persistence and that the app does not mark the project dirty. It does not mutate the host profile or perform native GUI clicks. It does not assert byte preservation after an intentional text update.
 
-The dedicated Windows workflow explicitly checks out and verifies the PR head SHA; ordinary Check may test a synthetic merge. Do not treat queued/skipped runs as passes. This is a headless app constructor and filesystem test, not evidence of native window movement, GPU rendering, or physical Windows restart acceptance. Manual acceptance: in a disposable profile launch normally, change supported settings, close gracefully, relaunch and compare controls; check both workspace layouts and unknown settings preservation. Native window placement is not a supported setting at this base.
+The dedicated Windows workflow runs both commands above and explicitly checks out and verifies the PR head SHA; ordinary Check may test a synthetic merge. Do not treat queued/skipped runs as passes. This is a headless app constructor and filesystem test, not evidence of native window movement, GPU rendering, or physical Windows restart acceptance. Manual acceptance: in a disposable profile launch normally, change supported settings, close gracefully, relaunch and compare controls; check both workspace layouts and unknown settings preservation. Native window placement is not a supported setting at this base.
 
 No production source behavior, path, settings schema, Cargo dependency or project save format is changed. The sole app.rs change registers a test-only module.

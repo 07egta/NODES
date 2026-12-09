@@ -52,3 +52,5 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
       - name: Verify existing settings in fresh processes
         run: cargo test --locked --bin NODES app::app_settings_roundtrip_tests::configured_profile_roundtrip -- --exact --nocapture
+      - name: Verify existing unreadable-byte refusal fixture
+        run: cargo test --locked --bin NODES ui_polish::tests::settings_write_preserves_unreadable_file_and_updates_related_keys -- --exact
