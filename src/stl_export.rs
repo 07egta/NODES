@@ -1879,13 +1879,8 @@ mod batch_commit_tests {
     fn split_missing_parent_does_not_create_files_or_touch_source() {
         let fixture = FaultFixture::new();
         let missing = fixture.root.join("missing").join("parts.stl");
-        let error = write_bodies_detailed(
-            OutputFormat::StlBinary,
-            &missing,
-            &fixture.bodies,
-            true,
-        )
-        .unwrap_err();
+        let error = write_bodies_detailed(OutputFormat::StlBinary, &missing, &fixture.bodies, true)
+            .unwrap_err();
         assert!(error.completed.files.is_empty());
         assert!(!missing.parent().unwrap().exists());
         fixture.assert_source_and_no_stages();
@@ -1915,10 +1910,12 @@ mod batch_commit_tests {
         };
         assert!(error.completed.files.is_empty());
         assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
-        assert!(fs::symlink_metadata(&fixture.targets[1])
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(
+            fs::symlink_metadata(&fixture.targets[1])
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(!fixture.targets[0].exists());
         assert!(!fixture.targets[2].exists());
         fixture.assert_source_and_no_stages();
