@@ -17,10 +17,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nodes-large-io-{}-{sequence}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-large-io-{}-{sequence}", std::process::id()));
         fs::create_dir(&path).expect("create exclusive fixture directory");
         Self(path)
     }
@@ -54,7 +52,8 @@ fn fixture(groups: usize, tagged: bool) -> (Project, Vec<Wire>) {
                 .add(NodeKind::Add, [x + 150., y + index as f32 * 120.])
                 .unwrap();
             let node = graph.nodes.last_mut().unwrap();
-            node.params.insert("b".into(), group as f64 + index as f64 / 8.);
+            node.params
+                .insert("b".into(), group as f64 + index as f64 / 8.);
             if tagged {
                 wires.push(Wire {
                     from: PortRef {
