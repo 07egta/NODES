@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod release_info;
 
 struct ComputeRequest {
     revision: u64,
@@ -2275,6 +2276,8 @@ impl NodesApp {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
+                            ui.separator();
+                            release_info::show(ui);
                         });
                         ui.separator();
                         if melt::tool_button(
