@@ -6,7 +6,11 @@ use nodes::{
     persistence::{self, Project},
 };
 use serde_json::{Value as Json, json};
-use std::{path::Path, sync::Arc, time::{Duration, Instant}};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy)]
 struct Profile {
@@ -19,8 +23,20 @@ struct Profile {
 
 fn profile(name: &str) -> Result<Profile, String> {
     match name {
-        "medium" => Ok(Profile { name: "medium", nodes: 1024, spheres: 8, baked: 4, side: 32 }),
-        "large" => Ok(Profile { name: "large", nodes: 8192, spheres: 32, baked: 8, side: 36 }),
+        "medium" => Ok(Profile {
+            name: "medium",
+            nodes: 1024,
+            spheres: 8,
+            baked: 4,
+            side: 32,
+        }),
+        "large" => Ok(Profile {
+            name: "large",
+            nodes: 8192,
+            spheres: 32,
+            baked: 8,
+            side: 36,
+        }),
         _ => Err("profile must be medium or large".into()),
     }
 }
@@ -42,7 +58,10 @@ fn grid(side: u32, offset: usize) -> Mesh {
             triangles.push([a + 1, a + side + 1, a + side]);
         }
     }
-    Mesh { vertices, triangles }
+    Mesh {
+        vertices,
+        triangles,
+    }
 }
 
 fn make_project(p: Profile) -> Result<Project, String> {
@@ -57,7 +76,11 @@ fn make_project(p: Profile) -> Result<Project, String> {
         if i < 32 {
             controls.push(n);
         }
-        for (kind, key) in [(NodeKind::Point, "x"), (NodeKind::Circle, "radius"), (NodeKind::Add, "a")] {
+        for (kind, key) in [
+            (NodeKind::Point, "x"),
+            (NodeKind::Circle, "radius"),
+            (NodeKind::Add, "a"),
+        ] {
             let id = add(&mut graph, kind)?;
             graph.node_mut(id).unwrap().inputs.insert(key.into(), n);
         }
@@ -88,11 +111,22 @@ fn check_project(project: &Project, p: Profile) {
     assert_eq!(project.controls.len(), 32);
     assert_eq!(project.graph.groups.len(), 1);
     assert_eq!(project.graph.groups[0].name, "Dimensions");
-    assert_eq!(project.graph.groups[0].color, nodes::annotations::GROUP_COLORS[0]);
+    assert_eq!(
+        project.graph.groups[0].color,
+        nodes::annotations::GROUP_COLORS[0]
+    );
     assert_eq!(project.graph.groups[0].nodes, project.controls);
     assert_eq!(project.graph.notes.len(), 1);
     assert_eq!(project.graph.notes[0].text, "Large project memory fixture");
-    assert_eq!(project.graph.nodes.iter().filter(|n| n.baked.is_some()).count(), p.baked);
+    assert_eq!(
+        project
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| n.baked.is_some())
+            .count(),
+        p.baked
+    );
     for (i, id) in project.controls.iter().enumerate() {
         let n = project.graph.node(*id).unwrap();
         assert_eq!(n.name, format!("Dimension {i}"));
@@ -105,21 +139,28 @@ fn check_evaluation(project: &Project, result: &Evaluation, p: Profile) -> Json 
     assert!(!result.cancelled);
     assert_eq!(result.outputs.len(), p.nodes);
     assert_eq!(result.cached, 0);
+    assert_eq!(result.computed, p.nodes);
     let (mut numbers, mut points, mut curves, mut meshes, mut vertices, mut triangles) =
         (0, 0, 0, 0, 0, 0);
     for (i, node) in project.graph.nodes.iter().enumerate() {
-        let tree = result.outputs[&node.id].as_ref().unwrap_or_else(|error| {
-            panic!("node {} {:?}: {error}", node.id, node.kind)
-        });
+        let tree = result.outputs[&node.id]
+            .as_ref()
+            .unwrap_or_else(|error| panic!("node {} {:?}: {error}", node.id, node.kind));
         assert_eq!(tree.item_count(), 1);
         let item = tree.branches.values().next().unwrap().first().unwrap();
         match (node.kind, item) {
             (NodeKind::Number | NodeKind::Add, Value::Number(n)) => {
-                assert!(n.is_finite());
+                let dimension = 20. + ((i / 4) % 10) as f64;
+                let expected = if node.kind == NodeKind::Add {
+                    dimension + 10.
+                } else {
+                    dimension
+                };
+                assert_eq!(*n, expected);
                 numbers += 1;
             }
             (NodeKind::Point, Value::Point(v)) => {
-                assert!(v.iter().all(|x| x.is_finite()));
+                assert_eq!(*v, [20. + ((i / 4) % 10) as f64, 0., 0.]);
                 points += 1;
             }
             (NodeKind::Circle, Value::Curve(c)) => {
@@ -134,7 +175,8 @@ fn check_evaluation(project: &Project, result: &Evaluation, p: Profile) -> Json 
                     assert_eq!(m.vertices[0], [0., 0., index as f64]);
                     assert_eq!(m.triangles[0], [0, 1, p.side]);
                 } else {
-                    assert!(m.vertices.len() > 1000 && m.triangles.len() > 1000);
+                    assert_eq!(m.vertices.len(), 128 * 63 + 2);
+                    assert_eq!(m.triangles.len(), 2 * 128 * 63);
                 }
                 meshes += 1;
                 vertices += m.vertices.len();
@@ -144,7 +186,10 @@ fn check_evaluation(project: &Project, result: &Evaluation, p: Profile) -> Json 
         }
     }
     let groups = (p.nodes - p.spheres - p.baked) / 4;
-    assert_eq!((numbers, points, curves, meshes), (2 * groups, groups, groups, p.spheres + p.baked));
+    assert_eq!(
+        (numbers, points, curves, meshes),
+        (2 * groups, groups, groups, p.spheres + p.baked)
+    );
     json!({"numbers": numbers, "points": points, "curves": curves, "meshes": meshes,
         "vertices": vertices, "triangles": triangles, "computed": result.computed, "cached": result.cached})
 }
@@ -197,8 +242,14 @@ mod platform {
 
     pub fn memory() -> Result<Value, String> {
         let cb = size_of::<Counters>() as u32;
-        let mut counters = Counters { cb, ..Default::default() };
-        let mut status = Status { length: size_of::<Status>() as u32, ..Default::default() };
+        let mut counters = Counters {
+            cb,
+            ..Default::default()
+        };
+        let mut status = Status {
+            length: size_of::<Status>() as u32,
+            ..Default::default()
+        };
         // SAFETY: both buffers are correctly sized, initialized repr(C) structs,
         // passed exclusively for the duration of the calls. The process handle is
         // the current process pseudo-handle and must not be closed.
@@ -225,11 +276,16 @@ mod platform {
     use serde_json::{Value, json};
 
     fn kib(text: &str, field: &str) -> Result<u64, String> {
-        let line = text.lines().find_map(|line| line.strip_prefix(field))
+        let line = text
+            .lines()
+            .find_map(|line| line.strip_prefix(field))
             .ok_or_else(|| format!("missing {field}"))?;
         let mut fields = line.split_whitespace();
-        let n: u64 = fields.next().ok_or("missing value")?
-            .parse::<u64>().map_err(|e| e.to_string())?;
+        let n: u64 = fields
+            .next()
+            .ok_or("missing value")?
+            .parse::<u64>()
+            .map_err(|e| e.to_string())?;
         if fields.next() != Some("kB") {
             return Err(format!("unexpected unit for {field}"));
         }
@@ -279,12 +335,13 @@ fn observe(path: &Path, p: Profile) -> Result<(), String> {
     samples.push(snapshot("closed", start.elapsed())?);
     std::thread::sleep(Duration::from_secs(2));
     samples.push(snapshot("closed_after_2s", Duration::from_secs(2))?);
-    println!("{}", json!({"schema": 1, "scope": "headless_core", "profile": p.name,
+    let receipt = json!({"schema": 1, "scope": "headless_core", "profile": p.name,
         "source_sha": option_env!("NODES_MEMORY_SOURCE_SHA"),
         "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-        "logical_cpus": std::thread::available_parallelism().map_or(0, |n| n.get()),
+        "logical_cpus": std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
         "fixture_bytes": bytes, "nodes": p.nodes, "stored_meshes": p.baked,
-        "counts": counts, "samples": samples}));
+        "counts": counts, "samples": samples});
+    println!("{receipt}");
     Ok(())
 }
 

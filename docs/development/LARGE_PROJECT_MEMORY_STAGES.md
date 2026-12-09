@@ -41,6 +41,10 @@ Windows は GetProcessMemoryInfo の WorkingSetSize、PeakWorkingSetSize、Priva
 
 暫定の調査目安（製品要件ではない）として、各段階で利用可能 RAM 2 GiB 以上を保ち、ページングによる明白な操作停滞がなく、評価完了後の private commit が 8 GiB 以下かを確認する。閉鎖後の残留は closed - baseline（符号付き）で比較し、直後と2秒後を分ける。allocator の予約、共有ページ、システム負荷により baseline に完全に戻らなくても単発でリークと断定しない。長時間反復・キャッシュ改善・意図的メモリ圧力は対象外。数値が揃わない場合は実用性未判定とする。
 
+## 静的なサイズ確認（実測ではない）
+
+Python で同等の JSON 構造を組み立てた参考値: medium 1,903,726 bytes、large 6,545,180 bytes（pretty JSON）、固定データの compact JSON 合計 169,152 / 444,064 bytes。計算上の球と格子の合計は 68,624 / 268,480 頂点、136,712 / 535,696 三角形。いずれも Rust で実際に保存・評価した結果ではない。CI で生成・保存・評価と同時に検査する。
+
 ## 証拠と重複回避
 
 既存 #1015（Windows 実機セッション）、#1674（短時間 UI resource）、#1722（プロセス上限/OOM）、#1823/#1825/#1831（CPU document 解放修正）、#1948/#1561（soak）、#1529/#937（scratch/cache）から分離。共有ソース変更なし。専用 CI は PR head を明示 checkout し JSON を artifact 化する。通常 Check が合成 merge ref を検証した場合は区別する。
