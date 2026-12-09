@@ -217,6 +217,8 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Session-only visibility of the existing lower-right XYZ orientation overlay.
+    pub show_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -270,6 +272,7 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -1089,7 +1092,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1235,13 +1240,23 @@ impl Viewport {
                     }
                 });
             });
+        let spacing = if self.printer == Printer::Off {
+            "格子間隔: 自動"
+        } else {
+            "格子間隔: 10 mm（固定）"
+        };
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド");
+            ui.checkbox(&mut self.show_grid, "グリッド")
+                .on_hover_text("床・造形台の格子だけを表示します。キャンバスの格子吸着とは別です");
+            ui.checkbox(&mut self.show_axes, "XYZ方向表示")
+                .on_hover_text("右下の座標軸の方向表示。床の色付きXY軸はグリッドに含まれます");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
+            ui.label(spacing)
+                .on_hover_text("通常の床はズームに合わせて自動調整します。造形台は固定間隔です");
         });
         ui.horizontal_wrapped(|ui| {
             for (label, view) in [
@@ -3922,6 +3937,107 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn viewport_grid_display_toggles_orientation_independently() {
+        fn axis_labels(shape: &Shape) -> usize {
+            match shape {
+                Shape::Text(t) if matches!(t.galley.text(), "X" | "Y" | "Z") => 1,
+                Shape::Vec(shapes) => shapes.iter().map(axis_labels).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut f = BedGridFixture::new();
+        let output = f.frame(vec![]);
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .map(|s| axis_labels(&s.shape))
+                .sum::<usize>(),
+            3
+        );
+        assert!(f.viewport.show_grid && f.viewport.show_axes);
+        let floor = f.floor_lines();
+        assert!(floor > 4);
+        let generation = f.viewport.generation;
+        let camera = (
+            f.viewport.yaw,
+            f.viewport.pitch,
+            f.viewport.target,
+            f.viewport.span,
+            f.viewport.orthographic,
+        );
+        let projection = f.viewport.projected.as_ref().unwrap();
+        let hash = projection.hash;
+        let point = (projection.points[0].node_id, projection.points[0].p);
+
+        for (caption, grid, axes) in [
+            ("XYZ方向表示", true, false),
+            ("グリッド", false, false),
+            ("XYZ方向表示", false, true),
+            ("グリッド", true, true),
+        ] {
+            f.click(caption);
+            let output = f.frame(vec![]);
+            assert_eq!(
+                (f.viewport.show_grid, f.viewport.show_axes),
+                (grid, axes)
+            );
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .map(|s| axis_labels(&s.shape))
+                    .sum::<usize>(),
+                if axes { 3 } else { 0 }
+            );
+            assert_eq!(f.floor_lines(), if grid { floor } else { 0 });
+            let projection = f.viewport.projected.as_ref().unwrap();
+            assert_eq!(projection.points.len(), 1);
+            assert_eq!(
+                (projection.points[0].node_id, projection.points[0].p),
+                point
+            );
+            // The lower-right overlay is drawn outside the cached projection.
+            if grid {
+                assert_eq!(projection.hash, hash);
+            }
+            assert_eq!(f.viewport.generation, generation);
+            assert_eq!(
+                (
+                    f.viewport.yaw,
+                    f.viewport.pitch,
+                    f.viewport.target,
+                    f.viewport.span,
+                    f.viewport.orthographic,
+                ),
+                camera
+            );
+            assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+        }
+    }
+
+    #[test]
+    fn viewport_grid_display_reports_existing_spacing_policy() {
+        fn contains(shape: &Shape, caption: &str) -> bool {
+            match shape {
+                Shape::Text(t) => t.galley.text() == caption,
+                Shape::Vec(shapes) => shapes.iter().any(|s| contains(s, caption)),
+                _ => false,
+            }
+        }
+        let mut f = BedGridFixture::new();
+        for (printer, caption) in [
+            (Printer::Off, "格子間隔: 自動"),
+            (Printer::BambuA1, "格子間隔: 10 mm（固定）"),
+        ] {
+            f.viewport.printer = printer;
+            let output = f.frame(vec![]);
+            assert!(output.shapes.iter().any(|s| contains(&s.shape, caption)));
+        }
     }
 
     #[test]
