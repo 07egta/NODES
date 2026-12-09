@@ -1,0 +1,188 @@
+{
+  "schema_version": 1,
+  "name": "角型ケーブル通し枠（外寸・穴寸法・厚さ可変）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "外幅 W (mm)",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "value": 50
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "外奥行 D (mm)",
+        "position": [
+          20,
+          155
+        ],
+        "params": {
+          "value": 32
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "number",
+        "name": "厚さ H (mm)",
+        "position": [
+          20,
+          280
+        ],
+        "params": {
+          "value": 6
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "number",
+        "name": "穴幅 w (mm)",
+        "position": [
+          20,
+          405
+        ],
+        "params": {
+          "value": 32
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "number",
+        "name": "穴奥行 d (mm)",
+        "position": [
+          20,
+          530
+        ],
+        "params": {
+          "value": 16
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "box",
+        "name": "外形",
+        "position": [
+          290,
+          30
+        ],
+        "params": {
+          "width": 50,
+          "depth": 32,
+          "height": 6
+        },
+        "inputs": {
+          "width": 0,
+          "depth": 1,
+          "height": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "add",
+        "name": "貫通用高さ H + 4",
+        "position": [
+          290,
+          280
+        ],
+        "params": {
+          "a": 6,
+          "b": 4
+        },
+        "inputs": {
+          "a": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 7,
+        "kind": "box",
+        "name": "穴の切削形状",
+        "position": [
+          550,
+          405
+        ],
+        "params": {
+          "width": 32,
+          "depth": 16,
+          "height": 10
+        },
+        "inputs": {
+          "width": 3,
+          "depth": 4,
+          "height": 6
+        },
+        "preview": false
+      },
+      {
+        "id": 8,
+        "kind": "move",
+        "name": "Z = -2 mm",
+        "position": [
+          810,
+          405
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": -2
+        },
+        "inputs": {
+          "geometry": 7
+        },
+        "preview": false
+      },
+      {
+        "id": 9,
+        "kind": "mesh_orthogonal_difference",
+        "name": "外形 − 貫通穴",
+        "position": [
+          1070,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "mesh": 5,
+          "other": 8
+        },
+        "preview": false
+      },
+      {
+        "id": 10,
+        "kind": "output",
+        "name": "完成品",
+        "position": [
+          1330,
+          120
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 9
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 11
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.68
+}
