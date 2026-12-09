@@ -103,7 +103,9 @@ impl Grid {
             // Check the actual representable cell, including translations much
             // larger than pitch. Never silently merge collapsed boundaries.
             if !(lo < hi && lo <= value && value < hi) {
-                return Err("座標に対してボクセル寸法が小さすぎるか、境界判定が不確実です。".into());
+                return Err(
+                    "座標に対してボクセル寸法が小さすぎるか、境界判定が不確実です。".into(),
+                );
             }
         }
         Ok(cell)
@@ -285,7 +287,10 @@ impl QuadBoundary {
         let mut triangles = Vec::with_capacity(self.quads.len() * 2);
         for (i, &[a, b, c, d]) in self.quads.iter().enumerate() {
             tick(i, stop)?;
-            if [a, b, c, d].iter().any(|&id| id as usize >= self.vertices.len()) {
+            if [a, b, c, d]
+                .iter()
+                .any(|&id| id as usize >= self.vertices.len())
+            {
                 return Err("ボクセル境界の頂点参照が不正です。".into());
             }
             triangles.extend([[a, b, c], [a, c, d]]);
@@ -311,10 +316,9 @@ mod tests {
     }
 
     fn cloud(positions: &[[f64; 3]]) -> SparseVoxelCloud {
-        let source = PointCloud::new(positions.iter().copied().map(sample).collect(), &|| false)
-            .unwrap();
-        SparseVoxelCloud::from_cloud(source, Grid::new([0.; 3], 1.).unwrap(), &|| false)
-            .unwrap()
+        let source =
+            PointCloud::new(positions.iter().copied().map(sample).collect(), &|| false).unwrap();
+        SparseVoxelCloud::from_cloud(source, Grid::new([0.; 3], 1.).unwrap(), &|| false).unwrap()
     }
 
     #[test]
@@ -353,10 +357,12 @@ mod tests {
     #[test]
     fn rejects_invalid_and_unresolvable_grid_and_supports_cancellation() {
         assert!(Grid::new([0.; 3], 0.).is_err());
-        assert!(Grid::new([1e9, 0., 0.], 1e-9)
-            .unwrap()
-            .cell([1e9, 0., 0.])
-            .is_err());
+        assert!(
+            Grid::new([1e9, 0., 0.], 1e-9)
+                .unwrap()
+                .cell([1e9, 0., 0.])
+                .is_err()
+        );
         assert!(PointCloud::new(vec![sample([f64::NAN, 0., 0.])], &|| false).is_err());
         let c = cloud(&[[0.; 3]]);
         assert!(c.boundary(&|| true).is_err());
