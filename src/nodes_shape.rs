@@ -549,6 +549,9 @@ pub fn run_item(
     match kind {
         ArcCurve => {
             let radius = num(a, 0)?;
+            if radius <= 0. {
+                return Err("半径は正の値にしてください。".into());
+            }
             let start = num(a, 1)?.to_radians();
             let end = num(a, 2)?.to_radians();
             let segments = num(a, 3)?.round() as usize;
