@@ -73,12 +73,7 @@ mod avx {
     }
 
     #[target_feature(enable = "avx")]
-    pub(super) unsafe fn remap(
-        data: &mut [f64],
-        source: [f64; 2],
-        target: [f64; 2],
-        clamp: bool,
-    ) {
+    pub(super) unsafe fn remap(data: &mut [f64], source: [f64; 2], target: [f64; 2], clamp: bool) {
         let origin = _mm256_set1_pd(source[0]);
         let span = _mm256_set1_pd(source[1] - source[0]);
         let low = _mm256_set1_pd(target[0]);
@@ -163,9 +158,16 @@ pub(crate) fn remap(
 
 fn arity(kind: K) -> Option<usize> {
     match kind {
-        K::Add | K::Subtract | K::Multiply | K::Divide
-        | K::DotProduct | K::CrossProduct | K::VectorAddition
-        | K::VectorSubtraction | K::VectorMultiply | K::VectorDivide => Some(2),
+        K::Add
+        | K::Subtract
+        | K::Multiply
+        | K::Divide
+        | K::DotProduct
+        | K::CrossProduct
+        | K::VectorAddition
+        | K::VectorSubtraction
+        | K::VectorMultiply
+        | K::VectorDivide => Some(2),
         K::VectorLength | K::Unitize => Some(1),
         _ => None,
     }
@@ -201,7 +203,9 @@ pub(crate) fn try_dense(
 ) -> Option<Result<Vec<Value>, String>> {
     if count < MIN_BATCH
         || arity(kind)? != lists.len()
-        || lists.iter().any(|list| list.len() != count && list.len() != 1)
+        || lists
+            .iter()
+            .any(|list| list.len() != count && list.len() != 1)
     {
         return None;
     }
@@ -220,7 +224,8 @@ pub(crate) fn try_dense(
         let n = (count - start).min(BLOCK);
         if let Some(op) = op {
             let vector = matches!(
-                kind, K::VectorAddition | K::VectorSubtraction | K::VectorMultiply | K::VectorDivide
+                kind,
+                K::VectorAddition | K::VectorSubtraction | K::VectorMultiply | K::VectorDivide
             );
             // Fixed-size stack buffers; pack only one block of tagged Values.
             let mut a = [0.; BLOCK * 3];
@@ -320,7 +325,9 @@ mod tests {
         ];
         for n in [0, 1, 63, 64, 65, 255, 256, 257, 1027] {
             let a: Vec<_> = (0..n).map(|i| special[i % special.len()]).collect();
-            let b: Vec<_> = (0..n).map(|i| special[(i / special.len()) % special.len()]).collect();
+            let b: Vec<_> = (0..n)
+                .map(|i| special[(i / special.len()) % special.len()])
+                .collect();
             for op in [Op::Add, Op::Sub, Op::Mul, Op::Div] {
                 let mut got = a.clone();
                 binary(op, &mut got, &b);
@@ -334,7 +341,12 @@ mod tests {
     #[test]
     fn remap_matches_reference() {
         let input: Vec<_> = (0..1027).map(|i| i as f64 - 500.).collect();
-        for source in [[-200., 200.], [200., -200.], [0., 0.], [-f64::MAX, f64::MAX]] {
+        for source in [
+            [-200., 200.],
+            [200., -200.],
+            [0., 0.],
+            [-f64::MAX, f64::MAX],
+        ] {
             for target in [[-5., 8.], [8., -5.], [-0., 0.], [-f64::MAX, f64::MAX]] {
                 for clamp in [true, false] {
                     let mut data = input.clone();
@@ -369,17 +381,29 @@ mod tests {
 
     #[test]
     fn dense_vectors_match_existing_item_contract() {
-        let a: Vec<_> = (0..513).map(|i| Value::Point([i as f64 / 13., -2., 1e-300])).collect();
+        let a: Vec<_> = (0..513)
+            .map(|i| Value::Point([i as f64 / 13., -2., 1e-300]))
+            .collect();
         let b = [Value::Point([1., -3., 2.])];
         let k = [Value::Number(-3.)];
-        for kind in [K::DotProduct, K::CrossProduct, K::VectorLength, K::Unitize,
-            K::VectorAddition, K::VectorSubtraction, K::VectorMultiply, K::VectorDivide] {
+        for kind in [
+            K::DotProduct,
+            K::CrossProduct,
+            K::VectorLength,
+            K::Unitize,
+            K::VectorAddition,
+            K::VectorSubtraction,
+            K::VectorMultiply,
+            K::VectorDivide,
+        ] {
             let lists: Vec<&[Value]> = match kind {
                 K::VectorLength | K::Unitize => vec![&a],
                 K::VectorMultiply | K::VectorDivide => vec![&a, &k],
                 _ => vec![&a, &b],
             };
-            let got = try_dense(kind, &lists, a.len(), &|| false).unwrap().unwrap();
+            let got = try_dense(kind, &lists, a.len(), &|| false)
+                .unwrap()
+                .unwrap();
             for (i, actual) in got.iter().enumerate() {
                 let args: Vec<_> = lists.iter().map(|l| at(l, i)).collect();
                 let expected = super::super::run_item(kind, &args, &|| false).unwrap();
@@ -401,7 +425,11 @@ mod tests {
         let a = vec![Value::Number(2.); 257];
         let b = [Value::Number(-0.)];
         assert!(try_dense(K::Divide, &[&a, &b], a.len(), &|| false).is_none());
-        assert!(try_dense(K::Add, &[&a, &b], a.len(), &|| true).unwrap().is_err());
+        assert!(
+            try_dense(K::Add, &[&a, &b], a.len(), &|| true)
+                .unwrap()
+                .is_err()
+        );
         let mut bad = a.clone();
         bad[256] = Value::Number(f64::NAN);
         assert!(try_dense(K::Add, &[&bad, &b], a.len(), &|| false).is_none());
@@ -435,7 +463,10 @@ mod tests {
                     black_box(&x);
                     x.copy_from_slice(&a);
                     let t = Instant::now();
-                    remap(black_box(x.as_mut_slice()), source, target, clamp, &|| false).unwrap();
+                    remap(black_box(x.as_mut_slice()), source, target, clamp, &|| {
+                        false
+                    })
+                    .unwrap();
                     after[trial] = t.elapsed().as_secs_f64();
                     for (got, &v) in x.iter().zip(&a) {
                         assert_same(*got, remap_one(v, source, target, clamp));
@@ -481,8 +512,12 @@ mod tests {
                 }
                 samples.sort_by(f64::total_cmp);
                 fast.sort_by(f64::total_cmp);
-                println!("{op:?} n={n}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x (bit-exact)",
-                    samples[2]*1000., fast[2]*1000., samples[2]/fast[2]);
+                println!(
+                    "{op:?} n={n}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x (bit-exact)",
+                    samples[2] * 1000.,
+                    fast[2] * 1000.,
+                    samples[2] / fast[2]
+                );
             }
         }
     }
