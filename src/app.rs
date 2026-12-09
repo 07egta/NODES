@@ -1,3 +1,4 @@
+mod cad_creation_layer;
 mod cad_layer_menu;
 
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
@@ -289,6 +290,7 @@ fn stale_state(
 
 pub struct NodesApp {
     project: Project,
+    creation_layer: cad_creation_layer::CreationLayer,
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
@@ -481,6 +483,7 @@ impl NodesApp {
         let mut app = Self {
             edits: EditTracker::new(&project),
             project,
+            creation_layer: cad_creation_layer::CreationLayer::default(),
             history: History::default(),
             canvas,
             viewport: Viewport::default(),
@@ -858,6 +861,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.project = project;
+            self.creation_layer.reset();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2136,7 +2140,7 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("表示", |ui| {
-                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project) {
+                            if let Some(error) = cad_layer_menu::show(ui, &mut self.project, &mut self.creation_layer) {
                                 self.notify(error, true);
                             }
                             ui.separator();
@@ -4297,6 +4301,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.project = recovery;
+                    self.creation_layer.reset();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
