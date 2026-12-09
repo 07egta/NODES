@@ -5,7 +5,7 @@
 use crate::{
     annotations::{Group, MAX_GROUPS},
     cluster::ClusterDef,
-    model::{Graph, MAX_NODES, Node, NodeId},
+    model::{Graph, MAX_NODES, Node, NodeId, valid_position},
     multi_port::{PortProject, PortRef, Wire},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +113,31 @@ impl GraphClipboard {
         Ok(mapping.into_values().collect())
     }
 
+    // Keep the fragment rigid at the canvas boundary. Clamping each node
+    // independently collapses spacing and can put several cards on one point.
+    fn constrained_offset(&self, requested: [f32; 2]) -> Result<[f64; 2], String> {
+        if !requested.into_iter().all(f32::is_finite) {
+            return Err("ノードの移動量が無効です。".into());
+        }
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for node in &self.nodes {
+            if !valid_position(node.position) {
+                return Err("コピー元のノードの位置が無効です。".into());
+            }
+            for (axis, value) in node.position.into_iter().enumerate() {
+                let value = f64::from(value);
+                min[axis] = min[axis].min(value);
+                max[axis] = max[axis].max(value);
+            }
+        }
+        // The existing valid_position contract bounds each coordinate to ±1e6.
+        // Compute in f64 and round only the final stored f32 coordinate.
+        Ok(std::array::from_fn(|axis| {
+            f64::from(requested[axis]).clamp(-1e6 - min[axis], 1e6 - max[axis])
+        }))
+    }
+
     // Only mutate an unpublished candidate. Use one map for live wires,
     // fixed-node restore wires, group members and tagged endpoints.
     fn insert(
@@ -132,12 +157,12 @@ impl GraphClipboard {
                 return Err("貼り付け先に同じ部品の定義がありません。".into());
             }
         }
+        let offset = self.constrained_offset(offset)?;
         let mut mapping = BTreeMap::new();
         for old in &self.nodes {
-            let position = [
-                (old.position[0] + offset[0]).clamp(-1e6, 1e6),
-                (old.position[1] + offset[1]).clamp(-1e6, 1e6),
-            ];
+            let position = std::array::from_fn(|axis| {
+                (f64::from(old.position[axis]) + offset[axis]) as f32
+            });
             let id = candidate.add(old.kind, position)?;
             if mapping.insert(old.id, id).is_some() {
                 return Err("コピー元のノード ID が重複しています。".into());
