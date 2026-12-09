@@ -55,7 +55,10 @@ impl GraphCanvas {
             return;
         }
         let anchor: [f32; 2] = std::array::from_fn(|axis| {
-            let min = cards.iter().map(|c| c.2[axis]).fold(f32::INFINITY, f32::min);
+            let min = cards
+                .iter()
+                .map(|c| c.2[axis])
+                .fold(f32::INFINITY, f32::min);
             ((min / GRID).floor() * GRID).clamp(-limit, limit - span[axis])
         });
 
@@ -211,8 +214,14 @@ mod tests {
         canvas.selected.extend([a, b]);
         let mut project = Project::new("bounded grid", graph);
         canvas.grid_arrange_selected(&mut project);
-        assert_eq!(project.graph.node(a).unwrap().position, [999_720., 999_984.]);
-        assert_eq!(project.graph.node(b).unwrap().position, [999_984., 999_984.]);
+        assert_eq!(
+            project.graph.node(a).unwrap().position,
+            [999_720., 999_984.]
+        );
+        assert_eq!(
+            project.graph.node(b).unwrap().position,
+            [999_984., 999_984.]
+        );
         assert!(project.graph.validate().is_ok());
     }
 
