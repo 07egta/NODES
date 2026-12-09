@@ -57,8 +57,7 @@ fn grid(offset: f64) -> Mesh {
     let mut mesh = Mesh::default();
     for y in 0..SIDE {
         for x in 0..SIDE {
-            mesh.vertices
-                .push([offset + x as f64, y as f64, 0.]);
+            mesh.vertices.push([offset + x as f64, y as f64, 0.]);
         }
     }
     for y in 0..SIDE - 1 {
@@ -104,9 +103,7 @@ fn fixture(name: &str) -> Project {
     for i in 0..s.baked {
         let id = add(&mut graph, NodeKind::Sphere).id;
         let mesh = Arc::new(grid((i * SIDE) as f64));
-        graph
-            .bake_node(id, &Tree::single(Value::Mesh(mesh)))
-            .unwrap();
+        graph.bake_node(id, &Tree::single(Value::Mesh(mesh))).unwrap();
     }
     graph.nodes[0].name = "入力・memory".into();
     graph.nodes[0].preview = false;
@@ -188,8 +185,22 @@ fn check_evaluated(project: &Project, result: &Evaluation, name: &str) -> (usize
             }
             (NodeKind::Sphere, Value::Mesh(mesh)) => {
                 if node.baked.is_some() {
-                    let expected = grid((kinds[3] * SIDE) as f64);
-                    assert_eq!(mesh.as_ref(), &expected);
+                    assert_eq!(mesh.vertices.len(), SIDE * SIDE);
+                    assert_eq!(mesh.triangles.len(), 2 * (SIDE - 1) * (SIDE - 1));
+                    let offset = (kinds[3] * SIDE) as f64;
+                    for (i, vertex) in mesh.vertices.iter().enumerate() {
+                        assert_eq!(
+                            *vertex,
+                            [offset + (i % SIDE) as f64, (i / SIDE) as f64, 0.]
+                        );
+                    }
+                    for (i, pair) in mesh.triangles.chunks_exact(2).enumerate() {
+                        let a = (i / (SIDE - 1) * SIDE + i % (SIDE - 1)) as u32;
+                        let b = a + 1;
+                        let c = a + SIDE as u32;
+                        let d = c + 1;
+                        assert_eq!(pair, [[a, b, d], [a, d, c]]);
+                    }
                     kinds[3] += 1;
                 } else {
                     assert_eq!(mesh.vertices.len(), SEGMENTS * (RINGS - 1) + 2);

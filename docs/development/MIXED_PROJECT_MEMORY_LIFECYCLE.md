@@ -39,7 +39,10 @@ cargo test --locked --release --test mixed_project_memory -- --nocapture --test-
 Dev-profile CI comparison:
 `cargo test --locked --test mixed_project_memory -- --nocapture --test-threads=1`.
 The ordinary Check workflow runs all targets; its default profile is not the
-release profile. The child processes inherit stdout, so each MIXED_CONTEXT,
+release profile. The dedicated `Mixed project memory (Windows)` workflow checks
+out the PR head SHA itself, runs the release-profile benchmark on Windows,
+records OS/CPU/RAM and publishes the raw log and a phase CSV. Hosted results
+are still not physical-laptop validation. The child processes inherit stdout, so each MIXED_CONTEXT,
 MIXED_CONTENT and MIXED_MEMORY line is preserved in the logs. Only a successful
 child exit plus all expected phase records is a complete result.
 
@@ -92,4 +95,5 @@ Related PRs (actual changed paths inspected): #1015 desktop idle/pan-zoom sessio
 #1184 cache payload retention, #1722 memory-limit rejection, #1948 and #1561
 soaks, #1831/#1825/#1823 document lifecycle fixes, #1674 UI resource lifetime,
 #937/#1529 cache and evaluation scratch. This fixture does not depend on them
-or edit their files. No shared CI, evaluator, codec or GUI behavior changes.
+or edit their files. A path-filtered Windows evidence workflow is new; no shared CI, evaluator,
+codec or GUI behavior changes.

@@ -1,0 +1,107 @@
+name: Mixed project memory (Windows)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/mixed_project_memory.rs'
+      - 'docs/development/MIXED_PROJECT_MEMORY_LIFECYCLE.md'
+      - '.github/workflows/mixed-project-memory-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixed-project-memory-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  NODES_MEMORY_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  windows-release:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.NODES_MEMORY_SHA }}
+          persist-credentials: false
+      - name: Verify source and record machine
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne $env:NODES_MEMORY_SHA) { throw 'Checkout SHA mismatch' }
+          "checkout=$env:NODES_MEMORY_SHA" | Set-Content memory-environment.txt
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,TotalVisibleMemorySize | Format-List | Out-String | Add-Content memory-environment.txt
+          Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer,Model,TotalPhysicalMemory | Format-List | Out-String | Add-Content memory-environment.txt
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List | Out-String | Add-Content memory-environment.txt
+          Get-Content memory-environment.txt
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Check test formatting and measure
+        shell: pwsh
+        run: |
+          rustc -Vv | Add-Content memory-environment.txt
+          rustfmt --check --edition 2024 tests/mixed_project_memory.rs
+          if ($LASTEXITCODE -ne 0) { throw 'Benchmark formatting failed' }
+          cargo test --locked --release --test mixed_project_memory -- --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath mixed-project-memory.log
+          if ($LASTEXITCODE -ne 0) { throw 'Benchmark failed' }
+      - name: Validate and tabulate actual phase records
+        shell: pwsh
+        run: |
+          $log = Get-Content mixed-project-memory.log
+          $contexts = @($log | ForEach-Object { if ($_ -match 'MIXED_CONTEXT (\{.*\})') { $Matches[1] | ConvertFrom-Json } })
+          $contents = @($log | ForEach-Object { if ($_ -match 'MIXED_CONTENT (\{.*\})') { $Matches[1] | ConvertFrom-Json } })
+          $samples = @($log | ForEach-Object { if ($_ -match 'MIXED_MEMORY (\{.*\})') { $Matches[1] | ConvertFrom-Json } })
+          $phases = @('baseline', 'loaded', 'evaluated', 'closed_before_empty_evaluation', 'closed_after_empty_evaluation', 'closed_settled_1s')
+          if ($contexts.Count -ne 2 -or $contents.Count -ne 2 -or $samples.Count -ne 12) { throw 'Incomplete or duplicate measurements' }
+          $rows = foreach ($fixture in @('medium', 'large')) {
+            $context = @($contexts | Where-Object fixture -eq $fixture)
+            $content = @($contents | Where-Object fixture -eq $fixture)
+            $records = @($samples | Where-Object fixture -eq $fixture)
+            if ($context.Count -ne 1 -or $content.Count -ne 1 -or $records.Count -ne 6) { throw "Invalid fixture receipt: $fixture" }
+            if ($context[0].checkout_sha -ne $env:NODES_MEMORY_SHA -or $context[0].os -ne 'windows' -or $context[0].debug_assertions) { throw "Invalid source/profile: $fixture" }
+            if (($records.phase -join ',') -ne ($phases -join ',')) { throw "Invalid phase order: $fixture" }
+            $baseline = $records[0].memory
+            foreach ($record in $records) {
+              $mem = $record.memory
+              if ($null -eq $mem.private_commit_bytes) { throw 'Missing Windows private commit' }
+              [pscustomobject]@{
+                checkout_sha = $env:NODES_MEMORY_SHA
+                fixture = $fixture
+                nodes = $context[0].nodes
+                file_bytes = $context[0].file_bytes
+                vertices = $content[0].vertices
+                triangles = $content[0].triangles
+                phase = $record.phase
+                elapsed_ms = $record.elapsed_ms
+                resident_bytes = $mem.resident_bytes
+                peak_resident_bytes = $mem.peak_resident_bytes
+                private_commit_bytes = $mem.private_commit_bytes
+                resident_delta_bytes = [int64]$mem.resident_bytes - [int64]$baseline.resident_bytes
+                private_commit_delta_bytes = [int64]$mem.private_commit_bytes - [int64]$baseline.private_commit_bytes
+                physical_total_bytes = $mem.physical_total_bytes
+                physical_available_bytes = $mem.physical_available_bytes
+              }
+            }
+          }
+          $rows | Export-Csv -NoTypeInformation mixed-project-memory.csv
+          $rows | Format-Table fixture,phase,resident_bytes,private_commit_bytes,physical_available_bytes -AutoSize
+      - name: Upload memory evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mixed-project-memory-${{ env.NODES_MEMORY_SHA }}
+          path: |
+            memory-environment.txt
+            mixed-project-memory.log
+            mixed-project-memory.csv
+          if-no-files-found: warn
+          retention-days: 14
