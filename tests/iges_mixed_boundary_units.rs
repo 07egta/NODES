@@ -78,9 +78,7 @@ fn asymmetric_curve_parameterization_cannot_succeed_with_a_damaged_box() {
         check_box(&kb::iges_import_document(ASYMMETRIC, &|| false).unwrap());
     } else {
         assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("open body")),
+            warnings.iter().any(|warning| warning.contains("open body")),
             "{warnings:?}"
         );
         assert!(kb::iges_import_document(ASYMMETRIC, &|| false).is_err());
