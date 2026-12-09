@@ -1,6 +1,6 @@
 //! Batch reassignment of existing independent CAD objects to a defined layer.
 //! Selection IDs are supplied by the caller, not inferred from node preview state.
-use crate::cad_scene::ObjectId;
+use super::ObjectId;
 use crate::persistence::Project;
 use std::collections::BTreeSet;
 
