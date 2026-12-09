@@ -96,7 +96,10 @@ fn partial_import_retains_valid_solid_but_strict_entry_points_reject() {
 fn unsupported_surfaces_without_a_valid_body_cannot_report_success() {
     let error = iges_to_step(UNSUPPORTED).unwrap_err();
     assert!(error.contains("nothing to read"), "{error}");
-    assert!(error.contains("surface 5: not read: entity 3: offset surfaces"), "{error}");
+    assert!(
+        error.contains("surface 5: not read: entity 3: offset surfaces"),
+        "{error}"
+    );
     assert!(iges_import(UNSUPPORTED).is_err());
     assert!(kb::iges_import_document(UNSUPPORTED, &|| false).is_err());
 }
