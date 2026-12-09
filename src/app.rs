@@ -352,6 +352,7 @@ pub struct NodesApp {
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
+    settings_reset_open: bool,
     allow_close: bool,
     preview_mode: u8,
     /// Completed evaluation represented by the viewport, including an empty scene.
@@ -532,6 +533,7 @@ impl NodesApp {
             stl_export: StlExportUi::new(),
             toast: None,
             confirm_action: None,
+            settings_reset_open: false,
             allow_close: false,
             preview_mode: 0,
             preview_revision: None,
@@ -2023,6 +2025,100 @@ impl NodesApp {
         }
     }
 
+    /// Restore only the persisted display and navigation preferences. The
+    /// allowlist is deliberately separate from profile history, onboarding,
+    /// recommendations/privacy, project data and unknown future settings.
+    fn reset_app_preferences(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let defaults = ui_polish::SettingsSnapshot::default();
+        let theme_mode = ui_polish::load_theme_from(&defaults);
+        let nav = ui_polish::load_nav_preset(&defaults);
+        let hover = ui_polish::load_hover_labels(&defaults);
+        let scale = ui_polish::load_ui_scale(&defaults);
+        let wire_focus = crate::canvas::WireFocus::default();
+        let mode = WorkspaceMode::initial(None, true, false);
+        let mut lines = vec![
+            ui_polish::format_theme(theme_mode),
+            format!("navigation_preset={}", nav.key()),
+            format!("hover_labels={}", if hover { "on" } else { "off" }),
+            format!("ui_scale={scale:.2}"),
+            "grid=on".to_owned(),
+            format!("wire_focus={}", wire_focus.setting()),
+            format!("workspace_mode={}", mode.key()),
+        ];
+        for workspace in WorkspaceMode::ALL {
+            let (library, preview, inspector) = Self::workspace_layout_from(&defaults, workspace);
+            lines.push(format!(
+                "workspace_{}={},{},{}",
+                workspace.key(),
+                u8::from(library),
+                u8::from(preview),
+                u8::from(inspector)
+            ));
+        }
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        // Save once through the existing atomic writer. Never apply defaults in
+        // memory if settings cannot be read or the write cannot be completed.
+        ui_polish::save_setting_lines(&lines)?;
+
+        self.theme_mode = theme_mode;
+        theme::set_mode(theme_mode);
+        theme::apply_style(ctx);
+        self.ui_scale = scale;
+        ctx.set_zoom_factor(scale);
+        ui_polish::set_nav_preset(nav);
+        ui_polish::set_hover_labels(hover);
+        self.canvas.hide_grid = false;
+        self.canvas.wire_focus = wire_focus;
+        self.focus_mode = false;
+        self.workspace_mode = mode;
+        let layout = Self::workspace_layout_from(&defaults, mode);
+        (self.show_library, self.show_workspace, self.show_inspector) = layout;
+        // The next repaint must not persist the former workspace over the reset.
+        self.saved_workspace = layout;
+        Ok(())
+    }
+
+    fn settings_reset_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_reset_open {
+            return;
+        }
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || ctx.input(|i| i.viewport().close_requested())
+        {
+            self.settings_reset_open = false;
+            return;
+        }
+        let modal = egui::Modal::new(egui::Id::new("reset_app_preferences")).show(ctx, |ui| {
+            ui.set_width(390.);
+            ui.heading("アプリ設定を既定値に戻しますか？");
+            ui.label("テーマ、画面倍率、ナビゲーション、カーソル表示、キャンバスの格子・配線表示、作業モードと各モードのパネル表示を戻します。");
+            ui.label("作品・復旧ファイル・認証情報・お気に入り・使用履歴・推薦設定・入門ガイドは変更しません。");
+            ui.add_space(10.);
+            ui.horizontal(|ui| {
+                let cancel = ui.button("キャンセル").clicked();
+                let confirm = ui.button("既定値に戻す").clicked();
+                (cancel, confirm)
+            })
+            .inner
+        });
+        let (cancel, confirm) = modal.inner;
+        let escape = modal.is_top_modal
+            && !modal.any_popup_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if cancel || escape {
+            self.settings_reset_open = false;
+        } else if confirm {
+            self.settings_reset_open = false;
+            match self.reset_app_preferences(ctx) {
+                Ok(()) => self.notify("アプリ設定を既定値に戻しました。", false),
+                Err(error) => self.notify(format!("設定を初期化できません: {error}"), true),
+            }
+        }
+    }
+
     fn topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
@@ -2241,6 +2337,16 @@ impl NodesApp {
                             if ui.button("全体表示  F").clicked() {
                                 self.canvas.fit_requested = true;
                                 self.fit_preview();
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.screenshot.is_none(),
+                                    egui::Button::new("アプリ設定を既定値に戻す…"),
+                                )
+                                .clicked()
+                            {
+                                self.settings_reset_open = true;
                                 ui.close();
                             }
                             ui.menu_button("テーマ", |ui| {
@@ -3426,7 +3532,8 @@ impl NodesApp {
             });
     }
     fn coordinate_popup_allowed(&self) -> bool {
-        self.confirm_action.is_none()
+        !self.settings_reset_open
+            && self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && self.file_picker.is_none()
@@ -4489,7 +4596,7 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+            .allow_keyboard_zoom_once(!self.settings_reset_open && !ctx.wants_keyboard_input());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4500,7 +4607,8 @@ impl eframe::App for NodesApp {
         let mut save_shortcut = None;
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
-        if self.confirm_action.is_none()
+        if !self.settings_reset_open
+            && self.confirm_action.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
@@ -4514,6 +4622,7 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
+        let settings_reset_modal_active = self.settings_reset_open;
         if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
             self.shelf_panel(ctx);
         }
@@ -4535,7 +4644,8 @@ impl eframe::App for NodesApp {
         self.palette(ctx);
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
-        if self.confirm_action.is_some()
+        if self.settings_reset_open
+            || self.confirm_action.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
@@ -4594,6 +4704,7 @@ impl eframe::App for NodesApp {
             self.show_workspace = true;
         }
         self.control_panel.show(ctx, &mut self.project);
+        self.settings_reset_dialog(ctx);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4612,7 +4723,12 @@ impl eframe::App for NodesApp {
         // replacement can change it. The OS order of a mixed drop should not
         // decide which project receives the geometry or discard the new node.
         let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+        let dropped_files = if settings_reset_modal_active {
+            Vec::new()
+        } else {
+            ctx.input(|i| i.raw.dropped_files.clone())
+        };
+        for dropped in dropped_files {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // The drop itself carries no position; the last pointer position is used.
@@ -4632,7 +4748,8 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
-        let allowed = self.coordinate_popup_allowed()
+        let allowed = !settings_reset_modal_active
+            && self.coordinate_popup_allowed()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
@@ -4660,7 +4777,8 @@ impl eframe::App for NodesApp {
         // The script editor defers changes while it has focus. Commit valid
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
-            !self.replaced_document_this_frame
+            !settings_reset_modal_active
+                && !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
                 && self.file_picker.is_none()
         });
@@ -6577,6 +6695,10 @@ mod numeric_editor_tests;
 #[cfg(test)]
 #[path = "viewport_cache_tests.rs"]
 mod viewport_cache_tests;
+
+#[cfg(test)]
+#[path = "settings_reset_tests.rs"]
+mod settings_reset_tests;
 
 #[cfg(test)]
 mod tests {

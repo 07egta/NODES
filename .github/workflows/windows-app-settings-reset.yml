@@ -1,0 +1,44 @@
+name: Windows app settings reset fixture
+
+on:
+  pull_request:
+    paths:
+      - 'src/settings_reset_tests.rs'
+      - '.github/workflows/windows-app-settings-reset.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  settings-reset:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate SHA
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Verified checkout: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Settings reset fixture
+        run: cargo test --locked --bin NODES app::settings_reset_tests::settings_reset_fixture -- --exact --nocapture

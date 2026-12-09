@@ -919,6 +919,7 @@ pub fn save_theme(mode: theme::Mode) -> Result<(), String> {
 /// The settings file read once. Startup asks several settings in a row (theme, node
 /// lists, tutorial, grid, workspace); one read replaces one file read per question.
 /// A missing or unreadable file behaves exactly like an empty one.
+#[derive(Default)]
 pub struct SettingsSnapshot(Option<String>);
 
 impl SettingsSnapshot {
