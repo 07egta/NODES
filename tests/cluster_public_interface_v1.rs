@@ -84,10 +84,11 @@ fn authored_order_live_names_and_default_overrides() {
     assert!(!cluster::input_needs_link(&graph, node, 1, &specs[1]));
     assert_number(&graph, instance, 13.);
 
-    graph.node_mut(instance).unwrap().params.extend([
-        ("in0".into(), 9.),
-        ("in1".into(), 23.),
-    ]);
+    graph
+        .node_mut(instance)
+        .unwrap()
+        .params
+        .extend([("in0".into(), 9.), ("in1".into(), 23.)]);
     assert_number(&graph, instance, 14.);
     let source = number(&mut graph, 6.);
     graph.connect(source, instance, "in0").unwrap();
