@@ -61,7 +61,7 @@ fn bounded(branches: usize, items: usize) {
 }
 
 fn branch_len(branches: usize, items: usize, b: usize) -> usize {
-    items / branches + usize::from(b < items % branches)
+    items / branches + (b < items % branches) as usize
 }
 
 fn offset(branches: usize, items: usize, b: usize) -> usize {
@@ -109,7 +109,7 @@ struct Query {
 fn queries(branches: usize, items: usize) -> Vec<Query> {
     (0..QUERIES)
         .map(|q| {
-            let missing = branches == 0 || q % 4 == 0;
+            let missing = branches == 0 || q.is_multiple_of(4);
             let b = if missing {
                 branches
             } else {
@@ -176,7 +176,11 @@ fn measure<T>(mut operation: impl FnMut() -> T, verify_result: impl Fn(&T)) -> V
         verify_result(&output);
         drop(output);
         assert_eq!(LIVE.load(Relaxed), before, "live allocation did not recover");
-        samples.push(Sample { ns, retained, peak });
+        samples.push(Sample {
+            ns,
+            retained,
+            peak,
+        });
     }
     samples
 }
