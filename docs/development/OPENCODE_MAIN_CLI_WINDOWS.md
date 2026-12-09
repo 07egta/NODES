@@ -11,7 +11,7 @@
 
 ## 1. Windows の準備（PowerShell）
 
-信頼できるNODESのソースを対象SHAで別作業ツリーにチェックアウトする。既存作品・既存OpenCodeプロジェクト・全体設定を変更しない。OpenCodeを公式手順に従って導入し、起動可能なことを確認する。プロバイダー設定やモデル選択は本手順の対象外。CLIそのものにはモデル・ネットワークは不要だが、OpenCodeの利用条件は別である。
+信頼できるNODESのソースをこのfixtureを含むDraft PRのhead（またはマージ後の対応コミット）で別作業ツリーにチェックアウトする。上記main SHAは製品コードの調査基準であり、追加fixtureはそのSHAには存在しない。既存作品・既存OpenCodeプロジェクト・全体設定を変更しない。OpenCodeを公式手順に従って導入し、起動可能なことを確認する。プロバイダー設定やモデル選択は本手順の対象外。CLIそのものにはモデル・ネットワークは不要だが、OpenCodeの利用条件は別である。
 
 リポジトリのルートから実行する（ソースからビルドする場合は既存Rust/Windowsビルド環境が必要）。
 
@@ -66,10 +66,10 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\request.json
 同じ PowerShell で `opencode` を起動する。空の入力欄の先頭で `!` を入力してシェルモードに切り替え、以下を1行ずつ手動実行する。Windows PowerShell/cmd系のシェルを想定する。別のシェルなら対応する相対exeパスに読み替え、その環境を記録する。モデルへの自然言語依頼とは区別する。OpenCodeのセッションに出力が残るため、合成fixture以外は入力しない。
 
 ```text
-! .\nodes-cli.exe catalog
-! .\nodes-cli.exe build request.json smoke.morph
-! .\nodes-cli.exe validate smoke.morph
-! .\nodes-cli.exe evaluate smoke.morph
+!.\nodes-cli.exe catalog
+!.\nodes-cli.exe build request.json smoke.morph
+!.\nodes-cli.exe validate smoke.morph
+!.\nodes-cli.exe evaluate smoke.morph
 ```
 
 `!` はモード切替キー。コマンドそのものの先頭空白は不要（`!` を押してから `.\nodes-cli.exe ...` を入力）。
