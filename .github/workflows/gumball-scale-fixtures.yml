@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - src/viewport/gumball.rs
+      - src/viewport/gumball_scale_fixtures.rs
       - .github/workflows/gumball-scale-fixtures.yml
 
 permissions:
