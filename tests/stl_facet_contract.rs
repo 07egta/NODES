@@ -226,7 +226,13 @@ fn ascii_can_preserve_geometry_that_binary_quantization_collapses() {
     let dir = TempDir::new();
     let ascii = dir.0.join("ascii.stl");
     let binary = dir.0.join("binary.stl");
-    write_bodies(OutputFormat::StlAscii, &ascii, std::slice::from_ref(&mesh), false).unwrap();
+    write_bodies(
+        OutputFormat::StlAscii,
+        &ascii,
+        std::slice::from_ref(&mesh),
+        false,
+    )
+    .unwrap();
     check_facets(
         &ascii_facets(&fs::read_to_string(ascii).unwrap()),
         &mesh,
