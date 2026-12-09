@@ -72,12 +72,8 @@ fn disconnected_node_cad_edit_save_reload_export_without_services() {
     assert_eq!(skipped, 0);
     assert!(!meshes.is_empty());
     let destination = temp.file("出力.stl");
-    let summary = stl_export::write_bodies(
-        OutputFormat::StlBinary,
-        &destination,
-        &meshes,
-        false,
-    ).unwrap();
+    let summary =
+        stl_export::write_bodies(OutputFormat::StlBinary, &destination, &meshes, false).unwrap();
     assert_eq!(summary.files, vec![destination.clone()]);
     assert!(fs::metadata(&destination).unwrap().len() > 84);
     assert_eq!(persistence::load(&edited).unwrap(), project);
