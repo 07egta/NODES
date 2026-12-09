@@ -13,10 +13,8 @@ const TOL: f64 = 1e-9;
 fn node(g: &mut Graph, kind: K, params: &[(&str, f64)]) -> NodeId {
     let id = g.add(kind, [0., 0.]).unwrap();
     for (key, value) in params {
-        g.node_mut(id)
-            .unwrap()
-            .params
-            .insert((*key).into(), *value);
+        let node = g.node_mut(id).unwrap();
+        node.params.insert((*key).into(), *value);
     }
     id
 }
@@ -235,21 +233,24 @@ fn rational_curve_keeps_exact_locus_domain_and_direction() {
         assert_eq!(exact.domain(), [2., 6.]);
         for i in 0..=16 {
             let u = f64::from(i) / 16.;
-            let b = [
-                (1. - u) * (1. - u),
-                2. * weight * u * (1. - u),
-                u * u,
-            ];
+            let b = [(1. - u) * (1. - u), 2. * weight * u * (1. - u), u * u];
             let p = std::array::from_fn(|k| {
                 (b[0] * controls[0][k] + b[1] * controls[1][k] + b[2] * controls[2][k])
                     / (b[0] + b[1] + b[2])
             });
-            near_point(exact.point(2. + 4. * u).unwrap(), expected(p));
+            // CurveGeometry uses normalized parameters, unlike its NURBS basis.
+            near_point(exact.point(u).unwrap(), expected(p));
         }
-        near(
-            exact.length_table(&|| false).unwrap().total(),
-            std::f64::consts::PI,
-        );
+        let length = exact.length_table(&|| false).unwrap().total();
+        assert!((length - std::f64::consts::PI).abs() <= 1e-8);
+        for (t, tangent) in [(0., [0., 1., 0.]), (1., [-1., 0., 0.])] {
+            let expected_tangent = if normal == [0.; 3] {
+                tangent
+            } else {
+                oracle(tangent, [0.; 3], normal)
+            };
+            near_point(exact.tangent(t).unwrap(), expected_tangent);
+        }
     }
 }
 
