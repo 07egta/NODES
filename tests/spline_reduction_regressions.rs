@@ -1,6 +1,8 @@
 use solidcraft_geom::{
     Vec3,
-    bspline::{Dir, HPoint, MAX_SPLINE_DEGREE, NurbsSurface, SplineError, SplineResult, insert_knot},
+    bspline::{
+        Dir, HPoint, MAX_SPLINE_DEGREE, NurbsSurface, SplineError, SplineResult, insert_knot,
+    },
     spline_reduction::{reduce_bezier_degree, remove_curve_knot},
 };
 
@@ -44,15 +46,20 @@ fn fixed_seed_all_degrees_and_scales() -> SplineResult<()> {
             knots.extend([0.7]);
             knots.extend(std::iter::repeat_n(1.0, p + 1));
             let ctrl: Vec<_> = (0..knots.len() - p - 1)
-                .map(|_| HPoint::weighted(
-                    Vec3::new(rand(), rand(), rand()) * scale,
-                    0.25 + 3.75 * rand(),
-                ))
+                .map(|_| {
+                    HPoint::weighted(
+                        Vec3::new(rand(), rand(), rand()) * scale,
+                        0.25 + 3.75 * rand(),
+                    )
+                })
                 .collect();
-            let u = if case.is_multiple_of(2) { 0.3 } else { 0.05 + 0.9 * rand() };
+            let u = if case.is_multiple_of(2) {
+                0.3
+            } else {
+                0.05 + 0.9 * rand()
+            };
             let (k, c) = insert_knot(p, &knots, &ctrl, u)?;
-            let removed = remove_curve_knot(p, &k, &c, u, scale * 1e-8)?
-                .ok_or_else(missing)?;
+            let removed = remove_curve_knot(p, &k, &c, u, scale * 1e-8)?.ok_or_else(missing)?;
             let (rk, rc) = removed.value;
             assert_eq!(rk, knots);
             assert_eq!(rc.len(), ctrl.len());
@@ -82,8 +89,7 @@ fn rational_circle_repeated_knots_and_clustered_knots() -> SplineResult<()> {
         let (k, c) = insert_knot(2, &knots, &ctrl, u)?;
         let (kk, cc) = insert_knot(2, &k, &c, u)?;
         let a = remove_curve_knot(2, &kk, &cc, u, 1e-10)?.ok_or_else(missing)?;
-        let b = remove_curve_knot(2, &a.value.0, &a.value.1, u, 1e-10)?
-            .ok_or_else(missing)?;
+        let b = remove_curve_knot(2, &a.value.0, &a.value.1, u, 1e-10)?.ok_or_else(missing)?;
         assert_eq!(b.value.0, knots);
         for i in 0..=100 {
             let t = i as f64 / 100.0;
@@ -115,14 +121,22 @@ fn tensor_weight_change_is_not_just_row_error() -> SplineResult<()> {
     let s = NurbsSurface::new(
         [1, 1],
         [vec![0.0, 0.0, 0.5, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
-        &[Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::X * 100.0,
-          Vec3::X * 100.0, Vec3::X * 100.0],
+        &[
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::X * 100.0,
+            Vec3::X * 100.0,
+            Vec3::X * 100.0,
+        ],
         &[1.0, 2.0, 1.0, 1.0, 1.0, 1.0],
     )?;
     // Each row is a constant Cartesian curve, yet modifying its weights
     // changes how rows blend across v. A row-only geometry test is unsafe.
     assert!(s.remove_knot_checked(Dir::S, 0.5, 1.0)?.is_none());
-    let r = s.remove_knot_checked(Dir::S, 0.5, 101.0)?.ok_or_else(missing)?;
+    let r = s
+        .remove_knot_checked(Dir::S, 0.5, 101.0)?
+        .ok_or_else(missing)?;
     let change = s.eval(0.5, 0.5)?.dist(r.value.eval(0.5, 0.5)?);
     assert!(change > 16.0 && change <= r.position_error_bound);
     Ok(())
@@ -136,13 +150,21 @@ fn tensor_roundtrip_in_both_directions() -> SplineResult<()> {
     let weights: Vec<_> = (0..12).map(|i| 0.3 + i as f64 * 0.25).collect();
     let s = NurbsSurface::new(
         [2, 3],
-        [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-         vec![2.0, 2.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0]],
-        &points, &weights,
+        [
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            vec![2.0, 2.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0],
+        ],
+        &points,
+        &weights,
     )?;
     let refined = s.insert_knot(Dir::S, 0.2)?.insert_knot(Dir::T, 4.2)?;
-    let u = refined.remove_knot_checked(Dir::S, 0.2, 1e-10)?.ok_or_else(missing)?;
-    let v = u.value.remove_knot_checked(Dir::T, 4.2, 1e-10)?.ok_or_else(missing)?;
+    let u = refined
+        .remove_knot_checked(Dir::S, 0.2, 1e-10)?
+        .ok_or_else(missing)?;
+    let v = u
+        .value
+        .remove_knot_checked(Dir::T, 4.2, 1e-10)?
+        .ok_or_else(missing)?;
     assert_eq!(v.value.count(), s.count());
     assert_eq!(v.value.knots(), s.knots());
     for i in 0..=20 {
@@ -150,8 +172,10 @@ fn tensor_roundtrip_in_both_directions() -> SplineResult<()> {
             let x = i as f64 / 20.0;
             let y = 2.0 + 3.0 * j as f64 / 20.0;
             assert!(s.eval(x, y)?.dist(v.value.eval(x, y)?) < 1e-10);
-            assert!(refined.eval(x, y)?.dist(v.value.eval(x, y)?)
-                <= u.position_error_bound + v.position_error_bound + 1e-12);
+            assert!(
+                refined.eval(x, y)?.dist(v.value.eval(x, y)?)
+                    <= u.position_error_bound + v.position_error_bound + 1e-12
+            );
         }
     }
     Ok(())
@@ -227,14 +251,16 @@ fn fixed_seed_single_span_degree_reduction() -> SplineResult<()> {
         for case in 0..128 {
             let scale = [1e-9, 1.0, 1e9][case % 3];
             let ctrl: Vec<_> = (0..p)
-                .map(|_| HPoint::weighted(
-                    Vec3::new(rand(), rand(), rand()) * scale,
-                    0.2 + 4.0 * rand(),
-                ))
+                .map(|_| {
+                    HPoint::weighted(
+                        Vec3::new(rand(), rand(), rand()) * scale,
+                        0.2 + 4.0 * rand(),
+                    )
+                })
                 .collect();
             let high = elevate(&ctrl);
-            let result = reduce_bezier_degree(p, &knots, &high, scale * 1e-8)?
-                .ok_or_else(missing)?;
+            let result =
+                reduce_bezier_degree(p, &knots, &high, scale * 1e-8)?.ok_or_else(missing)?;
             assert_eq!(result.value.0.len(), 2 * p);
             assert_eq!(result.value.1.len(), p);
             assert_eq!(result.value.1[0], ctrl[0]);
@@ -278,12 +304,14 @@ fn tensor_degree_reduction_preserves_transverse_knots() -> SplineResult<()> {
         low.extend(row);
     }
     let original = NurbsSurface::from_homogeneous(
-        [2, 1], [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], kv.clone()], high,
+        [2, 1],
+        [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], kv.clone()],
+        high,
     )?;
-    let expected = NurbsSurface::from_homogeneous(
-        [1, 1], [vec![0.0, 0.0, 1.0, 1.0], kv.clone()], low,
-    )?;
-    let r = original.reduce_bezier_degree_checked(Dir::S, 1e-10)?
+    let expected =
+        NurbsSurface::from_homogeneous([1, 1], [vec![0.0, 0.0, 1.0, 1.0], kv.clone()], low)?;
+    let r = original
+        .reduce_bezier_degree_checked(Dir::S, 1e-10)?
         .ok_or_else(missing)?;
     assert_eq!(r.value.degree(), [1, 1]);
     assert_eq!(r.value.knots()[1], kv);
@@ -292,8 +320,9 @@ fn tensor_degree_reduction_preserves_transverse_knots() -> SplineResult<()> {
             let u = i as f64 / 16.0;
             let v = 2.0 + 3.0 * j as f64 / 16.0;
             assert!(r.value.eval(u, v)?.dist(expected.eval(u, v)?) < 1e-12);
-            assert!(r.value.eval(u, v)?.dist(original.eval(u, v)?)
-                <= r.position_error_bound + 1e-12);
+            assert!(
+                r.value.eval(u, v)?.dist(original.eval(u, v)?) <= r.position_error_bound + 1e-12
+            );
         }
     }
     Ok(())
@@ -308,12 +337,7 @@ fn arbitrary_curves_never_exceed_reported_position_bound() -> SplineResult<()> {
     };
     let mut accepted = 0;
     for p in 1..=MAX_SPLINE_DEGREE {
-        let knots = [
-            vec![0.0; p + 1],
-            vec![0.25, 0.5, 0.75],
-            vec![1.0; p + 1],
-        ]
-        .concat();
+        let knots = [vec![0.0; p + 1], vec![0.25, 0.5, 0.75], vec![1.0; p + 1]].concat();
         for _ in 0..128 {
             let ctrl: Vec<_> = (0..knots.len() - p - 1)
                 .map(|_| {
@@ -350,8 +374,7 @@ fn benchmark_knot_removal() -> SplineResult<()> {
     let (knots, ctrl) = insert_knot(2, &k, &c, 0.4)?;
     let now = std::time::Instant::now();
     for _ in 0..100_000 {
-        let result = remove_curve_knot(2, &knots, &ctrl, 0.4, 1e-10)?
-            .ok_or_else(missing)?;
+        let result = remove_curve_knot(2, &knots, &ctrl, 0.4, 1e-10)?.ok_or_else(missing)?;
         std::hint::black_box(result);
     }
     eprintln!("100000 checked removals: {:?}", now.elapsed());

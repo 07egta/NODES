@@ -42,10 +42,7 @@ pub fn remove_curve_knot(
     let Some(error) = bounds.finish() else {
         return Ok(None);
     };
-    Ok((error <= tolerance).then_some(SplineReduction {
-        value: (plan.knots, reduced),
-        position_error_bound: error,
-    }))
+    Ok((error <= tolerance).then_some(SplineReduction { value: (plan.knots, reduced), position_error_bound: error }))
 }
 
 /// Reduce a single clamped Bézier span by one degree, provided its
@@ -70,10 +67,7 @@ pub fn reduce_bezier_degree(
     let Some(error) = bounds.finish() else {
         return Ok(None);
     };
-    Ok((error <= tolerance).then_some(SplineReduction {
-        value: (plan.knots, reduced),
-        position_error_bound: error,
-    }))
+    Ok((error <= tolerance).then_some(SplineReduction { value: (plan.knots, reduced), position_error_bound: error }))
 }
 
 impl NurbsSurface {
@@ -142,10 +136,7 @@ impl NurbsSurface {
         let mut knots = (*self.knots()).clone();
         knots[d] = plan.knots;
         let value = Self::from_homogeneous(degree, knots, net)?;
-        Ok(Some(SplineReduction {
-            value,
-            position_error_bound: error,
-        }))
+        Ok(Some(SplineReduction { value, position_error_bound: error }))
     }
 }
 
@@ -169,9 +160,7 @@ fn validate_space(p: usize, knots: &[f64], n: usize) -> SplineResult<()> {
         return invalid("empty knot-removal domain");
     }
     if knots[..=p].iter().any(|&x| x != lo) || knots[n..].iter().any(|&x| x != hi) {
-        return Err(SplineError::Unsupported(
-            "knot removal currently requires clamped (non-periodic) spaces".into(),
-        ));
+        return Err(SplineError::Unsupported("knot removal currently requires clamped (non-periodic) spaces".into()));
     }
     if knots[p + 1] == lo || knots[n - 1] == hi {
         return invalid("excessive endpoint knot multiplicity");
@@ -267,10 +256,7 @@ impl Interval {
         if v.iter().any(|x| !x.is_finite()) {
             return None;
         }
-        Self::outward(
-            v.into_iter().fold(f64::INFINITY, f64::min),
-            v.into_iter().fold(f64::NEG_INFINITY, f64::max),
-        )
+        Self::outward(v.into_iter().fold(f64::INFINITY, f64::min), v.into_iter().fold(f64::NEG_INFINITY, f64::max))
     }
 
     fn abs_upper(self) -> f64 {
@@ -278,10 +264,7 @@ impl Interval {
     }
 
     fn unit(self) -> Self {
-        Self {
-            lo: self.lo.max(0.0),
-            hi: self.hi.min(1.0),
-        }
+        Self { lo: self.lo.max(0.0), hi: self.hi.min(1.0) }
     }
 }
 
@@ -296,12 +279,7 @@ fn components(h: HPoint) -> [f64; 4] {
 fn inverse(q: HPoint, known: HPoint, a: f64, b: f64) -> HPoint {
     // q = a * unknown + b * known
     let f = |x: f64, y: f64| (-b).mul_add(y, x) / a;
-    HPoint {
-        x: f(q.x, known.x),
-        y: f(q.y, known.y),
-        z: f(q.z, known.z),
-        w: f(q.w, known.w),
-    }
+    HPoint { x: f(q.x, known.x), y: f(q.y, known.y), z: f(q.z, known.z), w: f(q.w, known.w) }
 }
 
 #[derive(Clone, Copy)]
@@ -382,9 +360,7 @@ impl Plan {
     // insertion, but the original comparison space is the elevated degree.
     fn degree_reduction(p: usize, knots: &[f64], n: usize) -> SplineResult<Option<Self>> {
         if n != p + 1 {
-            return Err(SplineError::Unsupported(
-                "degree reduction currently requires one Bezier span in the reduced direction".into(),
-            ));
+            return Err(SplineError::Unsupported("degree reduction currently requires one Bezier span in the reduced direction".into()));
         }
         if p <= 1 {
             return Ok(None);
@@ -398,12 +374,7 @@ impl Plan {
             };
             coeffs.push(c);
         }
-        Ok(Some(Self {
-            knots: reduced,
-            left: 0,
-            right: p - 1,
-            coeffs,
-        }))
+        Ok(Some(Self { knots: reduced, left: 0, right: p - 1, coeffs }))
     }
 
     fn coeff(&self, i: usize) -> Coeff {
@@ -471,12 +442,7 @@ struct Bounds {
 
 impl Bounds {
     fn new() -> Self {
-        Self {
-            lo: [f64::INFINITY; 3],
-            hi: [f64::NEG_INFINITY; 3],
-            shift: 0.0,
-            weight: 0.0,
-        }
+        Self { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3], shift: 0.0, weight: 0.0 }
     }
 
     fn observe(&mut self, h: HPoint, g: Option<[Interval; 4]>) -> Option<()> {
