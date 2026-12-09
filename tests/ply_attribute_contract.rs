@@ -100,7 +100,11 @@ fn native_import_scope_and_loss_boundary() {
             );
         }
     }
-    for name in ["zero_face_ascii.ply", "face_extra_ascii.ply", "palette_le.ply"] {
+    for name in [
+        "zero_face_ascii.ply",
+        "face_extra_ascii.ply",
+        "palette_le.ply",
+    ] {
         let path = fixture(name);
         assert!(read_file(path.to_str().unwrap(), &|| false).is_err());
     }
