@@ -42,5 +42,9 @@ fn invalid_and_ill_conditioned_frames_are_rejected() {
         assert!(sample([a, 0., 0.], [0.; 3]).normal().is_err());
     }
     assert!(sample([f64::NAN, 0., 0.], [0., 1., 0.]).normal().is_err());
-    assert!(sample([1., 0., 0.], [0., f64::INFINITY, 0.]).normal().is_err());
+    assert!(
+        sample([1., 0., 0.], [0., f64::INFINITY, 0.])
+            .normal()
+            .is_err()
+    );
 }
