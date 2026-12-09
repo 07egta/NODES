@@ -137,7 +137,11 @@ fn finish(
     stop: Stop,
 ) -> R<Cage> {
     let uses = validate(&vertices, &faces, stop)?;
-    if hard.iter().chain(semi.keys()).any(|e| !uses.contains_key(e)) {
+    if hard
+        .iter()
+        .chain(semi.keys())
+        .any(|e| !uses.contains_key(e))
+    {
         return Err("編集後の折り目が辺を参照していません。".into());
     }
     Cage::build(vertices, faces, hard, semi, None, stop)
@@ -358,7 +362,8 @@ impl Cage {
     /// and all existing crease tags. Reject a collapsed candidate before build.
     pub fn move_interior(&self, selection: &[usize], d: P3, stop: Stop) -> R<Cage> {
         let uses = self.direct_uses(stop)?;
-        if d.iter().any(|x| !x.is_finite() || x.abs() > kb::limits::MAX_COORDINATE)
+        if d.iter()
+            .any(|x| !x.is_finite() || x.abs() > kb::limits::MAX_COORDINATE)
             || selection.iter().any(|&v| v >= self.vertices.len())
         {
             return Err("移動量または点番号が無効です。".into());
@@ -398,8 +403,7 @@ mod tests {
                 })
             })
             .collect();
-        Cage::from_stored(vertices, faces, BTreeSet::new(), BTreeMap::new(), &|| false)
-            .unwrap()
+        Cage::from_stored(vertices, faces, BTreeSet::new(), BTreeMap::new(), &|| false).unwrap()
     }
 
     fn edge_id(c: &Cage, a: u32, b: u32) -> usize {
@@ -432,7 +436,9 @@ mod tests {
             topology: c.brush_topology_key(),
             seed: edge_id(&c, 0, 4),
         };
-        let next = c.apply_edits(&edits_text(&[op.clone()]), &|| false).unwrap();
+        let next = c
+            .apply_edits(&edits_text(&[op.clone()]), &|| false)
+            .unwrap();
         assert_eq!((next.vertices.len(), next.faces.len()), (12, 10));
         assert_eq!(next.creases.len(), 2);
         let uses = validate(&next.vertices, &next.faces, &|| false).unwrap();
@@ -463,7 +469,10 @@ mod tests {
         let uses = validate(&next.vertices, &next.faces, &|| false).unwrap();
         assert!(uses.values().all(|fs| fs.len() == 2));
         assert!(c.extrude_region(&[0, 1], 1., &|| false).is_err());
-        assert!(c.extrude_region(&[0, 1, 2, 3, 4, 5], 1., &|| false).is_err());
+        assert!(
+            c.extrude_region(&[0, 1, 2, 3, 4, 5], 1., &|| false)
+                .is_err()
+        );
         assert!(c.extrude_region(&[99], 1., &|| false).is_err());
         assert!(c.extrude_region(&[1], 0., &|| false).is_err());
         assert!(c.extrude_region(&[1], f64::NAN, &|| false).is_err());
@@ -472,7 +481,9 @@ mod tests {
     #[test]
     fn boundary_locked_move_keeps_every_rim_control() {
         let c = sheet(2, 2);
-        let next = c.move_interior(&[0, 4, 4, 8], [0., 0., 1.], &|| false).unwrap();
+        let next = c
+            .move_interior(&[0, 4, 4, 8], [0., 0., 1.], &|| false)
+            .unwrap();
         assert_eq!(next.vertices[4], [1., 1., 1.]);
         for i in [0, 1, 2, 3, 5, 6, 7, 8] {
             assert_eq!(next.vertices[i], c.vertices[i]);
