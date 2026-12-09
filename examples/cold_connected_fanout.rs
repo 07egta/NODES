@@ -116,12 +116,8 @@ fn check(eval: &Evaluation, source: NodeId, leaves: &[NodeId], items: usize) {
     assert_eq!(eval.outputs.len(), nodes);
     assert_eq!(eval.node_timings.len(), nodes);
     assert!(eval.node_timings.values().all(|timing| !timing.cached));
-    for (id, offset) in std::iter::once((source, 0)).chain(
-        leaves
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, i + 1)),
-    ) {
+    let offsets = leaves.iter().enumerate().map(|(i, &id)| (id, i + 1));
+    for (id, offset) in std::iter::once((source, 0)).chain(offsets) {
         let tree = eval.outputs[&id].as_ref().unwrap();
         assert_eq!(tree.branches.len(), 1);
         let branch = &tree.branches[&vec![0]];
