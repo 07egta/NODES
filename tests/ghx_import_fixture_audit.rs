@@ -93,10 +93,9 @@ fn legacy_scalar_chain_uses_indices_and_output_guids_not_xml_order() {
 
 #[test]
 fn modern_fanin_obeys_source_indices_even_when_items_are_physically_reversed() {
-    for (bytes, first, second, expected) in [
-        (FANIN, 0, 1, [13.0, 17.0]),
-        (REVERSED, 1, 0, [17.0, 13.0]),
-    ] {
+    for (bytes, first, second, expected) in
+        [(FANIN, 0, 1, [13.0, 17.0]), (REVERSED, 1, 0, [17.0, 13.0])]
+    {
         let report = ghx::inspect(bytes).unwrap();
         assert_eq!(report.source_xml.as_bytes(), bytes);
         assert_eq!(report.summary.connections, 3);
