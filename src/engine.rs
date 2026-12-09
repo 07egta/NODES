@@ -1087,7 +1087,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
         k if crate::implicit::is_kind(k) => crate::implicit::run(k, a, cancel),
-        k if crate::mesh_generation::is_item_kind(k) => crate::mesh_generation::run_item(k, a, cancel),
+        k if crate::mesh_generation::is_item_kind(k) => {
+            crate::mesh_generation::run_item(k, a, cancel)
+        }
         k if crate::mesh_fields::is_kind(k) => crate::mesh_fields::run(k, a, cancel),
         k if crate::mathematical_surfaces::is_kind(k) => {
             crate::mathematical_surfaces::run(k, a, cancel)

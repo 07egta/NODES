@@ -9,7 +9,10 @@ use std::f64::consts::TAU;
 const MAX_DIV: usize = 250_000;
 
 pub fn is_item_kind(kind: K) -> bool {
-    matches!(kind, K::MeshPlaneGrid | K::MeshBoxGrid | K::MeshCylinderGrid)
+    matches!(
+        kind,
+        K::MeshPlaneGrid | K::MeshBoxGrid | K::MeshCylinderGrid
+    )
 }
 
 pub fn is_list_kind(kind: K) -> bool {
@@ -99,7 +102,9 @@ pub fn spec(kind: K) -> &'static NodeSpec {
 
 fn count(x: f64, min: usize) -> Result<usize, String> {
     if !x.is_finite() || x.fract() != 0. || x < min as f64 || x > MAX_DIV as f64 {
-        return Err(format!("分割数・点数は {min} ～ {MAX_DIV} の整数が必要です。"));
+        return Err(format!(
+            "分割数・点数は {min} ～ {MAX_DIV} の整数が必要です。"
+        ));
     }
     Ok(x as usize)
 }
@@ -142,7 +147,10 @@ fn box_size([x, y, z]: [usize; 3]) -> Result<(usize, usize), String> {
         .saturating_mul(y)
         .saturating_add(y.saturating_mul(z))
         .saturating_add(z.saturating_mul(x));
-    admission(sum.saturating_mul(2).saturating_add(2), sum.saturating_mul(4))
+    admission(
+        sum.saturating_mul(2).saturating_add(2),
+        sum.saturating_mul(4),
+    )
 }
 
 fn cylinder_size(u: usize, v: usize, cap: bool) -> Result<(usize, usize), String> {
@@ -253,7 +261,10 @@ fn grid(
 ) -> Result<Mesh, String> {
     let (nv, nt) = grid_size(u, v, cu, cv)?;
     if vertices.len() != nv {
-        return Err(format!("点数が不一致です。必要数: {nv}、実際: {}", vertices.len()));
+        return Err(format!(
+            "点数が不一致です。必要数: {nv}、実際: {}",
+            vertices.len()
+        ));
     }
     let mut triangles = Vec::with_capacity(nt);
     for y in 0..if cv { v } else { v - 1 } {
@@ -272,7 +283,10 @@ fn grid(
             );
         }
     }
-    Ok(Mesh { vertices, triangles })
+    Ok(Mesh {
+        vertices,
+        triangles,
+    })
 }
 
 fn box_grid(
@@ -372,7 +386,8 @@ fn cylinder_grid(
             tick(j, stop)?;
             let a = j as u32;
             let b = ((j + 1) % u) as u32;
-            mesh.triangles.extend([[bottom, b, a], [top, last + a, last + b]]);
+            mesh.triangles
+                .extend([[bottom, b, a], [top, last + a, last + b]]);
         }
     }
     Ok(mesh)
@@ -439,10 +454,17 @@ fn construct_quads(
             return Err("四角形の向きが不正、自己交差、または退化しています。".into());
         }
     }
-    Ok(Mesh { vertices, triangles })
+    Ok(Mesh {
+        vertices,
+        triangles,
+    })
 }
 
-pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub fn run_list(
+    kind: K,
+    lists: &[&[Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     let pts = lists.first().ok_or("頂点リストがありません。")?;
     let mesh = match kind {
@@ -485,8 +507,8 @@ mod tests {
             (count == 1 && direction.abs() == 1) || (count == 2 && direction == 0)
         }));
         let boundary = edges.values().filter(|e| e.0 == 1).count();
-        let euler = mesh.vertices.len() as isize - edges.len() as isize
-            + mesh.triangles.len() as isize;
+        let euler =
+            mesh.vertices.len() as isize - edges.len() as isize + mesh.triangles.len() as isize;
         (boundary, euler)
     }
 
@@ -548,7 +570,11 @@ mod tests {
         assert!(count(f64::NAN, 1).is_err());
         assert!(flag(2.).is_err());
         assert!(Primitive::Box([2.; 3], [1000; 3]).size().is_err());
-        assert!(Primitive::Plane([2.; 2], [2; 2]).generate(&|| true).is_err());
+        assert!(
+            Primitive::Plane([2.; 2], [2; 2])
+                .generate(&|| true)
+                .is_err()
+        );
     }
 
     #[test]
@@ -561,7 +587,9 @@ mod tests {
         let rotated = [1., 2., 3., 0.].map(Value::Number);
         let m2 = construct_quads(p.clone(), &rotated, &|| false).unwrap();
         assert_eq!(m2.triangles, vec![[1, 2, 0], [2, 3, 0]]);
-        assert!(construct_quads(p.clone(), &[0., 1., 2., 1.].map(Value::Number), &|| false).is_err());
+        assert!(
+            construct_quads(p.clone(), &[0., 1., 2., 1.].map(Value::Number), &|| false).is_err()
+        );
         assert!(construct_quads(p, &[0., 1., 2., 4.].map(Value::Number), &|| false).is_err());
     }
 
@@ -574,10 +602,15 @@ mod tests {
         let vals = [6., 4., 3., 2.].map(Value::Number);
         let refs: Vec<_> = vals.iter().collect();
         let result = run_item(K::MeshPlaneGrid, &refs, &|| false).unwrap();
-        assert_eq!(estimate(K::MeshPlaneGrid, &refs).unwrap(), (result[0].weight(), 1));
+        assert_eq!(
+            estimate(K::MeshPlaneGrid, &refs).unwrap(),
+            (result[0].weight(), 1)
+        );
         let pts = [
-            Value::Point([0., 0., 0.]), Value::Point([1., 0., 0.]),
-            Value::Point([0., 1., 0.]), Value::Point([1., 1., 0.]),
+            Value::Point([0., 0., 0.]),
+            Value::Point([1., 0., 0.]),
+            Value::Point([0., 1., 0.]),
+            Value::Point([1., 1., 0.]),
         ];
         let two = [Value::Number(2.)];
         let zero = [Value::Number(0.)];
@@ -602,6 +635,11 @@ mod tests {
             std::hint::black_box(m);
         }
         times.sort();
-        eprintln!("box {:?}: median {:?}, max {:?}", p.size().unwrap(), times[3], times[6]);
+        eprintln!(
+            "box {:?}: median {:?}, max {:?}",
+            p.size().unwrap(),
+            times[3],
+            times[6]
+        );
     }
 }
