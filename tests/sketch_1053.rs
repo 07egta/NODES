@@ -265,6 +265,11 @@ fn invalid_dimension_batches_leave_the_accepted_model_intact() {
     let duplicate = session.edit_dimensions(&[(ids[0], 20.0), (ids[0], 21.0)]);
     assert!(duplicate.is_err());
     assert_eq!(session.sketch(), &before);
-    assert!(session.edit_dimensions(&[(ids[0], 20.0)]).unwrap().committed);
+    assert!(
+        session
+            .edit_dimensions(&[(ids[0], 20.0)])
+            .unwrap()
+            .committed
+    );
     near(point(session.sketch(), "r.p2").x, 20.0);
 }
