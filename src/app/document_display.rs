@@ -25,11 +25,7 @@ pub(super) fn show(ui: &mut egui::Ui) {
     ui.label(PRECISION);
     ui.label(EXTREMES);
     ui.label(SCOPE);
-    for (label, value) in [
-        ("通常値", 12.34567),
-        ("極小値", 1e-12),
-        ("巨大値", 1e12),
-    ] {
+    for (label, value) in [("通常値", 12.34567), ("極小値", 1e-12), ("巨大値", 1e12)] {
         ui.label(format!("{label}: {}", preview(value)));
     }
     ui.separator();
