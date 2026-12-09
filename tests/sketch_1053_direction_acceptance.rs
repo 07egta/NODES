@@ -25,7 +25,10 @@ fn rejected(sk: &mut Sketch, id: &str, analysis: Analysis) {
     assert!(report.failing.iter().any(|s| s == id), "{report:?}");
     assert_eq!(sk.points, before);
     assert_eq!(sk.curves, curves);
-    println!("rejected {id}: residual={}, dof={}", report.max_residual, report.dof);
+    println!(
+        "rejected {id}: residual={}, dof={}",
+        report.max_residual, report.dof
+    );
 }
 
 #[test]
