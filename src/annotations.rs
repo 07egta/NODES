@@ -68,8 +68,7 @@ pub fn validate(graph: &Graph) -> Result<(), String> {
         if group.name.len() > MAX_GROUP_NAME_BYTES || group.name.contains('\0') {
             return Err("グループ名が長すぎるか、使えない文字が含まれています。".into());
         }
-        if group.description.len() > MAX_GROUP_DESCRIPTION_BYTES
-            || group.description.contains('\0')
+        if group.description.len() > MAX_GROUP_DESCRIPTION_BYTES || group.description.contains('\0')
         {
             return Err("グループの説明が長すぎるか、使えない文字が含まれています。".into());
         }

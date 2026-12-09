@@ -2648,10 +2648,8 @@ impl GraphCanvas {
                 color,
             );
             if !group.collapsed && !group.description.is_empty() {
-                let description_band = Rect::from_min_size(
-                    band.left_bottom(),
-                    egui::vec2(gr.width(), 22. * p.zoom),
-                );
+                let description_band =
+                    Rect::from_min_size(band.left_bottom(), egui::vec2(gr.width(), 22. * p.zoom));
                 painter.with_clip_rect(description_band).text(
                     description_band.left_center() + egui::vec2(10. * p.zoom, 0.),
                     Align2::LEFT_CENTER,
@@ -2709,8 +2707,10 @@ impl GraphCanvas {
                     }
                     ui.label(theme::small("グループの説明"));
                     if ui.text_edit_multiline(&mut g.description).changed() {
-                        g.description =
-                            annotations::truncate_bytes(&g.description, MAX_GROUP_DESCRIPTION_BYTES);
+                        g.description = annotations::truncate_bytes(
+                            &g.description,
+                            MAX_GROUP_DESCRIPTION_BYTES,
+                        );
                     }
                     ui.horizontal(|ui| {
                         for c in GROUP_COLORS {
@@ -2803,8 +2803,7 @@ impl GraphCanvas {
             });
             let title_height = title.as_ref().map_or(0., |g| g.size().y + 6. * p.zoom);
             let h = title_height
-                + (galley.size().y + 20. * p.zoom)
-                    .max((if editing { 90. } else { 40. }) * p.zoom);
+                + (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
             let text_id = ui.make_persistent_id(("note_text", ni));
             if editing && !rect.intersects(nr) {
@@ -4626,8 +4625,7 @@ mod premium_tests {
         );
         assert!(point_over_card(&project, rect, card));
         assert!(
-            nearest_wire_target(&project, rect, port, DataType::Number, &BTreeSet::new())
-                .is_some()
+            nearest_wire_target(&project, rect, port, DataType::Number, &BTreeSet::new()).is_some()
         );
         let bounds = group_rect(&project, &canvas.node_indices, &[target], rect).unwrap();
         let header = bounds.min + egui::vec2(50., 12.);
@@ -4651,8 +4649,7 @@ mod premium_tests {
         assert!(project.graph.groups[0].collapsed);
         assert!(!point_over_card(&project, rect, card));
         assert!(
-            nearest_wire_target(&project, rect, port, DataType::Number, &BTreeSet::new())
-                .is_none()
+            nearest_wire_target(&project, rect, port, DataType::Number, &BTreeSet::new()).is_none()
         );
         assert_eq!(project.graph.nodes, original.graph.nodes);
         let mut history = nodes::persistence::History::default();
