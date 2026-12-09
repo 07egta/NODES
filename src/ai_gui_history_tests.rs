@@ -40,11 +40,7 @@ fn sum(app: &NodesApp) -> f64 {
     *value
 }
 
-fn discrete(
-    app: &mut NodesApp,
-    expected: (bool, bool),
-    change: impl FnOnce(&mut NodesApp),
-) {
+fn discrete(app: &mut NodesApp, expected: (bool, bool), change: impl FnOnce(&mut NodesApp)) {
     app.edits.begin(&app.project, false);
     change(app);
     assert_eq!(
