@@ -194,10 +194,8 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "nodes-obj-mtl-corner-{}-{id}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-obj-mtl-corner-{}-{id}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
