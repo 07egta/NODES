@@ -43,7 +43,12 @@ fn nested_legacy_chain_uses_indices_not_xml_order_or_display_names() {
         .connections
         .iter()
         .map(|w| {
-            (w.source_object, w.source_port, w.target_object, w.target_port)
+            (
+                w.source_object,
+                w.source_port,
+                w.target_object,
+                w.target_port,
+            )
         })
         .collect();
     assert_eq!(
