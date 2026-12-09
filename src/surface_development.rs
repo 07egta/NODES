@@ -68,9 +68,7 @@ pub struct Patch {
 impl Patch {
     pub fn new(min: Uv, max: Uv) -> R<Self> {
         if (0..2).any(|i| {
-            !(0.0..=1.0).contains(&min[i])
-                || !(0.0..=1.0).contains(&max[i])
-                || max[i] <= min[i]
+            !(0.0..=1.0).contains(&min[i]) || !(0.0..=1.0).contains(&max[i]) || max[i] <= min[i]
         }) {
             return Err("展開のUV範囲が無効です。".into());
         }
@@ -134,9 +132,7 @@ impl AnalyticDevelopment {
         self.patch.local(uv)?;
         let [u, v] = sub(uv, self.patch.min);
         let p = match self.map {
-            AnalyticMap::Plane { u: a, v: b } => {
-                [a[0] * u + b[0] * v, a[1] * u + b[1] * v]
-            }
+            AnalyticMap::Plane { u: a, v: b } => [a[0] * u + b[0] * v, a[1] * u + b[1] * v],
             AnalyticMap::Frustum { r0, r1, slant } => {
                 let dr = r1 - r0;
                 let r = (1. - uv[1]) * r0 + uv[1] * r1;
@@ -224,7 +220,9 @@ pub fn unroll_frustum(
     stop: &dyn Fn() -> bool,
 ) -> R<AnalyticDevelopment> {
     cancel(stop)?;
-    if ![r0, r1].iter().all(|r| *r == 0. || (0.001..=1e6).contains(r))
+    if ![r0, r1]
+        .iter()
+        .all(|r| *r == 0. || (0.001..=1e6).contains(r))
         || r0.max(r1) == 0.
         || !(0.001..=1e6).contains(&height)
     {
@@ -234,9 +232,7 @@ pub fn unroll_frustum(
     let dr = r1 - r0;
     let slant = dr.hypot(height);
     if du * (dr.abs() / slant) >= 1. {
-        return Err(
-            "円錐台の展開シームを数値的に分離できません。U範囲を分割してください。".into(),
-        );
+        return Err("円錐台の展開シームを数値的に分離できません。U範囲を分割してください。".into());
     }
     let middle = patch.min[1] + dv / 2.;
     let radius = (1. - middle) * r0 + middle * r1;
@@ -446,7 +442,11 @@ fn edge(
         a,
         b,
         rest,
-        weight: if boundary { options.boundary_weight } else { 1. },
+        weight: if boundary {
+            options.boundary_weight
+        } else {
+            1.
+        },
         boundary,
     })
 }
@@ -456,13 +456,13 @@ fn triangle(source: &[Point3], indices: [usize; 3]) -> R<Triangle> {
     let ab = sub3(b, a);
     let ac = sub3(c, a);
     let double_area = norm(cross(ab, ac));
-    if !double_area.is_finite()
-        || double_area <= 1e-10 * norm(ab) * norm(ac)
-        || double_area <= 0.
-    {
+    if !double_area.is_finite() || double_area <= 1e-10 * norm(ab) * norm(ac) || double_area <= 0. {
         return Err("退化した三角形があります。UV特異点を避けてください。".into());
     }
-    Ok(Triangle { indices, double_area })
+    Ok(Triangle {
+        indices,
+        double_area,
+    })
 }
 
 /// Relative squared length and signed area residuals. Reject inverted faces
@@ -591,13 +591,23 @@ fn optimize(
     for _ in 0..options.iterations {
         cancel(stop)?;
         gradient.fill([0.; 2]);
-        objective(points, edges, triangles, options.area_weight, Some(&mut gradient))
-            .ok_or("近似展開の歪みが無効です。")?;
+        objective(
+            points,
+            edges,
+            triangles,
+            options.area_weight,
+            Some(&mut gradient),
+        )
+        .ok_or("近似展開の歪みが無効です。")?;
         let mut step = 0.5;
         let mut accepted = None;
         for _ in 0..24 {
             cancel(stop)?;
-            for (((next, p), g), s) in trial.iter_mut().zip(points.iter()).zip(&gradient).zip(&scale)
+            for (((next, p), g), s) in trial
+                .iter_mut()
+                .zip(points.iter())
+                .zip(&gradient)
+                .zip(&scale)
             {
                 *next = std::array::from_fn(|k| p[k] - step * g[k] / s);
             }
@@ -819,7 +829,10 @@ mod tests {
             let slant = (r1 - r0).hypot(h);
             close(d.area(), PI * (r0 + r1) * slant, 1e-13);
             close(
-                length(sub(d.point([0.3, 1.]).unwrap(), d.point([0.3, 0.]).unwrap())),
+                length(sub(
+                    d.point([0.3, 1.]).unwrap(),
+                    d.point([0.3, 0.]).unwrap(),
+                )),
                 slant,
                 1e-12,
             );
@@ -890,7 +903,10 @@ mod tests {
     #[test]
     fn plane_mesh_has_negligible_strain() {
         let s = Surface::plane(4., 9.).unwrap();
-        let d = approximate(&s, Patch::full(), ApproximationOptions::default(), &|| false).unwrap();
+        let d = approximate(&s, Patch::full(), ApproximationOptions::default(), &|| {
+            false
+        })
+        .unwrap();
         close(d.distortion().source_mesh_area, 36., 1e-12);
         close(d.distortion().flat_mesh_area, 36., 1e-12);
         assert!(d.distortion().rms_edge_strain < 1e-12);
