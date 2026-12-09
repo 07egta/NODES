@@ -293,14 +293,10 @@ impl DocumentSettings {
     /// Convert an axis-aligned input box transactionally. Even when each
     /// endpoint individually round-trips, rounding can collapse or distort
     /// their separation. Reject that case using the local length policy.
-    pub fn to_model_bounds(
-        self,
-        min: [f64; 3],
-        max: [f64; 3],
-    ) -> Result<([f64; 3], [f64; 3])> {
-        if (0..3).any(|axis| {
-            !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis]
-        }) {
+    pub fn to_model_bounds(self, min: [f64; 3], max: [f64; 3]) -> Result<([f64; 3], [f64; 3])> {
+        if (0..3)
+            .any(|axis| !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis])
+        {
             return Err(PrecisionError::InvalidBounds);
         }
         let lo = self.to_model_point(min)?;
@@ -481,7 +477,11 @@ mod tests {
         assert_eq!(convert_units(2.5, Unit::M, Unit::Cm).unwrap(), 250.0);
         let pi = convert_units(180.0, Unit::Deg, Unit::Rad).unwrap();
         assert!((pi - std::f64::consts::PI).abs() <= f64::EPSILON * 2.0);
-        assert!(!audit_conversion(pi, Unit::Rad, Unit::Deg).unwrap().loses_precision());
+        assert!(
+            !audit_conversion(pi, Unit::Rad, Unit::Deg)
+                .unwrap()
+                .loses_precision()
+        );
     }
 
     #[test]
@@ -508,13 +508,21 @@ mod tests {
         );
         // The old canonical intermediate in mm would overflow, though the
         // direct conversion to metres is representable.
-        assert!(convert_units(f64::MAX, Unit::Inch, Unit::M).unwrap().is_finite());
+        assert!(
+            convert_units(f64::MAX, Unit::Inch, Unit::M)
+                .unwrap()
+                .is_finite()
+        );
         assert_eq!(
             convert_units(-0.0, Unit::M, Unit::Inch).unwrap().to_bits(),
             (-0.0_f64).to_bits()
         );
         let tiny = f64::from_bits(1001);
-        assert!(audit_conversion(tiny, Unit::Mm, Unit::M).unwrap().loses_precision());
+        assert!(
+            audit_conversion(tiny, Unit::Mm, Unit::M)
+                .unwrap()
+                .loses_precision()
+        );
         let settings = DocumentSettings::default().with_length_unit(LengthUnit::M);
         assert_eq!(
             settings.model_length_in_document(tiny),
@@ -705,7 +713,11 @@ mod tests {
         assert_eq!(audit.missing, 1);
         assert_eq!(audit.different_from_document, 2);
         assert!(audit.mixed_known_units);
-        assert!(!settings.audit_input_units(&[Some(LengthUnit::M); 2]).mixed_known_units);
+        assert!(
+            !settings
+                .audit_input_units(&[Some(LengthUnit::M); 2])
+                .mixed_known_units
+        );
         assert_eq!(
             settings
                 .input_length_mm(2.0, Some(LengthUnit::Inch))
