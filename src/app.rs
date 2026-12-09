@@ -7016,6 +7016,70 @@ mod tests {
     }
 
     #[test]
+    fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
+        let mut project = Project::new("メモ編集", Graph::default());
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
+        let initial_nodes = project.graph.nodes.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        let index = annotations::add_note(&mut project.graph, "", [20., 40.]).unwrap();
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
+            tracker.begin(&project, false);
+            project.graph.notes[index].text = text;
+            assert_eq!(
+                tracker.finish(&project, false, false, &mut history),
+                (true, false)
+            );
+        }
+        tracker.begin(&project, true);
+        project.graph.notes[index].position = [100., -30.];
+        assert_eq!(
+            tracker.finish(&project, true, false, &mut history),
+            (true, false)
+        );
+        tracker.begin(&project, false);
+        project.graph.notes[index].position = [110., -35.];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph.nodes, initial_nodes);
+        assert!(project.graph.validate().is_ok());
+
+        // An unchanged annotation is neither a document edit nor a calculation.
+        tracker.begin(&project, false);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+        // Positive control: a real input change still schedules evaluation.
+        tracker.begin(&project, false);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, true)
+        );
+    }
+
+    #[test]
     fn repaint_and_view_gestures_reuse_the_snapshot_and_drag_keeps_one_undo() {
         let mut project = Project::new("追跡", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
