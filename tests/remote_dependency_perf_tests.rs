@@ -75,7 +75,11 @@ fn wireless_slider_recomputes_only_one_group_at_three_scales() {
 
         let edited_group = count / 10;
         let source = (edited_group * 5) as NodeId;
-        graph.node_mut(source).unwrap().params.insert("value".into(), 8.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), 8.);
         let edited = assert_fresh(&graph, &mut evaluator);
         assert_eq!((edited.computed, edited.cached), (4, count - 4));
         for (id, timing) in &edited.node_timings {
@@ -140,7 +144,9 @@ fn channel_edits_duplicates_disable_and_rewire_invalidate_only_valid_results() {
 
     // Fixed senders are themselves the hidden source; changing their former
     // input must not dirty the receivers. Unfix restores the live dependency.
-    graph.bake_node(1, rewired.outputs[&1].as_ref().unwrap()).unwrap();
+    graph
+        .bake_node(1, rewired.outputs[&1].as_ref().unwrap())
+        .unwrap();
     let fixed = assert_fresh(&graph, &mut evaluator);
     assert_eq!(number(&fixed, 3), 8.);
     graph.nodes[5].params.insert("value".into(), 11.);
@@ -153,7 +159,9 @@ fn channel_edits_duplicates_disable_and_rewire_invalidate_only_valid_results() {
 
     // A fixed receiver has no hidden dependency at all.
     let live = assert_fresh(&graph, &mut evaluator);
-    graph.bake_node(2, live.outputs[&2].as_ref().unwrap()).unwrap();
+    graph
+        .bake_node(2, live.outputs[&2].as_ref().unwrap())
+        .unwrap();
     graph.nodes[5].params.insert("value".into(), 13.);
     assert_eq!(number(&assert_fresh(&graph, &mut evaluator), 3), 12.);
     graph.unbake_node(2).unwrap();
