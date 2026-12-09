@@ -149,7 +149,10 @@ mod tests {
         assert_eq!(final_request.items[0].node_id, 1002);
         assert!(incoming.try_recv().is_err());
         assert!(!view.prepare_shared(&final_items));
-        assert!(view.scene.points.is_empty(), "stale completion was installed");
+        assert!(
+            view.scene.points.is_empty(),
+            "stale completion was installed"
+        );
 
         let final_scene = Viewport::build_scene(&final_request.items, &|| false).unwrap();
         assert!(
