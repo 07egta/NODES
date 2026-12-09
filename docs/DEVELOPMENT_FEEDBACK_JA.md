@@ -1697,3 +1697,7 @@
 ### 2026-12-10 02:14 JST — 高さの符号と押し出し方向を確認
 - 旧Linux実物2つで、円の断面6姿勢・両方向・高さの正負を各24通り検証。正の高さは法線の+Z成分が正の側へ、鉛直な断面では曲線の向きに沿った側へ押し出され、負では逆になる。鉛直を挟んでわずかに傾けた対照でも方向を確認し、一部は保存・再読込も実行した。「押し出して立体」の説明にこの規則を加える差分を作成。形の計算は変更していない。
 - [直前mainのCheck](https://github.com/07egta/NODES/actions/runs/48285624337) と [現行mainのCheck](https://github.com/07egta/NODES/actions/runs/48339122104) はワークフロー上同じ実行枠を使い、mainの実行中ジョブは次のpushで打ち切らない設定。直前mainのWindowsはビルド中、現行Checkはジョブ未開始。新しいZIP・マージは未確認。
+
+### 2026-12-10 02:23 JST — 直前mainのWindows ZIPを検証
+- [直前main `ce63f51c` のWindows Check](https://github.com/07egta/NODES/actions/runs/48285624337/job/148406403105) は2,288件合格・失敗0件・対象外27件。開発用ZIP `16311838507` の内外のSHA-256と、1,043ファイルの目録・ハッシュを照合した。同梱 `examples/01.morph` は、同じコミットのLinux CLIで読み込みと評価に成功。正式リリースやWindows 11実機の画面検証ではない。[現行main `c231d3d7` のCheck](https://github.com/07egta/NODES/actions/runs/48339122104) はLinuxジョブが順番待ち。
+- [#503](https://github.com/07egta/NODES/pull/503) の分割3MFの配色修正は、現行mainで既存テストを残すように差分を調整した。[#1911](https://github.com/07egta/NODES/pull/1911) の上書き保護と両順で組み合わせ、同じファイルになることを確認。ここでのRustビルド・色やスライサーの動作確認は未実行で、マージはしていない。
