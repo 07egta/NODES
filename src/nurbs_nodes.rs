@@ -1050,7 +1050,9 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
                 || !(1. ..=11.).contains(&degree)
                 || degree >= count
             {
-                return Err("制御点数は2〜128、次数は1〜11かつ制御点数未満の整数にしてください。".into());
+                return Err(
+                    "制御点数は2〜128、次数は1〜11かつ制御点数未満の整数にしてください。".into(),
+                );
             }
             let c = kb::rebuild_curve(source, count as usize, degree as usize, stop)?;
             Ok(vec![Value::Curve(Arc::new(c))])

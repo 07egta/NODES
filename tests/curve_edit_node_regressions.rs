@@ -77,9 +77,7 @@ fn trim_preserves_rational_arc_and_orientation() {
         [10. * angle.cos(), 10. * angle.sin(), 0.],
     );
     assert_eq!(g.as_nurbs().unwrap().degree(), 2);
-    assert!(
-        (g.length_value(&|| false).unwrap() - (5. * std::f64::consts::PI - 5.)).abs() < 1e-7
-    );
+    assert!((g.length_value(&|| false).unwrap() - (5. * std::f64::consts::PI - 5.)).abs() < 1e-7);
     let rev = exact(geometry(&input).reversed(), 8);
     let out = trim(&rev, 3., 2.).unwrap();
     near(geometry(&out[0]).point(0.).unwrap(), g.point(1.).unwrap());
@@ -148,7 +146,11 @@ fn shatter_noop_and_sorted_duplicate_cuts() {
     let endpoints = [Value::Number(1.), Value::Number(-0.), Value::Number(0.)];
     let out = shatter(&src, &endpoints, 8.).unwrap();
     assert!(Arc::ptr_eq(curve(&input), curve(&out[0])));
-    let cuts = [Value::Number(0.75), Value::Number(0.25), Value::Number(0.25)];
+    let cuts = [
+        Value::Number(0.75),
+        Value::Number(0.25),
+        Value::Number(0.25),
+    ];
     let out = shatter(&src, &cuts, 8.).unwrap();
     assert_eq!(out.len(), 3);
     for (v, limits) in out.iter().zip([[0., 0.25], [0.25, 0.75], [0.75, 1.]]) {
@@ -208,7 +210,9 @@ fn explode_uses_active_reversed_degree_one_intervals() {
 }
 
 fn join(input: &[Value], tolerance: f64) -> Result<Vec<Value>, String> {
-    nodes::gh_gaps2::run_list(K::CurveJoin, &[input, &[Value::Number(tolerance)]], &|| false)
+    nodes::gh_gaps2::run_list(K::CurveJoin, &[input, &[Value::Number(tolerance)]], &|| {
+        false
+    })
 }
 
 #[test]

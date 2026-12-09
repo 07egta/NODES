@@ -616,7 +616,10 @@ fn join_curves(
             || path.iter().any(|&p| !finite_point(p))
             || (!smooth && !path.windows(2).any(|w| w[0] != w[1]))
         {
-            return Err(format!("結合入力 {}: 曲線の点または長さが無効です。", index + 1));
+            return Err(format!(
+                "結合入力 {}: 曲線の点または長さが無効です。",
+                index + 1
+            ));
         }
         if c.closed {
             out.push(v.clone());
