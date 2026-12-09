@@ -99,14 +99,12 @@ fn legacy_dark_live_selection() {
     let style = ctx.style();
     let visuals = &style.visuals;
     audit(
-        &[
-            Pair {
-                label: "egui selection stroke / fill",
-                foreground: visuals.selection.stroke.color,
-                background: visuals.selection.bg_fill,
-                minimum: 3.0,
-            },
-        ],
+        &[Pair {
+            label: "egui selection stroke / fill",
+            foreground: visuals.selection.stroke.color,
+            background: visuals.selection.bg_fill,
+            minimum: 3.0,
+        }],
         true,
     );
 }
