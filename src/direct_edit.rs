@@ -728,9 +728,7 @@ pub fn resolve_parameter_binding(
             .filter(|&&id| id == source)
             .count();
         if consumers != 1 {
-            return Err(
-                "上流数値は複数の入力で共有されています。個別に編集してください。".into(),
-            );
+            return Err("上流数値は複数の入力で共有されています。個別に編集してください。".into());
         }
         let contract = graph
             .number_control_spec(source)
