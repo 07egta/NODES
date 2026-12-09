@@ -48,7 +48,10 @@ impl NodesApp {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("morph"))
         {
-            self.notify("バックアップには .morph のファイル名を指定してください。", true);
+            self.notify(
+                "バックアップには .morph のファイル名を指定してください。",
+                true,
+            );
             return false;
         }
         match crate::typed_port_editor::publish_manual_backup(&self.project, destination) {
@@ -106,9 +109,9 @@ fn managed_destination(destination: &Path) -> bool {
     };
     same_destination(&legacy, destination)
         || (parent.parent() == Some(root.as_path())
-            && parent.file_name().is_some_and(|name| {
-                name.to_string_lossy().starts_with("recovery-")
-            }))
+            && parent
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("recovery-")))
 }
 
 /// Existing aliases are also rejected by no-replace publication. Compare
