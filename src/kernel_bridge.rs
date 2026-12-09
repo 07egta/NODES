@@ -337,7 +337,10 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
 /// Invalid (negative or non-finite) tolerances leave the points unmerged.
 pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
     if !eps.is_finite() || eps < 0.0 {
-        return (points.to_vec(), (0..points.len()).map(|i| i as u32).collect());
+        return (
+            points.to_vec(),
+            (0..points.len()).map(|i| i as u32).collect(),
+        );
     }
     let cell = eps.max(f64::MIN_POSITIVE) * 4.;
     let key = |p: [f64; 3]| p.map(|v| (v / cell).floor() as i64);
