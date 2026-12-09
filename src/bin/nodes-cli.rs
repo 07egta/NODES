@@ -43,11 +43,13 @@ Usage:
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
   nodes-cli unpack-part PACKAGE.nodespkg OUTPUT.morphpart
+  nodes-cli --version
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
 or convert-ghx to limit cooperative graph evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
+--version reports the compiled application version, not release approval.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
 diagnose evaluates once and reports root failure candidates and measured node costs.
@@ -510,7 +512,7 @@ fn export_stl(
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
-        "catalog" => 0,
+        "catalog" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
@@ -549,6 +551,10 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         ));
     }
     match command {
+        "--version" => Ok(json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "release_status": "unverified"
+        })),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
