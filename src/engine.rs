@@ -2513,16 +2513,22 @@ mod tests {
         let input = merge_fixture(1);
         assert!(merge_meshes(&[Value::Mesh(Arc::clone(&input))], &|| true).is_err());
         assert!(
-            merge_meshes(&[Value::Mesh(Arc::clone(&input)), Value::Number(1.)], &|| false)
-                .is_err()
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&input)), Value::Number(1.)],
+                &|| false
+            )
+            .is_err()
         );
         let large = Arc::new(Mesh {
             vertices: vec![[0.; 3]; MAX_VERTICES / 2 + 1],
             triangles: Vec::new(),
         });
         assert!(
-            merge_meshes(&[Value::Mesh(Arc::clone(&large)), Value::Mesh(large)], &|| false)
-                .is_err()
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&large)), Value::Mesh(large)],
+                &|| false
+            )
+            .is_err()
         );
         let invalid = Arc::new(Mesh {
             vertices: vec![[0.; 3]; 3],
