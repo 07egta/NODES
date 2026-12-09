@@ -1040,6 +1040,7 @@ mod tests {
         let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
         let first = graph.add(NodeKind::Add, [0., 0.]).unwrap();
         let second = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let geometry_sink = graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
         let x = PortRef {
             node: point,
             port: X_PORT,
@@ -1053,6 +1054,9 @@ mod tests {
         document.connect(x, first, "a").unwrap();
         document.connect(z, first, "b").unwrap();
         document.connect(x, second, "b").unwrap();
+        document
+            .connect(PortRef::primary(point), geometry_sink, "value")
+            .unwrap();
         let bytes = document.encode().unwrap();
         let mut editor = Editor {
             source: PathBuf::from("test.morph"),
@@ -1084,12 +1088,23 @@ mod tests {
             bytes,
             "invalid input must not detach original"
         );
+        editor.begin_rewire(geometry_sink, "value", PortRef::primary(point));
+        editor.finish_rewire(second, "a");
+        assert_eq!(
+            editor.session.encoded(),
+            bytes,
+            "geometry output must not move to a numeric input"
+        );
         editor.begin_rewire(first, "a", x);
         editor.finish_rewire(second, "a");
         assert_eq!(editor.input_source(first, "a"), None);
         assert_eq!(editor.input_source(second, "a"), Some(x));
         assert_eq!(editor.input_source(first, "b"), Some(z));
         assert_eq!(editor.input_source(second, "b"), Some(x));
+        assert_eq!(
+            editor.input_source(geometry_sink, "value"),
+            Some(PortRef::primary(point))
+        );
         assert!(editor.session.undo().unwrap());
         assert_eq!(editor.input_source(first, "a"), Some(x));
         assert_eq!(editor.input_source(second, "a"), None);
