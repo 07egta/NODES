@@ -563,6 +563,104 @@ fn box_selection_applies_contains_add_subtract_and_stale_gate() {
     );
 }
 
+#[test]
+fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
+    fn find_label(shape: &egui::Shape, caption: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == caption => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_label(s, caption)),
+            _ => None,
+        }
+    }
+    fn click(test: &mut PreviewTest, caption: &str) {
+        test.frame(vec![]);
+        let output = test.frame(vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| find_label(&s.shape, caption).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap_or_else(|| panic!("missing preview header control: {caption}"));
+        test.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        test.frame(vec![]);
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.viewport.show_grid = true;
+    test.app.viewport.show_axes = true;
+    test.app.canvas.select_only(test.output);
+    test.frame(vec![]);
+    let output = test.frame(vec![]);
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| find_label(&s.shape, "間隔: 自動").is_some())
+    );
+    let original = test.mesh();
+    let saved = serde_json::to_vec(&test.app.project).unwrap();
+    let selected = test.app.canvas.selected.clone();
+    let revision = (test.app.revision, test.app.evaluation_serial);
+    let editing = (
+        test.app.dirty,
+        test.app.history.can_undo(),
+        test.app.history.can_redo(),
+        test.app.pending_compute,
+    );
+    let before = test.app.viewport.test_cache_state();
+    assert!(before.triangles > 0);
+
+    for snap in [false, true] {
+        test.app.canvas.snap = snap;
+        test.app.canvas.hide_grid = !snap;
+        click(&mut test, "3D グリッド");
+        assert!(!test.app.viewport.show_grid);
+        assert!(test.app.viewport.show_axes);
+        click(&mut test, "XYZ軸");
+        assert!(!test.app.viewport.show_axes);
+        assert!(!test.app.viewport.show_grid);
+        test.app
+            .execute_command(CommandAction::ToggleViewportGrid, &test.context);
+        test.frame(vec![]);
+        assert!(test.app.viewport.show_grid);
+        assert!(!test.app.viewport.show_axes);
+        click(&mut test, "XYZ軸");
+        assert!(test.app.viewport.show_axes);
+
+        assert_eq!(test.app.canvas.snap, snap);
+        assert_eq!(test.app.canvas.hide_grid, !snap);
+        assert_eq!(test.app.canvas.selected, selected);
+        assert_eq!(test.app.preview_mode, 0);
+        assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), saved);
+        assert!(Arc::ptr_eq(&test.mesh(), &original));
+        assert_eq!((test.app.revision, test.app.evaluation_serial), revision);
+        assert_eq!(
+            (
+                test.app.dirty,
+                test.app.history.can_undo(),
+                test.app.history.can_redo(),
+                test.app.pending_compute,
+            ),
+            editing
+        );
+        let after = test.app.viewport.test_cache_state();
+        assert_eq!(after.work, before.work);
+        assert_eq!(after.triangles, before.triangles);
+        assert_eq!(after.selected_triangles, before.selected_triangles);
+        assert_eq!(after.camera, before.camera);
+    }
+}
+
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "manual measurement of actual app/viewport pending and completion frames"]

@@ -217,6 +217,8 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Show the orientation indicator independently of the floor ruling.
+    pub(crate) show_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -270,6 +272,7 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -1089,7 +1092,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1200,6 +1205,24 @@ impl Viewport {
         self.projected = None;
     }
 
+    /// Shared display-only flags for the header and detailed view settings.
+    /// Spacing is read-only and unrelated to the canvas snap interval.
+    pub(crate) fn grid_display_controls(&mut self, ui: &mut egui::Ui, grid_label: &str) {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.show_grid, grid_label)
+                .on_hover_text("3Dの床・造形台の格子線を切り替えます。吸着設定は変わりません");
+            ui.checkbox(&mut self.show_axes, "XYZ軸")
+                .on_hover_text("右下の方向表示を切り替えます。床のX/Y軸線はグリッド表示に従います");
+            let spacing = if self.printer == Printer::Off {
+                "間隔: 自動".to_owned()
+            } else {
+                format!("間隔: {BED_GRID_MM} mm 固定")
+            };
+            ui.label(spacing)
+                .on_hover_text("床はズーム連動、造形台は固定間隔。手動変更には未対応です");
+        });
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -1235,9 +1258,9 @@ impl Viewport {
                     }
                 });
             });
+        self.grid_display_controls(ui, "グリッド");
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
@@ -3922,6 +3945,49 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn viewport_grid_and_orientation_display_are_independent() {
+        fn axis_labels(shape: &Shape) -> usize {
+            match shape {
+                Shape::Text(t) if matches!(t.galley.text(), "X" | "Y" | "Z") => 1,
+                Shape::Vec(shapes) => shapes.iter().map(axis_labels).sum(),
+                _ => 0,
+            }
+        }
+        fn label_count(output: egui::FullOutput) -> usize {
+            output.shapes.iter().map(|s| axis_labels(&s.shape)).sum()
+        }
+
+        let mut f = BedGridFixture::new();
+        assert_eq!(label_count(f.frame(vec![])), 3);
+        let grid_lines = f.floor_lines();
+        let before = f.viewport.test_cache_state();
+        let before_point = f.viewport.projected.as_ref().unwrap().points[0].p;
+        assert!(grid_lines > 4);
+
+        f.click("XYZ軸");
+        assert!(!f.viewport.show_axes);
+        assert_eq!(label_count(f.frame(vec![])), 0);
+        assert_eq!(f.floor_lines(), grid_lines);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        assert_eq!(label_count(f.frame(vec![])), 0);
+        f.click("XYZ軸");
+        assert_eq!(label_count(f.frame(vec![])), 3);
+        assert_eq!(f.floor_lines(), 0);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), grid_lines);
+
+        let after = f.viewport.test_cache_state();
+        assert_eq!(after.work, before.work);
+        assert_eq!(after.camera, before.camera);
+        assert_eq!(
+            f.viewport.projected.as_ref().unwrap().points[0].p,
+            before_point
+        );
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 
     #[test]

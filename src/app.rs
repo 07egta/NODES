@@ -3325,6 +3325,7 @@ impl NodesApp {
                                 self.fit_preview();
                             }
                         });
+                        self.viewport.grid_display_controls(ui, "3D グリッド");
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
