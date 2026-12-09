@@ -318,10 +318,19 @@ fn hovered_preview_card(p: &Project, rect: Rect, point: Pos2) -> Option<NodeId> 
     if !rect.contains(point) {
         return None;
     }
-    p.graph.nodes.iter().rev().find(|node| {
-        Rect::from_min_size(to_screen(node.position, rect, p.pan, p.zoom), node_size(node) * p.zoom)
+    p.graph
+        .nodes
+        .iter()
+        .rev()
+        .find(|node| {
+            Rect::from_min_size(
+                to_screen(node.position, rect, p.pan, p.zoom),
+                node_size(node) * p.zoom,
+            )
             .contains(point)
-    }).filter(|node| !node.off).map(|node| node.id)
+        })
+        .filter(|node| !node.off)
+        .map(|node| node.id)
 }
 
 /// Check whether a sampled gesture point lies over a node card.
@@ -608,27 +617,41 @@ impl GraphCanvas {
     /// Resolve the card under a plain held P key using the last canvas area.
     /// The canvas is laid out after the right panel, so the last rectangle is
     /// also used by the existing screen-to-world drop routing.
-    pub(crate) fn temporary_preview_target(&self, ctx: &egui::Context, p: &Project) -> Option<NodeId> {
-        if self.connecting.is_some() || self.dragging.is_some() || self.box_start.is_some()
-            || ctx.wants_keyboard_input() || egui::Popup::is_any_open(ctx)
+    pub(crate) fn temporary_preview_target(
+        &self,
+        ctx: &egui::Context,
+        p: &Project,
+    ) -> Option<NodeId> {
+        if self.connecting.is_some()
+            || self.dragging.is_some()
+            || self.box_start.is_some()
+            || ctx.wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
         {
             return None;
         }
         let point = ctx.input(|input| {
-            (input.raw.focused && input.modifiers.is_none() && input.key_down(egui::Key::P)
+            (input.raw.focused
+                && input.modifiers.is_none()
+                && input.key_down(egui::Key::P)
                 && !input.pointer.any_down())
-                .then(|| input.pointer.hover_pos())
-                .flatten()
+            .then(|| input.pointer.hover_pos())
+            .flatten()
         })?;
         let rect = self.last_rect?;
         let layer = self.preview_layer?;
         if !rect.contains(point) || ctx.layer_id_at(point) != Some(layer) {
             return None;
         }
-        if !self.hide_minimap && p.graph.nodes.len() >= 10 && rect.width() >= 340.
+        if !self.hide_minimap
+            && p.graph.nodes.len() >= 10
+            && rect.width() >= 340.
             && rect.height() >= 220.
-            && Rect::from_min_size(rect.right_bottom() - egui::vec2(166., 138.), egui::vec2(154., 96.))
-                .contains(point)
+            && Rect::from_min_size(
+                rect.right_bottom() - egui::vec2(166., 138.),
+                egui::vec2(154., 96.),
+            )
+            .contains(point)
         {
             return None;
         }
@@ -5691,7 +5714,6 @@ mod japanese_gcode_camera_tests {
     }
 }
 
-
 #[cfg(test)]
 mod temporary_preview_tests {
     use super::*;
@@ -5711,7 +5733,10 @@ mod temporary_preview_tests {
         assert_eq!(hovered_preview_card(&project, rect, point), None);
         project.graph.remove(top);
         assert_eq!(hovered_preview_card(&project, rect, point), Some(first));
-        assert_eq!(hovered_preview_card(&project, rect, Pos2::new(-1., 10.)), None);
+        assert_eq!(
+            hovered_preview_card(&project, rect, Pos2::new(-1., 10.)),
+            None
+        );
     }
 
     #[test]
@@ -5748,9 +5773,12 @@ mod temporary_preview_tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = ctx.run(input(vec![egui::Event::PointerMoved(pointer), key(true)]), |ctx| {
-            assert_eq!(canvas.temporary_preview_target(ctx, &project), Some(id));
-        });
+        let _ = ctx.run(
+            input(vec![egui::Event::PointerMoved(pointer), key(true)]),
+            |ctx| {
+                assert_eq!(canvas.temporary_preview_target(ctx, &project), Some(id));
+            },
+        );
         let _ = ctx.run(input(vec![key(false)]), |ctx| {
             assert_eq!(canvas.temporary_preview_target(ctx, &project), None);
         });

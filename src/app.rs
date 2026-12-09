@@ -3291,7 +3291,9 @@ impl NodesApp {
                 };
                 let temporary = hovered.filter(|id| {
                     same_calculation(&self.edits.previous.graph, &self.project.graph)
-                        && self.evaluation.as_ref()
+                        && self
+                            .evaluation
+                            .as_ref()
                             .and_then(|e| e.outputs.get(id))
                             .and_then(|result| result.as_ref().ok())
                             .is_some_and(crate::diagnostics_ui::temporary_preview_tree_fits)
@@ -3299,7 +3301,9 @@ impl NodesApp {
                 if let Some(id) = temporary {
                     ui.label(theme::small(format!("一時表示 #{id} · P を離して戻る")));
                 } else if hovered.is_some() {
-                    ui.label(theme::small("一時表示できる形状がないか、表示上限を超えています。"));
+                    ui.label(theme::small(
+                        "一時表示できる形状がないか、表示上限を超えています。",
+                    ));
                 } else {
                     ui.label(theme::small("ノードにカーソルを置き P を押して一時表示"));
                 }
@@ -4537,7 +4541,8 @@ impl eframe::App for NodesApp {
         // Edits earlier in this frame queue their revision below. Neither
         // result window should act on the previous result during that interval.
         let stale = self.stale()
-            || ((self.values_open || self.diagnostics_window.open
+            || ((self.values_open
+                || self.diagnostics_window.open
                 || self.diagnostics_window.is_recording())
                 && !same_calculation(&self.edits.previous.graph, &self.project.graph));
         self.values_window(ctx, stale);

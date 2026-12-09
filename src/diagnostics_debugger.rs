@@ -55,7 +55,10 @@ fn show_bounded_tree(ui: &mut egui::Ui, tree: &Tree) {
     let mut remaining = MAX_INSPECT_ITEMS;
     for (path, values) in tree.branches.iter().take(MAX_INSPECT_BRANCHES) {
         ui.label(format!("{} · {} 件", bounded_path_text(path), values.len()));
-        let shown = values.len().min(remaining).min(MAX_INSPECT_ITEMS_PER_BRANCH);
+        let shown = values
+            .len()
+            .min(remaining)
+            .min(MAX_INSPECT_ITEMS_PER_BRANCH);
         for (index, value) in values.iter().take(shown).enumerate() {
             let text = match value {
                 Value::Number(number) => format!("{number:e}"),
@@ -75,7 +78,9 @@ fn show_bounded_tree(ui: &mut egui::Ui, tree: &Tree) {
             tree.branches.len() - MAX_INSPECT_BRANCHES
         )));
     }
-    ui.label(theme::small("限定プレビューです。全件の確認は「値を見る」を使用してください。"));
+    ui.label(theme::small(
+        "限定プレビューです。全件の確認は「値を見る」を使用してください。",
+    ));
 }
 
 fn reported_failure(report: &DiagnosticReport, id: NodeId) -> Option<&NodeFailure> {
@@ -127,10 +132,12 @@ fn diagnostic_json(
         .inputs
         .iter()
         .take(MAX_NEIGHBOURS)
-        .map(|(port, source)| serde_json::json!({
-            "port": port.chars().take(128).collect::<String>(),
-            "source_node": source,
-        }))
+        .map(|(port, source)| {
+            serde_json::json!({
+                "port": port.chars().take(128).collect::<String>(),
+                "source_node": source,
+            })
+        })
         .collect();
     serde_json::json!({
         "schema_version": 1,
@@ -158,7 +165,9 @@ pub(crate) fn temporary_preview_tree_fits(tree: &Tree) -> bool {
             return false;
         }
         remaining -= values.len();
-        geometry |= values.iter().any(|value| !matches!(value, Value::Number(_)));
+        geometry |= values
+            .iter()
+            .any(|value| !matches!(value, Value::Number(_)));
     }
     geometry
 }
@@ -244,8 +253,10 @@ fn gradient(value: f64, low: f64, high: f64) -> Option<[u8; 3]> {
             (value * 0.5 - low * 0.5) / (high * 0.5 - low * 0.5)
         }
     };
-    Some(visual_color::mix_linear([0., 0., 1.], [1., 0., 0.], t)
-        .map(|channel| (channel * 255.).round() as u8))
+    Some(
+        visual_color::mix_linear([0., 0., 1.], [1., 0., 0.], t)
+            .map(|channel| (channel * 255.).round() as u8),
+    )
 }
 
 struct DirectDownstream {
@@ -323,7 +334,10 @@ impl GraphDebugger {
         {
             self.recorder.observe(
                 serial,
-                evaluation.outputs.get(&id).and_then(|result| result.as_ref().ok()),
+                evaluation
+                    .outputs
+                    .get(&id)
+                    .and_then(|result| result.as_ref().ok()),
             );
         }
     }
@@ -336,7 +350,9 @@ impl GraphDebugger {
         evaluation: &Evaluation,
     ) -> Option<NodeId> {
         let Some(id) = self.target else {
-            ui.label(theme::small("ノードを1つ選択すると入出力と依存関係を確認できます。"));
+            ui.label(theme::small(
+                "ノードを1つ選択すると入出力と依存関係を確認できます。",
+            ));
             return None;
         };
         let Some(node) = nodes.node(id) else {
@@ -374,7 +390,8 @@ impl GraphDebugger {
                 )));
             }
             if ui.small_button("選択ノードの診断 JSON をコピー").clicked()
-                && let Ok(text) = serde_json::to_string_pretty(&diagnostic_json(node, report, evaluation))
+                && let Ok(text) =
+                    serde_json::to_string_pretty(&diagnostic_json(node, report, evaluation))
             {
                 ui.ctx().copy_text(text);
             }
@@ -417,7 +434,9 @@ impl GraphDebugger {
                             if failure.upstream_roots_truncated
                                 || failure.upstream_roots.len() > MAX_NEIGHBOURS
                             {
-                                ui.label(theme::small("原因候補一覧は上限により省略されています。"));
+                                ui.label(theme::small(
+                                    "原因候補一覧は上限により省略されています。",
+                                ));
                             }
                         }
                     } else {
@@ -451,13 +470,16 @@ impl GraphDebugger {
                                 ));
                                 if let Some(&source) = node.inputs.get(spec.key) {
                                     if let Some(source_node) = nodes.node(source) {
-                                        if node_link(ui, nodes, &NodeRef::from(source_node), false) {
+                                        if node_link(ui, nodes, &NodeRef::from(source_node), false)
+                                        {
                                             selected = Some(source);
                                         }
                                     } else {
                                         ui.label(format!("入力元 #{source}"));
                                     }
-                                } else if let Some(value) = node.params.get(spec.key).or(spec.default.as_ref()) {
+                                } else if let Some(value) =
+                                    node.params.get(spec.key).or(spec.default.as_ref())
+                                {
                                     ui.label(format!("設定値 {value:e}"));
                                 } else {
                                     ui.label(theme::small("未接続 / 内部既定値"));
@@ -506,7 +528,9 @@ impl GraphDebugger {
                             count - MAX_NEIGHBOURS
                         )));
                     }
-                    ui.label(theme::small("リモート接続・クラスタ内部はこの直接配線一覧に含みません。"));
+                    ui.label(theme::small(
+                        "リモート接続・クラスタ内部はこの直接配線一覧に含みません。",
+                    ));
                 });
             egui::CollapsingHeader::new("データレコーダー（数値）")
                 .id_salt("recorder")
@@ -524,11 +548,14 @@ impl GraphDebugger {
         if let Some([r, g, b]) = gradient(value, self.low, self.high) {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(32., 18.), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 3., egui::Color32::from_rgb(r, g, b));
+                ui.painter()
+                    .rect_filled(rect, 3., egui::Color32::from_rgb(r, g, b));
                 ui.label(format!("{value:e} · #{r:02X}{g:02X}{b:02X}"));
             });
         } else {
-            ui.label(theme::small("最小値より大きな有限の最大値を指定してください。"));
+            ui.label(theme::small(
+                "最小値より大きな有限の最大値を指定してください。",
+            ));
         }
     }
 
@@ -537,7 +564,10 @@ impl GraphDebugger {
             "先頭の枝の先頭要素が有限の数値の場合のみ、採用済み評価ごとの変化を記録します。選択変更・作品切替で消去され、保存されません。",
         ));
         ui.horizontal_wrapped(|ui| {
-            if ui.checkbox(&mut self.recorder.recording, "記録する").changed() {
+            if ui
+                .checkbox(&mut self.recorder.recording, "記録する")
+                .changed()
+            {
                 self.recorder.last_serial = None;
                 ui.ctx().request_repaint();
             }
@@ -582,7 +612,10 @@ mod tests {
         for (serial, value) in [(1, 1.), (1, 99.), (2, 1.), (3, 2.), (4, 3.), (5, 4.)] {
             recorder.observe(serial, Some(&Tree::single(Value::Number(value))));
         }
-        assert_eq!(recorder.samples.iter().copied().collect::<Vec<_>>(), [2., 3., 4.]);
+        assert_eq!(
+            recorder.samples.iter().copied().collect::<Vec<_>>(),
+            [2., 3., 4.]
+        );
         recorder.capacity = 1;
         recorder.trim();
         assert_eq!(recorder.samples.back(), Some(&4.));
@@ -621,15 +654,18 @@ mod tests {
 
     #[test]
     fn temporary_preview_rejects_oversized_structure() {
-        assert!(temporary_preview_tree_fits(&Tree::single(Value::Point([0.; 3]))));
-        assert!(!temporary_preview_tree_fits(&Tree::single(Value::Number(0.))));
+        assert!(temporary_preview_tree_fits(&Tree::single(Value::Point(
+            [0.; 3]
+        ))));
+        assert!(!temporary_preview_tree_fits(&Tree::single(Value::Number(
+            0.
+        ))));
         let mut tree = Tree::default();
-        tree.branches.insert(vec![0; MAX_PREVIEW_PATH + 1], vec![Value::Point([0.; 3])]);
+        tree.branches
+            .insert(vec![0; MAX_PREVIEW_PATH + 1], vec![Value::Point([0.; 3])]);
         assert!(!temporary_preview_tree_fits(&tree));
-        tree.branches = BTreeMap::from([(
-            vec![0],
-            vec![Value::Point([0.; 3]); MAX_PREVIEW_ITEMS + 1],
-        )]);
+        tree.branches =
+            BTreeMap::from([(vec![0], vec![Value::Point([0.; 3]); MAX_PREVIEW_ITEMS + 1])]);
         assert!(!temporary_preview_tree_fits(&tree));
     }
 
@@ -638,7 +674,9 @@ mod tests {
         let mut graph = Graph::default();
         let id = graph.add(NodeKind::Number, [0.; 2]).unwrap();
         let mut evaluation = Evaluation::default();
-        evaluation.outputs.insert(id, Ok(Tree::single(Value::Number(2.))));
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Number(2.))));
         let mut debugger = GraphDebugger::default();
         debugger.observe(Some(id), Some(&evaluation), false, 1);
         debugger.recorder.recording = true;
@@ -687,12 +725,17 @@ mod tests {
         graph.connect(root, blocked, "a").unwrap();
         let mut evaluation = Evaluation::default();
         evaluation.outputs.insert(root, Err("root failure".into()));
-        evaluation.outputs.insert(blocked, Err("upstream failed".into()));
+        evaluation
+            .outputs
+            .insert(blocked, Err("upstream failed".into()));
         let report = nodes::diagnostics::diagnose(&graph, &evaluation);
         let failure = reported_failure(&report, blocked).unwrap();
         assert_eq!(failure.upstream_roots, vec![root]);
         let export = diagnostic_json(graph.node(blocked).unwrap(), &report, &evaluation);
-        assert_eq!(export["failure"]["upstream_roots"], serde_json::json!([root]));
+        assert_eq!(
+            export["failure"]["upstream_roots"],
+            serde_json::json!([root])
+        );
         assert_eq!(export["failure"]["upstream_root_count"], 1);
     }
 
@@ -703,7 +746,10 @@ mod tests {
             tree.branches.insert(vec![index as u32], vec![]);
         }
         assert_eq!(bounded_item_count(&tree), None);
-        assert_eq!(bounded_item_count(&Tree::single(Value::Number(2.))), Some(1));
+        assert_eq!(
+            bounded_item_count(&Tree::single(Value::Number(2.))),
+            Some(1)
+        );
         let path = vec![u32::MAX; MAX_PREVIEW_PATH + 9];
         assert!(bounded_path_text(&path).ends_with("残り 9 成分"));
         assert!(bounded_path_text(&path).len() < 800);
@@ -727,7 +773,9 @@ mod tests {
             MAX_ERROR_CHARS
         );
         assert_eq!(json["output"]["message_truncated"], true);
-        evaluation.outputs.insert(id, Ok(Tree::single(Value::Number(98765.))));
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Number(98765.))));
         let report = nodes::diagnostics::diagnose(&graph, &evaluation);
         let json = diagnostic_json(node, &report, &evaluation);
         assert_eq!(json["output"]["items"], 1);

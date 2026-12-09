@@ -174,7 +174,9 @@ impl DiagnosticsWindow {
                             evaluation.and_then(|evaluation| {
                                 egui::CollapsingHeader::new("選択ノードの検査 / Graph Debugger")
                                     .id_salt("selected_graph_debugger")
-                                    .show(ui, |ui| self.debugger.show(ui, &nodes, report, evaluation))
+                                    .show(ui, |ui| {
+                                        self.debugger.show(ui, &nodes, report, evaluation)
+                                    })
                                     .body_returned
                                     .flatten()
                             })
