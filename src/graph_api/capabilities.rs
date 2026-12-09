@@ -732,10 +732,7 @@ mod tests {
                     port["native_v1"],
                     super::super::permitted(*kind) && actual.id == PRIMARY_PORT
                 );
-                assert_eq!(
-                    port["unit_status"] == "reviewed",
-                    !port["unit"].is_null()
-                );
+                assert_eq!(port["unit_status"] == "reviewed", !port["unit"].is_null());
             }
             assert_eq!(outputs[0]["id"], json!(PRIMARY_PORT));
             if kind.spec().output == crate::model::DataType::Point {

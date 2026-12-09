@@ -75,9 +75,7 @@ fn catalog_ids_select_actual_tuple_and_partition_values() {
                 .insert(axis.into(), value);
         }
     }
-    graph
-        .bake_node(list, &numbers(&[10., 20., 30.]))
-        .unwrap();
+    graph.bake_node(list, &numbers(&[10., 20., 30.])).unwrap();
     graph.bake_node(pattern, &numbers(&[1., 0.])).unwrap();
     let mut project = PortProject::from_legacy(Project::new("catalog", graph)).unwrap();
     for (source, input) in [(list, "list"), (pattern, "pattern")] {
