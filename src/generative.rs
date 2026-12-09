@@ -1570,13 +1570,7 @@ mod tests {
             .unwrap();
             near_affine(point(&result).unwrap(), [0., 2., 0.], 1e-12);
         }
-        let result = rotate_value(
-            Value::Point([1., 0., 0.]),
-            [0.; 3],
-            [0., 0., -2.],
-            90.,
-        )
-        .unwrap();
+        let result = rotate_value(Value::Point([1., 0., 0.]), [0.; 3], [0., 0., -2.], 90.).unwrap();
         assert_eq!(result, Value::Point([0., -1., 0.]));
     }
 
@@ -1622,10 +1616,7 @@ mod tests {
         ];
         let refs: Vec<_> = args.iter().collect();
         let values = run_item(NodeKind::Shear, &refs, &|| false).unwrap();
-        assert_eq!(
-            values,
-            vec![Value::Point([-1e9 * f64::EPSILON, 0., 1e9])]
-        );
+        assert_eq!(values, vec![Value::Point([-1e9 * f64::EPSILON, 0., 1e9])]);
     }
 
     #[test]
@@ -1651,7 +1642,9 @@ mod tests {
         let shear = |source, x, y| {
             let args = [source, Value::Number(x), Value::Number(y)];
             let refs: Vec<_> = args.iter().collect();
-            run_item(NodeKind::Shear, &refs, &|| false).unwrap().remove(0)
+            run_item(NodeKind::Shear, &refs, &|| false)
+                .unwrap()
+                .remove(0)
         };
         let sheared = shear(rotated, 0.25, -0.5);
         let back = rotate_value(shear(sheared, -0.25, 0.5), center, axis, -47.).unwrap();

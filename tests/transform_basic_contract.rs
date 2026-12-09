@@ -55,7 +55,12 @@ fn basic_transform_graph_respects_order_and_inverse() {
         K::Move,
         &[("x", 1.), ("y", -2.), ("z", 3.)],
     );
-    let rotated = transform(&mut graph, moved, K::Rotate, &[("angle", 90.), ("axis", 2.)]);
+    let rotated = transform(
+        &mut graph,
+        moved,
+        K::Rotate,
+        &[("angle", 90.), ("axis", 2.)],
+    );
     let scaled = transform(&mut graph, rotated, K::Scale, &[("factor", 2.)]);
     let scaled_xyz = transform(
         &mut graph,
@@ -69,7 +74,12 @@ fn basic_transform_graph_respects_order_and_inverse() {
         K::Mirror,
         &[("axis", 0.), ("keep", 0.)],
     );
-    let sheared = transform(&mut graph, mirrored, K::Shear, &[("xz", 0.25), ("yz", -0.5)]);
+    let sheared = transform(
+        &mut graph,
+        mirrored,
+        K::Shear,
+        &[("xz", 0.25), ("yz", -0.5)],
+    );
 
     let mut back = sheared;
     for (kind, params) in [
@@ -107,7 +117,10 @@ fn shear_and_scale_normals_follow_inverse_transpose_and_mirror_keeps_winding() {
         triangles: vec![[0, 1, 2]],
     };
     graph
-        .bake_node(source, &Tree::single(Value::Mesh(Arc::new(original.clone()))))
+        .bake_node(
+            source,
+            &Tree::single(Value::Mesh(Arc::new(original.clone()))),
+        )
         .unwrap();
     let sheared = transform(&mut graph, source, K::Shear, &[("xz", 2.), ("yz", 3.)]);
     let scaled = transform(
@@ -116,12 +129,7 @@ fn shear_and_scale_normals_follow_inverse_transpose_and_mirror_keeps_winding() {
         K::ScaleXyz,
         &[("sx", 2.), ("sy", 3.), ("sz", 4.)],
     );
-    let mirrored = transform(
-        &mut graph,
-        scaled,
-        K::Mirror,
-        &[("axis", 0.), ("keep", 0.)],
-    );
+    let mirrored = transform(&mut graph, scaled, K::Mirror, &[("axis", 0.), ("keep", 0.)]);
     let normals = add(&mut graph, K::MeshVertexNormals, &[]);
     graph.connect(mirrored, normals, "mesh").unwrap();
     let back_mirror = transform(
@@ -136,7 +144,12 @@ fn shear_and_scale_normals_follow_inverse_transpose_and_mirror_keeps_winding() {
         K::ScaleXyz,
         &[("sx", 0.5), ("sy", 1. / 3.), ("sz", 0.25)],
     );
-    let back = transform(&mut graph, back_scale, K::Shear, &[("xz", -2.), ("yz", -3.)]);
+    let back = transform(
+        &mut graph,
+        back_scale,
+        K::Shear,
+        &[("xz", -2.), ("yz", -3.)],
+    );
     let result = Evaluator::default().evaluate(&graph, &|| false);
     assert_eq!(mesh(item(&result, sheared)).triangles, original.triangles);
     assert_eq!(mesh(item(&result, scaled)).triangles, original.triangles);
@@ -165,7 +178,9 @@ fn orient(source: &Value, from: &[[f64; 3]; 3], to: &[[f64; 3]; 3]) -> Value {
         Value::Point(to[2]),
     ];
     let refs: Vec<_> = args.iter().collect();
-    run_item(K::OrientFrames, &refs, &|| false).unwrap().remove(0)
+    run_item(K::OrientFrames, &refs, &|| false)
+        .unwrap()
+        .remove(0)
 }
 
 #[test]
@@ -203,7 +218,10 @@ fn rotate3d_graph_uses_connected_center_and_preserves_mesh_normals() {
         triangles: vec![[0, 1, 2]],
     };
     graph
-        .bake_node(source, &Tree::single(Value::Mesh(Arc::new(original.clone()))))
+        .bake_node(
+            source,
+            &Tree::single(Value::Mesh(Arc::new(original.clone()))),
+        )
         .unwrap();
     let center = add(&mut graph, K::Point, &[("x", 2.), ("y", 3.), ("z", 4.)]);
     let rotated = transform(
