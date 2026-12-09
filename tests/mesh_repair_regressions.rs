@@ -488,6 +488,7 @@ mod mesh_closest_distance_ranking {
                 matches!(v.as_slice(), [Value::Point(point)] if *point == expected),
                 "{id}: {v:?}"
             );
+        }
     }
 }
 
