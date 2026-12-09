@@ -134,7 +134,6 @@ mod tests {
         p.cad_set_layer_style("親/子", CadLayerStyle::default()).unwrap();
         let mut target = CreationLayer::default();
         target.set(&p, "親/子").unwrap();
-        let before = p.clone();
         let mut style = CadLayerStyle::default();
         style.locked = true;
         p.cad_set_layer_style("親", style.clone()).unwrap();
@@ -151,7 +150,7 @@ mod tests {
         p.cad_clear_layer_style("親").unwrap();
         let id = insert(&mut target, &mut p, 7.0);
         assert_eq!(p.cad_scene.get(id).unwrap().metadata().layer, "親/子");
-        assert_ne!(p, before);
+        assert_eq!(p.cad_scene.objects().len(), 1);
     }
 
     #[test]
