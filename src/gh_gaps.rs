@@ -700,10 +700,7 @@ mod tests {
             run(polar, &nums(&[0., FRAC_PI_4, 2., 1.])),
             [2f64.sqrt(), 0., 2f64.sqrt()]
         ));
-        assert!(near(
-            run(cylinder, &nums(&[PI, 3., 5., 1.])),
-            [-3., 0., 5.]
-        ));
+        assert!(near(run(cylinder, &nums(&[PI, 3., 5., 1.])), [-3., 0., 5.]));
         assert!(near(
             run(cylinder, &nums(&[180., 3., 5., 0.])),
             [-3., 0., 5.]

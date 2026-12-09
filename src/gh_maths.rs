@@ -538,7 +538,10 @@ fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
     } else {
         return Err("指定の組み合わせから求められません。".into());
     };
-    if [a, b, c].iter().any(|side| !side.is_finite() || *side <= 0.) {
+    if [a, b, c]
+        .iter()
+        .any(|side| !side.is_finite() || *side <= 0.)
+    {
         return Err("辺の長さを正の有限値で表現できません。".into());
     }
     let alpha = a.atan2(b).to_degrees();

@@ -2083,7 +2083,11 @@ pub fn run_item(
         VectorBetweenPoints => {
             let direction = sub(w()?, v()?);
             let normalize = a.get(2).map_or(Ok(false), |v| bool_value(v.number()?))?;
-            return point(if normalize { unit(direction)? } else { direction });
+            return point(if normalize {
+                unit(direction)?
+            } else {
+                direction
+            });
         }
         VectorProjection => {
             let u = unit(w()?)?;
@@ -2277,7 +2281,13 @@ mod tests {
             run(VectorBetweenPoints, &[a.clone(), a.clone()]),
             Ok(vec![Value::Point([0.; 3])])
         );
-        assert!(run(VectorBetweenPoints, &[a.clone(), a.clone(), Value::Number(1.)]).is_err());
+        assert!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), a.clone(), Value::Number(1.)]
+            )
+            .is_err()
+        );
         assert!(run(VectorBetweenPoints, &[a, b, Value::Number(0.5)]).is_err());
         let input = &spec(VectorBetweenPoints).unwrap().inputs[2];
         assert_eq!(input.key, "unitize");
