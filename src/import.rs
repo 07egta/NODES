@@ -221,6 +221,12 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
             read_point(bytes, base + 24)?,
             read_point(bytes, base + 36)?,
         ];
+        // Ignore a degenerate stored facet before it can choose welding
+        // representatives or turn into a visible face through earlier welds.
+        let [a, b, c] = corners;
+        if length(cross(sub(b, a), sub(c, a))) < MIN_CROSS {
+            continue;
+        }
         builder.triangle(corners)?;
     }
     builder.finish()
@@ -254,7 +260,13 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
     let mut corners = [[0.0f64; 3]; 3];
     let mut filled = 0usize;
     let mut state = State::Outside;
-    for (line_no, line) in text.lines().enumerate() {
+    // Accept legacy CR records as well as LF and CRLF without copying the text.
+    // Strip only the CR that can form a CRLF pair, so logical line numbers
+    // still count blank records (including CR followed by CRLF).
+    let lines = text
+        .split_terminator('\n')
+        .flat_map(|chunk| chunk.strip_suffix('\r').unwrap_or(chunk).split('\r'));
+    for (line_no, line) in lines.enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
@@ -268,7 +280,14 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
         match (state, words.next()) {
             (_, None) => {}
             (State::Outside, Some("solid")) => state = State::Solid,
-            (State::Solid, Some("endsolid")) => state = State::Outside,
+            (State::Solid, Some("endsolid")) => {
+                // Each ASCII solid is a distinct input part. Keep its
+                // vertices and faces, but never weld the next solid to it.
+                // Dropping the table avoids retaining a large first solid's
+                // allocation over many later small solids.
+                builder.index = HashMap::new();
+                state = State::Outside;
+            }
             (State::Solid, Some("facet")) => {
                 if words.next() != Some("normal") {
                     return Err(malformed());

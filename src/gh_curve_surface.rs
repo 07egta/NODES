@@ -233,7 +233,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
-            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を、曲線に沿った順で返します。曲線を点列にして求めます。",
+            "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
             "curve plane intersection crossing 交点 平面",
             Point,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
@@ -261,7 +261,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveExtend => node_spec!(
             "曲線を延長",
             "曲線",
-            "開いた曲線の両端を、端の向きにまっすぐ指定の長さだけのばします。結果は折れ線です。",
+            "開いた曲線の両端を指定の長さだけ直線で延ばします。端点の接線を使い、接線が求まらないときは端の辺を使います。出力は折れ線です。",
             "extend curve lengthen 延長 のばす",
             Curve,
             [
@@ -329,7 +329,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTween => node_spec!(
             "2 曲線の中間",
             "曲線",
-            "2 本の曲線を同じ数の点に分けて、対応する点どうしを割合で混ぜた曲線を返します。0 で A、1 で B。両方とも開いた曲線か、両方とも閉じた曲線にします。",
+            "割合 0 では曲線 A、1 では曲線 B を形を変えずに返します。中間値では、対応する点を混ぜた折れ線を返します。両方とも開いた曲線か、両方とも閉じた曲線にします。",
             "tween curve blend morph interpolate 中間 補間 ブレンド",
             Curve,
             [
@@ -950,6 +950,43 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// Discrete contacts along a sampled path. Crossing a segment interior or visiting
+/// an on-plane vertex are distinct cases; the latter must not depend on which
+/// half-space the neighboring segments occupy.
+fn plane_contact_points(path: &[P], closed: bool, axis: usize, position: f64) -> Vec<P> {
+    // dense_path represents a closed path by appending its starting point.
+    let looped = closed && path.len() > 1 && path.first() == path.last();
+    let count = path.len() - usize::from(looped);
+    let mut out = Vec::new();
+    for k in 0..count {
+        let p = path[k];
+        let next = path.get(k + 1);
+        if p[axis] == position {
+            let prev = if k > 0 {
+                path.get(k - 1)
+            } else if looped {
+                path.get(count - 1)
+            } else {
+                None
+            };
+            // Don't emit samples inside a coincident interval. Its endpoints
+            // are reported only where the sampled curve enters or leaves it.
+            if prev.into_iter().chain(next).any(|q| q[axis] != position) {
+                out.push(p);
+            }
+        } else if let Some(&q) = next
+            && ((p[axis] < position && q[axis] > position)
+                || (p[axis] > position && q[axis] < position))
+        {
+            let t = (position - p[axis]) / (q[axis] - p[axis]);
+            let mut hit = lerp(p, q, t.clamp(0., 1.));
+            hit[axis] = position;
+            out.push(hit);
+        }
+    }
+    out
+}
+
 fn axis_of(a: &[&Value], k: usize) -> R<usize> {
     let v = num(a, k)?;
     if v == 0. || v == 1. || v == 2. {
@@ -1183,6 +1220,27 @@ fn oriented(mut path: Vec<P>, want: P) -> Vec<P> {
     path
 }
 
+/// The largest endpoint gap for the named bottom/top/left/right sides.
+fn coons_gap(paths: &[Vec<P>; 4], reversed: usize) -> f64 {
+    let [bottom, top, left, right]: [[P; 2]; 4] = std::array::from_fn(|i| {
+        let path = &paths[i];
+        let ends = [path[0], path[path.len() - 1]];
+        if reversed & (1 << i) == 0 {
+            ends
+        } else {
+            [ends[1], ends[0]]
+        }
+    });
+    [
+        dist(left[0], bottom[0]),
+        dist(right[0], bottom[1]),
+        dist(top[0], left[1]),
+        dist(right[1], top[1]),
+    ]
+    .into_iter()
+    .fold(0., f64::max)
+}
+
 fn coons_surface(
     a: &[&Value],
     samples: usize,
@@ -1198,19 +1256,33 @@ fn coons_surface(
     let right = oriented(right, p10);
     let p01 = left[left.len() - 1];
     let top = oriented(top, p01);
-    let p11 = top[top.len() - 1];
-    let mismatch = [
-        dist(left[0], p00),
-        dist(right[0], p10),
-        dist(top[0], p01),
-        dist(right[right.len() - 1], p11),
-    ];
-    if mismatch.iter().any(|d| *d > tolerance) {
-        return Err(
-            "4 本の曲線の端がつながっていません。端を合わせるか、許容差を大きくしてください。"
-                .into(),
-        );
+    let mut paths = [bottom, top, left, right];
+    let mut gap = coons_gap(&paths, 0);
+    if gap > tolerance {
+        // Preserve the original orientation whenever it works. Otherwise try
+        // just the 15 remaining orientations, including a reversed bottom.
+        let mut mask = 0;
+        for candidate in 1..16 {
+            let candidate_gap = coons_gap(&paths, candidate);
+            if candidate_gap < gap {
+                (mask, gap) = (candidate, candidate_gap);
+            }
+        }
+        if gap > tolerance {
+            return Err(
+                "4 本の曲線の端がつながっていません。端を合わせるか、許容差を大きくしてください。"
+                    .into(),
+            );
+        }
+        for (i, path) in paths.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                path.reverse();
+            }
+        }
     }
+    let [bottom, top, left, right] = paths;
+    let (p00, p10) = (bottom[0], bottom[bottom.len() - 1]);
+    let (p01, p11) = (left[left.len() - 1], top[top.len() - 1]);
     let count = samples + 1;
     let (cb, ct) = (sample_even(&bottom, count), sample_even(&top, count));
     let (cl, cr) = (sample_even(&left, count), sample_even(&right, count));
@@ -1412,7 +1484,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 let qb = 2. * dot(dv, w);
                 let qc = dot(w, w) - step * step;
                 let disc = qb * qb - 4. * qa * qc;
-                if qa > EPS && qc <= 0. && disc >= 0. && dist(b, current) >= step - 1e-12 {
+                // qa is squared length, not a distance. A nonzero short edge
+                // can hold the next chord crossing just as a long one can.
+                if qa > 0. && qc <= 0. && disc >= 0. && dist(b, current) >= step - 1e-12 {
                     let t = ((-qb + disc.sqrt()) / (2. * qa)).clamp(0., 1.);
                     current = add(start, scale(dv, t));
                     start = current;
@@ -1479,10 +1553,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            plane_hits(&path, axis, num(a, 2)?)
+            let c = curve_at(a, 0)?;
+            let path = dense_path(c, stop)?;
+            plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
-                .map(|(p, _)| point_value(p))
+                .map(point_value)
                 .collect()
         }
         K::CurveSplitByPlane => {
@@ -1543,14 +1618,26 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let (ext_start, ext_end) = (num(a, 1)?, num(a, 2)?);
             let path = dense_path(c, stop)?;
             let n = path.len();
-            let head = unit(sub(path[0], path[1])).ok_or("始点の向きを決められません。")?;
-            let tail = unit(sub(path[n - 1], path[n - 2])).ok_or("終点の向きを決められません。")?;
             let mut out = Vec::with_capacity(n + 2);
             if ext_start > 0. {
+                // The first display chord is a secant, not the endpoint tangent.
+                let head = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(0.).ok())
+                    .map(|t| scale(t, -1.))
+                    .or_else(|| unit(sub(path[0], path[1])))
+                    .ok_or("始点の向きを決められません。")?;
                 out.push(add(path[0], scale(head, ext_start)));
             }
             out.extend_from_slice(&path);
             if ext_end > 0. {
+                let tail = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(1.).ok())
+                    .or_else(|| unit(sub(path[n - 1], path[n - 2])))
+                    .ok_or("終点の向きを決められません。")?;
                 out.push(add(path[n - 1], scale(tail, ext_end)));
             }
             Ok(vec![poly_value(out, false)?])
@@ -1675,6 +1762,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             let factor = num(a, 2)?;
             let samples = num(a, 3)? as usize;
+            if factor == 0. || factor == 1. {
+                // A blend endpoint is the original curve, not a sampled approximation.
+                return Ok(vec![(*a[usize::from(factor == 1.)]).clone()]);
+            }
             let (pa, pb) = (dense_path(ca, stop)?, dense_path(cb, stop)?);
             let (sa, sb) = (sample_even(&pa, samples + 1), sample_even(&pb, samples + 1));
             let mut out: Vec<P> = sa
