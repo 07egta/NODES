@@ -103,7 +103,7 @@ pub(super) fn show(
                 }
             }
         }
-        if let Some(ref mut editing) = draft {
+        if let Some(mut editing) = draft.take() {
             ui.label("RGBA（0–255）");
             ui.horizontal(|ui| {
                 for (channel, label) in editing.rgba.iter_mut().zip(["R ", "G ", "B ", "A "]) {
@@ -122,14 +122,16 @@ pub(super) fn show(
                     action = Some(ColorChoice::InheritLayer);
                 }
                 if ui.button("取消").clicked() {
-                    draft = None;
+                    editing.targets.clear();
                 }
             });
             if let Some(choice) = action {
-                match apply(project, editing, choice) {
-                    Ok(()) => draft = None,
-                    Err(message) => error = Some(message),
+                if let Err(message) = apply(project, &editing, choice) {
+                    error = Some(message);
+                    draft = Some(editing);
                 }
+            } else if !editing.targets.is_empty() {
+                draft = Some(editing);
             }
         }
     });
