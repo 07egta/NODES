@@ -412,6 +412,72 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn recent_projects_real_settings_roundtrip() {
+        // Exercise the production settings API in a separate process, with
+        // both platform-specific profile locations isolated from real data.
+        const PROFILE: &str = "NODES_RECENT_PROJECTS_TEST_PROFILE";
+        if let Some(profile) = std::env::var_os(PROFILE) {
+            let root = PathBuf::from(profile);
+            assert!(root.join("recent-fixture-marker").is_file());
+            let expected = if cfg!(windows) {
+                root.join("NODES/settings.txt")
+            } else {
+                root.join("morphlet/settings.txt")
+            };
+            assert_eq!(ui_polish::settings_path().as_deref(), Some(expected.as_path()));
+            assert!(!expected.exists());
+            let first = root.join("作品.morph");
+            let second = root.join("移動済み.morph");
+            std::fs::write(&first, b"original").unwrap();
+            ui_polish::save_setting_line("fixture_unrelated=keep").unwrap();
+            let mut history = RecentProjects::load(&SettingsSnapshot::load(), true);
+            history.record(&first).unwrap();
+            history.record(&second).unwrap();
+            let mut reopened = RecentProjects::load(&SettingsSnapshot::load(), true);
+            assert_eq!(reopened.paths, vec![second.clone(), first.clone()]);
+            reopened.remove(&second).unwrap();
+            assert_eq!(
+                RecentProjects::load(&SettingsSnapshot::load(), false).paths,
+                vec![first.clone()]
+            );
+            reopened.clear().unwrap();
+            let saved = SettingsSnapshot::load();
+            assert!(RecentProjects::load(&saved, false).paths.is_empty());
+            assert_eq!(saved.get("fixture_unrelated").as_deref(), Some("keep"));
+            assert_eq!(std::fs::read(first).unwrap(), b"original");
+            return;
+        }
+        let scratch = Scratch::new();
+        std::fs::write(scratch.0.join("recent-fixture-marker"), b"isolated").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "recent_projects_ui::tests::recent_projects_real_settings_roundtrip",
+                "--nocapture",
+            ])
+            .env(PROFILE, &scratch.0)
+            .env("LOCALAPPDATA", &scratch.0)
+            .env("XDG_DATA_HOME", &scratch.0)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "child test failed: {}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let expected = if cfg!(windows) {
+            scratch.0.join("NODES/settings.txt")
+        } else {
+            scratch.0.join("morphlet/settings.txt")
+        };
+        // A zero-test child invocation must not count as success.
+        let saved = std::fs::read_to_string(expected).unwrap();
+        assert!(saved.lines().any(|line| line == "recent_projects_v1=[]"));
+        assert!(saved.lines().any(|line| line == "fixture_unrelated=keep"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn recent_projects_windows_existing_path_case_alias() {
