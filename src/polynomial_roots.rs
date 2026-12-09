@@ -194,12 +194,7 @@ fn canonical_zero(x: f64) -> f64 {
 
 // The caller establishes a bracket containing exactly one sign-changing
 // root (or a linear equation for a repeated root).
-fn isolate(
-    expression: &Expression,
-    lo: f64,
-    hi: f64,
-    stationary: bool,
-) -> Result<f64, RootError> {
+fn isolate(expression: &Expression, lo: f64, hi: f64, stationary: bool) -> Result<f64, RootError> {
     let low_sign = sign_at(expression, lo);
     let high_sign = sign_at(expression, hi);
     if low_sign == Equal {
@@ -231,11 +226,7 @@ fn isolate(
     }
     let mut terms = terms_at(expression, lo);
     terms.extend(terms_at(expression, hi));
-    let root = if sum_sign(&terms) == low_sign {
-        hi
-    } else {
-        lo
-    };
+    let root = if sum_sign(&terms) == low_sign { hi } else { lo };
     Ok(canonical_zero(root))
 }
 

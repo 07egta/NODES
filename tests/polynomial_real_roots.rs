@@ -99,18 +99,21 @@ fn coefficient_scale_and_degree_are_not_tolerance_based() {
             &[(1.0, 1), (2.0, 1), (3.0, 1)],
         );
     }
+    check([1e-300, 1.0, -3.0, 2.0], &[(-1e300, 1), (1.0, 1), (2.0, 1)]);
     check(
-        [1e-300, 1.0, -3.0, 2.0],
-        &[(-1e300, 1), (1.0, 1), (2.0, 1)],
+        [1.0, 0.0, 0.0, -2.0_f64.powi(-900)],
+        &[(2.0_f64.powi(-300), 1)],
     );
-    check([1.0, 0.0, 0.0, -2.0_f64.powi(-900)], &[(2.0_f64.powi(-300), 1)]);
 }
 
 #[test]
 fn discriminant_sign_on_both_sides_of_repeated_root() {
     let below = 1.0_f64.next_down();
     let delta = (1.0 - below).sqrt();
-    check([0.0, 1.0, -2.0, below], &[(1.0 - delta, 1), (1.0 + delta, 1)]);
+    check(
+        [0.0, 1.0, -2.0, below],
+        &[(1.0 - delta, 1), (1.0 + delta, 1)],
+    );
     check([0.0, 1.0, -2.0, 1.0_f64.next_up()], &[]);
     let three = [1.0, 0.0, -3.0, 2.0_f64.next_down()];
     let roots = finite(three);
@@ -133,7 +136,10 @@ fn nonfinite_and_nonrepresentable_are_not_no_root_results() {
         for index in 0..4 {
             let mut coefficients = [1.0; 4];
             coefficients[index] = invalid;
-            assert_eq!(solve_real_roots(coefficients), Err(RootError::NonFiniteCoefficient));
+            assert_eq!(
+                solve_real_roots(coefficients),
+                Err(RootError::NonFiniteCoefficient)
+            );
         }
     }
     assert_eq!(
