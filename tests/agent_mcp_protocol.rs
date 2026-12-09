@@ -338,7 +338,10 @@ fn cancellation_is_silent_and_transaction_commit_is_atomic() {
         if ready {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "workspace did not become ready");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace did not become ready"
+        );
         attempt += 1;
         std::thread::sleep(Duration::from_millis(10));
     }

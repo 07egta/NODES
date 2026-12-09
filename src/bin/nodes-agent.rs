@@ -274,12 +274,11 @@ impl Workspace {
                 budget.check()?;
                 let diff = nodes::project_diff::compare(&base, &candidate, false)?;
                 let evaluation = graph_api::evaluate(&candidate.graph, &|| budget.stopped())?;
-                let report = nodes::diagnostics::diagnose_cancellable(
-                    &candidate.graph,
-                    &evaluation,
-                    || budget.stopped(),
-                )
-                .ok_or("preview cancelled")?;
+                let report =
+                    nodes::diagnostics::diagnose_cancellable(&candidate.graph, &evaluation, || {
+                        budget.stopped()
+                    })
+                    .ok_or("preview cancelled")?;
                 budget.check()?;
                 let aliases: BTreeMap<_, _> = aliases
                     .into_iter()
@@ -887,7 +886,13 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
     let version = match workspace.legacy {
         LegacySession::Ready(version) => version,
         _ if method == "ping" => LEGACY_VERSIONS[0],
-        _ => return rpc_error(id, -32602, "initialize and notifications/initialized required"),
+        _ => {
+            return rpc_error(
+                id,
+                -32602,
+                "initialize and notifications/initialized required",
+            );
+        }
     };
     let mut response = dispatch_call(workspace, id, method, params, budget);
     if let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
@@ -1127,9 +1132,7 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
     let (sender, receiver) = mpsc::sync_channel::<Job>(1);
     let reader = std::thread::spawn(move || read_requests(&reader_active, sender));
     for job in receiver {
-        if job.message["method"] == "notifications/initialized"
-            && job.message.get("id").is_none()
-        {
+        if job.message["method"] == "notifications/initialized" && job.message.get("id").is_none() {
             if let LegacySession::Pending(version) = workspace.legacy {
                 workspace.legacy = LegacySession::Ready(version);
             }
