@@ -84,10 +84,8 @@ impl GraphCanvas {
                 ui.close();
             }
         }
-        for (label, axis) in [
-            ("選択：横方向の均等間隔", 0),
-            ("選択：縦方向の均等間隔", 1),
-        ] {
+        for (label, axis) in [("選択：横方向の均等間隔", 0), ("選択：縦方向の均等間隔", 1)]
+        {
             if ui
                 .add_enabled(movable >= 3, egui::Button::new(label))
                 .clicked()
@@ -170,10 +168,7 @@ fn place_grid(p: &mut Project, selected: &BTreeSet<NodeId>) {
     let step = [width, height].map(|size| ((size + GRID) / GRID).ceil() * GRID);
     let columns = (cards.len() - 1).isqrt() + 1;
     let rows = cards.len().div_ceil(columns);
-    let span = [
-        (columns - 1) as f32 * step[0],
-        (rows - 1) as f32 * step[1],
-    ];
+    let span = [(columns - 1) as f32 * step[0], (rows - 1) as f32 * step[1]];
     let limit = (1e6 / GRID).floor() * GRID;
     if span.iter().any(|v| !v.is_finite() || *v > 2. * limit) {
         return;
