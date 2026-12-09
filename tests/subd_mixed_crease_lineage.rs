@@ -80,8 +80,15 @@ fn verify_step(old: &Cage, expected_counts: (usize, usize, usize)) -> Cage {
         expected_counts
     );
     assert!(new.faces().iter().all(|face| face.len() == 4));
-    assert!(new_incidence.values().all(|&count| count == 1 || count == 2));
-    assert_eq!(new_boundary, split_all(&old_boundary, old_count, &new_edges));
+    assert!(
+        new_incidence
+            .values()
+            .all(|&count| count == 1 || count == 2)
+    );
+    assert_eq!(
+        new_boundary,
+        split_all(&old_boundary, old_count, &new_edges)
+    );
     assert_eq!(
         new.creases(),
         &split_all(old.creases(), old_count, &new_edges)
@@ -96,7 +103,11 @@ fn verify_step(old: &Cage, expected_counts: (usize, usize, usize)) -> Cage {
         }
     }
     assert_eq!(new.semi_sharp_edges(), &expected_finite);
-    assert!(expected_finite.keys().all(|edge| !new.creases().contains(edge)));
+    assert!(
+        expected_finite
+            .keys()
+            .all(|edge| !new.creases().contains(edge))
+    );
     new
 }
 
