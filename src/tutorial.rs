@@ -554,9 +554,10 @@ mod tests {
                     let ctx = egui::Context::default();
                     let (output, action) = intro_frame(&ctx, &mut tutorial, &graph, vec![]);
                     assert!(action.is_none());
-                    let guide_visible = output.shapes.iter().any(|shape| {
-                        label_position(&shape.shape, "はじめての形づくり").is_some()
-                    });
+                    let guide_visible = output
+                        .shapes
+                        .iter()
+                        .any(|shape| label_position(&shape.shape, "はじめての形づくり").is_some());
                     assert!(!guide_visible);
                     // The user can still open the existing guide manually.
                     tutorial.start();
