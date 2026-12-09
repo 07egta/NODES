@@ -425,7 +425,10 @@ mod tests {
             } else {
                 root.join("morphlet/settings.txt")
             };
-            assert_eq!(ui_polish::settings_path().as_deref(), Some(expected.as_path()));
+            assert_eq!(
+                ui_polish::settings_path().as_deref(),
+                Some(expected.as_path())
+            );
             assert!(!expected.exists());
             let first = root.join("作品.morph");
             let second = root.join("移動済み.morph");
