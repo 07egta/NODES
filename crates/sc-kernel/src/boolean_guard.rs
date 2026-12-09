@@ -113,7 +113,7 @@ fn stray_point(from: &Mesh, onto: &Near, region: &Aabb3) -> Option<Vec3> {
 /// within the chord allowance of the other operand is ambiguous (coincidence,
 /// contact, or seam), so do not classify it by mesh parity. Build the inside
 /// index only if a missing, unambiguous point actually needs classification.
-fn missing_required_point(from: &Mesh, other: &Near<'_>, result: &Near<'_>, keep_inside: bool) -> Option<Vec3> {
+fn missing_required_point(from: &Mesh, other: &Near<'_>, other_mesh: &Mesh, result: &Near<'_>, keep_inside: bool) -> Option<Vec3> {
     let step = from.triangles.len().div_ceil(MAX_SAMPLES).max(1);
     let mut inside = None;
     for [a, b, c] in from.triangles.iter().step_by(step).filter_map(|tri| from.tri(tri)) {
@@ -121,7 +121,7 @@ fn missing_required_point(from: &Mesh, other: &Near<'_>, result: &Near<'_>, keep
         if other.close(p) || result.close(p) {
             continue;
         }
-        if inside.get_or_insert_with(|| other.mesh.inside_index()).contains(p) == keep_inside {
+        if inside.get_or_insert_with(|| other_mesh.inside_index()).contains(p) == keep_inside {
             return Some(p);
         }
     }
@@ -284,7 +284,9 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
             let Some(near_r) = Near::new(&mr, reach) else {
                 return Err(bad(op, "the intersection boundary could not be checked".into()));
             };
-            if let Some(p) = missing_required_point(&ma, &near_b, &near_r, true).or_else(|| missing_required_point(&mb, &near_a, &near_r, true)) {
+            if let Some(p) =
+                missing_required_point(&ma, &near_b, &mb, &near_r, true).or_else(|| missing_required_point(&mb, &near_a, &ma, &near_r, true))
+            {
                 return Err(bad(op, format!("intersection loses an interior source boundary at ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z)));
             }
         }
@@ -348,8 +350,8 @@ fn check_candidate(a: &Body, b: &Body, op: BoolOp, result: Option<&Body>, strict
         // The reverse test detects missing components and cavities that pass
         // loose volume bounds. A's exposed boundary survives both operations.
         // B's exposed boundary survives union; its interior boundary survives cut.
-        if let Some(p) =
-            missing_required_point(&ma, &near_b, &near_r, false).or_else(|| missing_required_point(&mb, &near_a, &near_r, op == BoolOp::Cut))
+        if let Some(p) = missing_required_point(&ma, &near_b, &mb, &near_r, false)
+            .or_else(|| missing_required_point(&mb, &near_a, &ma, &near_r, op == BoolOp::Cut))
         {
             return Err(bad(op, format!("result loses a required source boundary at {}", at(p))));
         }
