@@ -183,10 +183,15 @@ fn preflight(
                     return Err(error("invalid_reference", "source reference exceeds limit"));
                 }
                 if let Some(node) = target(graph, policy, &additions, to)?
-                    && node.inputs.contains_key(node.kind.canonical_input_key(input))
+                    && node
+                        .inputs
+                        .contains_key(node.kind.canonical_input_key(input))
                     && !policy.allow_replace_wire
                 {
-                    return Err(error("destructive", "replacing an existing wire is not granted"));
+                    return Err(error(
+                        "destructive",
+                        "replacing an existing wire is not granted",
+                    ));
                 }
             }
             Edit::Set { node, input, .. } | Edit::Reset { node, input } => {
@@ -217,7 +222,10 @@ fn preflight(
                             .is_some_and(|b| b.inputs.values().any(|id| *id == n.id))
                     }) || graph.groups.iter().any(|g| g.nodes.contains(&n.id))
                     {
-                        return Err(error("protected_reference", "remove would alter fixed wires or groups"));
+                        return Err(error(
+                            "protected_reference",
+                            "remove would alter fixed wires or groups",
+                        ));
                     }
                 }
             }
@@ -322,7 +330,10 @@ pub fn prepare(
         .chain(report.affected_after.iter().copied())
     {
         if existing.contains(&id) && !policy.writable_existing.contains(&id) {
-            return Err(error("scope", "edit affects an existing node outside writable scope"));
+            return Err(error(
+                "scope",
+                "edit affects an existing node outside writable scope",
+            ));
         }
     }
     poll(cancel)?;
@@ -336,9 +347,10 @@ pub fn prepare(
             match evaluation.outputs.get(&node.id) {
                 Some(Ok(_)) => {}
                 Some(Err(message)) => {
-                    return Err(error("evaluation_failed", format!(
-                        "node {}: {}", node.id, bounded_message(message)
-                    )));
+                    return Err(error(
+                        "evaluation_failed",
+                        format!("node {}: {}", node.id, bounded_message(message)),
+                    ));
                 }
                 None => return Err(error("evaluation_failed", "enabled node has no result")),
             }

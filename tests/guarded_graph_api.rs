@@ -9,8 +9,7 @@ const STAMP: Stamp = Stamp {
 };
 
 fn request(edits: &str) -> Request {
-    graph_api::parse_request(format!(r#"{{"api_version":1,"edits":{edits}}}"#).as_bytes())
-        .unwrap()
+    graph_api::parse_request(format!(r#"{{"api_version":1,"edits":{edits}}}"#).as_bytes()).unwrap()
 }
 
 fn sample() -> Graph {
@@ -64,7 +63,9 @@ fn transitive_scope_and_noop_outside_scope_rejected() {
     let p = policy(&[0]);
     let before = snapshot(&g);
     let r = request(r#"[{"op":"set","node":"0","input":"value","value":8}]"#);
-    let e = guarded::prepare(&g, STAMP, &r, &p, &|| false).err().unwrap();
+    let e = guarded::prepare(&g, STAMP, &r, &p, &|| false)
+        .err()
+        .unwrap();
     assert_eq!(e.code, "scope");
     let r = request(r#"[{"op":"set","node":"1","input":"value","value":5}]"#);
     assert!(guarded::prepare(&g, STAMP, &r, &p, &|| false).is_err());
@@ -119,8 +120,14 @@ fn stale_revision_session_permission_and_signed_zero_reject() {
     let p = policy(&[0, 2]);
     let r = request(r#"[{"op":"set","node":"0","input":"value","value":9}]"#);
     for stamp in [
-        Stamp { revision: 43, ..STAMP },
-        Stamp { session: 8, ..STAMP },
+        Stamp {
+            revision: 43,
+            ..STAMP
+        },
+        Stamp {
+            session: 8,
+            ..STAMP
+        },
     ] {
         let prepared = guarded::prepare(&g, STAMP, &r, &p, &|| false).unwrap();
         let before = snapshot(&g);
@@ -128,7 +135,11 @@ fn stale_revision_session_permission_and_signed_zero_reject() {
         assert_eq!(snapshot(&g), before);
     }
     let prepared = guarded::prepare(&g, STAMP, &r, &p, &|| false).unwrap();
-    assert!(prepared.commit(&mut g, STAMP, &Policy::default(), &|| false).is_err());
+    assert!(
+        prepared
+            .commit(&mut g, STAMP, &Policy::default(), &|| false)
+            .is_err()
+    );
     let prepared = guarded::prepare(&g, STAMP, &r, &p, &|| false).unwrap();
     g.node_mut(0).unwrap().params.insert("value".into(), -0.);
     let before = snapshot(&g);
