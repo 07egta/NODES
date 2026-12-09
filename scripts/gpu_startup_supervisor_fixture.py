@@ -64,7 +64,54 @@ def inspect(report, exit_code, headless=False):
             "gui_frame_verified": bool(passed), "exit_code": exit_code}
 
 
-def run(exe, output, headless):
+
+def inspect_cpu_vector(report, exit_code):
+    """Only the real CPU-only CLI receipt demonstrates this bounded function."""
+    require(exit_code == 0 and report.get("ok") is True, "CPU CLI command failed")
+    result = report.get("result")
+    require(isinstance(result, dict), "missing CLI result")
+    require(result.get("requested_mode") == "cpu" and result.get("backend") == "cpu",
+            "unexpected CPU-only backend")
+    require("fallback" in result and result["fallback"] is None and
+            "adapter" in result and result["adapter"] is None,
+            "CPU-only receipt must not claim GPU selection or fallback")
+    require(result.get("values") == [[5.0, 0.0, 0.5], [-1.0, 2.0, 6.0]],
+            "CPU vector result disagrees with exact fixture")
+    return True
+
+
+def verify_cpu_cli(cli, output, env):
+    request = output / "cpu-vector.json"
+    request.write_text(json.dumps({"lhs": [[1, -2, 0.25], [-3, 1, 2]],
+                                   "rhs": [[4, 2, 0.25], [2, 1, 4]]}) + "\n",
+                       encoding="utf-8")
+    with (output / "cli-stdout.json").open("wb") as stdout, \
+            (output / "cli-stderr.txt").open("wb") as stderr:
+        result = subprocess.run([str(cli), "vector-add", str(request), "cpu"],
+                                cwd=output, env=env, stdout=stdout, stderr=stderr,
+                                timeout=30, check=False)
+    report = json.loads((output / "cli-stdout.json").read_text(encoding="utf-8"))
+    return inspect_cpu_vector(report, result.returncode)
+
+
+def verify_ordinary_headless_launch(exe, output, env):
+    """Ordinary launch must report failure, not claim a supervisor retry."""
+    profile = output / "ordinary-profile"
+    profile.mkdir()
+    isolated = dict(env, LOCALAPPDATA=str(profile), XDG_DATA_HOME=str(profile))
+    with (output / "ordinary-stdout.txt").open("wb") as stdout, \
+            (output / "ordinary-stderr.txt").open("wb") as stderr:
+        result = subprocess.run([str(exe)], cwd=output, env=isolated,
+                                stdout=stdout, stderr=stderr, timeout=30, check=False)
+    require(result.returncode == 1, "ordinary headless GUI must fail with exit 1")
+    log = (profile / "morphlet" / "startup-error.log").read_text(encoding="utf-8")
+    require("Glow startup/runtime error (software requested=false)" in log,
+            "ordinary launch did not report preferred-mode failure")
+    require("software requested=true" not in log, "ordinary launch claimed software retry")
+    return True
+
+
+def run(exe, cli, output, headless):
     require(not headless or sys.platform.startswith("linux"), "headless control is Linux-only")
     output.mkdir(exist_ok=False)
     profile = output / "parent-profile"
@@ -97,6 +144,12 @@ def run(exe, output, headless):
     receipt.update(executable_sha256=digest,
                    linux_no_display_control=headless, physical_gpu_verified=False,
                    actual_renderer_backend_verified=False)
+    receipt["cpu_cli_vector_verified"] = verify_cpu_cli(cli, output, env)
+    with cli.open("rb") as binary:
+        receipt["cli_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
+    receipt["ordinary_headless_failure_verified"] = (
+        verify_ordinary_headless_launch(exe, output, env) if headless else None
+    )
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt, indent=2))
 
@@ -115,6 +168,18 @@ class OracleTests(unittest.TestCase):
         lines.append("recommended mode: " + ("preferred" if preferred else "software")
                      if preferred or software else NO_MODE)
         (root / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def test_cpu_vector_receipt(self):
+        report = {"ok": True, "result": {"requested_mode": "cpu", "backend": "cpu",
+                  "fallback": None, "adapter": None,
+                  "values": [[5.0, 0.0, 0.5], [-1.0, 2.0, 6.0]]}}
+        self.assertTrue(inspect_cpu_vector(report, 0))
+        with self.assertRaises(ValueError):
+            inspect_cpu_vector(report, 1)
+        for key, value in (("backend", "wgpu_verified"), ("fallback", "unavailable"),
+                           ("adapter", {}), ("values", [[0, 0, 0]])):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                inspect_cpu_vector({"ok": True, "result": dict(report["result"], **{key: value})}, 0)
 
     def test_receipts(self):
         for preferred, software, code, expected in ((True, None, 0, "preferred"),
@@ -150,6 +215,7 @@ class OracleTests(unittest.TestCase):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path)
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--self-test", action="store_true")
@@ -157,6 +223,7 @@ if __name__ == "__main__":
     if args.self_test:
         unittest.main(argv=[sys.argv[0]])
     else:
-        if args.exe is None or args.output is None:
-            parser.error("--exe and --output are required")
-        run(args.exe.resolve(strict=True), args.output.resolve(), args.headless)
+        if args.exe is None or args.cli is None or args.output is None:
+            parser.error("--exe, --cli and --output are required")
+        run(args.exe.resolve(strict=True), args.cli.resolve(strict=True),
+            args.output.resolve(), args.headless)
