@@ -237,8 +237,14 @@ fn general_fill_rereads_boundary_and_interior_samples_from_final_surface() {
         assert!(fit.deviation <= TOL && fit.point_deviation <= TOL);
         // Independent off-station samples may be farther than the fitted stations.
         // This is an explicit regression threshold, not a new production tolerance.
-        assert!(edge_max <= 5.0 * TOL, "off-station boundary gap {edge_max:e}");
-        assert!(point_max <= 2.0 * TOL, "independent point gap {point_max:e}");
+        assert!(
+            edge_max <= 5.0 * TOL,
+            "off-station boundary gap {edge_max:e}"
+        );
+        assert!(
+            point_max <= 2.0 * TOL,
+            "independent point gap {point_max:e}"
+        );
     }
 }
 
