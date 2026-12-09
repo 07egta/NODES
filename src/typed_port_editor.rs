@@ -1034,6 +1034,54 @@ pub(crate) fn launch(path: &Path, icon: egui::IconData) -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn reconnect_existing_typed_wire_preserves_siblings_and_cancellation() {
+        let mut graph = Graph::default();
+        let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        let first = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let second = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let x = PortRef { node: point, port: X_PORT };
+        let z = PortRef { node: point, port: Z_PORT };
+        let mut document = PortProject::from_legacy(Project::new("rewire fixture", graph)).unwrap();
+        document.connect(x, first, "a").unwrap();
+        document.connect(z, first, "b").unwrap();
+        document.connect(x, second, "b").unwrap();
+        let bytes = document.encode().unwrap();
+        let mut editor = Editor {
+            source: PathBuf::from("test.morph"),
+            session: PortSession::open_tagged(&bytes).unwrap(),
+            pending: None,
+            rewire: None,
+            filename: String::new(),
+            copy_ime: CopyIme::default(),
+            node_filter: NodeFilter::default(),
+            notice: String::new(),
+            last_copy: None,
+            close: CloseState::default(),
+        };
+        editor.begin_rewire(first, "a", x);
+        assert_eq!(editor.session.encoded(), bytes);
+        editor.rewire = None;
+        assert_eq!(editor.session.encoded(), bytes);
+        editor.begin_rewire(first, "a", x);
+        editor.finish_rewire(second, "b");
+        assert_eq!(editor.session.encoded(), bytes, "occupied destination must not replace a sibling");
+        editor.begin_rewire(first, "a", x);
+        editor.finish_rewire(point, "invalid");
+        assert_eq!(editor.session.encoded(), bytes, "invalid input must not detach original");
+        editor.begin_rewire(first, "a", x);
+        editor.finish_rewire(second, "a");
+        assert_eq!(editor.input_source(first, "a"), None);
+        assert_eq!(editor.input_source(second, "a"), Some(x));
+        assert_eq!(editor.input_source(first, "b"), Some(z));
+        assert_eq!(editor.input_source(second, "b"), Some(x));
+        assert!(editor.session.undo().unwrap());
+        assert_eq!(editor.input_source(first, "a"), Some(x));
+        assert_eq!(editor.input_source(second, "a"), Some(x));
+        assert!(editor.session.undo().unwrap());
+        assert_eq!(editor.session.encoded(), bytes);
+    }
+
+    #[test]
     fn bulky_copy_refusal_does_not_hide_the_canvas_and_remains_copyable() {
         use nodes::multi_port::DISPATCH_A_PORT;
         let mut graph = Graph::default();
