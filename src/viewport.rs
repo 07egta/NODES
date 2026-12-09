@@ -4575,3 +4575,7 @@ mod scene_normals_tests {
 #[cfg(test)]
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
 mod grid_spacing_baseline_tests;
+
+#[cfg(test)]
+#[path = "viewport/pick_latency_baseline_tests.rs"]
+mod pick_latency_baseline_tests;
