@@ -2930,7 +2930,13 @@ impl NodesApp {
                             let control = inspector_numeric_spec(&self.project.graph, &node, input);
                             let edit_spec = control.as_ref().unwrap_or(input);
                             if let Some(n) = self.project.graph.node_mut(id)
-                                && !display_color_parameter(ui, n, edit_spec, default)
+                                && !display_color_parameter(
+                                    ui,
+                                    n,
+                                    edit_spec,
+                                    default,
+                                    self.revision,
+                                )
                             {
                                 inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
@@ -4779,37 +4785,375 @@ fn collect_export_trees(
         .collect()
 }
 
-/// Keep color-picker editing scoped to the explicit ARGB inputs. Separate RGB
-/// and alpha controls preserve hidden RGB even when alpha is zero.
+/// Session-only edit buffer for one explicit, unconnected ARGB input.
+/// No model writes occur until Apply; leaving the inspector discards the draft.
+#[derive(Clone)]
+struct ColorInputDraft {
+    source: Option<u64>,
+    default: u64,
+    revision: u64,
+    frame: u64,
+    channels: [String; 4],
+    reset: bool,
+}
+
+fn color_input_channel(text: &str) -> Option<u8> {
+    text.trim().parse().ok()
+}
+
+impl ColorInputDraft {
+    fn bytes(&self) -> Option<[u8; 4]> {
+        let [a, r, g, b] = &self.channels;
+        Some([
+            color_input_channel(a)?,
+            color_input_channel(r)?,
+            color_input_channel(g)?,
+            color_input_channel(b)?,
+        ])
+    }
+}
+
+/// Edit only the ARGB ports declared by the display-node owner. Keep the
+/// unassociated RGB bytes separate from alpha, including when A is zero.
 fn display_color_parameter(
     ui: &mut egui::Ui,
     node: &mut Node,
     input: &InputSpec,
     default: f64,
+    revision: u64,
 ) -> bool {
-    if !nodes::gh_display::is_argb_input(node.kind, input.key) {
+    use nodes::gh_display::{decode_argb, encode_argb, is_argb_input};
+
+    if !is_argb_input(node.kind, input.key) {
         return false;
     }
+    let source = node.params.get(input.key).map(|v| v.to_bits());
     let before = node.params.get(input.key).copied().unwrap_or(default);
-    let Ok([mut a, r, g, b]) = nodes::gh_display::decode_argb(before) else {
-        // Retain the normal numeric editor for an invalid legacy/draft value.
-        return false;
-    };
-    let mut rgb = [r, g, b];
-    let color = ui
-        .color_edit_button_srgb(&mut rgb)
-        .on_hover_text("RGB 色を選択");
-    let alpha = ui.add(egui::DragValue::new(&mut a).range(0..=255).prefix("A "));
-    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
-        node.params.remove(input.key);
-    } else if color.changed() || alpha.changed() {
-        let [r, g, b] = rgb;
-        node.params.insert(
-            input.key.into(),
-            nodes::gh_display::encode_argb([a, r, g, b]),
+    let current = decode_argb(before).ok();
+    let default_bytes = decode_argb(default).ok();
+    let key = ui.make_persistent_id(("argb_input_draft", node.id, input.key));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let mut draft = ui
+        .data(|data| data.get_temp::<ColorInputDraft>(key))
+        .filter(|draft| {
+            draft.source == source
+                && draft.default == default.to_bits()
+                && draft.revision == revision
+                && frame.saturating_sub(draft.frame) <= 1
+        });
+
+    ui.vertical(|ui| {
+        if let Some([a, r, g, b]) = current {
+            ui.label(format!("#{a:02X}{r:02X}{g:02X}{b:02X}"));
+        } else {
+            ui.colored_label(theme::error(), "現在のARGB値が不正です");
+        }
+
+        if let Some(edit) = &mut draft {
+            edit.frame = frame;
+            ui.label(theme::small("0〜255 の整数 / A=0 は透明"));
+            for (label, text) in ["A", "R", "G", "B"].into_iter().zip(&mut edit.channels) {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    if ui
+                        .add(egui::TextEdit::singleline(text).desired_width(64.))
+                        .changed()
+                    {
+                        edit.reset = false;
+                    }
+                });
+            }
+            // The picker only edits valid RGB bytes; it never premultiplies
+            // or overwrites alpha, even when the alpha text itself is invalid.
+            let [_, r, g, b] = &edit.channels;
+            if let (Some(r), Some(g), Some(b)) = (
+                color_input_channel(r),
+                color_input_channel(g),
+                color_input_channel(b),
+            ) {
+                let mut rgb = [r, g, b];
+                if ui
+                    .color_edit_button_srgb(&mut rgb)
+                    .on_hover_text("RGB 色を選択")
+                    .changed()
+                {
+                    let [r, g, b] = rgb;
+                    edit.channels[1] = r.to_string();
+                    edit.channels[2] = g.to_string();
+                    edit.channels[3] = b.to_string();
+                    edit.reset = false;
+                }
+            }
+            if ui
+                .add_enabled(default_bytes.is_some(), egui::Button::new("既定値"))
+                .clicked()
+                && let Some(bytes) = default_bytes
+            {
+                edit.channels = bytes.map(|v| v.to_string());
+                edit.reset = true;
+            }
+            let bytes = edit.bytes();
+            if bytes.is_none() {
+                ui.colored_label(theme::error(), "A/R/G/B は 0〜255 の整数にしてください");
+            }
+            let mut finished = false;
+            ui.horizontal(|ui| {
+                if ui.button("取消").clicked() {
+                    finished = true;
+                } else if ui
+                    .add_enabled(bytes.is_some(), egui::Button::new("適用"))
+                    .clicked()
+                    && let Some(bytes) = bytes
+                {
+                    if edit.reset {
+                        node.params.remove(input.key);
+                    } else {
+                        let value = encode_argb(bytes);
+                        if value.to_bits() != before.to_bits() {
+                            node.params.insert(input.key.into(), value);
+                        }
+                    }
+                    finished = true;
+                }
+            });
+            if finished {
+                draft = None;
+            }
+        } else if ui
+            .add_enabled(
+                current.or(default_bytes).is_some(),
+                egui::Button::new("色を編集"),
+            )
+            .clicked()
+            && let Some(bytes) = current.or(default_bytes)
+        {
+            draft = Some(ColorInputDraft {
+                source,
+                default: default.to_bits(),
+                revision,
+                frame,
+                channels: bytes.map(|v| v.to_string()),
+                reset: false,
+            });
+        }
+    });
+
+    ui.data_mut(|data| {
+        if let Some(draft) = draft {
+            data.insert_temp(key, draft);
+        } else {
+            data.remove::<ColorInputDraft>(key);
+        }
+    });
+    true
+}
+
+#[cfg(test)]
+mod color_input_ui_tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        node: &mut Node,
+        input: &InputSpec,
+        revision: u64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(display_color_parameter(
+                        ui,
+                        node,
+                        input,
+                        input.default.unwrap(),
+                        revision,
+                    ));
+                });
+            },
+        )
+    }
+
+    fn find_text(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => {
+                shapes.iter().find_map(|shape| find_text(shape, label))
+            }
+            _ => None,
+        }
+    }
+
+    fn click(ctx: &egui::Context, node: &mut Node, input: &InputSpec, label: &str) {
+        let output = frame(ctx, node, input, 0, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| find_text(&shape.shape, label))
+            .unwrap_or_else(|| panic!("missing widget: {label}"));
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                node,
+                input,
+                0,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
+    fn type_channel(
+        ctx: &egui::Context,
+        node: &mut Node,
+        input: &InputSpec,
+        old: &str,
+        new: &str,
+    ) {
+        click(ctx, node, input, old);
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        frame(
+            ctx,
+            node,
+            input,
+            0,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers,
+                },
+                egui::Event::Text(new.into()),
+            ],
         );
     }
-    true
+
+    #[test]
+    fn byte_text_rejects_range_fraction_empty_and_non_finite_values() {
+        for value in ["-1", "256", "1.5", "", "NaN", "inf", "1e2", "99999999"] {
+            assert_eq!(color_input_channel(value), None, "{value}");
+        }
+        assert_eq!(color_input_channel("0"), Some(0));
+        assert_eq!(color_input_channel("255"), Some(255));
+    }
+
+    #[test]
+    fn actual_editor_stages_invalid_cancel_and_transparent_apply() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let kind = NodeKind::DisplayColorSwatch;
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        let node = graph.node_mut(id).unwrap();
+        let input = &kind.spec().inputs[0];
+        let initial = 0x40115881u32 as f64;
+        node.params.insert(input.key.into(), initial);
+
+        click(&ctx, node, input, "色を編集");
+        type_channel(&ctx, node, input, "17", "256");
+        click(&ctx, node, input, "適用");
+        assert_eq!(node.params.get(input.key), Some(&initial));
+        click(&ctx, node, input, "取消");
+        assert_eq!(node.params.get(input.key), Some(&initial));
+
+        click(&ctx, node, input, "色を編集");
+        type_channel(&ctx, node, input, "64", "0");
+        type_channel(&ctx, node, input, "17", "255");
+        assert_eq!(node.params.get(input.key), Some(&initial));
+        click(&ctx, node, input, "適用");
+        assert_eq!(node.params.get(input.key), Some(&(0x00ff5881u32 as f64)));
+
+        click(&ctx, node, input, "色を編集");
+        type_channel(&ctx, node, input, "0", "255");
+        click(&ctx, node, input, "適用");
+        assert_eq!(node.params.get(input.key), Some(&(0xffff5881u32 as f64)));
+    }
+
+    #[test]
+    fn actual_editor_reset_is_cancelable_and_noop_preserves_inheritance() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let kind = NodeKind::DisplayColorGradient;
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        let node = graph.node_mut(id).unwrap();
+        let input = kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|input| input.key == "start")
+            .unwrap();
+        let initial = 0x40115881u32 as f64;
+        node.params.insert(input.key.into(), initial);
+        node.params.insert("middle".into(), 0x01020304u32 as f64);
+
+        click(&ctx, node, input, "色を編集");
+        click(&ctx, node, input, "既定値");
+        click(&ctx, node, input, "取消");
+        assert_eq!(node.params.get(input.key), Some(&initial));
+
+        click(&ctx, node, input, "色を編集");
+        click(&ctx, node, input, "既定値");
+        click(&ctx, node, input, "適用");
+        assert!(!node.params.contains_key(input.key));
+        assert_eq!(node.params.get("middle"), Some(&(0x01020304u32 as f64)));
+
+        click(&ctx, node, input, "色を編集");
+        click(&ctx, node, input, "適用");
+        assert!(!node.params.contains_key(input.key));
+    }
+
+    #[test]
+    fn invalid_loaded_value_and_revision_change_do_not_write_a_draft() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let kind = NodeKind::DisplayColorSwatch;
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        let node = graph.node_mut(id).unwrap();
+        let input = &kind.spec().inputs[0];
+        node.params.insert(input.key.into(), -1.);
+        click(&ctx, node, input, "色を編集");
+        click(&ctx, node, input, "取消");
+        assert_eq!(node.params.get(input.key), Some(&-1.));
+
+        click(&ctx, node, input, "色を編集");
+        let output = frame(&ctx, node, input, 1, vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| find_text(&shape.shape, "色を編集").is_some())
+        );
+        assert_eq!(node.params.get(input.key), Some(&-1.));
+    }
 }
 
 /// Display a bounded sample of explicit ARGB node output. Ordinary numbers are
