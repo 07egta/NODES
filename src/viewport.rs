@@ -25,6 +25,9 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod named_views;
+use named_views::NamedViews;
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -233,6 +236,10 @@ pub struct Viewport {
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
     pub cage_events: Vec<crate::cage_edit::CageEvent>,
+    named_views: NamedViews,
+    named_view_name: String,
+    selected_named_view: Option<String>,
+    named_view_status: Option<String>,
     yaw: f64,
     pitch: f64,
     target: V3,
@@ -279,6 +286,10 @@ impl Default for Viewport {
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
+            named_views: NamedViews::load(),
+            named_view_name: String::new(),
+            selected_named_view: None,
+            named_view_status: None,
             yaw: -PI / 3.0,
             pitch: 0.48,
             target: [0.0; 3],
@@ -1272,6 +1283,7 @@ impl Viewport {
                 );
             }
         });
+        self.named_view_controls(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label("造形台");
             egui::ComboBox::from_id_salt("print-bed")
