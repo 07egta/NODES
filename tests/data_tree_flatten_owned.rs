@@ -1,8 +1,8 @@
 //! Regression checks for ownership-aware Flatten. These expectations are
 //! independent of the implementation, and retain the current NODES contract.
 //! GH1 SDK: https://developer.rhino3d.com/api/grasshopper/html/M_Grasshopper_DataTree_1_Flatten.htm
-use nodes::data_tree::{apply_transform, flatten, flatten_owned, PortTransform};
-use nodes::model::{Curve, Mesh, Tree, Value, MAX_ITEMS};
+use nodes::data_tree::{PortTransform, apply_transform, flatten, flatten_owned};
+use nodes::model::{Curve, MAX_ITEMS, Mesh, Tree, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -15,7 +15,10 @@ fn sample_tree() -> Tree {
         branches: BTreeMap::from([
             (vec![0, 1], vec![Value::Number(3.0), Value::Curve(curve)]),
             (vec![0, 2], vec![]),
-            (vec![1], vec![Value::Point([1.0, 2.0, 3.0]), Value::Number(-0.0)]),
+            (
+                vec![1],
+                vec![Value::Point([1.0, 2.0, 3.0]), Value::Number(-0.0)],
+            ),
         ]),
     }
 }
@@ -26,7 +29,10 @@ fn flatten_owned_matches_borrowed_and_port_transform_for_mixed_tree() {
     let unchanged = input.clone();
     let owned = flatten_owned(input.clone()).unwrap();
     assert_eq!(owned, flatten(&input).unwrap());
-    assert_eq!(owned, apply_transform(&input, PortTransform::Flatten).unwrap());
+    assert_eq!(
+        owned,
+        apply_transform(&input, PortTransform::Flatten).unwrap()
+    );
     assert_eq!(input, unchanged);
     assert_eq!(owned.branches.len(), 1);
     let values = &owned.branches[&vec![0]];
@@ -43,8 +49,12 @@ fn flatten_owned_matches_borrowed_and_port_transform_for_mixed_tree() {
 fn empty_tree_and_explicit_empty_branches_keep_one_empty_zero_path() {
     for input in [
         Tree::default(),
-        Tree { branches: BTreeMap::from([(vec![8], vec![])]) },
-        Tree { branches: BTreeMap::from([(vec![0, 1], vec![]), (vec![3], vec![])]) },
+        Tree {
+            branches: BTreeMap::from([(vec![8], vec![])]),
+        },
+        Tree {
+            branches: BTreeMap::from([(vec![0, 1], vec![]), (vec![3], vec![])]),
+        },
     ] {
         let owned = flatten_owned(input.clone()).unwrap();
         assert_eq!(owned, flatten(&input).unwrap());
@@ -54,10 +64,14 @@ fn empty_tree_and_explicit_empty_branches_keep_one_empty_zero_path() {
 
 #[test]
 fn single_branch_reuses_the_exact_value_buffer() {
-    let values = (0..MAX_ITEMS).map(|n| Value::Number(n as f64)).collect::<Vec<_>>();
+    let values = (0..MAX_ITEMS)
+        .map(|n| Value::Number(n as f64))
+        .collect::<Vec<_>>();
     let pointer = values.as_ptr();
     let capacity = values.capacity();
-    let input = Tree { branches: BTreeMap::from([(vec![8, 9], values)]) };
+    let input = Tree {
+        branches: BTreeMap::from([(vec![8, 9], values)]),
+    };
     let result = flatten_owned(input).unwrap();
     let output = &result.branches[&vec![0]];
     assert_eq!(pointer, output.as_ptr());
@@ -95,7 +109,10 @@ fn invalid_paths_and_limits_are_rejected_before_owned_output() {
     let invalid = Tree {
         branches: BTreeMap::from([(vec![], vec![Value::Number(1.0)])]),
     };
-    assert_eq!(flatten_owned(invalid.clone()).is_err(), flatten(&invalid).is_err());
+    assert_eq!(
+        flatten_owned(invalid.clone()).is_err(),
+        flatten(&invalid).is_err()
+    );
 
     let over_count = Tree {
         branches: BTreeMap::from([(vec![2], vec![Value::Number(1.0); MAX_ITEMS + 1])]),
@@ -116,6 +133,11 @@ fn sparse_path_order_is_lexicographic_and_item_order_is_stable() {
     let got = flatten_owned(input).unwrap();
     assert_eq!(
         got.branches[&vec![0]],
-        vec![Value::Number(1.0), Value::Number(2.0), Value::Number(10.0), Value::Number(11.0)]
+        vec![
+            Value::Number(1.0),
+            Value::Number(2.0),
+            Value::Number(10.0),
+            Value::Number(11.0)
+        ]
     );
 }
