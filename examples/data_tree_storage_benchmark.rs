@@ -296,7 +296,10 @@ fn compare_validation(keys: &[Vec<u32>], n: usize) {
             }
             *sample = start.elapsed();
         }
-        println!("path_text_{name}: paths={n} median_ms={:.3}", median_ms(samples));
+        println!(
+            "path_text_{name}: paths={n} median_ms={:.3}",
+            median_ms(samples)
+        );
     }
 }
 

@@ -1373,10 +1373,7 @@ mod branch_storage_tests {
         };
         assert_eq!(validated_weight(&over_items), legacy_weight(&over_items));
         let over_weight = Tree {
-            branches: BTreeMap::from([
-                (vec![], vec![]),
-                (vec![1; MAX_TOTAL_WEIGHT / 2], vec![]),
-            ]),
+            branches: BTreeMap::from([(vec![], vec![]), (vec![1; MAX_TOTAL_WEIGHT / 2], vec![])]),
         };
         assert_eq!(validated_weight(&over_weight), legacy_weight(&over_weight));
     }
