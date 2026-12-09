@@ -84,10 +84,7 @@ fn reference(params: &[Param], index: usize, id: u64, field: &str) -> Result<u64
 }
 
 fn simple<'a>(entity: Option<&'a Entity>, kinds: &[&str], id: u64) -> Result<&'a [Param]> {
-    entity
-        .filter(|e| !e.is_complex() && kinds.contains(&e.name()))
-        .map(Entity::params)
-        .ok_or_else(|| invalid(id, "referenced product entity type"))
+    entity.filter(|e| !e.is_complex() && kinds.contains(&e.name())).map(Entity::params).ok_or_else(|| invalid(id, "referenced product entity type"))
 }
 
 // One definition can refer to the same very long PRODUCT string repeatedly.

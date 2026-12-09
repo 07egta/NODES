@@ -1,8 +1,8 @@
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{
     ExportBody, ExportProduct, StepExportProductMetadata, StepHeader, StepOccurrenceFields,
-    StepProductFields, box_solid, measure, step_export_products, step_export_products_with_metadata,
-    step_import, step_read_product_metadata, step_validate,
+    StepProductFields, box_solid, measure, step_export_products,
+    step_export_products_with_metadata, step_import, step_read_product_metadata, step_validate,
 };
 
 fn translation(x: f64) -> [[f64; 4]; 4] {
@@ -93,9 +93,8 @@ fn metadata_and_nested_repeated_assemblies_round_trip() {
             occurrences: vec![],
         },
     ];
-    let text =
-        step_export_products_with_metadata(&products, 0, &StepHeader::default(), &metadata)
-            .unwrap();
+    let text = step_export_products_with_metadata(&products, 0, &StepHeader::default(), &metadata)
+        .unwrap();
     step_validate(&text).unwrap();
     assert!(text.contains("AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF"));
     assert!(text.contains("SI_UNIT(.MILLI.,.METRE.)"));
@@ -141,7 +140,10 @@ fn metadata_and_nested_repeated_assemblies_round_trip() {
     }
     for (i, (parent, child)) in expected.into_iter().enumerate() {
         let o = &reread.occurrences[i];
-        assert_eq!(o.parent_definition, reread.products[parent].definition_entity);
+        assert_eq!(
+            o.parent_definition,
+            reread.products[parent].definition_entity
+        );
         assert_eq!(o.child_definition, reread.products[child].definition_entity);
         assert_eq!(o.fields, labels.occurrences[i].fields);
         assert_eq!(o.name, labels.occurrences[i].name);
@@ -207,13 +209,22 @@ fn reads_ap214_authored_fields_and_distinguishes_null_from_empty() {
     assert_eq!(m.products[0].product_entity, 4);
     assert_eq!(m.products[0].fields.product_id, "A-001");
     assert_eq!(m.products[0].fields.description, None);
-    assert_eq!(m.products[0].fields.formation_description.as_deref(), Some(""));
+    assert_eq!(
+        m.products[0].fields.formation_description.as_deref(),
+        Some("")
+    );
     assert_eq!(m.products[1].fields.formation_id, "Rev B");
-    assert_eq!(m.products[1].fields.definition_description.as_deref(), Some("released"));
+    assert_eq!(
+        m.products[1].fields.definition_description.as_deref(),
+        Some("released")
+    );
     assert_eq!(m.occurrences[0].name, "");
     assert_eq!(m.occurrences[0].parent_definition, 6);
     assert_eq!(m.occurrences[0].child_definition, 9);
-    assert_eq!(m.occurrences[0].fields.reference_designator.as_deref(), Some("Station A"));
+    assert_eq!(
+        m.occurrences[0].fields.reference_designator.as_deref(),
+        Some("Station A")
+    );
     assert_eq!(m.occurrences[1].fields.reference_designator, None);
     assert_eq!(m.occurrences[1].fields.description.as_deref(), Some(""));
 }
