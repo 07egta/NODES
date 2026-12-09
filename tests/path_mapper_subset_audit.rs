@@ -73,10 +73,7 @@ fn empty_input_does_not_bypass_mask_validation() {
     let empty = numbers(&[]);
     let nonempty = numbers(&[(&[1, 2], &[5.])]);
     assert_eq!(path_mapper(&empty, "{A;B}->{B}").unwrap(), empty);
-    assert_eq!(
-        path_mapper(&nonempty, "{9;A}->{A}").unwrap(),
-        nonempty
-    );
+    assert_eq!(path_mapper(&nonempty, "{9;A}->{A}").unwrap(), nonempty);
     for rule in [
         "{}->{0}",
         "{A;B}->{}",
@@ -90,10 +87,7 @@ fn empty_input_does_not_bypass_mask_validation() {
         "{A;B} -> {+1}",
     ] {
         assert!(path_mapper(&empty, rule).is_err(), "empty: {rule}");
-        assert!(
-            path_mapper(&nonempty, rule).is_err(),
-            "nonempty: {rule}"
-        );
+        assert!(path_mapper(&nonempty, rule).is_err(), "nonempty: {rule}");
     }
 }
 
