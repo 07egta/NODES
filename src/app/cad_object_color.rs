@@ -24,7 +24,7 @@ fn snapshot(project: &Project, selected: &BTreeSet<ObjectId>) -> Result<ColorDra
     if selected.is_empty() {
         return Err("CAD オブジェクトが選択されていません。".into());
     }
-    let mut first = None;
+    let mut first: Option<[u8; 4]> = None;
     for id in selected {
         let object = project
             .cad_scene
