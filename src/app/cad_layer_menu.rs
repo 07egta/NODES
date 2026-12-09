@@ -1,7 +1,7 @@
 //! Ordinary display menu for the persistent CAD scene's metadata.
 //! It does not claim to render the independent scene before integration.
 use eframe::egui;
-use nodes::cad_scene::{CadLayerStyle, CadLineType};
+use nodes::cad_scene::{CadLayerStyle, CadLineType, ObjectId};
 use nodes::persistence::Project;
 
 fn line_type(ui: &mut egui::Ui, value: &mut Option<CadLineType>) {
@@ -156,6 +156,47 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                     }
                 });
         });
+        // Selection in this management menu is independent of node-preview selection.
+        let selection_key = ui.make_persistent_id("cad_layer_move_selected");
+        let mut selected = ui.data_mut(|data| {
+            data.get_temp::<std::collections::BTreeSet<ObjectId>>(selection_key)
+                .unwrap_or_default()
+        });
+        selected.retain(|id| project.cad_scene.get(*id).is_some());
+        let destination_key = ui.make_persistent_id("cad_layer_move_destination");
+        let mut destination = ui.data_mut(|data| {
+            data.get_temp::<String>(destination_key).unwrap_or_default()
+        });
+        ui.separator();
+        ui.label(format!("レイヤー移動の対象: {} 件", selected.len()));
+        egui::ComboBox::from_id_salt("cad_layer_move_destination_picker")
+            .selected_text(if destination.is_empty() { "移動先を選択" } else { &destination })
+            .show_ui(ui, |ui| {
+                for path in &paths {
+                    ui.selectable_value(&mut destination, path.clone(), path);
+                }
+            });
+        let locked_destination = project.cad_scene.cad_effective_layer_style(&destination).locked;
+        if locked_destination {
+            ui.label("移動先または親レイヤーがロックされています。");
+        }
+        let can_move = !selected.is_empty() && paths.contains(&destination) && !locked_destination;
+        if ui
+            .add_enabled(can_move, egui::Button::new("選択したCADオブジェクトを移動"))
+            .clicked()
+        {
+            let ids: Vec<_> = selected.iter().copied().collect();
+            if let Err(message) = project.cad_reassign_objects_to_layer(&ids, &destination) {
+                error = Some(message);
+            }
+        }
+        if ui.small_button("移動対象を解除").clicked() {
+            selected.clear();
+        }
+        ui.data_mut(|data| {
+            data.insert_temp(selection_key, selected.clone());
+            data.insert_temp(destination_key, destination.clone());
+        });
         let ids: Vec<_> = project
             .cad_scene
             .objects()
@@ -175,6 +216,14 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                         let mut local = object.presentation().clone();
                         let before = (metadata.clone(), local.clone());
                         ui.push_id(id.0, |ui| {
+                            let mut move_selected = selected.contains(&id);
+                            if ui.checkbox(&mut move_selected, "移動対象").changed() {
+                                if move_selected {
+                                    selected.insert(id);
+                                } else {
+                                    selected.remove(&id);
+                                }
+                            }
                             ui.menu_button(format!("{}: {}", id.0, metadata.name), |ui| {
                                 ui.label("名前");
                                 ui.text_edit_singleline(&mut metadata.name);
@@ -219,6 +268,7 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                     }
                 });
         });
+        ui.data_mut(|data| data.insert_temp(selection_key, selected));
     });
     error
 }
