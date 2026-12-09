@@ -1456,12 +1456,20 @@ impl NodesApp {
     /// Apply a finished box selection from the current 3D preview, ignoring
     /// any node IDs no longer present in the graph.
     fn apply_box_selection(&mut self, selection: crate::viewport::BoxSelection) {
-        let live: BTreeSet<_> = self.project.graph.nodes.iter().map(|n| n.id).collect();
-        let nodes: BTreeSet<_> = selection
-            .nodes
-            .into_iter()
-            .filter(|id| live.contains(id))
-            .collect();
+        let nodes: BTreeSet<_> = if selection.nodes.len() <= 1 {
+            selection
+                .nodes
+                .into_iter()
+                .filter(|id| self.project.graph.node(*id).is_some())
+                .collect()
+        } else {
+            let live: BTreeSet<_> = self.project.graph.nodes.iter().map(|n| n.id).collect();
+            selection
+                .nodes
+                .into_iter()
+                .filter(|id| live.contains(id))
+                .collect()
+        };
         match selection.mode {
             crate::viewport::BoxSelectMode::Replace => self.canvas.selected = nodes,
             crate::viewport::BoxSelectMode::Add => self.canvas.selected.extend(nodes),
@@ -3325,6 +3333,9 @@ impl NodesApp {
                                 self.fit_preview();
                             }
                         });
+                        if self.viewport.selection_controls(ui) {
+                            self.canvas.selected.clear();
+                        }
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
@@ -3348,13 +3359,12 @@ impl NodesApp {
                         None
                     };
                     self.viewport.box_select_enabled = current;
-                    let picked = if let Some(items) = &items {
-                        let picked = self.viewport.show_shared(ui, items);
+                    if let Some(items) = &items {
+                        let _ = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
-                        picked
                     } else {
-                        self.viewport.show_previous(ui)
-                    };
+                        let _ = self.viewport.show_previous(ui);
+                    }
                     let box_selection = self.viewport.take_box_selection();
                     if current && let Some(selection) = box_selection {
                         self.apply_box_selection(selection);
@@ -3370,10 +3380,9 @@ impl NodesApp {
                     // Undo can reuse a previous shape's node ID for a different
                     // node. Only a completed current preview may select nodes;
                     // camera controls remain live while showing adopted geometry.
-                    if current
-                        && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
-                    {
-                        self.canvas.select_only(id);
+                    let click_selection = self.viewport.take_click_selection();
+                    if current && let Some(selection) = click_selection {
+                        self.apply_box_selection(selection);
                     }
                     if items.is_none() {
                         ui.painter().text(

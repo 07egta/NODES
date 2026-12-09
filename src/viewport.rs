@@ -25,6 +25,9 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod selection;
+use selection::{Cycle, SelectionMode};
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -101,6 +104,7 @@ struct BoxDrag {
     start: Pos2,
     current: Pos2,
     geometry: Vec<ScreenGeometry>,
+    selection_mode: SelectionMode,
     geometry_hash: Option<u64>,
     camera: Camera,
     cancelled: bool,
@@ -258,6 +262,9 @@ pub struct Viewport {
     box_drag: Option<BoxDrag>,
     /// Finished box selection waiting for the app to take it.
     pending_box_selection: Option<BoxSelection>,
+    selection_mode: SelectionMode,
+    selection_cycle: Cycle,
+    pending_click_selection: Option<BoxSelection>,
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
@@ -297,6 +304,9 @@ impl Default for Viewport {
             empty_box_press: None,
             box_drag: None,
             pending_box_selection: None,
+            selection_mode: SelectionMode::default(),
+            selection_cycle: Cycle::default(),
+            pending_click_selection: None,
             box_select_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
@@ -515,6 +525,8 @@ struct Projection {
     // triangle hits only for the painter mode; raster selection is O(1).
     raster_owners: Vec<u32>,
     raster_nodes: Vec<u64>,
+    // Optional screen positions, aligned with raster_nodes only in feature modes.
+    feature_triangles: Vec<[Pos2; 3]>,
     triangles: Vec<PickTriangle>,
     segments: Vec<PickSegment>,
     points: Vec<PickPoint>,
@@ -689,6 +701,11 @@ impl Viewport {
         self.pending_box_selection.take()
     }
 
+    /// Take a primary-click edit, including an explicit empty replace.
+    pub fn take_click_selection(&mut self) -> Option<BoxSelection> {
+        self.pending_click_selection.take()
+    }
+
     /// Fill the remaining UI area and return the picked geometry's source node.
     /// Plain-slice entry point; the app uses `show_shared`.
     #[cfg(test)]
@@ -714,7 +731,7 @@ impl Viewport {
     }
 
     /// Keep the completed scene while another evaluation is pending. Camera
-    /// controls and picking remain live; the caller labels this as a previous result.
+    /// controls remain live, but selection edits require a current snapshot.
     pub fn show_previous(&mut self, ui: &mut egui::Ui) -> Option<u64> {
         self.show_snapshot(ui, None, false, false)
     }
@@ -726,6 +743,7 @@ impl Viewport {
         unchanged: bool,
         labels_enabled: bool,
     ) -> Option<u64> {
+        self.pending_click_selection = None;
         // Accept a completed snapshot even if a temporarily tiny viewport cannot
         // paint it; the caller can then safely record which revision is installed.
         if let Some(items) = items
@@ -807,6 +825,9 @@ impl Viewport {
         });
         let box_available =
             focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        if !focused || !self.box_select_enabled || items.is_none() {
+            self.selection_cycle.clear();
+        }
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -873,7 +894,8 @@ impl Viewport {
             self.box_drag = Some(BoxDrag {
                 start: press.position,
                 current,
-                geometry: screen_geometry(&self.scene, camera),
+                geometry: screen_geometry(&self.scene, camera, self.selection_mode),
+                selection_mode: self.selection_mode,
                 geometry_hash: self.geometry_hash,
                 camera,
                 cancelled: false,
@@ -979,6 +1001,7 @@ impl Viewport {
             drag.cancelled |= !box_available
                 || !alt_held
                 || drag.geometry_hash != self.geometry_hash
+                || drag.selection_mode != self.selection_mode
                 || drag.camera != camera;
         }
         if let Some(drag) = self
@@ -1007,6 +1030,7 @@ impl Viewport {
             let area = Rect::from_two_pos(drag.start, end).intersect(rect);
             if !drag.cancelled && (area.width() >= 3.0 || area.height() >= 3.0) {
                 let sense = box_select_sense(drag.start, end);
+                self.selection_cycle.clear();
                 self.pending_box_selection = Some(BoxSelection {
                     nodes: box_selects_nodes(&drag.geometry, area, sense),
                     mode: box_select_mode(modifiers.shift, modifiers.command || modifiers.ctrl),
@@ -1107,6 +1131,7 @@ impl Viewport {
             .filter(|_| {
                 items.is_some()
                     && labels_enabled
+                    && self.selection_mode == SelectionMode::Object
                     && response.hovered()
                     && !response.dragged()
                     && !blocked
@@ -1152,13 +1177,83 @@ impl Viewport {
         if cage_used {
             return None;
         }
-        if response.clicked()
+        if response.clicked_by(PointerButton::Primary)
             && !response.double_clicked()
+            && focused
+            && self.box_select_enabled
+            && items.is_some()
+            && !box_drag_active
             && let Some(p) = response.interact_pointer_pos()
+            && let Some((release, modifiers)) =
+                ui.input(|input| selection::primary_release(&input.events))
         {
-            return self.pick(p);
+            // Keep the existing pick coordinate. Reject an ambiguous or moved
+            // release rather than selecting/clearing at an unrelated position.
+            // The independent release-coordinate fix (#617) can refine this.
+            let release = ui
+                .ctx()
+                .layer_transform_from_global(response.layer_id)
+                .map_or(release, |transform| transform * release);
+            if release.distance(p) <= 0.1 && rect.contains(p) {
+                return self.finish_selection_click(p, camera, modifiers);
+            }
         }
         None
+    }
+
+    fn finish_selection_click(
+        &mut self,
+        point: Pos2,
+        camera: Camera,
+        modifiers: egui::Modifiers,
+    ) -> Option<u64> {
+        let projection = self.projected.as_ref()?;
+        let hit = if modifiers.alt {
+            let candidates = selection::candidates(projection, point, self.selection_mode);
+            self.selection_cycle.choose(
+                &candidates,
+                self.geometry_hash,
+                camera,
+                self.selection_mode,
+                point,
+            )
+        } else if self.selection_mode == SelectionMode::Object {
+            self.pick(point)
+        } else {
+            selection::first_filtered(projection, point, self.selection_mode)
+        };
+        self.selection_cycle
+            .remember(hit, self.geometry_hash, camera, self.selection_mode, point);
+        self.pending_click_selection = selection::click_edit(hit, modifiers);
+        hit
+    }
+
+    /// Always-visible selection controls, independent of navigation settings.
+    /// The app owns the source-node selection and handles the clear button.
+    pub fn selection_controls(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = self.selection_mode;
+        let clear = ui
+            .horizontal_wrapped(|ui| {
+                ui.label("選択");
+                egui::ComboBox::from_id_salt("viewport-selection-mode")
+                    .selected_text(self.selection_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in SelectionMode::ALL {
+                            ui.selectable_value(&mut self.selection_mode, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "クリック: 選択 / 空白: 解除 / Shift: 追加 / Ctrl: 除外 / Alt: 重なり切替 / Alt+ドラッグ: 矩形選択。表示要素から生成元ノードを選択します。",
+                    );
+                ui.small_button("選択解除").clicked()
+            })
+            .inner;
+        if before != self.selection_mode || clear {
+            self.selection_cycle.clear();
+            self.hover.0 = None;
+        }
+        clear
     }
 
     pub fn fit(&mut self, items: &[PreviewItem]) {
@@ -1174,6 +1269,8 @@ impl Viewport {
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
         self.empty_box_press = None;
+        self.selection_cycle.clear();
+        self.pending_click_selection = None;
         self.ensure_scene(&[]);
     }
 
@@ -1770,6 +1867,7 @@ impl Viewport {
         self.overhang_preview.hash(&mut h);
         self.overhang_limit_deg.to_bits().hash(&mut h);
         self.accurate_depth.hash(&mut h);
+        self.selection_mode.mesh_features().hash(&mut h);
         scale.to_bits().hash(&mut h);
         h.finish()
     }
@@ -1848,6 +1946,10 @@ impl Viewport {
         }
         let mut triangles = Vec::new();
         let mut raster_nodes = Vec::new();
+        let mut feature_triangles = Vec::new();
+        if raster_on && self.selection_mode.mesh_features() {
+            feature_triangles.reserve(projected.len());
+        }
         if raster_on {
             raster_nodes.reserve(projected.len());
         } else {
@@ -1895,6 +1997,9 @@ impl Viewport {
                         }
                     });
                     raster_nodes.push(triangle.node_id);
+                    if self.selection_mode.mesh_features() {
+                        feature_triangles.push(p);
+                    }
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
                     #[cfg(test)]
                     let start = raster_time.map(|_| std::time::Instant::now());
@@ -2041,6 +2146,7 @@ impl Viewport {
             over,
             raster_owners,
             raster_nodes,
+            feature_triangles,
             triangles,
             segments,
             points,
@@ -2763,16 +2869,16 @@ fn surface_color(kind: SurfaceKind, dark: bool, brightness: f64, wireframe: bool
 
 /// Select from the same bounded primitives as the preview. Keep off-screen
 /// vertices so panning out of view cannot make a partially enclosed node fit.
-fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
+fn screen_geometry(scene: &Scene, camera: Camera, mode: SelectionMode) -> Vec<ScreenGeometry> {
     let mut shapes = std::collections::BTreeMap::<u64, ScreenGeometry>::new();
     let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
-    for point in &scene.points {
+    for point in scene.points.iter().filter(|_| mode.points()) {
         let p = camera.project(point.p);
         if finite(p) {
             shapes.entry(point.node_id).or_default().points.push(p);
         }
     }
-    for segment in &scene.segments {
+    for segment in scene.segments.iter().filter(|_| mode.segments()) {
         let [a, b] = [segment.a, segment.b].map(|p| camera.project(p));
         if finite(a) && finite(b) {
             let shape = shapes.entry(segment.node_id).or_default();
@@ -2793,8 +2899,12 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
         let [a, b, c] = p;
         let shape = shapes.entry(triangle.node_id).or_default();
         shape.points.extend(p);
-        shape.edges.extend([[a, b], [b, c], [c, a]]);
-        shape.triangles.push(p);
+        if mode != SelectionMode::Vertex {
+            shape.edges.extend([[a, b], [b, c], [c, a]]);
+        }
+        if mode.faces() {
+            shape.triangles.push(p);
+        }
     }
     shapes
         .into_iter()
@@ -3294,6 +3404,59 @@ mod box_select_gesture_tests {
                 self.point + Vec2::new(-60., 20.),
             )
         }
+    }
+
+    #[test]
+    fn filtered_click_uses_release_modifier_and_blank_replace() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.selection_mode = SelectionMode::Edge;
+        let at = fixture.point;
+        fixture.press(at, egui::Modifiers::NONE);
+        fixture.release(at, egui::Modifiers::SHIFT);
+        let edit = fixture.view.take_click_selection().expect("curve click");
+        assert_eq!(edit.nodes, BTreeSet::from([CURVE_NODE]));
+        assert_eq!(edit.mode, BoxSelectMode::Add);
+
+        let mut fixture = BoxGestureFixture::new();
+        let blank = fixture.point + Vec2::new(0.0, 80.0);
+        fixture.press(blank, egui::Modifiers::NONE);
+        fixture.release(blank, egui::Modifiers::NONE);
+        let edit = fixture.view.take_click_selection().expect("blank click");
+        assert!(edit.nodes.is_empty());
+        assert_eq!(edit.mode, BoxSelectMode::Replace);
+    }
+
+    #[test]
+    fn stale_click_does_not_select_or_clear() {
+        let mut fixture = BoxGestureFixture::new();
+        let at = fixture.point;
+        fixture.press(at, egui::Modifiers::NONE);
+        fixture.view.box_select_enabled = false;
+        fixture.release(at, egui::Modifiers::NONE);
+        assert!(fixture.view.take_click_selection().is_none());
+    }
+
+    #[test]
+    fn removed_preview_point_is_not_selectable() {
+        let mut fixture = BoxGestureFixture::new();
+        let at = fixture.point;
+        fixture.view.selection_mode = SelectionMode::Vertex;
+        fixture.items.retain(|item| item.node_id != POINT_NODE);
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        fixture.press(at, egui::Modifiers::SHIFT);
+        fixture.release(at, egui::Modifiers::SHIFT);
+        assert!(fixture.view.take_click_selection().is_none());
+    }
+
+    #[test]
+    fn filtered_crossing_box_does_not_select_other_kinds() {
+        let mut fixture = BoxGestureFixture::new();
+        fixture.view.selection_mode = SelectionMode::Edge;
+        fixture.frame(egui::Modifiers::NONE, vec![]);
+        let (start, end) = fixture.intersects_rect();
+        fixture.drag(start, end, BoxGestureFixture::alt());
+        let edit = fixture.view.take_box_selection().expect("filtered box");
+        assert_eq!(edit.nodes, BTreeSet::from([CURVE_NODE]));
     }
 
     #[test]
