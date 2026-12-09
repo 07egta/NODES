@@ -5819,10 +5819,7 @@ mod fit_extents_contract_tests {
         let mut bounds = Rect::NOTHING;
         for node in &project.graph.nodes {
             let origin = to_screen(node.position, rect, project.pan, project.zoom);
-            bounds = bounds.union(Rect::from_min_size(
-                origin,
-                node_size(node) * project.zoom,
-            ));
+            bounds = bounds.union(Rect::from_min_size(origin, node_size(node) * project.zoom));
         }
         bounds
     }
@@ -5877,10 +5874,7 @@ mod fit_extents_contract_tests {
         let rect = viewport(640., 360.);
         // Exactly 5920 x 2960 world units at 10% leave 24/32 logical
         // points on each side. The asymmetric origin must not shift the fit.
-        let bounds = Rect::from_min_size(
-            egui::pos2(-3200., -1700.),
-            egui::vec2(5920., 2960.),
-        );
+        let bounds = Rect::from_min_size(egui::pos2(-3200., -1700.), egui::vec2(5920., 2960.));
         let (pan, zoom) = fit_transform(bounds, rect);
         let origin = to_screen([bounds.min.x, bounds.min.y], rect, pan, zoom);
         let actual = Rect::from_min_size(origin, bounds.size() * zoom);
