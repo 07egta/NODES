@@ -85,14 +85,12 @@ fn seam(v: &Value, t: f64) -> Value {
 }
 
 fn trim_ends(v: &Value, start: f64, end: f64) -> Value {
-    one(
-        gh_curve_surface::run_item(
-            K::CurveTrimEnds,
-            &[v, &Value::Number(start), &Value::Number(end)],
-            &|| false,
-        )
-        .unwrap(),
+    one(gh_curve_surface::run_item(
+        K::CurveTrimEnds,
+        &[v, &Value::Number(start), &Value::Number(end)],
+        &|| false,
     )
+    .unwrap())
 }
 
 fn path(v: &Value, expected: &[P], closed: bool) {
@@ -138,13 +136,25 @@ fn rectangle_seam_moves_by_arc_length_and_keeps_oriented_boundary() {
     let moved = seam(&input, 0.25);
     path(
         &moved,
-        &[[3., 0., 0.], [4., 0., 0.], [4., 2., 0.], [0., 2., 0.], [0., 0., 0.]],
+        &[
+            [3., 0., 0.],
+            [4., 0., 0.],
+            [4., 2., 0.],
+            [0., 2., 0.],
+            [0., 0., 0.],
+        ],
         true,
     );
     let rev = seam(&reverse(&input), 0.25);
     path(
         &rev,
-        &[[1., 2., 0.], [4., 2., 0.], [4., 0., 0.], [0., 0., 0.], [0., 2., 0.]],
+        &[
+            [1., 2., 0.],
+            [4., 2., 0.],
+            [4., 0., 0.],
+            [0., 0., 0.],
+            [0., 2., 0.],
+        ],
         true,
     );
     for v in [&moved, &rev] {
@@ -179,7 +189,13 @@ fn rectangle_trim_ends_preserves_orientation_and_length() {
     );
     path(
         &b,
-        &[[0., 1., 0.], [0., 2., 0.], [4., 2., 0.], [4., 0., 0.], [2., 0., 0.]],
+        &[
+            [0., 1., 0.],
+            [0., 2., 0.],
+            [4., 2., 0.],
+            [4., 0., 0.],
+            [2., 0., 0.],
+        ],
         false,
     );
     assert!(
@@ -230,12 +246,7 @@ fn closed_circle_shatter_is_seam_anchored_and_keeps_tangent_continuity() {
             [0., -sign * R, 0.],
             [R, 0., 0.],
         ];
-        let tangents = [
-            [0., sign, 0.],
-            [-1., 0., 0.],
-            [1., 0., 0.],
-            [0., sign, 0.],
-        ];
+        let tangents = [[0., sign, 0.], [-1., 0., 0.], [1., 0., 0.], [0., sign, 0.]];
         for (i, p) in pieces.iter().enumerate() {
             let g = geom(p);
             assert!(!curve(p).closed);
@@ -253,19 +264,17 @@ fn closed_circle_shatter_is_seam_anchored_and_keeps_tangent_continuity() {
 fn decreasing_subcurve_interval_is_reverse_not_forward_wrap() {
     let input = circle();
     for (v, sign) in [(input.clone(), 1.), (reverse(&input), -1.)] {
-        let sub = one(
-            curve_nodes::run_item(
-                K::CurveSubcurve,
-                &[
-                    &v,
-                    &Value::Number(0.75),
-                    &Value::Number(0.25),
-                    &Value::Number(32.),
-                ],
-                &|| false,
-            )
-            .unwrap(),
-        );
+        let sub = one(curve_nodes::run_item(
+            K::CurveSubcurve,
+            &[
+                &v,
+                &Value::Number(0.75),
+                &Value::Number(0.25),
+                &Value::Number(32.),
+            ],
+            &|| false,
+        )
+        .unwrap());
         let g = geom(&sub);
         assert!(!curve(&sub).closed);
         near(g.point(0.).unwrap(), [0., -sign * R, 0.]);
