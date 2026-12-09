@@ -1,17 +1,11 @@
 use solidcraft_geom::{MassProperties, Mesh, MeshMeasure, Vec3};
 
-const BOX_TRIANGLES: [[u32; 3]; 12] = [
-    [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
-    [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
-    [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
-];
+const BOX_TRIANGLES: [[u32; 3]; 12] =
+    [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]];
 
 fn append_box(mesh: &mut Mesh, origin: Vec3, [u, v, w]: [Vec3; 3], reverse: bool) {
     let base = u32::try_from(mesh.positions.len()).unwrap();
-    mesh.positions.extend([
-        origin, origin + u, origin + u + v, origin + v,
-        origin + w, origin + u + w, origin + u + v + w, origin + v + w,
-    ]);
+    mesh.positions.extend([origin, origin + u, origin + u + v, origin + v, origin + w, origin + u + w, origin + u + v + w, origin + v + w]);
     mesh.triangles.extend(BOX_TRIANGLES.map(|mut t| {
         if reverse {
             t.swap(1, 2);
@@ -84,11 +78,7 @@ fn small_box_and_existing_minimum_volume_contract() {
 #[test]
 fn open_mesh_keeps_world_origin_definition_and_skips_bad_indices() {
     let o = Vec3::new(2_f64.powi(40), -2_f64.powi(40), 2_f64.powi(40));
-    let mut mesh = Mesh {
-        positions: vec![o, o + Vec3::X * 2.0, o + Vec3::Y * 3.0],
-        triangles: vec![[0, 1, 2], [0, 1, u32::MAX]],
-        ..Mesh::default()
-    };
+    let mut mesh = Mesh { positions: vec![o, o + Vec3::X * 2.0, o + Vec3::Y * 3.0], triangles: vec![[0, 1, 2], [0, 1, u32::MAX]], ..Mesh::default() };
     for reverse in [false, true] {
         let m = mesh.measure();
         close(m.volume, if reverse { -o.z } else { o.z }, 1e-6);
@@ -281,6 +271,7 @@ fn benchmark_mesh_mass_properties() {
     eprintln!("max absolute inertia error: legacy={old_error:e}, fused={new_error:e}");
     eprintln!(
         "triangles={} vertices={} legacy_measure={old_measure_time:?} new_measure={new_measure_time:?} legacy_mass_plus_area={old_combined_time:?} fused={new_combined_time:?}",
-        mesh.triangles.len(), mesh.positions.len()
+        mesh.triangles.len(),
+        mesh.positions.len()
     );
 }
