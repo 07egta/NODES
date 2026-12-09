@@ -1,0 +1,151 @@
+name: Auto-merge candidate validation
+
+run-name: "candidate #${{ inputs.pr }} ${{ inputs.head }} ${{ inputs.base }} ${{ inputs.candidate }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      head:
+        description: Exact PR head SHA
+        required: true
+        type: string
+      base:
+        description: Exact main SHA
+        required: true
+        type: string
+      candidate:
+        description: Exact synthetic merge SHA
+        required: true
+        type: string
+
+# PR code is built only in isolated, read-only jobs; no secrets or shared cache.
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: nodes-candidate-${{ inputs.pr }}-${{ inputs.head }}-${{ inputs.base }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  RUST_BACKTRACE: 1
+
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ inputs.pr }}
+      HEAD_SHA: ${{ inputs.head }}
+      BASE_SHA: ${{ inputs.base }}
+      CANDIDATE_SHA: ${{ inputs.candidate }}
+    steps:
+      - name: Verify exact current candidate
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          n = os.environ["PR"]
+          head, base, candidate = (os.environ[k] for k in ("HEAD_SHA", "BASE_SHA", "CANDIDATE_SHA"))
+          def get(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          require(n.isdecimal() and int(n) > 0, "Invalid PR number")
+          require(all(re.fullmatch(r"[0-9a-f]{40}", s) for s in (head, base, candidate)), "Invalid SHA")
+          require(os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["GITHUB_SHA"] == base, "Dispatch must target exact main")
+          p = get(f"pulls/{n}")
+          require(p["state"] == "open" and not p["draft"], "PR is not ready")
+          require(p["head"]["repo"]["full_name"] == repo and p["author_association"] == "OWNER", "Only owner-authored same-repository PRs")
+          require(p["head"]["sha"] == head and p["base"]["ref"] == "main", "PR changed")
+          require(get("git/ref/heads/main")["object"]["sha"] == base, "Main changed")
+          c = get(f"git/commits/{candidate}")
+          require([x["sha"] for x in c["parents"]] == [base, head], "Candidate parents mismatch")
+          require(p["merge_commit_sha"] == candidate and p["mergeable"] is True, "GitHub candidate is not current")
+          print("Exact merge candidate verified")
+          PY
+
+  linux:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - name: Install Rust and quality tools
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Record compiler
+        run: |
+          rustc --version --verbose
+          cargo --version
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Test inventory and checkpoint scripts
+        run: |
+          python3 scripts/update_gh2_inventory.py --self-test
+          python3 scripts/export_ci_checkpoint.py --self-test
+          python3 scripts/audit_dependencies.py --self-test
+          python3 scripts/generate_sum_oracle.py --check
+          python3 scripts/generate_interpolation_oracle.py --check
+      - name: Audit exact dependency declarations
+        run: |
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/nodes-cargo-metadata.json"
+          python3 scripts/audit_dependencies.py --metadata "$RUNNER_TEMP/nodes-cargo-metadata.json" --output "$RUNNER_TEMP/dependency-manifests.json"
+      - name: Check all targets
+        run: cargo check --all-targets --locked
+      - name: Check Clippy warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test all targets
+        run: cargo test --all-targets --locked
+      - name: Print evaluator timings (informational, dev profile)
+        run: cargo test --locked --test engine_perf_tests -- --nocapture --test-threads=1
+      - name: Build Linux desktop and console applications
+        run: cargo build --release --locked --bins
+
+  windows:
+    needs: linux
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.candidate }}
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Record compiler
+        run: |
+          rustc --version --verbose
+          cargo --version
+      - name: Test all targets
+        run: cargo test --all-targets --locked
+      - name: Build Windows desktop and console applications
+        run: cargo build --release --locked --bins

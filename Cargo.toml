@@ -1,0 +1,121 @@
+[package]
+name = "nodes"
+default-run = "NODES"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "An independent Japanese-first desktop node geometry studio"
+
+[dependencies]
+manifold-rust = "=0.19.6"
+bytemuck = "1"
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
+cadmpeg-codec-rhino = "=0.6.12"
+cadmpeg-core = "=0.6.12"
+cadmpeg-ir = "=0.6.12"
+rapier3d-f64 = { version = "=0.32.0", features = ["enhanced-determinism"] }
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
+serde = { version = "1", features = ["derive", "rc"] }
+# Preserve every finite f64 parameter bit pattern across JSON round trips.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+# Already locked via the geometry kernel; large planar Delaunay backend.
+spade = "=2.15.1"
+# Already present in Cargo.lock via desktop dependencies; no proprietary GH SDK.
+xml-rs = "=1.0.0"
+# Existing locked permissively licensed package, used for bounded 3MF DEFLATE.
+miniz_oxide = "=0.9.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Sandboxed user scripts (スクリプトノード). Exact pin; see docs/ARCHITECTURE.md section 10.
+# No "sync" (the engine lives on one helper thread) and no "unchecked" (limits must stay on).
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "no_module", "no_time", "no_custom_syntax"] }
+# Exact NURBS / B-rep / T-spline kernel vendored from SolidCraft (MIT OR Apache-2.0).
+# See docs/SOLIDCRAFT_CHANGES.md and src/kernel_bridge.rs.
+solidcraft-geom = { path = "crates/sc-geom" }
+solidcraft-kernel = { path = "crates/sc-kernel" }
+solidcraft-sketch = { path = "crates/sc-sketch" }
+
+[workspace]
+resolver = "3"
+members = [".", "crates/sc-geom", "crates/sc-kernel", "crates/sc-sketch"]
+# Third-party truck crates kept with SolidCraft's local fixes (vendor/README.md); not linted as ours.
+exclude = ["vendor"]
+
+# SolidCraft's fixed truck copies (Apache-2.0), wired in exactly as upstream SolidCraft does.
+[patch.crates-io]
+# Temporary NODES compatibility copy of the published 0.6.12 Rhino codec; see
+# docs/development/RHINO9_CODEC_VENDOR.md and vendor/README.md.
+cadmpeg-codec-rhino = { path = "vendor/cadmpeg-codec-rhino" }
+truck-geometry = { path = "vendor/truck-geometry" }
+truck-shapeops = { path = "vendor/truck-shapeops" }
+truck-stepio = { path = "vendor/truck-stepio" }
+truck-meshalgo = { path = "vendor/truck-meshalgo" }
+matext4cgmath = { path = "vendor/matext4cgmath" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+strip = true
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+# Keep normal debug assertions for unrelated dependencies and the pure-Rust
+# SolidCraft geometry/sketch crates. Do not disable checks workspace-wide.
+debug-assertions = true
+
+# Transitional exceptions for the imported Truck B-rep stack and its kernel
+# caller. Valid periodic seams and closed edges have historically triggered
+# Truck's debug-only topology checks. These package exceptions must be removed
+# individually after seam/closed-edge regressions pass with assertions enabled.
+[profile.dev.package.truck-base]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-derivers]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-geometry]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-geotrait]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-meshalgo]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-modeling]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-polymesh]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-shapeops]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-stepio]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.truck-topology]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.solidcraft-kernel]
+opt-level = 2
+debug-assertions = false
+
+[[bin]]
+name = "NODES"
+path = "src/main.rs"
+

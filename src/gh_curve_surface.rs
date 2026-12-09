@@ -1,0 +1,2036 @@
+//! Curve and surface components that were still missing: analysis (planarity, kinks,
+//! point containment, proximity, self intersection, fitting), division (by chord
+//! distance, dashes, contours), utilities (extend, trim, fillet, chamfer, seam, smooth,
+//! tween, catenary, simple primitives) and a few freeform surface builders.
+//! SPDX-License-Identifier: MIT OR Apache-2.0
+//!
+//! Everything here is an independent implementation written from the public behaviour
+//! of the corresponding Grasshopper components. Curves are read as the sampled polyline
+//! (`Curve::points`, or a bounded dense sampling of the exact geometry). Results that
+//! come from sampling are plain polylines and are documented as approximate.
+#![allow(clippy::needless_range_loop)]
+use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+use crate::engine::{as_mesh, cancelled, cross, dot, finite_point, length, num, sub};
+use crate::model::{Curve, DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::surface_kernel::{NurbsSurface, Surface, SurfaceValue};
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+type P = [f64; 3];
+type R<T> = Result<T, String>;
+
+const BIG: f64 = 1e6;
+const EPS: f64 = 1e-12;
+/// Most points one output curve or one input path may hold.
+const MAX_POINTS: usize = 4096;
+/// Sampling of exact, non-polyline curves.
+const DENSE: usize = 512;
+/// Surface grids stay below the kernel's control-point limit (32 per direction).
+const MAX_GRID: usize = 32;
+const MAX_PIECES: usize = 2048;
+
+const ITEM_KINDS: &[K] = &[
+    K::CurveSegmentLengths,
+    K::CurvePlanarCheck,
+    K::CurveKinks,
+    K::PointInCurve,
+    K::CurveDistance,
+    K::CurveNearestPoints,
+    K::CurveSelfIntersection,
+    K::CurveCircleCenter,
+    K::CurveCircleRadius,
+    K::CurveDivideDistance,
+    K::CurveDashPattern,
+    K::CurveContour,
+    K::CurvePlaneIntersect,
+    K::CurveSplitByPlane,
+    K::CurveTrimEnds,
+    K::CurveExtend,
+    K::PolylineFillet,
+    K::PolylineChamfer,
+    K::CurveSeam,
+    K::CurveToPolyline,
+    K::PolylineCollapse,
+    K::PolylineSmooth,
+    K::CurveTween,
+    K::CurveCatenary,
+    K::RectangleTwoPoint,
+    K::PolygonByEdge,
+    K::ArcStartEndTangent,
+    K::SurfaceSum,
+    K::SurfaceEdge,
+    K::SurfaceIsotrim,
+    K::SurfaceTiles,
+    K::SurfaceClosestUv,
+    K::SurfacePlanarCheck,
+    K::ExtrudeToPoint,
+];
+
+const LIST_KINDS: &[K] = &[K::CurveFitLine, K::CurveFitCircle, K::SurfaceFromGrid];
+
+/// Nodes evaluated one matched item at a time.
+pub fn is_item_kind(kind: K) -> bool {
+    ITEM_KINDS.contains(&kind)
+}
+
+/// Nodes that read a whole list per branch (their first input).
+pub fn is_list_kind(kind: K) -> bool {
+    LIST_KINDS.contains(&kind)
+}
+
+pub fn is_kind(kind: K) -> bool {
+    is_item_kind(kind) || is_list_kind(kind)
+}
+
+macro_rules! node_spec {
+    ($label:literal, $category:literal, $description:literal, $keywords:literal, $out:ident, [$($input:expr),* $(,)?]) => {{
+        static SPEC: NodeSpec = NodeSpec {
+            label: $label,
+            category: $category,
+            description: $description,
+            keywords: $keywords,
+            inputs: &[$($input),*],
+            output: DataType::$out,
+        };
+        Some(&SPEC)
+    }};
+}
+
+const CURVE: InputSpec = g("curve", "曲線", DataType::Curve);
+const SURFACE: InputSpec = g("surface", "曲面", DataType::Surface);
+const AXIS: InputSpec = i("axis", "平面の向き (0:X 1:Y 2:Z)", 2., 0., 2.);
+
+pub fn spec(kind: K) -> Option<&'static NodeSpec> {
+    match kind {
+        K::CurveSegmentLengths => node_spec!(
+            "区間ごとの長さ",
+            "曲線",
+            "折れ線の頂点と頂点の間の長さを、始点から順にリストで返します。閉じた曲線は最後の戻り区間も含みます。",
+            "segment lengths polyline edges 区間 辺 長さ",
+            Number,
+            [CURVE]
+        ),
+        K::CurvePlanarCheck => node_spec!(
+            "平面上の曲線か",
+            "曲線",
+            "曲線の点が 1 つの平面にほぼ乗っていれば 1、そうでなければ 0。最も合う平面からのずれが許容差以内かで判定します。",
+            "planar curve flat test 平面 平坦 判定",
+            Number,
+            [CURVE, n("tolerance", "許容差", 0.01, 0., BIG, 0.01)]
+        ),
+        K::CurveKinks => node_spec!(
+            "曲線の角（折れ点）",
+            "曲線",
+            "進む向きが指定した角度より大きく変わる頂点を点で返します。なめらかな曲線では、表示用の点列の折れを拾うことがあるので角度を大きめにします。",
+            "discontinuity kink corner angle 角 折れ 不連続",
+            Point,
+            [CURVE, n("angle", "しきい値の角度 (度)", 10., 0.1, 179., 1.)]
+        ),
+        K::PointInCurve => node_spec!(
+            "点が曲線の内側か",
+            "曲線",
+            "閉じた曲線を XY 平面に落として、点の位置を調べます。0 = 外側、1 = 曲線の上、2 = 内側。Z 座標は無視します。",
+            "point in curve inside containment 内外判定 内側 包含",
+            Number,
+            [CURVE, g("point", "点", DataType::Point)]
+        ),
+        K::CurveDistance => node_spec!(
+            "曲線どうしの最短距離",
+            "曲線",
+            "2 本の曲線の間の最短距離。曲線を点列にして調べるので、細かい点列ほど正確です。交わっていれば 0 に近い値になります。",
+            "curve proximity distance closest 最短距離 近接",
+            Number,
+            [
+                g("a", "曲線 A", DataType::Curve),
+                g("b", "曲線 B", DataType::Curve)
+            ]
+        ),
+        K::CurveNearestPoints => node_spec!(
+            "曲線どうしの最近点",
+            "曲線",
+            "2 本の曲線が最も近づく場所の点を 2 つ返します（1 つ目が A 上、2 つ目が B 上）。",
+            "curve proximity nearest points closest 最近点 近接",
+            Point,
+            [
+                g("a", "曲線 A", DataType::Curve),
+                g("b", "曲線 B", DataType::Curve)
+            ]
+        ),
+        K::CurveSelfIntersection => node_spec!(
+            "曲線の自己交差",
+            "曲線",
+            "1 本の曲線が自分自身と交わる（許容差以内に近づく）場所の点を返します。隣り合う区間は無視します。",
+            "self intersection crossing loop 自己交差 交点",
+            Point,
+            [CURVE, n("tolerance", "許容差", 0.01, 0., BIG, 0.01)]
+        ),
+        K::CurveFitLine => node_spec!(
+            "点群から直線",
+            "曲線",
+            "点の集まりに最も合う直線（最小二乗）を、点の広がりに合わせた長さの線分として返します。",
+            "fit line least squares regression 直線 近似 あてはめ",
+            Curve,
+            [g("points", "点のリスト", DataType::Point)]
+        ),
+        K::CurveFitCircle => node_spec!(
+            "点群から円",
+            "曲線",
+            "点の集まりに最も合う円（最小二乗）を返します。点が作る平面上の円になります。3 点以上で、一直線上の点は使えません。",
+            "fit circle least squares 円 近似 あてはめ",
+            Curve,
+            [g("points", "点のリスト", DataType::Point)]
+        ),
+        K::CurveCircleCenter => node_spec!(
+            "円・円弧の中心",
+            "曲線",
+            "円や円弧に近い曲線の中心点。曲線の点列に円をあてはめて求めます。円弧でない曲線では意味のない値になります。",
+            "arc circle center deconstruct 中心 円弧",
+            Point,
+            [CURVE]
+        ),
+        K::CurveCircleRadius => node_spec!(
+            "円・円弧の半径",
+            "曲線",
+            "円や円弧に近い曲線の半径。曲線の点列に円をあてはめて求めます。",
+            "arc circle radius deconstruct 半径 円弧",
+            Number,
+            [CURVE]
+        ),
+        K::CurveDivideDistance => node_spec!(
+            "弦の長さで分割",
+            "曲線",
+            "始点から、直前の点との直線距離がちょうど指定の長さになる点を順に打ちます（弧長ではなく弦の長さ）。始点も含みます。",
+            "divide distance chord equal spacing 分割 弦 距離",
+            Point,
+            [CURVE, n("distance", "距離", 10., 0.001, BIG, 0.5)]
+        ),
+        K::CurveDashPattern => node_spec!(
+            "破線に分割",
+            "曲線",
+            "曲線を「線の長さ」と「すき間の長さ」の繰り返しで切り分け、線の部分だけを曲線のリストで返します。",
+            "dash pattern dashed split 破線 点線 分割",
+            Curve,
+            [
+                CURVE,
+                n("dash", "線の長さ", 10., 0.001, BIG, 0.5),
+                n("gap", "すき間の長さ", 5., 0., BIG, 0.5),
+                n("offset", "開始位置のずらし", 0., 0., BIG, 0.5)
+            ]
+        ),
+        K::CurveContour => node_spec!(
+            "曲線の等間隔断面",
+            "曲線",
+            "軸に垂直な平面を一定の間隔で並べ、曲線と交わる点を返します。平面の数は曲線が届く範囲で決まります。",
+            "curve contour slice levels 等高線 断面 交点",
+            Point,
+            [
+                CURVE,
+                AXIS,
+                n("start", "基準位置", 0., -BIG, BIG, 1.),
+                n("distance", "間隔", 10., 0.001, BIG, 0.5)
+            ]
+        ),
+        K::CurvePlaneIntersect => node_spec!(
+            "曲線と平面の交点",
+            "曲線",
+            "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
+            "curve plane intersection crossing 交点 平面",
+            Point,
+            [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
+        ),
+        K::CurveSplitByPlane => node_spec!(
+            "曲線を平面で分割",
+            "曲線",
+            "軸に垂直な平面で曲線を切り、できた断片を曲線のリストで返します。交わらなければ元の曲線のままです。",
+            "split curve plane cut 分割 平面 切断",
+            Curve,
+            [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
+        ),
+        K::CurveTrimEnds => node_spec!(
+            "曲線の両端を切り詰め",
+            "曲線",
+            "曲線の始点側と終点側から、指定した長さずつを切り落とします。閉じた曲線は開いた曲線になります。",
+            "trim curve ends shorten 切り詰め 端 トリム",
+            Curve,
+            [
+                CURVE,
+                n("start", "始点側の長さ", 1., 0., BIG, 0.5),
+                n("end", "終点側の長さ", 1., 0., BIG, 0.5)
+            ]
+        ),
+        K::CurveExtend => node_spec!(
+            "曲線を延長",
+            "曲線",
+            "開いた曲線の両端を指定の長さだけ直線で延ばします。端点の接線を使い、接線が求まらないときは端の辺を使います。出力は折れ線です。",
+            "extend curve lengthen 延長 のばす",
+            Curve,
+            [
+                CURVE,
+                n("start", "始点側の長さ", 5., 0., BIG, 0.5),
+                n("end", "終点側の長さ", 5., 0., BIG, 0.5)
+            ]
+        ),
+        K::PolylineFillet => node_spec!(
+            "折れ線の角を丸める",
+            "曲線",
+            "折れ線の角（頂点）を円弧で丸めます。隣の辺が短いときは、辺の半分までに半径を自動で小さくします。",
+            "fillet polyline round corners 丸め フィレット 角",
+            Curve,
+            [
+                CURVE,
+                n("radius", "半径", 2., 0.001, BIG, 0.5),
+                i("steps", "円弧の分割数", 8., 1., 64.)
+            ]
+        ),
+        K::PolylineChamfer => node_spec!(
+            "折れ線の角を面取り",
+            "曲線",
+            "折れ線の角を、頂点から指定の距離で斜めに切り落とします。隣の辺が短いときは辺の半分までにします。",
+            "chamfer polyline bevel corners 面取り 角 斜め",
+            Curve,
+            [CURVE, n("distance", "距離", 2., 0.001, BIG, 0.5)]
+        ),
+        K::CurveSeam => node_spec!(
+            "閉曲線の継ぎ目を動かす",
+            "曲線",
+            "閉じた曲線の始点（継ぎ目）を、全長に対する割合（0〜1）の位置へ動かします。0 と 1 では元の曲線を保ち、それ以外では曲線を点列で近似する場合があります。",
+            "seam closed curve start move 継ぎ目 始点 閉曲線",
+            Curve,
+            [CURVE, n("position", "位置 (0〜1)", 0.5, 0., 1., 0.01)]
+        ),
+        K::CurveToPolyline => node_spec!(
+            "曲線を折れ線に変換",
+            "曲線",
+            "曲線を、同じ長さの辺で区切った折れ線に変えます。曲がりの強い曲線は分割数を増やします。",
+            "curve to polyline convert segments 折れ線 変換 分割",
+            Curve,
+            [CURVE, i("segments", "分割数", 24., 2., 1024.)]
+        ),
+        K::PolylineCollapse => node_spec!(
+            "短い辺をつぶす",
+            "曲線",
+            "指定した長さより短い辺の両端を 1 点（中点）にまとめます。開いた曲線の端点は動かしません。",
+            "polyline collapse short segments 短い辺 つぶす 簡略化",
+            Curve,
+            [CURVE, n("min_length", "最小の長さ", 1., 0., BIG, 0.1)]
+        ),
+        K::PolylineSmooth => node_spec!(
+            "折れ線をなめらかに",
+            "曲線",
+            "各頂点を両隣の頂点の平均へ近づけて、折れ線をなめらかにします。開いた曲線の両端は動かしません。",
+            "smooth polyline laplacian relax なめらか 平滑 折れ線",
+            Curve,
+            [
+                CURVE,
+                i("iterations", "回数", 5., 1., 100.),
+                n("strength", "強さ (0〜1)", 0.5, 0., 1., 0.05)
+            ]
+        ),
+        K::CurveTween => node_spec!(
+            "2 曲線の中間",
+            "曲線",
+            "割合 0 では曲線 A、1 では曲線 B を形を変えずに返します。中間値では、対応する点を混ぜた折れ線を返します。両方とも開いた曲線か、両方とも閉じた曲線にします。",
+            "tween curve blend morph interpolate 中間 補間 ブレンド",
+            Curve,
+            [
+                g("a", "曲線 A", DataType::Curve),
+                g("b", "曲線 B", DataType::Curve),
+                n("factor", "割合 (0〜1)", 0.5, 0., 1., 0.05),
+                i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::CurveCatenary => node_spec!(
+            "懸垂線（カテナリー）",
+            "曲線",
+            "2 点の間に、指定の長さのひもを重力でたらしたときの形。重力は -Z 方向。長さは 2 点間の距離より長くします。",
+            "catenary hanging chain cable 懸垂線 カテナリー ひも",
+            Curve,
+            [
+                g("start", "始点", DataType::Point),
+                g("end", "終点", DataType::Point),
+                n("length", "ひもの長さ", 120., 0.001, BIG, 1.),
+                i("samples", "分割数", 48., 4., 512.)
+            ]
+        ),
+        K::RectangleTwoPoint => node_spec!(
+            "2 点から長方形",
+            "曲線",
+            "対角の 2 点から、XY 平面に平行な長方形を作ります。高さ（Z）は 1 点目に合わせます。",
+            "rectangle two points corners 長方形 2点 対角",
+            Curve,
+            [
+                g("a", "角 A", DataType::Point),
+                g("b", "角 B", DataType::Point)
+            ]
+        ),
+        K::PolygonByEdge => node_spec!(
+            "辺の長さから正多角形",
+            "曲線",
+            "辺の長さと辺の数から、原点が中心の XY 平面上の正多角形を作ります。",
+            "polygon edge length regular 正多角形 辺 長さ",
+            Curve,
+            [
+                i("sides", "辺の数", 6., 3., 256.),
+                n("edge", "辺の長さ", 10., 0.001, BIG, 0.5)
+            ]
+        ),
+        K::ArcStartEndTangent => node_spec!(
+            "始点・終点・接線から円弧",
+            "曲線",
+            "始点で指定の向きに接して終点を通る円弧。向きは「接線の向き」の点を原点からのベクトルとして使います。向きが終点の方向と一直線なら作れません。",
+            "arc sed start end direction tangent 円弧 接線",
+            Curve,
+            [
+                g("start", "始点", DataType::Point),
+                g("end", "終点", DataType::Point),
+                g("tangent", "接線の向き", DataType::Point)
+            ]
+        ),
+        K::SurfaceFromGrid => node_spec!(
+            "点群から曲面",
+            "精密曲面",
+            "格子状に並べた点から曲面を作ります。点は U 方向の列ごとに並べます。次数 1 は点をすべて通る折れ面、2〜3 は点を制御点とするなめらかな面（点は通りません）。",
+            "surface from points grid control net 点群 格子 曲面",
+            Surface,
+            [
+                g("points", "点のリスト", DataType::Point),
+                i("count_u", "U 方向の点数", 4., 2., MAX_GRID as f64),
+                i("degree", "次数", 1., 1., 3.)
+            ]
+        ),
+        K::SurfaceSum => node_spec!(
+            "和曲面",
+            "精密曲面",
+            "2 本の曲線 A・B の「和」でできる曲面。A を B に沿ってずらして掃いた形（平行移動の曲面）です。曲線は点列にして折れ面で作ります。",
+            "sum surface translation sweep 和曲面 平行移動",
+            Surface,
+            [
+                g("a", "曲線 A", DataType::Curve),
+                g("b", "曲線 B", DataType::Curve),
+                i("samples", "分割数", 12., 2., (MAX_GRID - 1) as f64)
+            ]
+        ),
+        K::SurfaceEdge => node_spec!(
+            "4 辺から曲面",
+            "精密曲面",
+            "つながった 4 本の曲線で囲まれた曲面（クーンズパッチ）。底・上・左・右の順に接続します。向きは自動で合わせ、端がつながっていなければエラーにします。",
+            "edge surface coons patch boundary 4辺 クーンズ 境界",
+            Surface,
+            [
+                g("bottom", "底の辺", DataType::Curve),
+                g("top", "上の辺", DataType::Curve),
+                g("left", "左の辺", DataType::Curve),
+                g("right", "右の辺", DataType::Curve),
+                i("samples", "分割数", 12., 2., (MAX_GRID - 1) as f64),
+                n("tolerance", "端の許容差", 0.1, 0., BIG, 0.01)
+            ]
+        ),
+        K::SurfaceIsotrim => node_spec!(
+            "曲面の一部を切り出す",
+            "精密曲面",
+            "曲面の U・V の範囲（0〜1）を指定して、その部分だけの曲面を作ります。平面は厳密、それ以外は格子点で近似した折れ面になります。",
+            "isotrim sub surface extract domain 切り出し 部分 範囲",
+            Surface,
+            [
+                SURFACE,
+                n("u0", "U 開始", 0., 0., 1., 0.05),
+                n("u1", "U 終了", 0.5, 0., 1., 0.05),
+                n("v0", "V 開始", 0., 0., 1., 0.05),
+                n("v1", "V 終了", 0.5, 0., 1., 0.05),
+                i("samples", "分割数", 16., 2., (MAX_GRID - 1) as f64)
+            ]
+        ),
+        K::SurfaceTiles => node_spec!(
+            "曲面を格子状に分割",
+            "精密曲面",
+            "曲面を U 方向・V 方向に等分して、小さな曲面のリストにします。平面は厳密、それ以外は格子点で近似した折れ面です。",
+            "divide surface tiles split patches 分割 タイル 面",
+            Surface,
+            [
+                SURFACE,
+                i("tiles_u", "U の分割数", 3., 1., 8.),
+                i("tiles_v", "V の分割数", 3., 1., 8.),
+                i("samples", "各タイルの分割数", 8., 2., (MAX_GRID - 1) as f64)
+            ]
+        ),
+        K::SurfaceClosestUv => node_spec!(
+            "曲面上の最近点の UV",
+            "精密曲面",
+            "点に最も近い曲面上の位置を [U, V]（0〜1）で返します。解析平面は直接計算し、NURBS はノット区間ごと、その他の解析曲面は格子から探索する近似です。",
+            "surface closest point uv parameter 最近点 UV パラメータ",
+            Number,
+            [SURFACE, g("point", "点", DataType::Point)]
+        ),
+        K::SurfacePlanarCheck => node_spec!(
+            "平面の曲面か",
+            "精密曲面",
+            "曲面が平面にほぼ乗っていれば 1、そうでなければ 0。曲面上の 9×9 点が最も合う平面から許容差以内かで判定します。",
+            "planar surface flat test 平面 平坦 判定",
+            Number,
+            [SURFACE, n("tolerance", "許容差", 0.01, 0., BIG, 0.01)]
+        ),
+        K::ExtrudeToPoint => node_spec!(
+            "点へ押し出し",
+            "精密曲面",
+            "曲線の各辺と 1 つの点（頂点）を結んだ三角形でできる、円錐状のメッシュ。閉じた曲線は一周します。底のふたはありません。",
+            "extrude to point cone apex 点 円錐 押し出し",
+            Mesh,
+            [CURVE, g("apex", "頂点の位置", DataType::Point)]
+        ),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- small vector helpers
+
+fn add(a: P, b: P) -> P {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn scale(a: P, s: f64) -> P {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn lerp(a: P, b: P, t: f64) -> P {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn dist(a: P, b: P) -> f64 {
+    length(sub(a, b))
+}
+
+fn unit(a: P) -> Option<P> {
+    let l = length(a);
+    (l.is_finite() && l > EPS).then(|| scale(a, 1. / l))
+}
+
+// ---------------------------------------------------------------- argument helpers
+
+fn curve_at<'a>(a: &[&'a Value], k: usize) -> R<&'a Curve> {
+    match a.get(k).copied() {
+        Some(Value::Curve(c)) => Ok(c.as_ref()),
+        _ => Err("曲線を接続してください。".into()),
+    }
+}
+
+fn point_at_arg(a: &[&Value], k: usize) -> R<P> {
+    match a.get(k).copied() {
+        Some(Value::Point(p)) => Ok(*p),
+        _ => Err("点を接続してください。".into()),
+    }
+}
+
+fn surface_at<'a>(a: &[&'a Value], k: usize) -> R<&'a Surface> {
+    match a.get(k).copied() {
+        Some(Value::Surface(s)) => Ok(s.geometry()),
+        _ => Err("曲面を接続してください。".into()),
+    }
+}
+
+fn number(v: f64) -> R<Vec<Value>> {
+    if v.is_finite() {
+        Ok(vec![Value::Number(v)])
+    } else {
+        Err("計算結果が大きすぎます。".into())
+    }
+}
+
+fn flag(v: bool) -> R<Vec<Value>> {
+    number(if v { 1. } else { 0. })
+}
+
+fn point_value(p: P) -> R<Value> {
+    if finite_point(p) {
+        Ok(Value::Point(p))
+    } else {
+        Err("計算結果が大きすぎます。".into())
+    }
+}
+
+fn setting(lists: &[&[Value]], index: usize) -> R<f64> {
+    lists
+        .get(index)
+        .and_then(|l| l.first())
+        .ok_or("設定の値がありません。")?
+        .number()
+}
+
+fn points_of(list: &[Value]) -> R<Vec<P>> {
+    if list.len() > MAX_POINTS * 2 {
+        return Err("点が多すぎます。".into());
+    }
+    list.iter()
+        .map(|v| match v {
+            Value::Point(p) => Ok(*p),
+            _ => Err("点のリストを接続してください。".to_string()),
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- curve readers and builders
+
+/// Vertices of the stored point list; a repeated closing point is dropped.
+fn vertices(c: &Curve) -> R<Vec<P>> {
+    let mut v = c.points.clone();
+    if c.closed
+        && v.len() > 1
+        && let (Some(&f), Some(&l)) = (v.first(), v.last())
+        && dist(f, l) <= EPS
+    {
+        v.pop();
+    }
+    if v.len() < 2 {
+        return Err("曲線の点が足りません。".into());
+    }
+    if v.len() > MAX_POINTS * 2 {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    Ok(v)
+}
+
+/// Vertices as a walkable path; a closed curve returns to its first point.
+fn open_path(c: &Curve) -> R<Vec<P>> {
+    let mut v = vertices(c)?;
+    if c.closed
+        && let Some(&f) = v.first()
+    {
+        v.push(f);
+    }
+    Ok(v)
+}
+
+/// Path for sampling-based nodes: exact non-polyline curves are sampled densely.
+fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    let curved = c
+        .geometry
+        .as_ref()
+        .filter(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1));
+    let Some(gm) = curved else {
+        let mut path = open_path(c)?;
+        path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+        return check_path(path);
+    };
+    let mut path = gm.preview(DENSE, stop)?;
+    if gm.closed()?
+        && let Some(&f) = path.first()
+    {
+        path.push(f);
+    }
+    path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    check_path(path)
+}
+
+fn check_path(path: Vec<P>) -> R<Vec<P>> {
+    if path.len() < 2 {
+        return Err("曲線の長さがほぼ 0 です。".into());
+    }
+    if path.iter().any(|p| !finite_point(*p)) {
+        return Err("曲線の座標が大きすぎます。".into());
+    }
+    Ok(path)
+}
+
+fn cumulative(path: &[P]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut total = 0.;
+    for (k, p) in path.iter().enumerate() {
+        if k > 0 {
+            total += dist(path[k - 1], *p);
+        }
+        out.push(total);
+    }
+    out
+}
+
+/// Point at arc length `s` (clamped) along the path; `cum` comes from `cumulative`.
+fn point_on(path: &[P], cum: &[f64], s: f64) -> P {
+    if path.len() < 2 || cum.len() != path.len() {
+        return path.first().copied().unwrap_or([0.; 3]);
+    }
+    let total = cum.last().copied().unwrap_or(0.);
+    let s = s.clamp(0., total);
+    let idx = cum.partition_point(|x| *x < s).clamp(1, path.len() - 1);
+    let span = cum[idx] - cum[idx - 1];
+    let t = if span > EPS {
+        (s - cum[idx - 1]) / span
+    } else {
+        0.
+    };
+    lerp(path[idx - 1], path[idx], t.clamp(0., 1.))
+}
+
+/// The part of the path between two arc lengths.
+fn sub_path(path: &[P], cum: &[f64], s0: f64, s1: f64) -> Vec<P> {
+    let mut out = vec![point_on(path, cum, s0)];
+    for (p, c) in path.iter().zip(cum) {
+        if *c > s0 + 1e-9 && *c < s1 - 1e-9 {
+            out.push(*p);
+        }
+    }
+    out.push(point_on(path, cum, s1));
+    out
+}
+
+/// `count` points (>= 2) spaced evenly by arc length, ends included.
+fn sample_even(path: &[P], count: usize) -> Vec<P> {
+    let cum = cumulative(path);
+    let total = cum.last().copied().unwrap_or(0.);
+    let last = (count.max(2) - 1) as f64;
+    (0..count.max(2))
+        .map(|k| point_on(path, &cum, total * k as f64 / last))
+        .collect()
+}
+
+/// A new polyline curve value with exact degree-1 geometry.
+fn poly_value(mut points: Vec<P>, closed: bool) -> R<Value> {
+    points.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
+    if closed
+        && points.len() > 1
+        && let (Some(&f), Some(&l)) = (points.first(), points.last())
+        && dist(f, l) <= 1e-9
+    {
+        points.pop();
+    }
+    if points.iter().any(|p| !finite_point(*p)) {
+        return Err("曲線の座標が大きすぎます。".into());
+    }
+    if points.len() < if closed { 3 } else { 2 } {
+        return Err("この設定では曲線が残りません。値を調整してください。".into());
+    }
+    if points.len() > MAX_POINTS * 2 {
+        return Err("曲線の点が多すぎます。".into());
+    }
+    let geometry = CurveGeometry::nurbs(NurbsCurve::polyline(points.clone(), closed)?);
+    Ok(Value::Curve(Arc::new(Curve {
+        points,
+        closed,
+        geometry: Some(geometry),
+    })))
+}
+
+fn geometry_curve(gm: CurveGeometry, segments: usize, stop: &dyn Fn() -> bool) -> R<Value> {
+    let closed = gm.closed()?;
+    let points = gm.preview(segments, stop)?;
+    if points.len() < 2 || points.iter().any(|p| !finite_point(*p)) {
+        return Err("曲線の表示点を作れませんでした。".into());
+    }
+    Ok(Value::Curve(Arc::new(Curve {
+        points,
+        closed,
+        geometry: Some(gm),
+    })))
+}
+
+// ---------------------------------------------------------------- fitting
+
+/// Symmetric 3x3 eigen-decomposition by Jacobi rotations: (values, vectors as columns).
+fn jacobi(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
+    let mut v = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    for _ in 0..64 {
+        let (mut p, mut q, mut big) = (0usize, 1usize, a[0][1].abs());
+        if a[0][2].abs() > big {
+            (p, q, big) = (0, 2, a[0][2].abs());
+        }
+        if a[1][2].abs() > big {
+            (p, q, big) = (1, 2, a[1][2].abs());
+        }
+        let trace = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
+        if big <= 1e-15 * trace || big == 0. {
+            break;
+        }
+        let theta = (a[q][q] - a[p][p]) / (2. * a[p][q]);
+        let sign = if theta >= 0. { 1. } else { -1. };
+        let t = sign / (theta.abs() + (theta * theta + 1.).sqrt());
+        let c = 1. / (t * t + 1.).sqrt();
+        let s = t * c;
+        for k in 0..3 {
+            let (akp, akq) = (a[k][p], a[k][q]);
+            a[k][p] = c * akp - s * akq;
+            a[k][q] = s * akp + c * akq;
+        }
+        for k in 0..3 {
+            let (apk, aqk) = (a[p][k], a[q][k]);
+            a[p][k] = c * apk - s * aqk;
+            a[q][k] = s * apk + c * aqk;
+        }
+        for k in 0..3 {
+            let (vkp, vkq) = (v[k][p], v[k][q]);
+            v[k][p] = c * vkp - s * vkq;
+            v[k][q] = s * vkp + c * vkq;
+        }
+    }
+    ([a[0][0], a[1][1], a[2][2]], v)
+}
+
+struct Fit {
+    center: P,
+    /// Principal axes, largest spread first; the last one is the best-fit plane normal.
+    axes: [P; 3],
+}
+
+fn principal_axes(points: &[P]) -> R<Fit> {
+    if points.len() < 2 {
+        return Err("点が足りません。".into());
+    }
+    let nf = points.len() as f64;
+    let center = scale(points.iter().fold([0.; 3], |acc, p| add(acc, *p)), 1. / nf);
+    let mut m = [[0.; 3]; 3];
+    for p in points {
+        let d = sub(*p, center);
+        for r in 0..3 {
+            for q in 0..3 {
+                m[r][q] += d[r] * d[q];
+            }
+        }
+    }
+    let (values, vectors) = jacobi(m);
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|x, y| values[*y].total_cmp(&values[*x]));
+    let axis = |k: usize| -> P {
+        let col = order[k];
+        [vectors[0][col], vectors[1][col], vectors[2][col]]
+    };
+    Ok(Fit {
+        center,
+        axes: [axis(0), axis(1), axis(2)],
+    })
+}
+
+/// Least-squares circle (Kasa fit) in the best-fit plane: (center, normal, radius).
+fn fit_circle(points: &[P]) -> R<(P, P, f64)> {
+    if points.len() < 3 {
+        return Err("円をあてはめるには 3 点以上が必要です。".into());
+    }
+    let fit = principal_axes(points)?;
+    let (e1, e2) = (fit.axes[0], fit.axes[1]);
+    let normal = unit(cross(e1, e2)).ok_or("点が一直線に近く、円を決められません。")?;
+    let (mut sxx, mut sxy, mut syy, mut sxz, mut syz, mut sz) = (0., 0., 0., 0., 0., 0.);
+    for p in points {
+        let d = sub(*p, fit.center);
+        let (x, y) = (dot(d, e1), dot(d, e2));
+        let z = x * x + y * y;
+        sxx += x * x;
+        sxy += x * y;
+        syy += y * y;
+        sxz += x * z;
+        syz += y * z;
+        sz += z;
+    }
+    let det = sxx * syy - sxy * sxy;
+    if det.abs() <= 1e-12 * sxx.abs().max(1e-300) * syy.abs().max(1e-300) {
+        return Err("点が一直線に近く、円を決められません。".into());
+    }
+    let a = (sxz * syy - syz * sxy) / det;
+    let b = (sxx * syz - sxy * sxz) / det;
+    let k = sz / points.len() as f64;
+    let (cx, cy) = (a / 2., b / 2.);
+    let r2 = k + cx * cx + cy * cy;
+    if !(r2.is_finite() && r2 > EPS) {
+        return Err("円の半径を決められません。".into());
+    }
+    let center = add(fit.center, add(scale(e1, cx), scale(e2, cy)));
+    if !finite_point(center) {
+        return Err("円が大きすぎます。".into());
+    }
+    Ok((center, normal, r2.sqrt()))
+}
+
+/// Points of a curve for fitting: no repeated closing point.
+fn fit_points(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    let mut path = dense_path(c, stop)?;
+    if let (Some(&f), Some(&l)) = (path.first(), path.last())
+        && path.len() > 2
+        && dist(f, l) <= 1e-9
+    {
+        path.pop();
+    }
+    Ok(path)
+}
+
+// ---------------------------------------------------------------- segment geometry
+
+/// Cross product with the subtracted product's rounding error recovered.
+fn robust_cross(a: P, b: P) -> P {
+    std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let q = a[k] * b[j];
+        a[j].mul_add(b[k], -q) + (-a[k]).mul_add(b[j], q)
+    })
+}
+
+/// Closest points of two segments (clamped to both segments).
+pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
+    let d1 = sub(q1, p1);
+    let d2 = sub(q2, p2);
+    let r = sub(p1, p2);
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    let tiny = 1e-24;
+    let (s, t);
+    if a <= tiny && e <= tiny {
+        return (p1, p2);
+    }
+    if a <= tiny {
+        s = 0.;
+        t = (f / e).clamp(0., 1.);
+    } else {
+        let c = dot(d1, r);
+        if e <= tiny {
+            t = 0.;
+            s = (-c / a).clamp(0., 1.);
+        } else {
+            let b = dot(d1, d2);
+            let denom = a * e - b * b;
+            let mut s1 = if denom > 1e-12 * a * e {
+                (b * f - c * e) / denom
+            } else {
+                // A small Gram determinant can lose every significant bit.
+                // The perpendicular direction is still usable for shallow
+                // crossings; keep the old tie if it yields no usable square.
+                let n = robust_cross(d1, d2);
+                let n2 = dot(n, n);
+                if n2 > 0. {
+                    dot(robust_cross(d2, r), n) / n2
+                } else {
+                    0.
+                }
+            }
+            .clamp(0., 1.);
+            let mut t1 = (b * s1 + f) / e;
+            if t1 < 0. {
+                t1 = 0.;
+                s1 = (-c / a).clamp(0., 1.);
+            } else if t1 > 1. {
+                t1 = 1.;
+                s1 = ((b - c) / a).clamp(0., 1.);
+            }
+            s = s1;
+            t = t1;
+        }
+    }
+    (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
+}
+
+/// Closest pair of points between two paths, with its distance.
+fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> {
+    if pa.len().saturating_mul(pb.len()) > 16_000_000 {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    let mut best = (pa[0], pb[0], f64::INFINITY);
+    for wa in pa.windows(2) {
+        cancelled(stop)?;
+        for wb in pb.windows(2) {
+            let (x, y) = closest_segments(wa[0], wa[1], wb[0], wb[1]);
+            let d = dist(x, y);
+            if d < best.2 {
+                best = (x, y, d);
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
+fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
+    let mut out = Vec::new();
+    for (k, w) in path.windows(2).enumerate() {
+        let fa = w[0][axis] - position;
+        let fb = w[1][axis] - position;
+        if (fa >= 0.) != (fb >= 0.) {
+            let t = fa / (fa - fb);
+            out.push((lerp(w[0], w[1], t.clamp(0., 1.)), k));
+        }
+    }
+    out
+}
+
+/// Discrete contacts along a sampled path. Crossing a segment interior or visiting
+/// an on-plane vertex are distinct cases; the latter must not depend on which
+/// half-space the neighboring segments occupy.
+fn plane_contact_points(path: &[P], closed: bool, axis: usize, position: f64) -> Vec<P> {
+    // dense_path represents a closed path by appending its starting point.
+    let looped = closed && path.len() > 1 && path.first() == path.last();
+    let count = path.len() - usize::from(looped);
+    let mut out = Vec::new();
+    for k in 0..count {
+        let p = path[k];
+        let next = path.get(k + 1);
+        if p[axis] == position {
+            let prev = if k > 0 {
+                path.get(k - 1)
+            } else if looped {
+                path.get(count - 1)
+            } else {
+                None
+            };
+            // Don't emit samples inside a coincident interval. Its endpoints
+            // are reported only where the sampled curve enters or leaves it.
+            if prev.into_iter().chain(next).any(|q| q[axis] != position) {
+                out.push(p);
+            }
+        } else if let Some(&q) = next
+            && ((p[axis] < position && q[axis] > position)
+                || (p[axis] > position && q[axis] < position))
+        {
+            let t = (position - p[axis]) / (q[axis] - p[axis]);
+            let mut hit = lerp(p, q, t.clamp(0., 1.));
+            hit[axis] = position;
+            out.push(hit);
+        }
+    }
+    out
+}
+
+fn axis_of(a: &[&Value], k: usize) -> R<usize> {
+    let v = num(a, k)?;
+    if v == 0. || v == 1. || v == 2. {
+        Ok(v as usize)
+    } else {
+        Err("平面の向きは 0（X）・1（Y）・2（Z）のどれかにしてください。".into())
+    }
+}
+
+/// Winding test in XY: 0 outside, 1 on the curve, 2 inside.
+fn locate_in_xy(path: &[P], p: P) -> u8 {
+    let mut inside = false;
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = abx * abx + aby * aby;
+        let t = if len2 > EPS {
+            (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let (cx, cy) = (a[0] + abx * t, a[1] + aby * t);
+        let near = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+        if near <= 1e-9 * (1. + len2.sqrt()) {
+            return 1;
+        }
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) * abx / (b[1] - a[1]);
+            if p[0] < x {
+                inside = !inside;
+            }
+        }
+    }
+    if inside { 2 } else { 0 }
+}
+
+// ---------------------------------------------------------------- corner rounding
+
+/// Rebuilds a polyline, replacing every corner by the points `corner` returns.
+fn map_corners(v: &[P], closed: bool, corner: impl Fn(P, P, P) -> Vec<P>) -> Vec<P> {
+    let count = v.len();
+    let mut out = Vec::with_capacity(count * 2);
+    for k in 0..count {
+        let edge_vertex = !closed && (k == 0 || k + 1 == count);
+        if edge_vertex {
+            out.push(v[k]);
+            continue;
+        }
+        let prev = v[(k + count - 1) % count];
+        let next = v[(k + 1) % count];
+        out.extend(corner(prev, v[k], next));
+    }
+    out
+}
+
+fn fillet_corner(a: P, b: P, c: P, radius: f64, steps: usize) -> Vec<P> {
+    let (u, w) = (sub(a, b), sub(c, b));
+    let (lu, lw) = (length(u), length(w));
+    if lu <= EPS || lw <= EPS {
+        return vec![b];
+    }
+    let (uu, ww) = (scale(u, 1. / lu), scale(w, 1. / lw));
+    let theta = dot(uu, ww).clamp(-1., 1.).acos();
+    if !(1e-6..=PI - 1e-6).contains(&theta) {
+        return vec![b];
+    }
+    let half = theta / 2.;
+    let tangent = (radius / half.tan()).min(0.5 * lu.min(lw));
+    let r = tangent * half.tan();
+    let Some(bis) = unit(add(uu, ww)) else {
+        return vec![b];
+    };
+    let center = add(b, scale(bis, r / half.sin()));
+    let t1 = add(b, scale(uu, tangent));
+    let t2 = add(b, scale(ww, tangent));
+    let (v1, v2) = (sub(t1, center), sub(t2, center));
+    let phi = PI - theta;
+    let sin_phi = phi.sin();
+    (0..=steps)
+        .map(|k| {
+            let s = k as f64 / steps as f64;
+            let (w1, w2) = (((1. - s) * phi).sin() / sin_phi, (s * phi).sin() / sin_phi);
+            add(center, add(scale(v1, w1), scale(v2, w2)))
+        })
+        .collect()
+}
+
+fn chamfer_corner(a: P, b: P, c: P, distance: f64) -> Vec<P> {
+    let (u, w) = (sub(a, b), sub(c, b));
+    let (lu, lw) = (length(u), length(w));
+    if lu <= EPS || lw <= EPS {
+        return vec![b];
+    }
+    let (uu, ww) = (scale(u, 1. / lu), scale(w, 1. / lw));
+    if dot(uu, ww) <= -1. + 1e-9 {
+        return vec![b];
+    }
+    let t = distance.min(0.5 * lu.min(lw));
+    vec![add(b, scale(uu, t)), add(b, scale(ww, t))]
+}
+
+// ---------------------------------------------------------------- catenary
+
+/// Points of a hanging chain of the given length between two points (gravity -Z).
+fn catenary(start: P, end: P, rope: f64, samples: usize) -> R<Vec<P>> {
+    let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
+    let h = (dx * dx + dy * dy).sqrt();
+    let chord = (h * h + dz * dz).sqrt();
+    if h <= 1e-9 {
+        return Err("2 点が真上と真下に並んでいます。水平方向にずらしてください。".into());
+    }
+    if rope <= chord * (1. + 1e-9) {
+        return Err("ひもの長さを 2 点間の距離より長くしてください。".into());
+    }
+    let span = (rope * rope - dz * dz).sqrt();
+    // Solve 2 a sinh(h / 2a) = span for a (the left side falls as a grows).
+    let (mut lo, mut hi) = (h / 1400., h.max(rope) * 1e6);
+    for _ in 0..200 {
+        let a = 0.5 * (lo + hi);
+        if 2. * a * (h / (2. * a)).sinh() > span {
+            lo = a;
+        } else {
+            hi = a;
+        }
+    }
+    let a = 0.5 * (lo + hi);
+    let x0 = h / 2. - a * (dz / rope).atanh();
+    let c = -a * (x0 / a).cosh();
+    let dir = [dx / h, dy / h];
+    Ok((0..=samples)
+        .map(|k| {
+            let x = h * k as f64 / samples as f64;
+            let z = a * ((x - x0) / a).cosh() + c;
+            [start[0] + dir[0] * x, start[1] + dir[1] * x, start[2] + z]
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------- surfaces
+
+fn clamped_knots(count: usize, degree: usize) -> Vec<f64> {
+    let mut k = vec![0.; degree + 1];
+    let inner = count - degree - 1;
+    for j in 1..=inner {
+        k.push(j as f64 / (inner + 1) as f64);
+    }
+    k.extend(vec![1.; degree + 1]);
+    k
+}
+
+/// A tensor-product surface from a grid (index = i * count_v + j) of control points.
+fn grid_surface(
+    points: Vec<P>,
+    count_u: usize,
+    count_v: usize,
+    degree: usize,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
+    if count_u < 2 || count_v < 2 || count_u > MAX_GRID || count_v > MAX_GRID {
+        return Err(format!("格子の点数は 2〜{MAX_GRID} にしてください。"));
+    }
+    if points.len() != count_u * count_v {
+        return Err("点の数が格子の大きさと合いません。".into());
+    }
+    if points.iter().any(|p| !finite_point(*p)) {
+        return Err("曲面の座標が大きすぎます。".into());
+    }
+    let pu = degree.min(count_u - 1).max(1);
+    let pv = degree.min(count_v - 1).max(1);
+    let weights = vec![1.; points.len()];
+    let surface = NurbsSurface::new(
+        count_u,
+        count_v,
+        pu,
+        pv,
+        clamped_knots(count_u, pu),
+        clamped_knots(count_v, pv),
+        points,
+        weights,
+    )?;
+    Ok(Value::Surface(Arc::new(SurfaceValue::new(
+        Surface::nurbs(surface),
+        stop,
+    )?)))
+}
+
+/// Part of a surface between two UV ranges, as a sampled (or, for planes, exact) surface.
+fn isotrim(
+    s: &Surface,
+    u: [f64; 2],
+    v: [f64; 2],
+    samples: usize,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
+    if u[1] - u[0] < 1e-6 || v[1] - v[0] < 1e-6 {
+        return Err("終了は開始より大きくしてください（0〜1 の範囲）。".into());
+    }
+    if s.name() == "Plane" {
+        let at = |a: f64, b: f64| s.evaluate(a, b).map(|x| x.point);
+        let surface = NurbsSurface::bilinear(
+            at(u[0], v[0])?,
+            at(u[0], v[1])?,
+            at(u[1], v[0])?,
+            at(u[1], v[1])?,
+        )?;
+        return Ok(Value::Surface(Arc::new(SurfaceValue::new(
+            Surface::nurbs(surface),
+            stop,
+        )?)));
+    }
+    let count = samples + 1;
+    let mut points = Vec::with_capacity(count * count);
+    for a in 0..count {
+        cancelled(stop)?;
+        let uu = u[0] + (u[1] - u[0]) * a as f64 / samples as f64;
+        for b in 0..count {
+            let vv = v[0] + (v[1] - v[0]) * b as f64 / samples as f64;
+            points.push(s.evaluate(uu.clamp(0., 1.), vv.clamp(0., 1.))?.point);
+        }
+    }
+    grid_surface(points, count, count, 1, stop)
+}
+
+/// Reverses a path when its far end is closer to `want` than its start.
+fn oriented(mut path: Vec<P>, want: P) -> Vec<P> {
+    if let (Some(&f), Some(&l)) = (path.first(), path.last())
+        && dist(l, want) < dist(f, want)
+    {
+        path.reverse();
+    }
+    path
+}
+
+/// The largest endpoint gap for the named bottom/top/left/right sides.
+fn coons_gap(paths: &[Vec<P>; 4], reversed: usize) -> f64 {
+    let [bottom, top, left, right]: [[P; 2]; 4] = std::array::from_fn(|i| {
+        let path = &paths[i];
+        let ends = [path[0], path[path.len() - 1]];
+        if reversed & (1 << i) == 0 {
+            ends
+        } else {
+            [ends[1], ends[0]]
+        }
+    });
+    [
+        dist(left[0], bottom[0]),
+        dist(right[0], bottom[1]),
+        dist(top[0], left[1]),
+        dist(right[1], top[1]),
+    ]
+    .into_iter()
+    .fold(0., f64::max)
+}
+
+fn coons_surface(
+    a: &[&Value],
+    samples: usize,
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+) -> R<Value> {
+    let bottom = dense_path(curve_at(a, 0)?, stop)?;
+    let top = dense_path(curve_at(a, 1)?, stop)?;
+    let left = dense_path(curve_at(a, 2)?, stop)?;
+    let right = dense_path(curve_at(a, 3)?, stop)?;
+    let (p00, p10) = (bottom[0], bottom[bottom.len() - 1]);
+    let left = oriented(left, p00);
+    let right = oriented(right, p10);
+    let p01 = left[left.len() - 1];
+    let top = oriented(top, p01);
+    let mut paths = [bottom, top, left, right];
+    let mut gap = coons_gap(&paths, 0);
+    if gap > tolerance {
+        // Preserve the original orientation whenever it works. Otherwise try
+        // just the 15 remaining orientations, including a reversed bottom.
+        let mut mask = 0;
+        for candidate in 1..16 {
+            let candidate_gap = coons_gap(&paths, candidate);
+            if candidate_gap < gap {
+                (mask, gap) = (candidate, candidate_gap);
+            }
+        }
+        if gap > tolerance {
+            return Err(
+                "4 本の曲線の端がつながっていません。端を合わせるか、許容差を大きくしてください。"
+                    .into(),
+            );
+        }
+        for (i, path) in paths.iter_mut().enumerate() {
+            if mask & (1 << i) != 0 {
+                path.reverse();
+            }
+        }
+    }
+    let [bottom, top, left, right] = paths;
+    let (p00, p10) = (bottom[0], bottom[bottom.len() - 1]);
+    let (p01, p11) = (left[left.len() - 1], top[top.len() - 1]);
+    let count = samples + 1;
+    let (cb, ct) = (sample_even(&bottom, count), sample_even(&top, count));
+    let (cl, cr) = (sample_even(&left, count), sample_even(&right, count));
+    let mut points = Vec::with_capacity(count * count);
+    for ii in 0..count {
+        let u = ii as f64 / samples as f64;
+        for jj in 0..count {
+            cancelled(stop)?;
+            let v = jj as f64 / samples as f64;
+            let mut p = [0.; 3];
+            for k in 0..3 {
+                let ruled_v = (1. - v) * cb[ii][k] + v * ct[ii][k];
+                let ruled_u = (1. - u) * cl[jj][k] + u * cr[jj][k];
+                let bilinear = (1. - u) * (1. - v) * p00[k]
+                    + u * (1. - v) * p10[k]
+                    + (1. - u) * v * p01[k]
+                    + u * v * p11[k];
+                p[k] = ruled_v + ruled_u - bilinear;
+            }
+            points.push(p);
+        }
+    }
+    grid_surface(points, count, count, 1, stop)
+}
+
+/// Nearest normalized UV; use native knot cells when present.
+fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> {
+    cancelled(stop)?;
+    if let Some([u, v]) = s.closest_plane_uv(target)? {
+        return Ok((u, v));
+    }
+    if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
+        return Ok((u, v));
+    }
+    const COARSE: usize = 24;
+    let cost = |u: f64, v: f64| -> R<f64> { Ok(dist(s.evaluate(u, v)?.point, target)) };
+    let (mut bu, mut bv, mut best) = (0., 0., f64::INFINITY);
+    for a in 0..=COARSE {
+        cancelled(stop)?;
+        for b in 0..=COARSE {
+            let (u, v) = (a as f64 / COARSE as f64, b as f64 / COARSE as f64);
+            let d = cost(u, v)?;
+            if d < best {
+                (bu, bv, best) = (u, v, d);
+            }
+        }
+    }
+    let mut step = 1. / COARSE as f64;
+    for _ in 0..200 {
+        cancelled(stop)?;
+        if step < 1e-10 {
+            break;
+        }
+        let mut improved = false;
+        for (du, dv) in [
+            (1., 0.),
+            (-1., 0.),
+            (0., 1.),
+            (0., -1.),
+            (1., 1.),
+            (1., -1.),
+            (-1., 1.),
+            (-1., -1.),
+        ] {
+            let (u, v) = (
+                (bu + du * step).clamp(0., 1.),
+                (bv + dv * step).clamp(0., 1.),
+            );
+            let d = cost(u, v)?;
+            if d < best - 1e-15 {
+                (bu, bv, best) = (u, v, d);
+                improved = true;
+            }
+        }
+        if !improved {
+            step *= 0.5;
+        }
+    }
+    Ok((bu, bv))
+}
+
+// ---------------------------------------------------------------- item nodes
+
+pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    cancelled(stop)?;
+    match kind {
+        K::CurveSegmentLengths => {
+            let path = open_path(curve_at(a, 0)?)?;
+            Ok(path
+                .windows(2)
+                .map(|w| Value::Number(dist(w[0], w[1])))
+                .collect())
+        }
+        K::CurvePlanarCheck => {
+            let tolerance = num(a, 1)?;
+            let points = fit_points(curve_at(a, 0)?, stop)?;
+            if points.len() <= 3 {
+                return flag(true);
+            }
+            let fit = principal_axes(&points)?;
+            let normal = fit.axes[2];
+            let worst = points
+                .iter()
+                .map(|p| dot(sub(*p, fit.center), normal).abs())
+                .fold(0., f64::max);
+            flag(worst <= tolerance)
+        }
+        K::CurveKinks => {
+            let c = curve_at(a, 0)?;
+            let threshold = num(a, 1)?.to_radians();
+            let v = vertices(c)?;
+            let count = v.len();
+            let mut out = Vec::new();
+            for k in 0..count {
+                if !c.closed && (k == 0 || k + 1 == count) {
+                    continue;
+                }
+                let into = sub(v[k], v[(k + count - 1) % count]);
+                let outof = sub(v[(k + 1) % count], v[k]);
+                let (Some(x), Some(y)) = (unit(into), unit(outof)) else {
+                    continue;
+                };
+                if dot(x, y).clamp(-1., 1.).acos() > threshold {
+                    out.push(point_value(v[k])?);
+                }
+            }
+            Ok(out)
+        }
+        K::PointInCurve => {
+            let c = curve_at(a, 0)?;
+            if !c.closed {
+                return Err("閉じた曲線を接続してください。".into());
+            }
+            let path = dense_path(c, stop)?;
+            number(f64::from(locate_in_xy(&path, point_at_arg(a, 1)?)))
+        }
+        K::CurveDistance | K::CurveNearestPoints => {
+            let pa = dense_path(curve_at(a, 0)?, stop)?;
+            let pb = dense_path(curve_at(a, 1)?, stop)?;
+            let (x, y, d) = closest_paths(&pa, &pb, stop)?;
+            if kind == K::CurveDistance {
+                number(d)
+            } else {
+                Ok(vec![point_value(x)?, point_value(y)?])
+            }
+        }
+        K::CurveSelfIntersection => {
+            let tolerance = num(a, 1)?;
+            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let closed = curve_at(a, 0)?.closed;
+            let segments = path.len() - 1;
+            if segments > MAX_POINTS {
+                return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+            }
+            let merge = (2. * tolerance).max(1e-6);
+            let mut found: Vec<P> = Vec::new();
+            for s in 0..segments {
+                cancelled(stop)?;
+                for t in s + 2..segments {
+                    if closed && s == 0 && t == segments - 1 {
+                        continue;
+                    }
+                    let (x, y) = closest_segments(path[s], path[s + 1], path[t], path[t + 1]);
+                    if dist(x, y) <= tolerance {
+                        let mid = lerp(x, y, 0.5);
+                        if found.iter().all(|f| dist(*f, mid) > merge) {
+                            found.push(mid);
+                            if found.len() >= 1024 {
+                                return Err("交点が多すぎます。許容差を小さくしてください。".into());
+                            }
+                        }
+                    }
+                }
+            }
+            found.into_iter().map(point_value).collect()
+        }
+        K::CurveCircleCenter | K::CurveCircleRadius => {
+            let points = fit_points(curve_at(a, 0)?, stop)?;
+            let (center, _, radius) = fit_circle(&points)?;
+            if kind == K::CurveCircleCenter {
+                Ok(vec![point_value(center)?])
+            } else {
+                number(radius)
+            }
+        }
+        K::CurveDivideDistance => {
+            let step = num(a, 1)?;
+            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let mut out = vec![path[0]];
+            let mut current = path[0];
+            let mut start = path[0];
+            let mut s = 0usize;
+            while s + 1 < path.len() {
+                cancelled(stop)?;
+                let b = path[s + 1];
+                let dv = sub(b, start);
+                let w = sub(start, current);
+                let qa = dot(dv, dv);
+                let qb = 2. * dot(dv, w);
+                let qc = dot(w, w) - step * step;
+                let disc = qb * qb - 4. * qa * qc;
+                // qa is squared length, not a distance. A nonzero short edge
+                // can hold the next chord crossing just as a long one can.
+                if qa > 0. && qc <= 0. && disc >= 0. && dist(b, current) >= step - 1e-12 {
+                    let t = ((-qb + disc.sqrt()) / (2. * qa)).clamp(0., 1.);
+                    current = add(start, scale(dv, t));
+                    start = current;
+                    out.push(current);
+                    if out.len() > MAX_POINTS {
+                        return Err("点が多すぎます。距離を大きくしてください。".into());
+                    }
+                } else {
+                    s += 1;
+                    start = path.get(s).copied().unwrap_or(b);
+                }
+            }
+            out.into_iter().map(point_value).collect()
+        }
+        K::CurveDashPattern => {
+            let (dash, gap, offset) = (num(a, 1)?, num(a, 2)?, num(a, 3)?);
+            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let cum = cumulative(&path);
+            let total = cum.last().copied().unwrap_or(0.);
+            let period = dash + gap;
+            if total / period > MAX_PIECES as f64 {
+                return Err("破線の数が多すぎます。線の長さを大きくしてください。".into());
+            }
+            let shift = offset % period;
+            let mut out = Vec::new();
+            let mut k = 0.;
+            loop {
+                let begin = -shift + k * period;
+                if begin >= total - 1e-9 {
+                    break;
+                }
+                let (s0, s1) = (begin.max(0.), (begin + dash).min(total));
+                if s1 - s0 > 1e-9 {
+                    out.push(poly_value(sub_path(&path, &cum, s0, s1), false)?);
+                }
+                k += 1.;
+            }
+            Ok(out)
+        }
+        K::CurveContour => {
+            let axis = axis_of(a, 1)?;
+            let (start, distance) = (num(a, 2)?, num(a, 3)?);
+            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let lo = path.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let hi = path
+                .iter()
+                .map(|p| p[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            let first = ((lo - start) / distance).ceil();
+            let last = ((hi - start) / distance).floor();
+            if last - first > 1024. {
+                return Err("断面の数が多すぎます。間隔を大きくしてください。".into());
+            }
+            let mut out = Vec::new();
+            let mut k = first;
+            while k <= last {
+                cancelled(stop)?;
+                for (p, _) in plane_hits(&path, axis, start + k * distance) {
+                    out.push(point_value(p)?);
+                }
+                k += 1.;
+            }
+            Ok(out)
+        }
+        K::CurvePlaneIntersect => {
+            let axis = axis_of(a, 1)?;
+            let c = curve_at(a, 0)?;
+            let path = dense_path(c, stop)?;
+            plane_contact_points(&path, c.closed, axis, num(a, 2)?)
+                .into_iter()
+                .map(point_value)
+                .collect()
+        }
+        K::CurveSplitByPlane => {
+            let axis = axis_of(a, 1)?;
+            let position = num(a, 2)?;
+            let c = curve_at(a, 0)?;
+            let path = dense_path(c, stop)?;
+            let hits = plane_hits(&path, axis, position);
+            if hits.is_empty() {
+                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+            }
+            let mut pieces: Vec<Vec<P>> = Vec::new();
+            let mut current = vec![path[0]];
+            let mut next_hit = 0usize;
+            for k in 0..path.len() - 1 {
+                if let Some((p, seg)) = hits.get(next_hit)
+                    && *seg == k
+                {
+                    current.push(*p);
+                    pieces.push(std::mem::replace(&mut current, vec![*p]));
+                    next_hit += 1;
+                }
+                current.push(path[k + 1]);
+            }
+            pieces.push(current);
+            if c.closed && pieces.len() > 1 {
+                let head = pieces.remove(0);
+                if let Some(last) = pieces.last_mut() {
+                    last.extend(head.into_iter().skip(1));
+                }
+            }
+            let mut out = Vec::new();
+            for piece in pieces {
+                if piece.len() >= 2 && piece.windows(2).any(|w| dist(w[0], w[1]) > 1e-9) {
+                    out.push(poly_value(piece, false)?);
+                }
+            }
+            Ok(out)
+        }
+        K::CurveTrimEnds => {
+            let (cut_start, cut_end) = (num(a, 1)?, num(a, 2)?);
+            let path = dense_path(curve_at(a, 0)?, stop)?;
+            let cum = cumulative(&path);
+            let total = cum.last().copied().unwrap_or(0.);
+            if cut_start + cut_end >= total - 1e-9 {
+                return Err("切り詰める長さが曲線の長さ以上です。小さくしてください。".into());
+            }
+            Ok(vec![poly_value(
+                sub_path(&path, &cum, cut_start, total - cut_end),
+                false,
+            )?])
+        }
+        K::CurveExtend => {
+            let c = curve_at(a, 0)?;
+            if c.closed {
+                return Err("閉じた曲線は延長できません。開いた曲線を接続してください。".into());
+            }
+            let (ext_start, ext_end) = (num(a, 1)?, num(a, 2)?);
+            let path = dense_path(c, stop)?;
+            let n = path.len();
+            let mut out = Vec::with_capacity(n + 2);
+            if ext_start > 0. {
+                // The first display chord is a secant, not the endpoint tangent.
+                let head = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(0.).ok())
+                    .map(|t| scale(t, -1.))
+                    .or_else(|| unit(sub(path[0], path[1])))
+                    .ok_or("始点の向きを決められません。")?;
+                out.push(add(path[0], scale(head, ext_start)));
+            }
+            out.extend_from_slice(&path);
+            if ext_end > 0. {
+                let tail = c
+                    .geometry
+                    .as_ref()
+                    .and_then(|g| g.tangent(1.).ok())
+                    .or_else(|| unit(sub(path[n - 1], path[n - 2])))
+                    .ok_or("終点の向きを決められません。")?;
+                out.push(add(path[n - 1], scale(tail, ext_end)));
+            }
+            Ok(vec![poly_value(out, false)?])
+        }
+        K::PolylineFillet => {
+            let c = curve_at(a, 0)?;
+            let radius = num(a, 1)?;
+            let steps = num(a, 2)? as usize;
+            let v = vertices(c)?;
+            let out = map_corners(&v, c.closed, |p, q, r| {
+                fillet_corner(p, q, r, radius, steps)
+            });
+            Ok(vec![poly_value(out, c.closed)?])
+        }
+        K::PolylineChamfer => {
+            let c = curve_at(a, 0)?;
+            let distance = num(a, 1)?;
+            let v = vertices(c)?;
+            let out = map_corners(&v, c.closed, |p, q, r| chamfer_corner(p, q, r, distance));
+            Ok(vec![poly_value(out, c.closed)?])
+        }
+        K::CurveSeam => {
+            let c = curve_at(a, 0)?;
+            if !c.closed {
+                return Err("閉じた曲線を接続してください。".into());
+            }
+            let position = num(a, 1)?;
+            // Both ends of the normalized range denote the original seam.
+            // A no-op must not replace an exact curve with its sampled polyline.
+            if position == 0. || position == 1. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
+            let path = dense_path(c, stop)?;
+            let cum = cumulative(&path);
+            let total = cum.last().copied().unwrap_or(0.);
+            let at = position * total;
+            let mut out = vec![point_on(&path, &cum, at)];
+            let last = path.len() - 1;
+            for k in 1..last {
+                if cum[k] > at + 1e-9 {
+                    out.push(path[k]);
+                }
+            }
+            for k in 0..last {
+                if cum[k] < at - 1e-9 {
+                    out.push(path[k]);
+                }
+            }
+            Ok(vec![poly_value(out, true)?])
+        }
+        K::CurveToPolyline => {
+            let c = curve_at(a, 0)?;
+            let segments = num(a, 1)? as usize;
+            let path = dense_path(c, stop)?;
+            let mut out = sample_even(&path, segments + 1);
+            if c.closed {
+                out.pop();
+            }
+            Ok(vec![poly_value(out, c.closed)?])
+        }
+        K::PolylineCollapse => {
+            let c = curve_at(a, 0)?;
+            let min_length = num(a, 1)?;
+            let v = vertices(c)?;
+            let mut out: Vec<P> = vec![v[0]];
+            for (k, p) in v.iter().enumerate().skip(1) {
+                let Some(&last) = out.last() else { break };
+                if dist(last, *p) < min_length {
+                    let is_end = !c.closed && k + 1 == v.len();
+                    let pinned = !c.closed && out.len() == 1;
+                    if pinned {
+                        // If both remaining vertices are pinned, preserve the final
+                        // edge even when its length is below the requested minimum.
+                        if is_end {
+                            out.push(*p);
+                        }
+                        continue;
+                    }
+                    let merged = if is_end { *p } else { lerp(last, *p, 0.5) };
+                    if let Some(slot) = out.last_mut() {
+                        *slot = merged;
+                    }
+                } else {
+                    out.push(*p);
+                }
+            }
+            if c.closed
+                && out.len() > 3
+                && let (Some(&f), Some(&l)) = (out.first(), out.last())
+                && dist(f, l) < min_length
+            {
+                out.pop();
+                if let Some(slot) = out.first_mut() {
+                    *slot = lerp(f, l, 0.5);
+                }
+            }
+            Ok(vec![poly_value(out, c.closed)?])
+        }
+        K::PolylineSmooth => {
+            let c = curve_at(a, 0)?;
+            let iterations = num(a, 1)? as usize;
+            let strength = num(a, 2)?;
+            let mut v = vertices(c)?;
+            let count = v.len();
+            for _ in 0..iterations {
+                cancelled(stop)?;
+                let old = v.clone();
+                for k in 0..count {
+                    if !c.closed && (k == 0 || k + 1 == count) {
+                        continue;
+                    }
+                    let mean = lerp(old[(k + count - 1) % count], old[(k + 1) % count], 0.5);
+                    v[k] = lerp(old[k], mean, strength);
+                }
+            }
+            Ok(vec![poly_value(v, c.closed)?])
+        }
+        K::CurveTween => {
+            let (ca, cb) = (curve_at(a, 0)?, curve_at(a, 1)?);
+            if ca.closed != cb.closed {
+                return Err("両方とも開いた曲線、または両方とも閉じた曲線にしてください。".into());
+            }
+            let factor = num(a, 2)?;
+            let samples = num(a, 3)? as usize;
+            if factor == 0. || factor == 1. {
+                // A blend endpoint is the original curve, not a sampled approximation.
+                return Ok(vec![(*a[usize::from(factor == 1.)]).clone()]);
+            }
+            let (pa, pb) = (dense_path(ca, stop)?, dense_path(cb, stop)?);
+            let (sa, sb) = (sample_even(&pa, samples + 1), sample_even(&pb, samples + 1));
+            let mut out: Vec<P> = sa
+                .iter()
+                .zip(&sb)
+                .map(|(x, y)| lerp(*x, *y, factor))
+                .collect();
+            if ca.closed {
+                out.pop();
+            }
+            Ok(vec![poly_value(out, ca.closed)?])
+        }
+        K::CurveCatenary => {
+            let (start, end) = (point_at_arg(a, 0)?, point_at_arg(a, 1)?);
+            let points = catenary(start, end, num(a, 2)?, num(a, 3)? as usize)?;
+            Ok(vec![poly_value(points, false)?])
+        }
+        K::RectangleTwoPoint => {
+            let (p, q) = (point_at_arg(a, 0)?, point_at_arg(a, 1)?);
+            if (p[0] - q[0]).abs() <= EPS || (p[1] - q[1]).abs() <= EPS {
+                return Err("2 点の X と Y をどちらも違う値にしてください。".into());
+            }
+            let z = p[2];
+            Ok(vec![poly_value(
+                vec![
+                    [p[0], p[1], z],
+                    [q[0], p[1], z],
+                    [q[0], q[1], z],
+                    [p[0], q[1], z],
+                ],
+                true,
+            )?])
+        }
+        K::PolygonByEdge => {
+            let sides = num(a, 0)? as usize;
+            let edge = num(a, 1)?;
+            let radius = edge / (2. * (PI / sides as f64).sin());
+            let points = (0..sides)
+                .map(|k| {
+                    let t = TAU * k as f64 / sides as f64;
+                    [radius * t.cos(), radius * t.sin(), 0.]
+                })
+                .collect();
+            Ok(vec![poly_value(points, true)?])
+        }
+        K::ArcStartEndTangent => {
+            let (start, end, tangent) = (
+                point_at_arg(a, 0)?,
+                point_at_arg(a, 1)?,
+                point_at_arg(a, 2)?,
+            );
+            let t = unit(tangent).ok_or("接線の向きが 0 です。")?;
+            let d = sub(end, start);
+            let along = dot(d, t);
+            let across = sub(d, scale(t, along));
+            let dn = length(across);
+            let size = length(d);
+            if size <= EPS || dn <= 1e-9 * size {
+                return Err("接線の向きが終点の方向と一直線です。円弧は作れません。".into());
+            }
+            let normal = scale(across, 1. / dn);
+            let rho = size * size / (2. * dn);
+            let center = add(start, scale(normal, rho));
+            let ex = scale(normal, -1.);
+            let v1 = sub(end, center);
+            let sweep = dot(v1, t).atan2(dot(v1, ex)).rem_euclid(TAU);
+            if sweep <= 1e-9 {
+                return Err("円弧の角度が 0 です。".into());
+            }
+            let gm = CurveGeometry::arc(center, scale(ex, rho), scale(t, rho), 0., sweep)?;
+            Ok(vec![geometry_curve(gm, 96, stop)?])
+        }
+        K::SurfaceSum => {
+            let samples = num(a, 2)? as usize;
+            let pa = sample_even(&dense_path(curve_at(a, 0)?, stop)?, samples + 1);
+            let pb = sample_even(&dense_path(curve_at(a, 1)?, stop)?, samples + 1);
+            let origin = pb[0];
+            let mut points = Vec::with_capacity(pa.len() * pb.len());
+            for x in &pa {
+                for y in &pb {
+                    points.push(add(*x, sub(*y, origin)));
+                }
+            }
+            Ok(vec![grid_surface(points, pa.len(), pb.len(), 1, stop)?])
+        }
+        K::SurfaceEdge => {
+            let samples = num(a, 4)? as usize;
+            Ok(vec![coons_surface(a, samples, num(a, 5)?, stop)?])
+        }
+        K::SurfaceIsotrim => {
+            let s = surface_at(a, 0)?;
+            let (u, v) = ([num(a, 1)?, num(a, 2)?], [num(a, 3)?, num(a, 4)?]);
+            Ok(vec![isotrim(s, u, v, num(a, 5)? as usize, stop)?])
+        }
+        K::SurfaceTiles => {
+            let s = surface_at(a, 0)?;
+            let (tu, tv) = (num(a, 1)? as usize, num(a, 2)? as usize);
+            let samples = num(a, 3)? as usize;
+            let mut out = Vec::with_capacity(tu * tv);
+            for x in 0..tu {
+                for y in 0..tv {
+                    cancelled(stop)?;
+                    let u = [x as f64 / tu as f64, (x + 1) as f64 / tu as f64];
+                    let v = [y as f64 / tv as f64, (y + 1) as f64 / tv as f64];
+                    out.push(isotrim(s, u, v, samples, stop)?);
+                }
+            }
+            Ok(out)
+        }
+        K::SurfaceClosestUv => {
+            let (u, v) = closest_uv(surface_at(a, 0)?, point_at_arg(a, 1)?, stop)?;
+            Ok(vec![Value::Number(u), Value::Number(v)])
+        }
+        K::SurfacePlanarCheck => {
+            let s = surface_at(a, 0)?;
+            let tolerance = num(a, 1)?;
+            if s.name() == "Plane" {
+                return flag(true);
+            }
+            let mut points = Vec::with_capacity(81);
+            for x in 0..9 {
+                for y in 0..9 {
+                    cancelled(stop)?;
+                    points.push(s.evaluate(x as f64 / 8., y as f64 / 8.)?.point);
+                }
+            }
+            let fit = principal_axes(&points)?;
+            let worst = points
+                .iter()
+                .map(|p| dot(sub(*p, fit.center), fit.axes[2]).abs())
+                .fold(0., f64::max);
+            flag(worst <= tolerance)
+        }
+        K::ExtrudeToPoint => {
+            let c = curve_at(a, 0)?;
+            let apex = point_at_arg(a, 1)?;
+            let mut path = dense_path(c, stop)?;
+            if c.closed {
+                path.pop();
+            }
+            if path.len() < 2 || path.len() > 1024 {
+                return Err("曲線の点は 2〜1024 個にしてください。".into());
+            }
+            let count = path.len();
+            let edges = if c.closed { count } else { count - 1 };
+            let mut mesh = Mesh {
+                vertices: path,
+                triangles: Vec::with_capacity(edges),
+            };
+            mesh.vertices.push(apex);
+            for k in 0..edges {
+                mesh.triangles
+                    .push([k as u32, ((k + 1) % count) as u32, count as u32]);
+            }
+            as_mesh(mesh, stop)
+        }
+        _ => Err("このノードは未対応です。".into()),
+    }
+}
+
+// ---------------------------------------------------------------- list nodes
+
+/// Evaluates one branch of a list node. `lists[k]` is the branch of input `k`.
+pub fn run_list(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    cancelled(stop)?;
+    let list: &[Value] = lists.first().copied().unwrap_or(&[]);
+    match kind {
+        K::CurveFitLine => {
+            let points = points_of(list)?;
+            let fit = principal_axes(&points)?;
+            let axis = fit.axes[0];
+            let spread = points.iter().map(|p| dot(sub(*p, fit.center), axis));
+            let lo = spread.clone().fold(f64::INFINITY, f64::min);
+            let hi = spread.fold(f64::NEG_INFINITY, f64::max);
+            if hi - lo <= 1e-9 {
+                return Err("点がほぼ 1 か所に集まっていて、直線を決められません。".into());
+            }
+            let ends = vec![
+                add(fit.center, scale(axis, lo)),
+                add(fit.center, scale(axis, hi)),
+            ];
+            Ok(vec![poly_value(ends, false)?])
+        }
+        K::CurveFitCircle => {
+            let (center, normal, radius) = fit_circle(&points_of(list)?)?;
+            let gm = CurveGeometry::circle(center, normal, radius)?;
+            Ok(vec![geometry_curve(gm, 96, stop)?])
+        }
+        K::SurfaceFromGrid => {
+            let points = points_of(list)?;
+            let count_u = setting(lists, 1)? as usize;
+            let degree = setting(lists, 2)? as usize;
+            if count_u < 2 || points.len() % count_u != 0 {
+                return Err(
+                    "点の数が「U 方向の点数」の倍数になっていません。格子の大きさを確認してください。"
+                        .into(),
+                );
+            }
+            let count_v = points.len() / count_u;
+            Ok(vec![grid_surface(points, count_u, count_v, degree, stop)?])
+        }
+        _ => Err("このノードは未対応です。".into()),
+    }
+}
+
+#[cfg(test)]
+mod shallow_segment_tests {
+    use super::*;
+
+    #[test]
+    fn shallow_straight_crossing_is_seen_by_distance_nearest_and_self_intersection() {
+        let l = 2_f64.powi(20);
+        let h = 2_f64.powi(-5);
+        let a = [0., 0., 0.];
+        let b = [l, 0., 0.];
+        let c = [0., -h, 0.];
+        let d = [l, h, 0.];
+        let mid = [l / 2., 0., 0.];
+        let curve = |points: Vec<P>| {
+            Value::Curve(Arc::new(Curve {
+                points,
+                closed: false,
+                geometry: None,
+            }))
+        };
+        let v = [curve(vec![a, b]), curve(vec![c, d])];
+        let values = v.iter().collect::<Vec<_>>();
+        let distance = run_item(K::CurveDistance, &values, &|| false).unwrap();
+        assert!(distance[0].number().unwrap() < 1e-8);
+        let nearest = run_item(K::CurveNearestPoints, &values, &|| false).unwrap();
+        assert_eq!(nearest.len(), 2);
+        assert!(
+            nearest
+                .iter()
+                .all(|v| matches!(v, Value::Point(p) if dist(*p, mid) < 1e-8))
+        );
+        let open = curve(vec![a, b, c, d]);
+        let hits = run_item(
+            K::CurveSelfIntersection,
+            &[&open, &Value::Number(h / 4.)],
+            &|| false,
+        )
+        .unwrap();
+        assert!(matches!(&hits[..], [Value::Point(p)] if dist(*p, mid) < 1e-8));
+    }
+
+    #[test]
+    fn shallow_segments_keep_skew_separation_and_exact_parallel_controls() {
+        let l = 2_f64.powi(20);
+        let h = 2_f64.powi(-5);
+        // Off-axis with a true Z gap: both planar projections cross in the middle.
+        let a = [0., 0., 0.];
+        let b = [l, l, 0.];
+        let c = [0., -h, 0.25];
+        let d = [l, l + h, 0.25];
+        for (x, y) in [closest_segments(a, b, c, d), closest_segments(b, a, d, c)] {
+            assert!(dist(x, [l / 2., l / 2., 0.]) < 1e-8);
+            assert!(dist(y, [l / 2., l / 2., 0.25]) < 1e-8);
+        }
+        // The infinite lines intersect outside both finite intervals.
+        let (x, y) = closest_segments(a, [l, 0., 0.], [0., h, 0.], [l, 2. * h, 0.]);
+        assert_eq!((x, y), (a, [0., h, 0.]));
+        let (x, y) = closest_segments(a, b, [0., 1., 0.], [l, l + 1., 0.]);
+        assert!((dist(x, y) - 0.5_f64.sqrt()).abs() < 1e-12);
+        let (x, y) = closest_segments(a, a, [1., -1., 0.], [1., 1., 0.]);
+        assert_eq!((x, y), (a, [1., 0., 0.]));
+    }
+}
