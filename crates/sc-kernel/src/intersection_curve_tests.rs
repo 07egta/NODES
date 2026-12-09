@@ -130,8 +130,7 @@ fn oblique_plane_intersection_survives_large_world_offsets() {
             let expected = o + direction * t;
             let offset = Vector3::new(0.125, -0.125, 0.25);
             let guide = PolylineCurve(vec![expected + offset, expected + direction + offset]);
-            let curve = IntersectionCurveWithParameters::try_new(a, b, guide, 0.01)
-                .expect("transverse plane intersection");
+            let curve = IntersectionCurveWithParameters::try_new(a, b, guide, 0.01).expect("transverse plane intersection");
             for (parameter, want) in [(0.0, expected), (1.0, expected + direction)] {
                 let (point, uv0, uv1) = curve.search_triple(parameter).expect("projected endpoint");
                 assert!(point.distance(want) <= 2e-6, "shift {shift}: {point:?} != {want:?}");
