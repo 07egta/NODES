@@ -103,6 +103,17 @@ fn native_conversion_preserves_wired_default_and_ordered_fanin() {
     assert_eq!(result.branches.len(), 1);
     let values: Vec<_> = result.branches.values().flatten().cloned().collect();
     assert_eq!(values, [Value::Number(10.75), Value::Number(6.5)]);
+
+    // The source is live before disconnect; the archived scalar becomes
+    // observable only after the same native input is disconnected.
+    let add_id = nodes[2].id;
+    let mut disconnected = graph.clone();
+    disconnected.disconnect(add_id, "a");
+    assert_eq!(disconnected.node(add_id).unwrap().params["a"], -1.25);
+    let evaluation = Evaluator::default().evaluate(&disconnected, &|| false);
+    let result = evaluation.outputs[&add_id].as_ref().unwrap();
+    let values: Vec<_> = result.branches.values().flatten().cloned().collect();
+    assert_eq!(values, [Value::Number(6.25), Value::Number(2.0)]);
 }
 
 #[test]
