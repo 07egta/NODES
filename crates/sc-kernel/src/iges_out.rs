@@ -248,8 +248,7 @@ fn spline(s: &S, e: &p21::Entity, surface: bool) -> Result<Spline> {
         || !valid_axis(&knots[0], deg[0], if surface { pts.len() } else { columns })
         || (surface && !valid_axis(&knots[1], deg[1], columns))
         || weights.as_ref().is_some_and(|rows| {
-            rows.len() != pts.len()
-                || rows.iter().any(|row| row.len() != columns || row.iter().any(|w| !w.is_finite() || *w <= 0.0))
+            rows.len() != pts.len() || rows.iter().any(|row| row.len() != columns || row.iter().any(|w| !w.is_finite() || *w <= 0.0))
         })
     {
         return Err(bad());
@@ -317,7 +316,14 @@ fn curve(w: &mut W, s: &S, id: u64, a: V3, b: V3, closed: bool) -> Result<i64> {
             let k = pts.len().saturating_sub(1);
             let ws = sp.weights.as_ref().and_then(|w| w.first().cloned()).unwrap_or_else(|| vec![1.0; pts.len()]);
             let (t0, t1) = (knots[deg], knots[pts.len()]);
-            let mut p = vec![k.to_string(), deg.to_string(), "0".into(), u8::from(sp.closed[0]).to_string(), u8::from(sp.polynomial()).to_string(), "0".into()];
+            let mut p = vec![
+                k.to_string(),
+                deg.to_string(),
+                "0".into(),
+                u8::from(sp.closed[0]).to_string(),
+                u8::from(sp.polynomial()).to_string(),
+                "0".into(),
+            ];
             p.extend(knots.iter().map(|x| real(*x)));
             p.extend(ws.iter().map(|x| real(*x)));
             p.extend(pts.iter().flatten().map(|x| real(*x)));
@@ -790,9 +796,11 @@ mod tests {
 
     #[test]
     fn iges_spline_weights_use_exact_polynomial_property() {
-        let input = |weights: &str| format!(
-            "ISO-10303-21;DATA;#1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=(BOUNDED_CURVE() B_SPLINE_CURVE(1,(#1,#2),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((2,2),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({weights})) REPRESENTATION_ITEM(''));ENDSEC;END-ISO-10303-21;"
-        );
+        let input = |weights: &str| {
+            format!(
+                "ISO-10303-21;DATA;#1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=(BOUNDED_CURVE() B_SPLINE_CURVE(1,(#1,#2),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((2,2),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({weights})) REPRESENTATION_ITEM(''));ENDSEC;END-ISO-10303-21;"
+            )
+        };
         for (weights, expected) in [("1.,1.0000000000001", "0"), ("2.,2.", "1")] {
             let ex = p21::parse(&input(weights)).unwrap();
             let s = S { ex: &ex };
