@@ -84,7 +84,9 @@ fn declared_ids(findings: &mut Findings) -> BTreeSet<String> {
                 if let Some(kind) = decode_id(name) {
                     ids.insert(node_id(kind));
                 } else {
-                    findings.error(format!("declared deserialization name cannot decode: {name}"));
+                    findings.error(format!(
+                        "declared deserialization name cannot decode: {name}"
+                    ));
                 }
             }
         }
@@ -98,10 +100,7 @@ fn check_input(input: &InputSpec, id: &str, findings: &mut Findings) {
         findings.error(format!("{id}: empty input key or label"));
     }
     if input.key.trim() != input.key {
-        findings.error(format!(
-            "{id}: whitespace around input key {:?}",
-            input.key
-        ));
+        findings.error(format!("{id}: whitespace around input key {:?}", input.key));
     }
     if let Some(default) = input.default {
         if !input.kind.accepts(DataType::Number)
@@ -116,7 +115,10 @@ fn check_input(input: &InputSpec, id: &str, findings: &mut Findings) {
             findings.error(format!("{id}: invalid numeric default for {}", input.key));
         }
     } else if input.integer {
-        findings.warn(format!("{id}: integer input without default: {}", input.key));
+        findings.warn(format!(
+            "{id}: integer input without default: {}",
+            input.key
+        ));
     }
 }
 
@@ -199,7 +201,9 @@ fn registry_rows(
         }
         let replacement = lock.library_aliases.get(id);
         if kind.is_library_alias() != replacement.is_some() {
-            findings.error(format!("{id}: hidden kind needs explicit replacement metadata"));
+            findings.error(format!(
+                "{id}: hidden kind needs explicit replacement metadata"
+            ));
         }
         if let Some(target) = replacement
             && !registry.get(target).is_some_and(|k| library.contains(k))
@@ -347,12 +351,20 @@ fn curated_rows<'a>(
         let status = row["status"].as_str().unwrap_or_default();
         if !matches!(
             status,
-            "VERIFIED" | "IMPLEMENTED" | "PARTIAL" | "APPROXIMATE" | "MISSING" | "BLOCKED" | "UNKNOWN"
+            "VERIFIED"
+                | "IMPLEMENTED"
+                | "PARTIAL"
+                | "APPROXIMATE"
+                | "MISSING"
+                | "BLOCKED"
+                | "UNKNOWN"
         ) {
             findings.error(format!("{family}: unknown compatibility status for {name}"));
         }
-        if matches!(status, "VERIFIED" | "IMPLEMENTED" | "PARTIAL" | "APPROXIMATE")
-            && id.is_none()
+        if matches!(
+            status,
+            "VERIFIED" | "IMPLEMENTED" | "PARTIAL" | "APPROXIMATE"
+        ) && id.is_none()
         {
             findings.error(format!("{family}: mapped status without ID for {name}"));
         }
@@ -411,7 +423,9 @@ fn gh2_review(
         let name = row["name"].as_str().unwrap_or_default();
         let category = row["category"].as_str().unwrap_or_default();
         if &row["exact_build"] != build {
-            findings.warn(format!("GH2: curated and official builds differ for {name}"));
+            findings.warn(format!(
+                "GH2: curated and official builds differ for {name}"
+            ));
         }
         let (basis, ids) = if let Some(value) = row["component_guid"].as_str() {
             let compact = value.replace('-', "").to_ascii_lowercase();
@@ -427,10 +441,7 @@ fn gh2_review(
         } else {
             (
                 "exact_name_and_category_review_only",
-                by_name
-                    .get(&(category, name))
-                    .cloned()
-                    .unwrap_or_default(),
+                by_name.get(&(category, name)).cloned().unwrap_or_default(),
             )
         };
         if ids.len() == 1 {
@@ -480,14 +491,12 @@ fn gh2_review(
 }
 
 fn build_report(revision: Option<&str>) -> Result<Value, String> {
-    let lock: Lock = serde_json::from_str(include_str!(
-        "../docs/compatibility/component_id_lock.json"
-    ))
-    .map_err(|e| e.to_string())?;
-    let catalog: Value = serde_json::from_str(include_str!(
-        "../docs/compatibility/gh_catalog.json"
-    ))
-    .map_err(|e| e.to_string())?;
+    let lock: Lock =
+        serde_json::from_str(include_str!("../docs/compatibility/component_id_lock.json"))
+            .map_err(|e| e.to_string())?;
+    let catalog: Value =
+        serde_json::from_str(include_str!("../docs/compatibility/gh_catalog.json"))
+            .map_err(|e| e.to_string())?;
     let official: Value = serde_json::from_str(include_str!(
         "../docs/compatibility/gh2_official_inventory.json"
     ))
