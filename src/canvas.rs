@@ -244,6 +244,11 @@ fn note_fill() -> Color32 {
     theme::note_fill()
 }
 
+/// The existing card eye and node menu toggle exactly the same preview flag.
+fn toggle_node_preview(node: &mut Node) {
+    node.preview = !node.preview;
+}
+
 fn height(node: &Node) -> f32 {
     if node.kind == NodeKind::Reroute {
         return DOT_H;
@@ -1744,63 +1749,103 @@ impl GraphCanvas {
                 n.name,
                 n.kind.spec().description
             ));
-            hr.context_menu(|ui| {
-                if ui.button("このノードを選択").clicked() {
-                    self.select_only(n.id);
-                    ui.close();
-                }
-                if ui.button("複製  Ctrl+D").clicked() {
-                    self.select_only(n.id);
-                    out.duplicate = true;
-                    ui.close();
-                }
-                if ui.button("削除  Delete").clicked() {
-                    out.delete = Some(n.id);
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .button(if n.off {
-                        "有効にする  Ctrl+E"
-                    } else {
-                        "無効にする（出力なし）  Ctrl+E"
-                    })
-                    .clicked()
-                {
-                    if !self.selected.contains(&n.id) {
+            // A text editor must stay open when clicked; action buttons still close
+            // explicitly. Keep the existing header hit target and popup placement.
+            egui::Popup::context_menu(&hr)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.label(theme::small("このノード"));
+                    let name = &mut p.graph.nodes[*node_index].name;
+                    crate::app::inspector_node_name(ui, n.id, name);
+                    if ui.button("このノードを選択").clicked() {
                         self.select_only(n.id);
-                    }
-                    out.toggle_off = true;
-                    ui.close();
-                }
-                if n.baked.is_some() {
-                    if ui.button("固定を解除").clicked() {
-                        self.select_only(n.id);
-                        out.unbake = true;
                         ui.close();
                     }
-                } else if ui.button("値として固定").clicked() {
-                    self.select_only(n.id);
-                    out.bake = true;
-                    ui.close();
-                }
-                if ui.button("値を見る").clicked() {
-                    self.select_only(n.id);
-                    out.view_values = true;
-                    ui.close();
-                }
-                if ui.button("グループにする  Ctrl+G").clicked() {
-                    if !self.selected.contains(&n.id) {
+                    if ui.button("このノードを複製").clicked() {
                         self.select_only(n.id);
+                        out.duplicate = true;
+                        ui.close();
                     }
-                    out.group = true;
-                    ui.close();
-                }
-                if ui.button("ヘルプ  F1").clicked() {
-                    out.help = Some(n.kind);
-                    ui.close();
-                }
-            });
+                    ui.separator();
+                    if ui
+                        .button(if n.preview {
+                            "3D プレビューを隠す"
+                        } else {
+                            "3D プレビューを表示"
+                        })
+                        .on_hover_text("このノードだけ · 「表示中」モードの表示対象 · 計算は続きます")
+                        .clicked()
+                    {
+                        toggle_node_preview(&mut p.graph.nodes[*node_index]);
+                        ui.close();
+                    }
+                    if ui.button("値を見る").clicked() {
+                        self.select_only(n.id);
+                        out.view_values = true;
+                        ui.close();
+                    }
+                    if n.baked.is_some() {
+                        if ui.button("固定を解除").clicked() {
+                            self.select_only(n.id);
+                            out.unbake = true;
+                            ui.close();
+                        }
+                    } else if ui.button("値として固定").clicked() {
+                        self.select_only(n.id);
+                        out.bake = true;
+                        ui.close();
+                    }
+                    if ui.button("このノードのヘルプ").clicked() {
+                        out.help = Some(n.kind);
+                        ui.close();
+                    }
+                    ui.separator();
+                    // These two existing commands operate on the selection if
+                    // the clicked node is already included, otherwise just it.
+                    let multiple = self.selected.contains(&n.id) && self.selected.len() > 1;
+                    ui.label(theme::small(if multiple {
+                        "選択ノードの操作"
+                    } else {
+                        "ノードの操作"
+                    }));
+                    if ui
+                        .button(if multiple {
+                            "選択ノードの有効／無効を切り替え"
+                        } else if n.off {
+                            "有効にする"
+                        } else {
+                            "無効にする（出力なし）"
+                        })
+                        .on_hover_text("Ctrl+E は現在の選択に適用します")
+                        .clicked()
+                    {
+                        if !self.selected.contains(&n.id) {
+                            self.select_only(n.id);
+                        }
+                        out.toggle_off = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button(if multiple {
+                            "選択ノードをグループにする"
+                        } else {
+                            "グループにする"
+                        })
+                        .on_hover_text("Ctrl+G は現在の選択に適用します")
+                        .clicked()
+                    {
+                        if !self.selected.contains(&n.id) {
+                            self.select_only(n.id);
+                        }
+                        out.group = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("このノードを削除").clicked() {
+                        out.delete = Some(n.id);
+                        ui.close();
+                    }
+                });
             if let (Some(message), Some(remote_inputs)) = (error, remote_inputs) {
                 let badge = melt::error_badge(&painter, nr, p.zoom, blocked_by_failure);
                 let id = n.id;
@@ -1867,8 +1912,7 @@ impl GraphCanvas {
                 .on_hover_text("表示対象を切替（「表示中」モード）")
                 .clicked()
             {
-                let m = &mut p.graph.nodes[*node_index];
-                m.preview = !m.preview;
+                toggle_node_preview(&mut p.graph.nodes[*node_index]);
             }
             if lod == melt::Lod::Header {
                 // Header only while zoomed out: no ports, rows or footer.
@@ -3291,6 +3335,10 @@ mod perf;
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
 mod numeric_tests;
+
+#[cfg(test)]
+#[path = "canvas_node_menu_tests.rs"]
+mod node_menu_tests;
 
 #[cfg(test)]
 mod keyboard_zoom_tests {

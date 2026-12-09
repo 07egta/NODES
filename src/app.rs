@@ -6153,7 +6153,7 @@ fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
 }
 
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
-fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
+pub(crate) fn inspector_node_name(ui: &mut egui::Ui, id: NodeId, name: &mut String) {
     const MAX_NODE_NAME_BYTES: usize = 512;
     let mut draft = name.clone();
     let edit = ui
