@@ -113,33 +113,40 @@ fn show(ctx: &egui::Context, open: &mut bool, step_ready: bool) -> Option<Choice
         ui.set_width((screen.width() - 48.).clamp(200., 560.));
         ui.heading("書き出し形式を選ぶ");
         ui.label("用途と対応形状を確認してください。各出力画面で形状や設定を検査します。");
-        egui::ScrollArea::vertical()
-            .id_salt("export_format_choices")
-            .max_height((screen.height() - 160.).clamp(72., 620.))
-            .show(ui, |ui| {
-                for group in GROUPS {
-                    ui.separator();
-                    ui.heading(group.label);
-                    for entry in group.entries {
-                        if ui
-                            .add_enabled(
-                                entry.choice.enabled(step_ready),
-                                egui::Button::new(entry.label),
-                            )
-                            .clicked()
-                        {
-                            choice = Some(entry.choice);
+        let list_height = (screen.height() - 160.).clamp(72., 620.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), list_height),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("export_format_choices")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for group in GROUPS {
+                            ui.separator();
+                            ui.heading(group.label);
+                            for entry in group.entries {
+                                if ui
+                                    .add_enabled(
+                                        entry.choice.enabled(step_ready),
+                                        egui::Button::new(entry.label),
+                                    )
+                                    .clicked()
+                                {
+                                    choice = Some(entry.choice);
+                                }
+                                ui.label(entry.shapes);
+                            }
+                            if group.label == "CAD交換" && !step_ready {
+                                ui.label("STEP / IGES：有効な STEP 書き出しノードを1つ選び、計算を完了してください。");
+                            }
+                            ui.label(group.note);
                         }
-                        ui.label(entry.shapes);
-                    }
-                    if group.label == "CAD交換" && !step_ready {
-                        ui.label("STEP / IGES：有効な STEP 書き出しノードを1つ選び、計算を完了してください。");
-                    }
-                    ui.label(group.note);
-                }
-                ui.separator();
-                ui.label("メッシュ出力は点・曲線・数値などを含みません。B-rep はメッシュ近似で出力します。");
-            });
+                        ui.separator();
+                        ui.label("メッシュ出力は点・曲線・数値などを含みません。B-rep はメッシュ近似で出力します。");
+                    });
+            },
+        );
         ui.separator();
         ui.button("キャンセル").clicked()
     });
