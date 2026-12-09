@@ -134,7 +134,7 @@ fn shallow_crossing_below_cutoff_must_not_be_parallel_or_overlap() {
     // returns Ok(empty) at h/2 and Err(overlap) at 2h. Neither is correct.
     // The tolerance below the GUI minimum intentionally probes the direct
     // node API. The default-tolerance case also exercises the defect.
-    for tol in [h / 2., 2. * h, TOL] {
+    for tol in [h / 2., 2. * h, 1e-6] {
         assert_hit(
             [0., 0., -h],
             [2., 0., 3. * h],
