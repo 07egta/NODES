@@ -2761,20 +2761,24 @@ mod tests {
 
         // Initial check + 17 vertex rows, followed by the first face row.
         let calls = Cell::new(0);
-        assert!(plane(12., 8., 16, &|| {
-            calls.set(calls.get() + 1);
-            calls.get() == 19
-        })
-        .is_err());
+        assert!(
+            plane(12., 8., 16, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 19
+            })
+            .is_err()
+        );
         assert_eq!(calls.get(), 19);
 
         // Initial check + two polls in each 1024-vertex ring, then faces.
         calls.set(0);
-        assert!(cylinder(2., 3., 1024, &|| {
-            calls.set(calls.get() + 1);
-            calls.get() == 6
-        })
-        .is_err());
+        assert!(
+            cylinder(2., 3., 1024, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 6
+            })
+            .is_err()
+        );
         assert_eq!(calls.get(), 6);
     }
 
@@ -2806,7 +2810,10 @@ mod tests {
                 black_box(m);
             }
             times.sort_unstable();
-            eprintln!("{label}: {vertices} vertices, {triangles} triangles, median {:?}", times[3]);
+            eprintln!(
+                "{label}: {vertices} vertices, {triangles} triangles, median {:?}",
+                times[3]
+            );
         }
     }
 

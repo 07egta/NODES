@@ -1222,14 +1222,18 @@ mod tests {
             assert!(run_list(&[&vertices, &indices], &no).is_err());
         }
         let repeated = [0., 1., 1.].map(Value::Number);
-        assert!(run_list(&[&vertices, &repeated], &no)
-            .unwrap_err()
-            .contains("面 0"));
+        assert!(
+            run_list(&[&vertices, &repeated], &no)
+                .unwrap_err()
+                .contains("面 0")
+        );
         let mut invalid = vertices.clone();
         invalid[1] = Value::Point([f64::NAN, 0., 0.]);
-        assert!(run_list(&[&invalid, &valid], &no)
-            .unwrap_err()
-            .contains("頂点 1"));
+        assert!(
+            run_list(&[&invalid, &valid], &no)
+                .unwrap_err()
+                .contains("頂点 1")
+        );
         invalid[1] = Value::Number(5.);
         assert!(run_list(&[&invalid, &valid], &no).is_err());
         invalid[1] = Value::Point([0., 1., 0.]);
