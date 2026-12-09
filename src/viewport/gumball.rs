@@ -1047,4 +1047,157 @@ mod tests {
         near(screen.delta(Vec2::new(60., 30.), Constraint::Xy, Mode::Scale).unwrap(), [2., 1.5, 1.]);
         assert!(screen.delta(Vec2::new(30., 15.), Constraint::Zx, Mode::Move).is_none());
     }
+
+    // Move-only regression fixtures. Use the existing gesture harness and the
+    // actual graph evaluator; expected world positions are independent of
+    // Screen::delta, Operation::plan and Step::point.
+    mod move_fixtures {
+        use super::*;
+
+        fn evaluated_point(graph: &Graph, id: NodeId) -> V3 {
+            let evaluation = nodes::engine::Evaluator::default().evaluate(graph, &|| false);
+            let tree = evaluation.outputs[&id].as_ref().unwrap();
+            let Value::Point(p) = &tree.branches.values().next().unwrap()[0] else {
+                panic!("expected evaluated point");
+            };
+            *p
+        }
+
+        fn near_screen_drag(actual: V3, expected: V3) {
+            // The egui pointer and projection use f32 screen coordinates.
+            for (a, e) in actual.into_iter().zip(expected) {
+                assert!(
+                    (a - e).abs() <= 1e-4,
+                    "drag result {actual:?}, expected {expected:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn signed_xyz_drag_preview_matches_committed_evaluation() {
+            for (axis, constraint) in [
+                (0, Constraint::X),
+                (1, Constraint::Y),
+                (2, Constraint::Z),
+            ] {
+                for sign in [-1.0_f32, 1.0] {
+                    let mut f = GestureFixture::new();
+                    f.view.gumball.constraint = constraint;
+                    f.frame(vec![]);
+                    let before = f.graph.clone();
+                    let source = f.items[0].node_id;
+                    let baseline = evaluated_point(&before, source);
+                    let screen = f.screen.unwrap();
+                    let start = screen.origin + screen.handle(constraint);
+                    assert!(screen.axes[axis].length() >= 12.);
+
+                    f.frame(vec![egui::Event::PointerMoved(start)]);
+                    f.button(start, true);
+                    assert!(f.view.gumball.capture);
+                    let end = start + screen.axes[axis] * (0.5 * sign);
+                    f.frame(vec![egui::Event::PointerMoved(end)]);
+
+                    let mut expected = baseline;
+                    expected[axis] += screen.length * 0.5 * f64::from(sign);
+                    let target = f.view.gumball.target.as_ref().unwrap();
+                    near(target.wires[0][0], baseline);
+                    let preview = f
+                        .view
+                        .gumball
+                        .operation()
+                        .unwrap()
+                        .plan()
+                        .unwrap()
+                        .iter()
+                        .fold(target.wires[0][0], |p, step| step.point(p));
+                    near_screen_drag(preview, expected);
+                    assert_eq!(f.graph, before);
+                    assert!(f.view.gumball.take_commit().is_none());
+
+                    f.button(end, false);
+                    let commit = f.view.gumball.take_commit().expect("release commits once");
+                    assert_eq!(commit.key.id, source);
+                    let destination = commit.apply(&mut f.graph).unwrap().unwrap();
+                    let actual = evaluated_point(&f.graph, destination);
+                    near_screen_drag(actual, expected);
+                    near_screen_drag(actual, preview);
+                    assert_eq!(f.graph.node(source), before.node(source));
+                    assert_eq!(f.graph.nodes.len(), before.nodes.len() + 1);
+                    assert!(f.view.gumball.take_commit().is_none());
+                    assert!(!f.view.gumball.capture);
+                }
+            }
+        }
+
+        #[test]
+        fn numeric_local_move_uses_existing_evaluator_and_is_one_shot() {
+            let mut f = GestureFixture::new();
+            let source = f.items[0].node_id;
+            let baseline = evaluated_point(&f.graph, source);
+            let before = f.graph.clone();
+            f.view.gumball.local = true;
+            f.view.gumball.angles = [0., 0., 90.];
+            f.view.gumball.constraint = Constraint::X;
+            f.view.gumball.amount = [-7., 999., 999.];
+            f.view.gumball.custom_pivot = true;
+            f.view.gumball.pivot = [10., -20., 30.];
+            let expected = [baseline[0], baseline[1] - 7., baseline[2]];
+
+            let preview = point(f.view.gumball.operation().unwrap(), baseline);
+            near(preview, expected);
+            f.view.gumball.apply_draft();
+            assert_eq!(f.graph, before);
+            let commit = f.view.gumball.take_commit().unwrap();
+            let destination = commit.apply(&mut f.graph).unwrap().unwrap();
+            near(evaluated_point(&f.graph, destination), expected);
+            assert_eq!(f.graph.node(source), before.node(source));
+            assert!(f.view.gumball.take_commit().is_none());
+            assert_eq!(f.view.gumball.amount, [0.; 3]);
+        }
+
+        #[test]
+        fn escape_cancels_move_without_late_release_commit() {
+            let mut f = GestureFixture::new();
+            let before = f.graph.clone();
+            let (screen, start) = f.press_handle();
+            let end = start + screen.axes[0] * 0.5;
+            f.frame(vec![egui::Event::PointerMoved(end)]);
+            assert_ne!(f.view.gumball.amount, [0.; 3]);
+            f.frame(vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert_eq!(f.view.gumball.amount, [0.; 3]);
+            assert!(f.view.gumball.take_commit().is_none());
+            f.button(end, false);
+            assert!(!f.view.gumball.capture);
+            assert!(f.view.gumball.take_commit().is_none());
+            assert_eq!(f.graph, before);
+        }
+
+        #[test]
+        fn missing_single_selection_invalidates_pending_move() {
+            let mut f = GestureFixture::new();
+            let before = f.graph.clone();
+            f.view.gumball.amount = [5., 0., 0.];
+            f.view.gumball.apply_draft();
+            assert!(f.view.gumball.pending.is_some());
+
+            // The app supplies None for zero or multiple selected nodes.
+            // This checks the Gumball side of that boundary, not a new
+            // multi-object move implementation or the app's selection UI.
+            f.view.gumball.sync(None);
+            assert!(f.view.gumball.key.is_none());
+            assert!(f.view.gumball.target.is_none());
+            assert!(f.view.gumball.operation().is_none());
+            assert_eq!(f.view.gumball.amount, [0.; 3]);
+            assert!(f.view.gumball.take_commit().is_none());
+            f.view.gumball.apply_draft();
+            assert!(f.view.gumball.take_commit().is_none());
+            assert_eq!(f.graph, before);
+        }
+    }
 }
