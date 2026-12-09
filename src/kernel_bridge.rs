@@ -2219,14 +2219,7 @@ impl CurveSurfaceIndex {
     // The BVH visits whole leaves. Check each actual item box and retain the
     // original triangle order: the first hit wins when the chord weld merges
     // several candidates. The existing pair budget counts leaf items tested.
-    fn query(
-        &self,
-        lo: P3,
-        hi: P3,
-        pairs: &mut usize,
-        out: &mut Vec<usize>,
-        stop: Stop,
-    ) -> R<()> {
+    fn query(&self, lo: P3, hi: P3, pairs: &mut usize, out: &mut Vec<usize>, stop: Stop) -> R<()> {
         stopped(stop)?;
         out.clear();
         let query = solidcraft_geom::Aabb3 {
@@ -2317,7 +2310,11 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
         } else {
             false
         };
-        let count = if indexed { candidates.len() } else { mesh.triangles.len() };
+        let count = if indexed {
+            candidates.len()
+        } else {
+            mesh.triangles.len()
+        };
         for i in 0..count {
             let j = if indexed {
                 if i.is_multiple_of(1024) {
@@ -2372,7 +2369,8 @@ mod curve_surface_index_tests {
         for i in 0..count {
             let x = f64::from(i) * 4.;
             let j = i * 3;
-            mesh.vertices.extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+            mesh.vertices
+                .extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
             mesh.triangles.push([j, j + 1, j + 2]);
         }
         mesh
@@ -2407,7 +2405,9 @@ mod curve_surface_index_tests {
             ([0., 0., 0.], [4097., 1., 0.]),
         ] {
             let mut pairs = 0;
-            index.query(lo, hi, &mut pairs, &mut out, &|| false).unwrap();
+            index
+                .query(lo, hi, &mut pairs, &mut out, &|| false)
+                .unwrap();
             assert_eq!(out, scan(&mesh, lo, hi));
             if hi[0] - lo[0] < 2. {
                 assert!(pairs < mesh.triangles.len() / 8);
@@ -2417,7 +2417,9 @@ mod curve_surface_index_tests {
         let p0 = [2048.25, 0.25, -1.];
         let p1 = [2048.25, 0.25, 1.];
         let mut pairs = 0;
-        index.query(p0, p1, &mut pairs, &mut out, &|| false).unwrap();
+        index
+            .query(p0, p1, &mut pairs, &mut out, &|| false)
+            .unwrap();
         let hits: Vec<_> = out
             .iter()
             .filter_map(|&i| segment_triangle(p0, p1, triangle(&mesh, &mesh.triangles[i])?))
@@ -2431,7 +2433,11 @@ mod curve_surface_index_tests {
         let index = CurveSurfaceIndex::build(&mesh, &|| false).unwrap().unwrap();
         let mut out = Vec::new();
         let mut pairs = limits::MAX_INTERSECTION_PAIRS;
-        assert!(index.query([0.; 3], [1.; 3], &mut pairs, &mut out, &|| false).is_err());
+        assert!(
+            index
+                .query([0.; 3], [1.; 3], &mut pairs, &mut out, &|| false)
+                .is_err()
+        );
         assert_eq!(
             index.query([0.; 3], [1.; 3], &mut 0, &mut out, &|| true),
             Err(STOPPED.to_owned())
@@ -2451,7 +2457,10 @@ mod curve_surface_index_tests {
             })
             .collect();
         let now = Instant::now();
-        let expected: Vec<_> = queries.iter().map(|&(lo, hi)| scan(&mesh, lo, hi)).collect();
+        let expected: Vec<_> = queries
+            .iter()
+            .map(|&(lo, hi)| scan(&mesh, lo, hi))
+            .collect();
         let scan_time = now.elapsed();
         let now = Instant::now();
         let index = CurveSurfaceIndex::build(&mesh, &|| false).unwrap().unwrap();
@@ -2460,7 +2469,9 @@ mod curve_surface_index_tests {
         let mut pairs = 0;
         let mut out = Vec::new();
         for (&(lo, hi), want) in queries.iter().zip(&expected) {
-            index.query(lo, hi, &mut pairs, &mut out, &|| false).unwrap();
+            index
+                .query(lo, hi, &mut pairs, &mut out, &|| false)
+                .unwrap();
             assert_eq!(&out, want);
         }
         println!(

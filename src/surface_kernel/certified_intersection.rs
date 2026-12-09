@@ -452,9 +452,7 @@ mod tests {
         for lo in samples {
             for hi in samples {
                 let first = (2..5).find(|&i| knots[i] <= lo && lo < knots[i + 1]);
-                let last = (2..5)
-                    .rev()
-                    .find(|&i| knots[i] < hi && hi <= knots[i + 1]);
+                let last = (2..5).rev().find(|&i| knots[i] < hi && hi <= knots[i + 1]);
                 let expected = first.zip(last).filter(|(a, b)| a <= b);
                 assert_eq!(spans(&knots, 5, 2, [lo, hi]), expected);
             }
@@ -476,10 +474,10 @@ mod tests {
         ] {
             let mut baseline_calls = 0;
             let mut cached_calls = 0;
-            let baseline = search_impl::<false>(&a, &b, options, &|| false, &mut baseline_calls)
-                .unwrap();
-            let cached = search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls)
-                .unwrap();
+            let baseline =
+                search_impl::<false>(&a, &b, options, &|| false, &mut baseline_calls).unwrap();
+            let cached =
+                search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls).unwrap();
             assert_eq!(cached.domain, baseline.domain);
             assert_eq!(cached.visited, baseline.visited);
             assert_eq!(cached.excluded, baseline.excluded);
@@ -651,8 +649,7 @@ mod tests {
             let baseline_time = now.elapsed();
             let mut cached_calls = 0;
             let now = Instant::now();
-            let r =
-                search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls).unwrap();
+            let r = search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls).unwrap();
             let cached_time = now.elapsed();
             assert_eq!(r.unresolved, baseline.unresolved);
             assert_eq!(r.best_sample, baseline.best_sample);
