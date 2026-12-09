@@ -183,9 +183,8 @@ fn normalize_surface(s: &NurbsSurface, reference: Vec3, stop: &dyn Fn() -> bool)
         let numerator = (-origin).mul_add(weight, weighted);
         if numerator.is_finite() { numerator / weight } else { weighted / weight - origin }
     };
-    let local = |h: HPoint| {
-        Vec3::new(local_component(h.x, h.w, reference.x), local_component(h.y, h.w, reference.y), local_component(h.z, h.w, reference.z))
-    };
+    let local =
+        |h: HPoint| Vec3::new(local_component(h.x, h.w, reference.x), local_component(h.y, h.w, reference.y), local_component(h.z, h.w, reference.z));
     let mut scale = 0.0_f64;
     for (i, &h) in s.homogeneous().iter().enumerate() {
         if i % 1024 == 0 && stop() {

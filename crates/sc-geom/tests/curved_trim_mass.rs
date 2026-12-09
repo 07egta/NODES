@@ -216,12 +216,7 @@ fn common_homogeneous_weight_scale_does_not_change_trim_mass() -> SplineResult<(
     // (-1,-1,-1); the weighted local displacement 2*1e308 overflows,
     // although all original weighted coordinates and physical moments fit.
     let reference = Vec3::new(-1.0, -1.0, -1.0);
-    let points = [
-        Vec3::new(-1.0, -1.0, 1.0),
-        Vec3::new(1.0, -1.0, 1.0),
-        Vec3::new(-1.0, 1.0, 1.0),
-        Vec3::new(1.0, 1.0, 1.0),
-    ];
+    let points = [Vec3::new(-1.0, -1.0, 1.0), Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(1.0, 1.0, 1.0)];
     for weight in [1e-308, 1e-200, 1.0, 1e200, 1e308] {
         let surface = NurbsSurface::new([1, 1], [knots(), knots()], &points, &[weight; 4])?;
         let mass = integrate_curved_trim(&surface, &[rectangle()], reference, true, CurvedMassOptions::default(), &|| false)?;
