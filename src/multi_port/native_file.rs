@@ -24,8 +24,8 @@ impl NativePortProject {
     /// Migrate a validated v1 project without changing any authored node IDs.
     pub fn from_legacy(mut project: Project) -> Result<Self, String> {
         project.validate()?;
-        let graph =
-            PortGraph::from_legacy(std::mem::take(&mut project.graph)).map_err(|e| e.to_string())?;
+        let graph = PortGraph::from_legacy(std::mem::take(&mut project.graph))
+            .map_err(|e| e.to_string())?;
         Ok(Self::from_metadata(project, graph))
     }
 

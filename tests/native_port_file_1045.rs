@@ -110,7 +110,12 @@ fn native_fanin_exact_order_identity_and_partial_disconnect_survive_disk() {
         opened
             .document_mut()
             .graph
-            .replace_inputs(91, "a", &[expected[0], expected[2], expected[3]], &reordered)
+            .replace_inputs(
+                91,
+                "a",
+                &[expected[0], expected[2], expected[3]],
+                &reordered
+            )
             .unwrap()
     );
     let saved = opened.document().clone();
@@ -129,7 +134,10 @@ fn native_fanin_exact_order_identity_and_partial_disconnect_survive_disk() {
     opened.reload().unwrap();
     assert_eq!(opened.document(), &saved);
     assert_eq!(opened.document().graph.wires(), exact_wires.as_slice());
-    assert_eq!(opened.document().graph.incoming(91, "a").unwrap(), reordered);
+    assert_eq!(
+        opened.document().graph.incoming(91, "a").unwrap(),
+        reordered
+    );
     assert_eq!(
         opened.document().graph.incoming(12, "a").unwrap(),
         [endpoint(POINT, 2)]
@@ -150,7 +158,11 @@ fn rejected_future_unknown_and_ambiguous_data_never_replace_document_or_file() {
     let valid = std::str::from_utf8(NATIVE_V2).unwrap();
     let bad = [
         valid.replacen("\"schema_version\": 2", "\"schema_version\": 99", 1),
-        valid.replacen("\"format\": \"nodes-port-graph\"", "\"format\": \"other\"", 1),
+        valid.replacen(
+            "\"format\": \"nodes-port-graph\"",
+            "\"format\": \"other\"",
+            1,
+        ),
         valid.replacen(
             "\"wires\": [",
             "\"future_field\": {\"keep\": [1, 2]}, \"wires\": [",
