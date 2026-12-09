@@ -67,7 +67,11 @@ fn run() -> Result<(), String> {
         Some("roundtrip") => {
             Document::parse(&read_bounded(input, MAX_DXF_BYTES)?, &cancel)?.encode(&cancel)?
         }
-        _ => return Err("DXF: 不明なコマンドです。decode / encode / roundtrip を指定してください。".into()),
+        _ => {
+            return Err(
+                "DXF: 不明なコマンドです。decode / encode / roundtrip を指定してください。".into(),
+            );
+        }
     };
     // Only create the destination after complete validation; never truncate an existing file.
     // An OS write failure may leave a partial NEW file; the original is always untouched.

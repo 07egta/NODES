@@ -55,7 +55,10 @@ fn all_groups_and_reference_records_survive() {
     assert_eq!(line.first(8), Some("CUT"));
     let find = |kind: &str| records.iter().copied().find(|r| r.kind == kind).unwrap();
     assert_eq!(find("LAYER").first(62), Some("-3"));
-    assert_eq!(find("SPLINE").values(40).collect::<Vec<_>>(), ["0", "0", "1", "1"]);
+    assert_eq!(
+        find("SPLINE").values(40).collect::<Vec<_>>(),
+        ["0", "0", "1", "1"]
+    );
     assert_eq!(find("SPLINE").values(41).collect::<Vec<_>>(), ["1", "2"]);
     assert_eq!(find("LWPOLYLINE").first(42), Some("0.5"));
     assert_eq!(find("ARC").first(50), Some("350"));
@@ -103,12 +106,22 @@ fn rejects_truncated_binary_legacy_and_invalid_numeric_streams() {
     ] {
         assert!(Document::parse(input, &|| false).is_err());
     }
-    let old = String::from_utf8(fixture()).unwrap().replace("AC1027", "AC1015");
+    let old = String::from_utf8(fixture())
+        .unwrap()
+        .replace("AC1027", "AC1015");
     assert!(Document::parse(old.as_bytes(), &|| false).is_err());
     let unitless = b"0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n0\n0\nENDSEC\n0\nEOF\n";
-    assert_eq!(Document::parse(unitless, &|| false).unwrap().units_code(), Some(0));
+    assert_eq!(
+        Document::parse(unitless, &|| false).unwrap().units_code(),
+        Some(0)
+    );
     let unspecified = b"0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
-    assert_eq!(Document::parse(unspecified, &|| false).unwrap().units_code(), None);
+    assert_eq!(
+        Document::parse(unspecified, &|| false)
+            .unwrap()
+            .units_code(),
+        None
+    );
 }
 
 #[test]
@@ -117,6 +130,9 @@ fn cancellation_and_encode_validation() {
     assert!(Document::parse(&bytes, &|| true).is_err());
     let mut doc = Document::parse(&bytes, &|| false).unwrap();
     assert!(doc.encode(&|| true).is_err());
-    doc.groups.push(Group { code: 0, value: "LINE".into() });
+    doc.groups.push(Group {
+        code: 0,
+        value: "LINE".into(),
+    });
     assert!(doc.encode(&|| false).is_err());
 }

@@ -91,9 +91,7 @@ fn validate_value(group: &Group) -> Result<(), String> {
     }
     let value = group.value.trim();
     let valid = match group.code {
-        10..=59 | 110..=149 | 210..=239 | 460..=469 | 1010..=1059 => {
-            finite_number(value).is_ok()
-        }
+        10..=59 | 110..=149 | 210..=239 | 460..=469 | 1010..=1059 => finite_number(value).is_ok(),
         60..=79 | 170..=179 | 270..=289 | 370..=389 | 400..=409 | 1060..=1070 => {
             value.parse::<i16>().is_ok()
         }
@@ -134,10 +132,12 @@ impl Document {
             if groups.len() >= MAX_GROUPS {
                 return Err("DXF: グループ数の上限を超えています。".into());
             }
-            let code = code
-                .trim()
-                .parse::<u16>()
-                .map_err(|_| format!("DXF: {} 行目のグループコードが不正です。", groups.len() * 2 + 1))?;
+            let code = code.trim().parse::<u16>().map_err(|_| {
+                format!(
+                    "DXF: {} 行目のグループコードが不正です。",
+                    groups.len() * 2 + 1
+                )
+            })?;
             let value = lines
                 .next()
                 .ok_or("DXF: グループ値がありません（途中で切れています）。")?;
