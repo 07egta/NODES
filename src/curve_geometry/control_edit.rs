@@ -128,9 +128,7 @@ pub(crate) fn prepare(
             return Err("固定制御点は変更できません。".into());
         }
     }
-    map.retain(|&i, e| {
-        e.delta != [0.; 3] || e.weight.is_some_and(|w| w != net.points[i].weight)
-    });
+    map.retain(|&i, e| e.delta != [0.; 3] || e.weight.is_some_and(|w| w != net.points[i].weight));
     Ok(map)
 }
 
@@ -198,8 +196,7 @@ pub(crate) fn point_displacements(
 pub(crate) fn verify_point(before: Point3, after: Point3, delta: Point3) -> R<()> {
     let target = translated(before, delta)?;
     if target.iter().enumerate().any(|(i, x)| {
-        let tol = 64. * f64::EPSILON * x.abs().max(before[i].abs())
-            + 1e-9 * delta[i].abs();
+        let tol = 64. * f64::EPSILON * x.abs().max(before[i].abs()) + 1e-9 * delta[i].abs();
         !after[i].is_finite() || (after[i] - x).abs() > tol
     }) {
         return Err("編集点の目標位置を精度内で実現できません。".into());
@@ -238,9 +235,7 @@ impl NurbsCurve {
             })
             .collect();
         if points.iter().any(|p| {
-            p.position.iter().any(|x| !x.is_finite())
-                || !p.weight.is_finite()
-                || p.weight <= 0.
+            p.position.iter().any(|x| !x.is_finite()) || !p.weight.is_finite() || p.weight <= 0.
         }) {
             return Err("NURBS の制御点が無効です。".into());
         }

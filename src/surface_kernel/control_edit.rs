@@ -49,10 +49,7 @@ impl NurbsSurface {
     }
 
     fn check_seam(&self, net: &ControlNet, map: &BTreeMap<usize, ControlEdit>) -> R<()> {
-        let Some(first) = map
-            .values()
-            .find(|e| self.seam_support(e.index / self.nv))
-        else {
+        let Some(first) = map.values().find(|e| self.seam_support(e.index / self.nv)) else {
             return Ok(());
         };
         // A single common translation of all endpoint support controls
@@ -185,7 +182,10 @@ impl NurbsSurface {
         if !sum.is_finite() || sum <= 0. {
             return fail("曲面編集点の分母が無効です。");
         }
-        let coefficients: Vec<_> = coefficients.into_iter().map(|(i, a)| (i, a / sum)).collect();
+        let coefficients: Vec<_> = coefficients
+            .into_iter()
+            .map(|(i, a)| (i, a / sum))
+            .collect();
         let mut locked = fixed.to_vec();
         locked.extend((0..net.points.len()).filter(|&i| self.seam_support(i / self.nv)));
         let edits = point_displacements(&coefficients, delta, &locked)?;
@@ -208,7 +208,9 @@ impl Surface {
     }
 
     pub fn edit_controls(&self, edits: &[ControlEdit], fixed: &[usize]) -> R<Self> {
-        Ok(Self::nurbs(self.editable_nurbs()?.edit_controls(edits, fixed)?))
+        Ok(Self::nurbs(
+            self.editable_nurbs()?.edit_controls(edits, fixed)?,
+        ))
     }
 
     pub fn edit_points(&self) -> R<Vec<SurfaceEditPoint>> {

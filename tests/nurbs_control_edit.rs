@@ -63,7 +63,10 @@ fn curve_reweight_and_transactional_rejection() {
         c.edit_controls(&[ControlEdit::translation(0, [1., 0., 0.])], &[0])
             .is_err()
     );
-    assert!(c.edit_controls(&[ControlEdit::reweight(3, 1.)], &[]).is_err());
+    assert!(
+        c.edit_controls(&[ControlEdit::reweight(3, 1.)], &[])
+            .is_err()
+    );
     assert!(c.edit_controls(&[], &[3]).is_err());
     assert!(
         c.edit_controls(
@@ -136,9 +139,7 @@ fn curve_edit_points_and_trimmed_reverse_use_native_clock() {
         .reversed();
     assert_eq!(trimmed.edit_points().unwrap().len(), 1);
     assert_eq!(trimmed.edit_points().unwrap()[0].parameter, 12.);
-    let out = trimmed
-        .move_edit_point(12., [0., 0., 3.], &[0, 2])
-        .unwrap();
+    let out = trimmed.move_edit_point(12., [0., 0., 3.], &[0, 2]).unwrap();
     assert_eq!(out.domain(), [13., 11.]);
     close(out.point(0.5).unwrap(), [2., 1., 3.]);
     close(out.as_nurbs().unwrap().control_points()[1], [2., 2., 6.]);
@@ -176,7 +177,10 @@ fn surface_uv_rows_and_rational_weights() {
         .unwrap();
     close(weighted.evaluate(0.5, 0.5).unwrap().point, [1.2, 1.2, 0.]);
     for w in [0., f64::NAN, 1e-7, 1e7] {
-        assert!(s.edit_controls(&[ControlEdit::reweight(3, w)], &[]).is_err());
+        assert!(
+            s.edit_controls(&[ControlEdit::reweight(3, w)], &[])
+                .is_err()
+        );
     }
     assert!(
         s.edit_controls(&[ControlEdit::translation(0, [1e10, 0., 0.])], &[])
@@ -216,7 +220,10 @@ fn closed_surface_keeps_seam_and_rejects_partial_support_edits() {
         s.edit_controls(&[ControlEdit::translation(0, [1., 0., 0.])], &[])
             .is_err()
     );
-    assert!(s.edit_controls(&[ControlEdit::reweight(0, 0.5)], &[]).is_err());
+    assert!(
+        s.edit_controls(&[ControlEdit::reweight(0, 0.5)], &[])
+            .is_err()
+    );
     let out = s
         .edit_controls(&[ControlEdit::translation(13, [0., 0., 3.])], &[])
         .unwrap();
@@ -275,7 +282,10 @@ fn exact_value_preview_is_regenerated_and_cancelled_without_mutation() {
         )
         .unwrap();
     assert_ne!(edited.points, curve.points);
-    close(edited.geometry.as_ref().unwrap().point(0.5).unwrap(), [2., 1., 1.]);
+    close(
+        edited.geometry.as_ref().unwrap().point(0.5).unwrap(),
+        [2., 1., 1.],
+    );
     assert!(
         curve
             .edit_nurbs_controls(
@@ -286,17 +296,27 @@ fn exact_value_preview_is_regenerated_and_cancelled_without_mutation() {
             )
             .is_err()
     );
-    close(curve.geometry.as_ref().unwrap().point(0.5).unwrap(), [2., 1., 0.]);
+    close(
+        curve.geometry.as_ref().unwrap().point(0.5).unwrap(),
+        [2., 1., 0.],
+    );
     let surface = Surface::nurbs(patch());
     let value = SurfaceValue::new(surface.clone(), &|| false).unwrap();
     let edits = [ControlEdit::translation(3, [0., 0., 2.])];
     let updated = value.edit_nurbs_controls(&edits, &[], &|| false).unwrap();
     assert_ne!(updated.preview(), value.preview());
-    close(updated.geometry().evaluate(0.5, 0.5).unwrap().point, [1., 1., 0.5]);
+    close(
+        updated.geometry().evaluate(0.5, 0.5).unwrap().point,
+        [1., 1., 0.5],
+    );
     assert!(value.edit_nurbs_controls(&edits, &[], &|| true).is_err());
     assert_eq!(value.geometry(), &surface);
     assert!(Surface::plane(2., 2.).unwrap().control_net().is_err());
-    assert!(Curve::default().edit_nurbs_controls(&edits, &[], 8, &|| false).is_err());
+    assert!(
+        Curve::default()
+            .edit_nurbs_controls(&edits, &[], 8, &|| false)
+            .is_err()
+    );
 }
 
 #[test]
@@ -326,7 +346,13 @@ fn periodic_edit_point_preserves_aliases_and_fixed_controls() {
     let points = edited.control_points();
     assert_eq!(&points[1..4], &c.control_points()[1..4]);
     assert_eq!(&points[..2], &points[4..]);
-    close(edited.point(a).unwrap(), [before[0], before[1], before[2] + 1.]);
+    close(
+        edited.point(a).unwrap(),
+        [before[0], before[1], before[2] + 1.],
+    );
     close(edited.point(a).unwrap(), edited.point(b).unwrap());
-    close(edited.derivatives(a).unwrap()[1], edited.derivatives(b).unwrap()[1]);
+    close(
+        edited.derivatives(a).unwrap()[1],
+        edited.derivatives(b).unwrap()[1],
+    );
 }
