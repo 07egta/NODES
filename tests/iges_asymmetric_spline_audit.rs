@@ -1,5 +1,7 @@
 //! Independent IGES spline representation and geometry audit (no production codec changes).
-use solidcraft_kernel::{ExportBody, StepHeader, iges_export_bodies, iges_import, iges_to_step, measure};
+use solidcraft_kernel::{
+    ExportBody, StepHeader, iges_export_bodies, iges_import, iges_to_step, measure,
+};
 use std::collections::BTreeMap;
 
 const SHEET: &str = include_str!("fixtures/iges_asymmetric_spline/sheet.igs");
@@ -27,10 +29,7 @@ fn records(text: &str) -> BTreeMap<usize, String> {
         assert!(line.is_ascii() && line.len() == 80, "bad IGES record: {line}");
         if line.as_bytes()[72] == b'P' {
             let de = line[64..72].trim().parse().unwrap();
-            result
-                .entry(de)
-                .or_default()
-                .push_str(line[..64].trim_end());
+            result.entry(de).or_default().push_str(line[..64].trim_end());
         }
     }
     result
@@ -69,7 +68,7 @@ fn asymmetric_sheet_import_retains_degree_knots_weights_and_control_points() {
     for (i, pair) in ids.chunks_exact(2).enumerate() {
         for (j, id) in pair.iter().enumerate() {
             let prefix = format!("{id}=CARTESIAN_POINT('',(");
-            let (_, after) = translated.split_once(&prefix).unwrap();
+            let (_, after) = translated.split_once(prefix.as_str()).unwrap();
             let (coords, _) = after.split_once("))").unwrap();
             let point = numbers(coords);
             assert_eq!(point, [X[i], 4. * j as f64, Z[i]]);
@@ -82,7 +81,7 @@ fn asymmetric_sheet_import_retains_degree_knots_weights_and_control_points() {
     let (kv, _) = tail.split_once("),").unwrap();
     assert_eq!(numbers(ku), [2., 4., 6.]);
     assert_eq!(numbers(kv), [-3., 1.]);
-    let (_, weights) = surface.split_once("RATIONAL_B_SPLINE_SURFACE((").unwrap();
+    let (_, weights) = surface.split_once("RATIONAL_B_SPLINE_SURFACE(((").unwrap();
     let (weights, _) = weights.split_once(")))").unwrap();
     assert_eq!(
         weights.split("),(").map(numbers).collect::<Vec<_>>(),
@@ -174,6 +173,7 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         let min_weight = weights.iter().copied().fold(f64::INFINITY, f64::min);
         assert!(min_weight > 0.);
         let mut matched = [false; 8];
+        let mut indices = Vec::new();
         for (q, &weight) in pts.chunks_exact(3).zip(weights) {
             let i = X.iter().position(|x| (q[0] - x).abs() < 1e-8).unwrap();
             let j = usize::from(q[1] > 2.);
@@ -182,8 +182,29 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
             close(weight / min_weight, 1. + j as f64, 1e-8);
             assert!(!matched[j * 4 + i]);
             matched[j * 4 + i] = true;
+            indices.push((i, j));
         }
         assert!(matched.into_iter().all(|m| m));
+        let mut ordered = false;
+        for flip_x in [false, true] {
+            for flip_y in [false, true] {
+                let expected: Vec<_> = (0..count)
+                    .map(|k| {
+                        let (i, j) = if nu == 4 {
+                            (k % 4, k / 4)
+                        } else {
+                            (k / 2, k % 2)
+                        };
+                        (
+                            if flip_x { 3 - i } else { i },
+                            if flip_y { 1 - j } else { j },
+                        )
+                    })
+                    .collect();
+                ordered |= indices == expected;
+            }
+        }
+        assert!(ordered, "control net is not an axis permutation/reversal");
     }
     assert_eq!(roofs, 1, "the exact Type 128 roof was lost");
 
@@ -201,16 +222,24 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         }
         assert_eq!((n, degree), (4, 2));
         normalised_knots(&p[7..7 + nk], &[0., 0., 0., 0.5, 1., 1., 1.]);
+        let weights = &p[7 + nk..start];
+        assert!(weights[0] > 0.);
+        for &weight in weights {
+            close(weight / weights[0], 1., 1e-8);
+        }
         let j = usize::from(pts[1] > 2.);
         let mut found = [false; 4];
+        let mut indices = Vec::new();
         for q in pts.chunks_exact(3) {
             let i = X.iter().position(|x| (q[0] - x).abs() < 1e-8).unwrap();
             close(q[1], 4. * j as f64, 1e-8);
             close(q[2], Z[i], 1e-8);
             assert!(!found[i]);
             found[i] = true;
+            indices.push(i);
         }
         assert!(found.into_iter().all(|m| m));
+        assert!(indices == [0, 1, 2, 3] || indices == [3, 2, 1, 0]);
         arches[j] = true;
     }
     assert_eq!(arches, [true, true], "both exact Type 126 arches must survive");
