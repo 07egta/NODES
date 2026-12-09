@@ -148,11 +148,7 @@ fn export_status_display_selected_source_is_readable_without_color() {
     for mode in theme::Mode::ALL {
         for (mut selected, expected, other) in [
             (SourceMode::Output, "選択中：完成形", "選択中：選択ノード"),
-            (
-                SourceMode::Selected,
-                "選択中：選択ノード",
-                "選択中：完成形",
-            ),
+            (SourceMode::Selected, "選択中：選択ノード", "選択中：完成形"),
         ] {
             let original = selected;
             let (output, background) = render(mode, |ui| {
