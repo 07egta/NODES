@@ -2569,8 +2569,8 @@ mod read_boundary_regressions {
                     .replace("\"schema_version\":1", "\"schema_version\":42")
                     .as_bytes()
             )
-                .unwrap_err()
-                .contains("v42")
+            .unwrap_err()
+            .contains("v42")
         );
         assert!(decode_project(&[0xff, 0xfe]).is_err());
         assert!(decode_project(&vec![b' '; MAX_PROJECT_BYTES + 1]).is_err());

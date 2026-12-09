@@ -336,9 +336,8 @@ pub(crate) fn decode_tree(
     if json.branches.len() > MAX_ITEMS {
         return Err("データツリーが大きすぎます。".into());
     }
-    let limit_error = || {
-        "生成データが上限を超えました。分割数や配列の個数を減らしてください。".to_string()
-    };
+    let limit_error =
+        || "生成データが上限を超えました。分割数や配列の個数を減らしてください。".to_string();
     let mut weight = 0usize;
     let mut count = 0usize;
     {
