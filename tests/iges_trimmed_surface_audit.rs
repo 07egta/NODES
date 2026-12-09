@@ -2,7 +2,9 @@
 //! The strict round-trip tests are deliberately ignored until sheet export is supported;
 //! run them explicitly to observe failures. The regular tests are not a compatibility badge.
 use solidcraft_geom::Vec3;
-use solidcraft_kernel::{ExportBody, StepHeader, StepImport, iges_export_bodies, iges_import, iges_to_step, measure};
+use solidcraft_kernel::{
+    ExportBody, StepHeader, StepImport, iges_export_bodies, iges_import, iges_to_step, measure,
+};
 
 const DUAL: &str = include_str!("fixtures/iges_trimmed_nurbs/dual.igs");
 const UV_ONLY: &str = include_str!("fixtures/iges_trimmed_nurbs/uv_only.igs");
@@ -24,8 +26,18 @@ fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
 }
 
 fn boundaries() -> [(Vec3, Vec3); 8] {
-    let outer = [point(10.0, 5.0), point(30.0, 5.0), point(30.0, 15.0), point(10.0, 15.0)];
-    let inner = [point(15.0, 7.5), point(15.0, 12.5), point(20.0, 12.5), point(20.0, 7.5)];
+    let outer = [
+        point(10.0, 5.0),
+        point(30.0, 5.0),
+        point(30.0, 15.0),
+        point(10.0, 15.0),
+    ];
+    let inner = [
+        point(15.0, 7.5),
+        point(15.0, 12.5),
+        point(20.0, 12.5),
+        point(20.0, 7.5),
+    ];
     std::array::from_fn(|i| {
         let loop_points = if i < 4 { outer } else { inner };
         let j = i % 4;
@@ -41,10 +53,17 @@ fn close(label: &str, actual: f64, expected: f64, tol: f64) {
 }
 
 fn verify_geometry(label: &str, imported: &StepImport) {
-    println!("{label}: warnings={:?}, bodies={}", imported.warnings, imported.bodies.len());
+    println!(
+        "{label}: warnings={:?}, bodies={}",
+        imported.warnings,
+        imported.bodies.len()
+    );
     assert_eq!(imported.bodies.len(), 1, "{label}: partial or missing body");
     assert!(
-        !imported.warnings.iter().any(|w| w.contains("not read") || w.contains("face #")),
+        !imported
+            .warnings
+            .iter()
+            .any(|w| w.contains("not read") || w.contains("face #")),
         "{label}: {:?}",
         imported.warnings
     );
@@ -54,7 +73,11 @@ fn verify_geometry(label: &str, imported: &StepImport) {
     assert_eq!(m.faces, 1, "{label}: wrong face count");
     close("surface area (mm^2)", m.area, AREA, AREA_TOL);
     let edges = b.body.edges(0.001).unwrap();
-    assert_eq!(edges.len(), 8, "{label}: missing hole or incorrect boundary edge count");
+    assert_eq!(
+        edges.len(),
+        8,
+        "{label}: missing hole or incorrect boundary edge count"
+    );
     let expected = boundaries();
     let mut seen = [false; 8];
     let mut max_error = 0.0_f64;
@@ -74,7 +97,11 @@ fn verify_geometry(label: &str, imported: &StepImport) {
             max_error = max_error.max(segment_distance(*p, a, b));
         }
         for end in [a, b] {
-            let error = edge.points.iter().map(|p| p.dist(end)).fold(f64::INFINITY, f64::min);
+            let error = edge
+                .points
+                .iter()
+                .map(|p| p.dist(end))
+                .fold(f64::INFINITY, f64::min);
             max_error = max_error.max(error);
         }
     }
@@ -95,7 +122,11 @@ fn verify_geometry(label: &str, imported: &StepImport) {
 fn authored_fixed_records_and_geometry_oracle() {
     for (fixture, records) in [(DUAL, 78), (UV_ONLY, 48), (MODEL_ONLY, 48)] {
         assert_eq!(fixture.lines().count(), records);
-        assert!(fixture.lines().all(|line| line.is_ascii() && line.len() == 80));
+        assert!(
+            fixture
+                .lines()
+                .all(|line| line.is_ascii() && line.len() == 80)
+        );
     }
     let length: f64 = boundaries().iter().map(|(a, b)| a.dist(*b)).sum();
     close("analytic perimeter", length, LENGTH, 1e-10);
@@ -114,7 +145,12 @@ fn authored_fixed_records_and_geometry_oracle() {
         }
         sum
     };
-    close("independent quadrature", integral(10.0, 30.0, 5.0, 15.0) - integral(15.0, 20.0, 7.5, 12.5), AREA, 0.001);
+    close(
+        "independent quadrature",
+        integral(10.0, 30.0, 5.0, 15.0) - integral(15.0, 20.0, 7.5, 12.5),
+        AREA,
+        0.001,
+    );
 }
 
 #[test]
@@ -132,9 +168,15 @@ fn uv_only_is_not_silently_dropped() {
     // Current translator requires CPTR. Explicit rejection is a diagnostic outcome,
     // NOT an import success. If that restriction is lifted, demand full geometry.
     let (step, warnings) = iges_to_step(UV_ONLY).unwrap();
-    if warnings.iter().any(|w| w.contains("without its model-space curve")) {
+    if warnings
+        .iter()
+        .any(|w| w.contains("without its model-space curve"))
+    {
         println!("UV-only import UNSUPPORTED: {warnings:?}");
-        assert!(!step.contains("ADVANCED_FACE("), "unsupported fixture must not return a filled or partial face");
+        assert!(
+            !step.contains("ADVANCED_FACE("),
+            "unsupported fixture must not return a filled or partial face"
+        );
     } else {
         verify_geometry("UV-only import", &iges_import(UV_ONLY).unwrap());
     }
@@ -146,7 +188,11 @@ fn round_trip(label: &str, fixture: &str) {
     for cycle in 1..=2 {
         let b = &model.bodies[0];
         let output = iges_export_bodies(
-            &[ExportBody { name: b.name.clone(), body: &b.body, color: b.color }],
+            &[ExportBody {
+                name: b.name.clone(),
+                body: &b.body,
+                color: b.color,
+            }],
             &StepHeader::default(),
         )
         .unwrap_or_else(|e| panic!("{label}: cycle {cycle} export UNSUPPORTED/FAILED: {e}"));
@@ -154,7 +200,10 @@ fn round_trip(label: &str, fixture: &str) {
         verify_geometry(&format!("{label} cycle {cycle}"), &model);
         // The source is a rational B-spline, not just any tessellated approximation.
         let (translated, _) = iges_to_step(&output).unwrap();
-        assert!(translated.contains("RATIONAL_B_SPLINE_SURFACE"), "{label}: rational support was not retained");
+        assert!(
+            translated.contains("RATIONAL_B_SPLINE_SURFACE"),
+            "{label}: rational support was not retained"
+        );
     }
 }
 
