@@ -249,8 +249,12 @@ impl DisplayStyle {
     fn detail(self) -> &'static str {
         match self {
             Self::Shaded => "従来の面色。正確な奥行きの設定に従います。",
-            Self::Wireframe => "面を描かず、表示三角形の辺を描きます。精密稜線・隠線判定ではありません。",
-            Self::Ghosted => "面を平均奥行き順に合成する近似表示。交差面の正確な透明合成は未対応です。",
+            Self::Wireframe => {
+                "面を描かず、表示三角形の辺を描きます。精密稜線・隠線判定ではありません。"
+            }
+            Self::Ghosted => {
+                "面を平均奥行き順に合成する近似表示。交差面の正確な透明合成は未対応です。"
+            }
             Self::Technical => "面の上に全メッシュ辺を重ねます。隠線除去・破線化は未対応です。",
             Self::Arctic => "既存の照明による白色面。環境遮蔽や専用の影は未対応です。",
             Self::LegacyWire => "従来の半透明面とメッシュ辺。旧ワイヤー操作と同じ表示です。",
@@ -1251,7 +1255,9 @@ impl Viewport {
             ui.small("メッシュ辺は精密稜線ではなく、表示上限があります。点・曲線・選択は従来どおりです。");
         });
         if self.normal_colors && self.effective_display_style().supports_normal_colors() {
-            ui.small("赤=X、緑=Y、青=Z。各成分 -1→0、0→128、+1→255。選択・張り出しの色が優先されます。");
+            ui.small(
+                "赤=X、緑=Y、青=Z。各成分 -1→0、0→128、+1→255。選択・張り出しの色が優先されます。",
+            );
         }
     }
 
