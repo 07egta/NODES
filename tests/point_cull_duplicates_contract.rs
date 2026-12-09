@@ -30,10 +30,7 @@ fn leave_one_preserves_first_points_and_input_order_across_cell_boundaries() {
 #[test]
 fn distance_is_euclidean_and_inclusive_at_an_exact_boundary() {
     let input = [[0., 0., 0.], [3., 4., 0.], [0., 0., 6.], [0., 0., 11.]];
-    assert_eq!(
-        cull(&input, 5.),
-        Ok(points(&[[0., 0., 0.], [0., 0., 6.]]))
-    );
+    assert_eq!(cull(&input, 5.), Ok(points(&[[0., 0., 0.], [0., 0., 6.]])));
     assert_eq!(
         cull(&[[0., 0., 0.], [3., 4., 0.]], 4.),
         Ok(points(&[[0., 0., 0.], [3., 4., 0.]]))
