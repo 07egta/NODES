@@ -318,10 +318,7 @@ impl SectionPlane {
                 ..triangle
             }
         };
-        [
-            (count >= 3).then(|| make(1)),
-            (count == 4).then(|| make(2)),
-        ]
+        [(count >= 3).then(|| make(1)), (count == 4).then(|| make(2))]
     }
 }
 
@@ -851,8 +848,7 @@ impl Viewport {
         // The cage is suspended while a section is active; its mere presence
         // must not disable ordinary preview selection or camera navigation.
         let cage_active = self.cage_interactive();
-        let box_available =
-            focused && self.box_select_enabled && items.is_some() && !cage_active;
+        let box_available = focused && self.box_select_enabled && items.is_some() && !cage_active;
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1077,7 +1073,10 @@ impl Viewport {
             |plane| {
                 let axis = ["X", "Y", "Z"][plane.axis];
                 let side = if plane.keep_lower { "≤" } else { "≥" };
-                format!("{projection_label}  ·  断面 {axis} {side} {} mm", plane.position)
+                format!(
+                    "{projection_label}  ·  断面 {axis} {side} {} mm",
+                    plane.position
+                )
             },
         );
         painter.text(
@@ -1282,9 +1281,7 @@ impl Viewport {
         // Preserve the last valid display state on invalid numeric input.
         // Do not suspend a cage gesture before it has received its release.
         if section.is_some_and(|plane| {
-            plane.axis >= 3
-                || !plane.position.is_finite()
-                || plane.position.abs() > MAX_COORDINATE
+            plane.axis >= 3 || !plane.position.is_finite() || plane.position.abs() > MAX_COORDINATE
         }) || (section.is_some() && self.section.is_none() && self.cage_drag_in_progress())
         {
             return;
@@ -1415,7 +1412,9 @@ impl Viewport {
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
-                .on_hover_text("シェーディング・隠線表示では正しい奥行き。ワイヤー・半透明は重ね描きです");
+                .on_hover_text(
+                    "シェーディング・隠線表示では正しい奥行き。ワイヤー・半透明は重ね描きです",
+                );
         });
         if self.effective_display_style() == DisplayStyle::HiddenLines {
             ui.label("隠線表示：三角形の辺を重ねます（破線判定なし）。");
@@ -4430,10 +4429,8 @@ mod rendering_tests {
         let original_bounds = original_report.bounds;
         let original_volume = original_report.signed_volume_mm3;
         let original_triangles = original_report.triangles;
-        let path = std::env::temp_dir().join(format!(
-            "nodes-section-export-{}.stl",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-section-export-{}.stl", std::process::id()));
         let result = {
             persistence::export_stl(&path, std::slice::from_ref(&tree)).unwrap();
             let before = std::fs::read(&path).unwrap();
