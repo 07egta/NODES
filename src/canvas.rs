@@ -1773,7 +1773,9 @@ impl GraphCanvas {
                         } else {
                             "3D プレビューを表示"
                         })
-                        .on_hover_text("このノードだけ · 「表示中」モードの表示対象 · 計算は続きます")
+                        .on_hover_text(
+                            "このノードだけ · 「表示中」モードの表示対象 · 計算は続きます",
+                        )
                         .clicked()
                     {
                         toggle_node_preview(&mut p.graph.nodes[*node_index]);
