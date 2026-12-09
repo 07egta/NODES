@@ -53,7 +53,11 @@ fn bend_matches_signed_analytic_arc_and_small_angles() {
     }
 
     let tiny = axial(AxialKind::Bend { radians: 1e-12 }, Profile::Linear);
-    near(tiny.map_point([0., 0., 10.]).unwrap(), [5e-12, 0., 10.], 1e-20);
+    near(
+        tiny.map_point([0., 0., 10.]).unwrap(),
+        [5e-12, 0., 10.],
+        1e-20,
+    );
 }
 
 #[test]
@@ -68,8 +72,16 @@ fn arbitrary_frame_twist_preserves_radius_and_fixed_side() {
         0.5,
     )
     .unwrap();
-    near(map.map_point([20., 22., 30.]).unwrap(), [20., 20., 32.], 1e-12);
-    near(map.map_point([30., 22., 30.]).unwrap(), [30., 20., 32.], 1e-12);
+    near(
+        map.map_point([20., 22., 30.]).unwrap(),
+        [20., 20., 32.],
+        1e-12,
+    );
+    near(
+        map.map_point([30., 22., 30.]).unwrap(),
+        [30., 20., 32.],
+        1e-12,
+    );
     assert_eq!(map.map_point([5., 22., 30.]).unwrap(), [5., 22., 30.]);
     let mid = map.map_point([15., 22., 30.]).unwrap();
     let radial = (mid[1] - 20.).hypot(mid[2] - 30.);
@@ -87,7 +99,11 @@ fn taper_and_stretch_have_expected_endpoints_and_smooth_boundaries() {
     );
     assert_eq!(taper.map_point([2., 3., -1.]).unwrap(), [2., 3., -1.]);
     near(taper.map_point([2., 3., 5.]).unwrap(), [3., 4.5, 5.], 1e-12);
-    near(taper.map_point([2., 3., 11.]).unwrap(), [4., 6., 11.], 1e-12);
+    near(
+        taper.map_point([2., 3., 11.]).unwrap(),
+        [4., 6., 11.],
+        1e-12,
+    );
     let eps = 1e-5;
     let a = taper.map_point([2., 0., eps]).unwrap();
     let b = taper.map_point([2., 0., 10. - eps]).unwrap();
@@ -96,14 +112,22 @@ fn taper_and_stretch_have_expected_endpoints_and_smooth_boundaries() {
 
     let stretch = axial(AxialKind::Stretch { factor: 2. }, Profile::Smooth);
     for (z, expected) in [(-5., -5.), (0., 0.), (5., 10.), (10., 20.), (15., 25.)] {
-        near(stretch.map_point([2., 3., z]).unwrap(), [2., 3., expected], 1e-12);
+        near(
+            stretch.map_point([2., 3., z]).unwrap(),
+            [2., 3., expected],
+            1e-12,
+        );
     }
     let a = stretch.map_point([0., 0., eps]).unwrap()[2];
     let b = stretch.map_point([0., 0., 10. - eps]).unwrap()[2];
     assert!((a - eps).abs() < 1e-9);
     assert!((b - (20. - eps)).abs() < 1e-9);
     let compression = axial(AxialKind::Stretch { factor: 0.2 }, Profile::Linear);
-    near(compression.map_point([0., 0., 5.]).unwrap(), [0., 0., 1.], 1e-12);
+    near(
+        compression.map_point([0., 0., 5.]).unwrap(),
+        [0., 0., 1.],
+        1e-12,
+    );
 }
 
 #[test]
@@ -122,7 +146,11 @@ fn cage_interpolates_corners_and_supports_fixed_exterior() {
     assert_eq!(clamp.map_point([0.; 3]).unwrap(), [0.; 3]);
     near(clamp.map_point([10.; 3]).unwrap(), [11., 10., 10.], 1e-12);
     near(clamp.map_point([5.; 3]).unwrap(), [5.125, 5., 5.], 1e-12);
-    near(clamp.map_point([12., 10., 10.]).unwrap(), [13., 10., 10.], 1e-12);
+    near(
+        clamp.map_point([12., 10., 10.]).unwrap(),
+        [13., 10., 10.],
+        1e-12,
+    );
 
     let fixed = CageMap::new(
         Frame::world(),
@@ -144,9 +172,8 @@ fn cage_interpolates_corners_and_supports_fixed_exterior() {
 fn invalid_axes_intervals_and_foldovers_are_errors() {
     assert!(Frame::new([0.; 3], [0., 0., 1.], [0., 0., 2.]).is_err());
     assert!(Frame::new([0.; 3], [f64::NAN, 0., 0.], [1., 0., 0.]).is_err());
-    let checked = |kind, profile, strength| {
-        AxialMap::new(Frame::world(), 0., 10., kind, profile, strength)
-    };
+    let checked =
+        |kind, profile, strength| AxialMap::new(Frame::world(), 0., 10., kind, profile, strength);
     assert!(checked(AxialKind::Bend { radians: TAU }, Profile::Linear, 1.).is_err());
     assert!(checked(AxialKind::Stretch { factor: 0.2 }, Profile::Smooth, 1.).is_err());
     assert!(checked(AxialKind::Twist { radians: PI }, Profile::Linear, f64::NAN).is_err());
@@ -293,7 +320,11 @@ fn existing_graph_nodes_keep_legacy_ports_and_mesh_connectivity() {
     ] {
         let id = graph.add(kind, [0., 0.]).unwrap();
         graph.connect(source, id, "geometry").unwrap();
-        graph.node_mut(id).unwrap().params.insert(key.into(), parameter);
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert(key.into(), parameter);
         ids.push(id);
     }
     let mut evaluator = Evaluator::default();

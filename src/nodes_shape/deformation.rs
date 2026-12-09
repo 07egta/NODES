@@ -2,7 +2,9 @@
 //! Non-identity curve deformation is a sampled approximation, not exact NURBS.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::engine::{cancelled, checked_size, cross, dot, finite_point, length, sub, validate_mesh};
+use crate::engine::{
+    cancelled, checked_size, cross, dot, finite_point, length, sub, validate_mesh,
+};
 use crate::model::{Curve, Mesh, Value};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -119,10 +121,7 @@ pub enum AxialKind {
     /// Rotation around local +Z, measured from the start bound.
     Twist { radians: f64 },
     /// Uniform radial scale at the two bounds.
-    Taper {
-        start_scale: f64,
-        end_scale: f64,
-    },
+    Taper { start_scale: f64, end_scale: f64 },
     /// Axial scale averaged across the interval; outside the interval the
     /// near side is fixed and the far side translates without further strain.
     Stretch { factor: f64 },
@@ -402,8 +401,7 @@ impl CageMap {
             return Ok(p);
         }
         let t: Point = std::array::from_fn(|i| {
-            ((local[i].clamp(self.min[i], self.max[i]) - self.min[i]) / self.span[i])
-                .clamp(0., 1.)
+            ((local[i].clamp(self.min[i], self.max[i]) - self.min[i]) / self.span[i]).clamp(0., 1.)
         });
         let mut d = [0.; 3];
         for (i, offset) in self.offsets.into_iter().enumerate() {
@@ -436,7 +434,9 @@ fn points(value: &Value) -> Result<&[Point]> {
         Value::Point(p) => Ok(std::slice::from_ref(p)),
         Value::Curve(c) => Ok(&c.points),
         Value::Mesh(m) => Ok(&m.vertices),
-        _ => Err("点・曲線・メッシュを接続してください。精密形状は明示的に変換してください。".into()),
+        _ => {
+            Err("点・曲線・メッシュを接続してください。精密形状は明示的に変換してください。".into())
+        }
     }
 }
 
@@ -523,7 +523,9 @@ fn map_value(
                     return Err("変形前のメッシュに面積がゼロの面があります。".into());
                 }
                 if after / before < 1e-10 {
-                    return Err("メッシュ面が変形で極端に潰れました。分割や強さを調整してください。".into());
+                    return Err(
+                        "メッシュ面が変形で極端に潰れました。分割や強さを調整してください。".into(),
+                    );
                 }
             }
             Ok(Value::Mesh(Arc::new(result)))
