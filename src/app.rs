@@ -3328,6 +3328,22 @@ impl NodesApp {
                                 self.fit_preview();
                             }
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button("表示切替")
+                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
+                                .clicked()
+                            {
+                                self.viewport.wireframe = !self.viewport.wireframe;
+                            }
+                            let current = if self.viewport.wireframe {
+                                "現在: ワイヤー（面＋辺）"
+                            } else {
+                                "現在: シェーディング"
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
+                        });
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
