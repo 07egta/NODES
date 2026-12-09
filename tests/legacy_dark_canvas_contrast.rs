@@ -9,7 +9,12 @@ mod theme;
 
 use eframe::egui::{Color32, Context, Visuals};
 
-type Pair = (&'static str, Color32, Color32, f64);
+struct Pair {
+    label: &'static str,
+    foreground: Color32,
+    background: Color32,
+    minimum: f64,
+}
 
 fn luminance(color: Color32) -> f64 {
     assert_eq!(color.a(), 255, "opaque source tokens only");
@@ -40,7 +45,13 @@ fn dark_context() -> Context {
 
 fn audit(pairs: &[Pair], enforce: bool) {
     let mut below = Vec::new();
-    for &(label, foreground, background, minimum) in pairs {
+    for &Pair {
+        label,
+        foreground,
+        background,
+        minimum,
+    } in pairs
+    {
         let ratio = contrast(foreground, background);
         assert!(ratio.is_finite(), "{label}: non-finite ratio");
         println!("{label}: {ratio:.3}:1 (target {minimum}:1)");
@@ -59,54 +70,54 @@ fn audit(pairs: &[Pair], enforce: bool) {
 // The line/panel pair is a separator-token proxy, not a screenshot.
 fn boundary_pairs(visuals: &Visuals) -> [Pair; 8] {
     [
-        (
-            "node outline / canvas",
-            theme::card_border(),
-            theme::canvas_bg(),
-            3.0,
-        ),
-        (
-            "node outline / card",
-            theme::card_border(),
-            theme::card_bg(),
-            3.0,
-        ),
-        (
-            "node outline / off card",
-            theme::card_border(),
-            theme::card_off_bg(),
-            3.0,
-        ),
-        (
-            "minimap outline / panel",
-            theme::card_border(),
-            theme::panel_bg(),
-            3.0,
-        ),
-        (
-            "separator token / panel",
-            theme::line(),
-            theme::panel_bg(),
-            3.0,
-        ),
-        (
-            "separator token / workspace",
-            theme::line(),
-            theme::workspace_bg(),
-            3.0,
-        ),
-        (
-            "idle control outline / weak fill",
-            visuals.widgets.inactive.bg_stroke.color,
-            visuals.widgets.inactive.weak_bg_fill,
-            3.0,
-        ),
-        (
-            "idle control outline / panel fill",
-            visuals.widgets.inactive.bg_stroke.color,
-            visuals.panel_fill,
-            3.0,
-        ),
+        Pair {
+            label: "node outline / canvas",
+            foreground: theme::card_border(),
+            background: theme::canvas_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "node outline / card",
+            foreground: theme::card_border(),
+            background: theme::card_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "node outline / off card",
+            foreground: theme::card_border(),
+            background: theme::card_off_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "minimap outline / panel",
+            foreground: theme::card_border(),
+            background: theme::panel_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "separator token / panel",
+            foreground: theme::line(),
+            background: theme::panel_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "separator token / workspace",
+            foreground: theme::line(),
+            background: theme::workspace_bg(),
+            minimum: 3.0,
+        },
+        Pair {
+            label: "idle control outline / weak fill",
+            foreground: visuals.widgets.inactive.bg_stroke.color,
+            background: visuals.widgets.inactive.weak_bg_fill,
+            minimum: 3.0,
+        },
+        Pair {
+            label: "idle control outline / panel fill",
+            foreground: visuals.widgets.inactive.bg_stroke.color,
+            background: visuals.panel_fill,
+            minimum: 3.0,
+        },
     ]
 }
 
@@ -123,72 +134,72 @@ fn legacy_dark_text_and_selection() {
     let visuals = &style.visuals;
     audit(
         &[
-            (
-            "canvas ink",
-            theme::ink(),
-            theme::canvas_bg(),
-            4.5,
-        ),
-            (
-            "workspace ink",
-            theme::ink(),
-            theme::workspace_bg(),
-            4.5,
-        ),
-            (
-            "toolbar ink",
-            theme::ink(),
-            theme::toolbar_bg(),
-            4.5,
-        ),
-            (
-            "status muted",
-            theme::muted(),
-            theme::status_bg(),
-            4.5,
-        ),
-            (
-            "off node label",
-            theme::muted(),
-            theme::card_off_bg(),
-            4.5,
-        ),
-            (
-            "card muted",
-            theme::muted(),
-            theme::card_bg(),
-            4.5,
-        ),
-            (
-            "linked label",
-            theme::teal(),
-            theme::card_bg(),
-            4.5,
-        ),
-            (
-            "error label",
-            theme::error(),
-            theme::card_bg(),
-            4.5,
-        ),
-            (
-            "selected outline / canvas",
-            theme::teal(),
-            theme::canvas_bg(),
-            3.0,
-        ),
-            (
-            "selected outline / off card",
-            theme::teal(),
-            theme::card_off_bg(),
-            3.0,
-        ),
-            (
-                "egui selection stroke / fill",
-                visuals.selection.stroke.color,
-                visuals.selection.bg_fill,
-                3.0,
-            ),
+            Pair {
+                label: "canvas ink",
+                foreground: theme::ink(),
+                background: theme::canvas_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "workspace ink",
+                foreground: theme::ink(),
+                background: theme::workspace_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "toolbar ink",
+                foreground: theme::ink(),
+                background: theme::toolbar_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "status muted",
+                foreground: theme::muted(),
+                background: theme::status_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "off node label",
+                foreground: theme::muted(),
+                background: theme::card_off_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "card muted",
+                foreground: theme::muted(),
+                background: theme::card_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "linked label",
+                foreground: theme::teal(),
+                background: theme::card_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "error label",
+                foreground: theme::error(),
+                background: theme::card_bg(),
+                minimum: 4.5,
+            },
+            Pair {
+                label: "selected outline / canvas",
+                foreground: theme::teal(),
+                background: theme::canvas_bg(),
+                minimum: 3.0,
+            },
+            Pair {
+                label: "selected outline / off card",
+                foreground: theme::teal(),
+                background: theme::card_off_bg(),
+                minimum: 3.0,
+            },
+            Pair {
+                label: "egui selection stroke / fill",
+                foreground: visuals.selection.stroke.color,
+                background: visuals.selection.bg_fill,
+                minimum: 3.0,
+            },
         ],
         true,
     );
