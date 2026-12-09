@@ -153,7 +153,12 @@ fn empty_identity_negative_coordinates_and_limits() {
     assert!(apply(&edge, Operation::Dilate, 1, Connectivity::Faces6, &|| false).is_err());
     assert!(run(&edge, Operation::Erode, 1, Connectivity::Faces6).is_empty());
     let invalid = BTreeSet::from([[i64::MIN, 0, 0]]);
-    assert!(apply(&invalid, Operation::Erode, 0, Connectivity::Faces6, &|| false).is_err());
+    assert!(
+        apply(&invalid, Operation::Erode, 0, Connectivity::Faces6, &|| {
+            false
+        })
+        .is_err()
+    );
     assert!(
         apply(
             &shape,
@@ -169,7 +174,16 @@ fn empty_identity_negative_coordinates_and_limits() {
         polls.set(polls.get() + 1);
         polls.get() >= 5
     };
-    assert!(apply(&cube(0, 9), Operation::Close, 2, Connectivity::Full26, &stop).is_err());
+    assert!(
+        apply(
+            &cube(0, 9),
+            Operation::Close,
+            2,
+            Connectivity::Full26,
+            &stop
+        )
+        .is_err()
+    );
 }
 
 #[test]
