@@ -65,8 +65,7 @@ impl DocumentWorkspace {
     }
 
     fn require(&self, id: DocumentId) -> Result<&OpenDocument, String> {
-        self.get(id)
-            .ok_or_else(|| "文書が見つかりません。".into())
+        self.get(id).ok_or_else(|| "文書が見つかりません。".into())
     }
 
     fn require_revision(&self, id: DocumentId, revision: u64) -> Result<&OpenDocument, String> {
@@ -100,9 +99,10 @@ impl DocumentWorkspace {
     /// document rather than discarding edits or allocating a second project.
     pub fn open(&mut self, library: &PartLibrary, part_id: &str) -> Result<DocumentId, String> {
         let path = library.native_path(part_id)?;
-        let existing = self.documents.iter().find_map(|(&id, document)| {
-            (document.source() == Some(path.as_path())).then_some(id)
-        });
+        let existing = self
+            .documents
+            .iter()
+            .find_map(|(&id, document)| (document.source() == Some(path.as_path())).then_some(id));
         if let Some(id) = existing {
             self.select(id)?;
             return Ok(id);
@@ -155,9 +155,11 @@ impl DocumentWorkspace {
             .as_ref()
             .ok_or_else(|| "文書に外部リンクがありません。".to_string())?;
         let path = library.native_path(&source.part_id)?;
-        if self.documents.iter().any(|(&other, document)| {
-            other != id && document.source() == Some(path.as_path())
-        }) {
+        if self
+            .documents
+            .iter()
+            .any(|(&other, document)| other != id && document.source() == Some(path.as_path()))
+        {
             return Err("参照先は別の文書として開かれています。".into());
         }
         let next = next_revision(revision)?;
@@ -202,12 +204,7 @@ impl DocumentWorkspace {
     }
 
     /// Discard requires explicit consent and the current revision.
-    pub fn close(
-        &mut self,
-        id: DocumentId,
-        revision: u64,
-        discard: bool,
-    ) -> Result<(), String> {
+    pub fn close(&mut self, id: DocumentId, revision: u64, discard: bool) -> Result<(), String> {
         if self.require_revision(id, revision)?.dirty && !discard {
             return Err("未保存の編集があります。".into());
         }
