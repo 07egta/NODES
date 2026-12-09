@@ -5531,12 +5531,8 @@ mod history_navigation_tests {
         assert_eq!(app.project, initial);
         assert!(app.history.can_redo());
 
-        let copied = duplicate_selection(
-            &mut app.project.graph,
-            &BTreeSet::from([id]),
-            [30., 0.],
-        )
-        .unwrap();
+        let copied =
+            duplicate_selection(&mut app.project.graph, &BTreeSet::from([id]), [30., 0.]).unwrap();
         assert_eq!(copied.len(), 1);
         assert!(app.pending_history_edit());
         let branch = app.project.clone();

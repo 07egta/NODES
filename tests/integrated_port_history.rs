@@ -25,10 +25,24 @@ fn fixture() -> PortProject {
     annotations::add_group(&mut graph, &[p, x, z], "XYZ").unwrap();
     let mut document = PortProject::from_legacy(Project::new("atomic history", graph)).unwrap();
     document
-        .connect(PortRef { node: p, port: Z_PORT }, z, "a")
+        .connect(
+            PortRef {
+                node: p,
+                port: Z_PORT,
+            },
+            z,
+            "a",
+        )
         .unwrap();
     document
-        .connect(PortRef { node: p, port: X_PORT }, x, "a")
+        .connect(
+            PortRef {
+                node: p,
+                port: X_PORT,
+            },
+            x,
+            "a",
+        )
         .unwrap();
     document
 }
