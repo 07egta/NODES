@@ -123,11 +123,7 @@ struct Suite {
 }
 
 fn require(ok: bool, message: &str) -> R<()> {
-    if ok {
-        Ok(())
-    } else {
-        Err(message.into())
-    }
+    if ok { Ok(()) } else { Err(message.into()) }
 }
 
 fn nonempty(s: &str) -> bool {
@@ -212,7 +208,12 @@ fn add_node(graph: &mut Graph, fixture: &Node) -> R<u64> {
         .map_err(|e| format!("unknown node kind {}: {e}", fixture.kind))?;
     let id = graph.add(kind, [0., 0.])?;
     for (key, value) in &fixture.params {
-        if !kind.spec().inputs.iter().any(|input| input.key == key.as_str()) {
+        if !kind
+            .spec()
+            .inputs
+            .iter()
+            .any(|input| input.key == key.as_str())
+        {
             return Err(format!("{}: unknown numeric port {key}", fixture.kind));
         }
         graph
@@ -250,12 +251,9 @@ fn validate_capture(case: &Case, build: &str, guid: &str, capture: &str) -> R<()
     let guid_parts: Vec<_> = guid.split('-').collect();
     require(
         guid_parts.len() == 5
-            && guid_parts
-                .iter()
-                .zip([8, 4, 4, 4, 12])
-                .all(|(part, len)| {
-                    part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit())
-                }),
+            && guid_parts.iter().zip([8, 4, 4, 4, 12]).all(|(part, len)| {
+                part.len() == len && part.bytes().all(|b| b.is_ascii_hexdigit())
+            }),
         "missing or invalid component GUID",
     )?;
     let path = Path::new(capture);
@@ -441,9 +439,11 @@ fn same_items(actual: &[Json], expected: &[Json], abs: f64, rel: f64) -> bool {
 fn matches_output(actual: &Json, expected: &Expected) -> bool {
     if let Expected::Error { contains } = expected {
         return actual["kind"] == "error"
-            && actual["message"]
-                .as_str()
-                .is_some_and(|s| contains.as_ref().is_none_or(|text| s.contains(text.as_str())));
+            && actual["message"].as_str().is_some_and(|s| {
+                contains
+                    .as_ref()
+                    .is_none_or(|text| s.contains(text.as_str()))
+            });
     }
     if actual["kind"] != "tree" {
         return false;
