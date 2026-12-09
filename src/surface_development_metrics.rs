@@ -138,9 +138,8 @@ fn edge_refined(surface: &Surface, a: Point2, b: Point2) -> R<(f64, f64)> {
 fn area_integral(surface: &Surface, [a, b, c]: [Point2; 3]) -> R<f64> {
     let mut sum = 0.;
     for w in [[2. / 3., 1. / 6.], [1. / 6., 2. / 3.], [1. / 6., 1. / 6.]] {
-        let p = std::array::from_fn(|k| {
-            (b[k] - a[k]).mul_add(w[0], (c[k] - a[k]).mul_add(w[1], a[k]))
-        });
+        let p =
+            std::array::from_fn(|k| (b[k] - a[k]).mul_add(w[0], (c[k] - a[k]).mul_add(w[1], a[k])));
         sum += density(surface, p)?;
     }
     finite_positive(orient(a, b, c) * sum / 6.)

@@ -78,9 +78,7 @@ fn sphere_band_area_and_local_signed_strain() {
     let surface = Surface::sphere(10.).unwrap();
     let n = 16;
     let uv: Vec<[f64; 2]> = (0..=n)
-        .flat_map(|j| {
-            (0..=n).map(move |i| [i as f64 / n as f64, 0.2 + 0.6 * j as f64 / n as f64])
-        })
+        .flat_map(|j| (0..=n).map(move |i| [i as f64 / n as f64, 0.2 + 0.6 * j as f64 / n as f64]))
         .collect();
     let flat: Vec<[f64; 2]> = uv
         .iter()
