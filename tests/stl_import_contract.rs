@@ -94,11 +94,7 @@ fn ascii_f64_and_binary_f32_have_distinct_coordinate_precision() {
         [1026.12503, -2., 1.],
         [1024.12503, 1., 1.],
     ];
-    let rounded = [
-        [1024.125, -2., 1.],
-        [1026.125, -2., 1.],
-        [1024.125, 1., 1.],
-    ];
+    let rounded = [[1024.125, -2., 1.], [1026.125, -2., 1.], [1024.125, 1., 1.]];
     let text = b"solid decimal\nfacet normal 0 0 1\nouter loop\n\
                  vertex 1.02412503e3 -2 1\nvertex 1.02612503e3 -2 1\n\
                  vertex 1.02412503e3 1 1\nendloop\nendfacet\nendsolid decimal\n";
