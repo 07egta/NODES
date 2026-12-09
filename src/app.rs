@@ -5588,13 +5588,19 @@ mod save_shortcut_ui_tests {
         app.canvas.selected.clear();
         assert!(!app.project.graph.nodes.is_empty());
         run(&mut app, vec![key(egui::Key::A)]);
-        assert!(app.canvas.selected.is_empty(), "old binding must be inactive");
+        assert!(
+            app.canvas.selected.is_empty(),
+            "old binding must be inactive"
+        );
         run(&mut app, vec![key(egui::Key::J)]);
         assert_eq!(app.canvas.selected.len(), app.project.graph.nodes.len());
         app.canvas.selected.clear();
         app.shortcuts_open = true;
         run(&mut app, vec![key(egui::Key::J)]);
-        assert!(app.canvas.selected.is_empty(), "settings owns keyboard input");
+        assert!(
+            app.canvas.selected.is_empty(),
+            "settings owns keyboard input"
+        );
     }
 
     #[test]

@@ -200,12 +200,14 @@ impl Action {
             Self::Open => const { &[Chord::new(Key::O, Mods::Command)] },
             Self::Find => const { &[Chord::new(Key::F, Mods::Command)] },
             Self::Undo => const { &[Chord::new(Key::Z, Mods::Command)] },
-            Self::Redo => const {
-                &[
-                    Chord::new(Key::Z, Mods::CommandShift),
-                    Chord::new(Key::Y, Mods::Command),
-                ]
-            },
+            Self::Redo => {
+                const {
+                    &[
+                        Chord::new(Key::Z, Mods::CommandShift),
+                        Chord::new(Key::Y, Mods::Command),
+                    ]
+                }
+            }
             Self::Duplicate => const { &[Chord::new(Key::D, Mods::Command)] },
             Self::RepeatAdd => const { &[Chord::new(Key::R, Mods::Command)] },
             Self::ToggleOff => const { &[Chord::new(Key::E, Mods::Command)] },
@@ -217,12 +219,14 @@ impl Action {
             Self::Upstream => const { &[Chord::new(Key::ArrowLeft, Mods::Command)] },
             Self::Downstream => const { &[Chord::new(Key::ArrowRight, Mods::Command)] },
             Self::FitCanvas => const { &[Chord::new(Key::Home, Mods::Plain)] },
-            Self::Delete => const {
-                &[
-                    Chord::new(Key::Delete, Mods::Plain),
-                    Chord::new(Key::Backspace, Mods::Plain),
-                ]
-            },
+            Self::Delete => {
+                const {
+                    &[
+                        Chord::new(Key::Delete, Mods::Plain),
+                        Chord::new(Key::Backspace, Mods::Plain),
+                    ]
+                }
+            }
             Self::SelectAll => const { &[Chord::new(Key::A, Mods::Command)] },
             Self::FitSelection => const { &[Chord::new(Key::F, Mods::Shift)] },
             Self::FitAll => const { &[Chord::new(Key::F, Mods::Plain)] },
@@ -247,8 +251,28 @@ impl Action {
 // (Tab, Space, arrows, Escape, etc.) remain owned by the existing handlers.
 fn choices() -> Vec<Chord> {
     let keys = [
-        Key::A, Key::B, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L,
-        Key::M, Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::W, Key::Y,
+        Key::A,
+        Key::B,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::W,
+        Key::Y,
         Key::Z,
     ];
     keys.into_iter()
@@ -499,7 +523,11 @@ mod tests {
         let mut bindings = Bindings::default();
         let old = bindings.encode().unwrap();
         let occupied = Chord::new(Key::S, Mods::Command);
-        assert!(bindings.assign(Action::Duplicate, Some(Some(occupied))).is_err());
+        assert!(
+            bindings
+                .assign(Action::Duplicate, Some(Some(occupied)))
+                .is_err()
+        );
         assert_eq!(bindings.encode().unwrap(), old);
         let custom = Chord::new(Key::J, Mods::Command);
         bindings
