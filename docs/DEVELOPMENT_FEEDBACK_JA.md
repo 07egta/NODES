@@ -1341,3 +1341,9 @@
 
 - [#524](https://github.com/07egta/NODES/pull/524) と [#586](https://github.com/07egta/NODES/pull/586) は旧ベース `0026bdeb` の [Check 48179672511](https://github.com/07egta/NODES/actions/runs/48179672511)・[48180895760](https://github.com/07egta/NODES/actions/runs/48180895760) で、それぞれ Linux 2,228 件・Windows 2,224 件合格、0 件失敗、27 件無視。Linux 参考試験も各 8 件合格。両候補の固有回帰試験 3 件ずつと、展開後 Windows CLI を確認。Windows ZIP は独立検証で各 1,033 ファイル一致。旧候補・未署名 Windows アプリであり、Windows 11 実機 UI や日本語 IME は検証外。
 - 保護キューが両PRを「候補が最新でない」と保留。先に #524 のみ現行 main `2460886f` へ追従。差分は `src/melt.rs` 1ファイル。PR head `3fd7e243`、署名済み結合 `8898141778dbb13988a2057751f4e58e5bbec0ff` の [Check 48190969205](https://github.com/07egta/NODES/actions/runs/48190969205) 開始。main は変更なし。#586 の差分は別ファイルで、次に現行候補へ更新できることを確認したが、まだブランチは更新していない。
+
+### 2026-12-09 09:00 JST — 数式入力 #586 の再検証と STL 修正の組み合わせ
+
+- [#586](https://github.com/07egta/NODES/pull/586) は旧候補の両OS合格と、保護キューの旧ベース保留を再確認してから現行 main `2460886f` へ追従。差分は `src/script_ui.rs` のみ。PR head `d7c5075e`、署名済み結合 `6eb7827898e9a579992556ac5927ad855c963617` の [Check 48192079977](https://github.com/07egta/NODES/actions/runs/48192079977) を開始。mainはまだ更新していない。
+- 改行対応 [#595](https://github.com/07egta/NODES/pull/595) は現行結合 `b2346d69` の [Check 48187853031](https://github.com/07egta/NODES/actions/runs/48187853031) で Linux 2,227 件合格、0 件失敗、27 件無視。別枠 8 件も合格。Linux 成果物はチェックサムと同梱コミット表示を照合。CLI はインポート非対応なので、CLI の起動をインポート検証には数えていない。Windows は実行中。
+- 接触する別パーツの溶接を防ぐ #541 と、面積ゼロのバイナリ面が頂点に影響するのを防ぐ #588 を、#595 と共存できるようローカルで再構成。ASCII 16 例・バイナリ 40 例は独立モデルで確認し、Rust の追加試験案も用意した。ネイティブ実行・PRの更新はせず、#595 の結果を先に待つ。
