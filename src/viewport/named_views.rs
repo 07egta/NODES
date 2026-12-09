@@ -377,7 +377,7 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::const::FRAC_PI_4;
+    use std::f64::consts::FRAC_PI_4;
 
     fn state(yaw: f64, pitch: f64, target: [f64; 3], orthographic: bool, span: f64) -> CameraState {
         CameraState {
@@ -416,9 +416,8 @@ mod tests {
         let saved = source.camera_state();
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
         let camera = source.camera(rect);
-        let position: [f64; 3] = std::array::from_fn(|axis| {
-            camera.target[axis] + camera.eye[axis] * camera.distance
-        });
+        let position: [f64; 3] =
+            std::array::from_fn(|axis| camera.target[axis] + camera.eye[axis] * camera.distance);
         for (actual, expected) in position.iter().zip([10.0, 10.0, 30.0]) {
             assert!((actual - expected).abs() < 1.0e-10);
         }
@@ -472,7 +471,10 @@ mod tests {
             views.register("  Desk  ", first).unwrap(),
             ("Desk".into(), false)
         );
-        assert_eq!(views.register("desk", second).unwrap(), ("Desk".into(), true));
+        assert_eq!(
+            views.register("desk", second).unwrap(),
+            ("Desk".into(), true)
+        );
         assert_eq!(views.views.len(), 1);
         assert_eq!(views.get("DESK"), Some(second));
         assert_eq!(views.remove("dEsK").unwrap(), "Desk");
@@ -485,7 +487,14 @@ mod tests {
         let mut views = NamedViews::default();
         let valid = state(0.0, 0.0, [0.0; 3], true, 140.0);
         let too_long = "x".repeat(MAX_NAME_CHARS + 1);
-        for name in ["", "   ", "two\nlines", "\tDesk", "Desk\n", too_long.as_str()] {
+        for name in [
+            "",
+            "   ",
+            "two\nlines",
+            "\tDesk",
+            "Desk\n",
+            too_long.as_str(),
+        ] {
             assert!(views.register(name, valid).is_err(), "{name:?}");
         }
         let duplicate = r#"{"version":1,"views":[{"name":"Desk","state":{"yaw":0.0,"pitch":0.0,"target":[0.0,0.0,0.0],"orthographic":true,"span":140.0}},{"name":"desk","state":{"yaw":0.0,"pitch":0.0,"target":[0.0,0.0,0.0],"orthographic":true,"span":140.0}}]}"#;
@@ -520,7 +529,9 @@ mod tests {
         views.register("top", top).unwrap();
         viewport.set_view("front");
         assert_ne!(viewport.camera_state(), top);
-        viewport.restore_camera_state(views.get("TOP").unwrap()).unwrap();
+        viewport
+            .restore_camera_state(views.get("TOP").unwrap())
+            .unwrap();
         assert_eq!(viewport.camera_state(), top);
     }
 
