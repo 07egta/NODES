@@ -284,11 +284,7 @@ fn slider_number_inherits_fractional_contract_without_rewriting_idle_value() {
 fn slider_number_track_follows_live_integer_and_decimal_contracts() {
     for surface in [Surface::Canvas(1.), Surface::Inspector] {
         let mut f = Fixture::new(surface, NodeKind::Number, 0, 1000.);
-        let sphere = f
-            .project
-            .graph
-            .add(NodeKind::Sphere, [420., 40.])
-            .unwrap();
+        let sphere = f.project.graph.add(NodeKind::Sphere, [420., 40.]).unwrap();
         f.project.graph.connect(f.id, sphere, "radius").unwrap();
         let track = f.start();
         let y = track.center().y;
