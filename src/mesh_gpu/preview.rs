@@ -435,8 +435,7 @@ mod tests {
             }
             let budget = 200_000;
             let start = Instant::now();
-            let mut stream =
-                PreviewStream::new(&mesh, budget, MAX_CHUNK_FACES, 0.0).unwrap();
+            let mut stream = PreviewStream::new(&mesh, budget, MAX_CHUNK_FACES, 0.0).unwrap();
             let mut faces = 0;
             let mut chunks = 0;
             let mut payload = 0;
