@@ -85,7 +85,10 @@ impl Arg {
             return Err("入力が長すぎます。".into());
         }
         fn number(text: &str) -> Result<f64, String> {
-            let value: f64 = text.trim().parse().map_err(|_| "数値を入力してください。")?;
+            let value: f64 = text
+                .trim()
+                .parse()
+                .map_err(|_| "数値を入力してください。")?;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }
@@ -111,7 +114,9 @@ impl Arg {
     fn validate(self, expected: ArgType, base: &Graph) -> Result<(), String> {
         match (expected, self) {
             (ArgType::Point, Self::Point(point))
-                if point.iter().all(|v| v.is_finite() && v.abs() <= COORD_LIMIT) =>
+                if point
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= COORD_LIMIT) =>
             {
                 Ok(())
             }
@@ -197,7 +202,9 @@ impl CommandRunner {
     /// Fast invalidation check for interactive hosts; request/confirm still
     /// compare the entire graph snapshot before running or changing anything.
     pub fn is_revision_current(&self, revision: u64) -> bool {
-        self.active.as_ref().is_none_or(|session| session.revision == revision)
+        self.active
+            .as_ref()
+            .is_none_or(|session| session.revision == revision)
     }
 
     pub fn check_document(&self, graph: &Graph, revision: u64) -> Result<(), String> {
@@ -238,7 +245,10 @@ impl CommandRunner {
     }
 
     pub fn submit(&mut self, arg: Arg) -> Result<(), String> {
-        let session = self.active.as_mut().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_mut()
+            .ok_or("コマンドが開始されていません。")?;
         let step = session
             .kind
             .steps()
@@ -281,7 +291,10 @@ impl CommandRunner {
         revision: u64,
         evaluation: Option<&Evaluation>,
     ) -> Result<PreviewRequest, String> {
-        let session = self.active.as_mut().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_mut()
+            .ok_or("コマンドが開始されていません。")?;
         session.check(graph, revision)?;
         if session.pending.is_some() || session.args.len() != session.kind.steps().len() {
             return Err("プレビューを開始できない状態です。".into());
@@ -299,7 +312,12 @@ impl CommandRunner {
             if tree.branches.len() != 1 || tree.item_count() != 1 {
                 return Err("単一の B-rep だけを選択してください。".into());
             }
-            let value = tree.branches.values().flatten().next().ok_or("出力が空です。")?;
+            let value = tree
+                .branches
+                .values()
+                .flatten()
+                .next()
+                .ok_or("出力が空です。")?;
             if !matches!(value, Value::Brep(_)) || tree.weight() > MAX_PREVIEW_WEIGHT {
                 return Err("B-rep の型またはプレビュー上限を確認してください。".into());
             }
@@ -307,7 +325,10 @@ impl CommandRunner {
         } else {
             None
         };
-        self.serial = self.serial.checked_add(1).ok_or("プレビュー ID の上限です。")?;
+        self.serial = self
+            .serial
+            .checked_add(1)
+            .ok_or("プレビュー ID の上限です。")?;
         session.pending = Some(self.serial);
         session.ready = None;
         Ok(PreviewRequest {
@@ -346,7 +367,10 @@ impl CommandRunner {
 
     /// A single atomic replacement. The caller's normal edit tracker owns Undo/Redo.
     pub fn confirm(&mut self, graph: &mut Graph, revision: u64) -> Result<NodeId, String> {
-        let session = self.active.as_ref().ok_or("コマンドが開始されていません。")?;
+        let session = self
+            .active
+            .as_ref()
+            .ok_or("コマンドが開始されていません。")?;
         session.check(graph, revision)?;
         if session.ready.is_none() {
             return Err("有効なプレビューを確定してください。".into());
@@ -409,7 +433,10 @@ impl PreviewRequest {
             if evaluation.cancelled {
                 return Err("取消されました。".into());
             }
-            evaluation.outputs.remove(&id).ok_or("出力がありません。")??
+            evaluation
+                .outputs
+                .remove(&id)
+                .ok_or("出力がありません。")??
         };
         if stop() || tree.item_count() == 0 || tree.weight() > MAX_PREVIEW_WEIGHT {
             return Err("取消、空の出力、またはプレビュー上限です。".into());
@@ -434,7 +461,10 @@ fn add(
     let id = graph.add(kind, position)?;
     let node = graph.node_mut(id).ok_or("新規ノードがありません。")?;
     for &(key, value) in params {
-        let slot = node.params.get_mut(key).ok_or("コマンド引数が未登録です。")?;
+        let slot = node
+            .params
+            .get_mut(key)
+            .ok_or("コマンド引数が未登録です。")?;
         *slot = value;
     }
     node.preview = visible;
@@ -456,13 +486,27 @@ fn append(
     match (kind, args) {
         (CommandKind::Line, [Arg::Point(a), Arg::Point(b)]) => {
             let a = add(graph, NodeKind::Point, at, &xyz(*a), false)?;
-            let b = add(graph, NodeKind::Point, [at[0], at[1] + 180.], &xyz(*b), false)?;
+            let b = add(
+                graph,
+                NodeKind::Point,
+                [at[0], at[1] + 180.],
+                &xyz(*b),
+                false,
+            )?;
             let line = add(graph, NodeKind::CurveLine, right, &[], true)?;
             graph.connect(a, line, "a")?;
             graph.connect(b, line, "b")?;
             Ok(line)
         }
-        (CommandKind::Box, [Arg::Point(center), Arg::Length(w), Arg::Length(d), Arg::Length(h)]) => {
+        (
+            CommandKind::Box,
+            [
+                Arg::Point(center),
+                Arg::Length(w),
+                Arg::Length(d),
+                Arg::Length(h),
+            ],
+        ) => {
             let moved = center.iter().any(|v| *v != 0.);
             let b = add(
                 graph,
@@ -499,7 +543,11 @@ mod tests {
     }
 
     fn prepare(runner: &mut CommandRunner, graph: &Graph) -> Prepared {
-        runner.request_preview(graph, 1, None).unwrap().run(&|| false).unwrap()
+        runner
+            .request_preview(graph, 1, None)
+            .unwrap()
+            .run(&|| false)
+            .unwrap()
     }
 
     #[test]
@@ -513,7 +561,8 @@ mod tests {
         assert!(r.args().is_empty());
         assert!(Arg::parse_numeric(ArgType::Point, "1,,2,3").is_err());
         assert!(Arg::parse_numeric(ArgType::Length, "inf").is_err());
-        r.submit(Arg::parse_numeric(ArgType::Point, "1, 2, 3").unwrap()).unwrap();
+        r.submit(Arg::parse_numeric(ArgType::Point, "1, 2, 3").unwrap())
+            .unwrap();
         assert!(r.submit(Arg::Point([1., 2., 3.])).is_err());
         assert_eq!(r.args().len(), 1);
         assert_eq!(r.back(), Some(Arg::Point([1., 2., 3.])));
@@ -641,10 +690,24 @@ mod tests {
         let id = r.confirm(&mut g, 2).unwrap();
         assert_eq!(&g.nodes[..before.nodes.len()], before.nodes.as_slice());
         let e = Evaluator::default().evaluate(&g, &|| false);
-        let value = e.outputs[&id].as_ref().unwrap().branches.values().flatten().next().unwrap();
-        let Value::Brep(brep) = value else { panic!("expected B-rep") };
+        let value = e.outputs[&id]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .next()
+            .unwrap();
+        let Value::Brep(brep) = value else {
+            panic!("expected B-rep")
+        };
         assert!((brep.volume().unwrap() - 24.).abs() < 1e-6);
-        let min_x = brep.preview().vertices.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        let min_x = brep
+            .preview()
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
         assert!((min_x - 11.).abs() < 1e-6);
     }
 
@@ -669,14 +732,24 @@ mod tests {
         line(&mut runner, &graph);
         let prepared = prepare(&mut runner, &graph);
         assert!(runner.accept_preview(prepared));
-        graph.node_mut(point).unwrap().params.insert("x".into(), -0.);
+        graph
+            .node_mut(point)
+            .unwrap()
+            .params
+            .insert("x".into(), -0.);
         assert!(runner.confirm(&mut graph, 1).is_err());
-        assert_eq!(graph.node(point).unwrap().params["x"].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            graph.node(point).unwrap().params["x"].to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 
     #[test]
     fn full_id_space_failure_is_atomic() {
-        let mut g = Graph { next_id: NodeId::MAX, ..Graph::default() };
+        let mut g = Graph {
+            next_id: NodeId::MAX,
+            ..Graph::default()
+        };
         let before = g.clone();
         let mut r = CommandRunner::default();
         line(&mut r, &g);

@@ -103,7 +103,11 @@ impl CommandUi {
             self.runner.reject_preview(ticket);
             return Err(format!("プレビューを開始できませんでした: {error}"));
         }
-        self.job = Some(Job { ticket, cancelled, receiver });
+        self.job = Some(Job {
+            ticket,
+            cancelled,
+            receiver,
+        });
         Ok(())
     }
 
@@ -159,7 +163,9 @@ impl CommandUi {
         // also compare the full graph snapshot, including non-evaluation edits.
         if !self.runner.is_revision_current(revision) {
             self.cancel();
-            return Some(Err("作品が変更されました。コマンドを開始し直してください。".into()));
+            return Some(Err(
+                "作品が変更されました。コマンドを開始し直してください。".into(),
+            ));
         }
         let idle = self.runner.kind().is_none();
         // Capture Escape before the focused TextEdit can consume it.
@@ -179,7 +185,11 @@ impl CommandUi {
             let mut action = Action::None;
             if let Some(kind) = self.runner.kind() {
                 ui.label(kind.label());
-                ui.label(format!("入力 {}/{}", self.runner.args().len(), kind.steps().len()));
+                ui.label(format!(
+                    "入力 {}/{}",
+                    self.runner.args().len(),
+                    kind.steps().len()
+                ));
                 for (step, arg) in kind.steps().iter().zip(self.runner.args()) {
                     ui.label(format!("{}: {arg:?}", step.label));
                 }
@@ -188,7 +198,9 @@ impl CommandUi {
                     ui.label(step.label);
                     if step.arg_type == ArgType::BrepNode {
                         ui.label("開始前に、3D またはノード画面で B-rep を1つ選択してください。");
-                        if ui.add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定")).clicked()
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
+                            .clicked()
                             && let Some(id) = selected
                         {
                             action = Action::Submit(Arg::BrepNode(id));
@@ -236,14 +248,23 @@ impl CommandUi {
                     ui.spinner();
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
-                    if ui.add_enabled(self.job.is_none(), egui::Button::new("プレビュー")).clicked() {
+                    if ui
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
+                        .clicked()
+                    {
                         action = Action::Preview;
                     }
                     if self.job.is_some() {
                         ui.label("前の計算の終了を待っています。");
                     }
                 }
-                if ui.add_enabled(!self.runner.args().is_empty(), egui::Button::new("一つ戻る")).clicked() {
+                if ui
+                    .add_enabled(
+                        !self.runner.args().is_empty(),
+                        egui::Button::new("一つ戻る"),
+                    )
+                    .clicked()
+                {
                     action = Action::Back;
                 }
             } else {
@@ -254,7 +275,9 @@ impl CommandUi {
                     }
                 }
                 if let Some(last) = self.runner.last()
-                    && ui.button(format!("前回を再実行: {} (Enter)", last.label())).clicked()
+                    && ui
+                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                        .clicked()
                 {
                     action = Action::Repeat;
                 }
@@ -306,7 +329,8 @@ impl CommandUi {
                 if self.job.is_some() {
                     return None;
                 }
-                self.runner.request_preview(graph, revision, evaluation)
+                self.runner
+                    .request_preview(graph, revision, evaluation)
                     .and_then(|request| self.spawn(request))
             }
             Action::Confirm => match self.runner.confirm(graph, revision) {
@@ -314,7 +338,8 @@ impl CommandUi {
                     self.clear_preview();
                     self.entry.clear();
                     self.focus_entry = false;
-                    self.message = Some("確定しました。Enter で前回のコマンドを開始できます。".into());
+                    self.message =
+                        Some("確定しました。Enter で前回のコマンドを開始できます。".into());
                     return Some(Ok(id));
                 }
                 Err(error) => Err(error),
@@ -383,7 +408,10 @@ mod tests {
         let before = graph.clone();
         let mut modal = CommandUi::default();
         modal.open();
-        modal.runner.start(CommandKind::Line, &graph, 1, [0., 0.]).unwrap();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0., 0.])
+            .unwrap();
         modal.runner.submit(Arg::Point([0., 0., 0.])).unwrap();
         modal.focus_entry = true;
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
@@ -399,10 +427,16 @@ mod tests {
         let mut graph = Graph::default();
         let mut modal = CommandUi::default();
         modal.open();
-        modal.runner.start(CommandKind::Line, &graph, 1, [0., 0.]).unwrap();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0., 0.])
+            .unwrap();
         graph.add(nodes::model::NodeKind::Point, [0., 0.]).unwrap();
         let changed = graph.clone();
-        assert!(matches!(frame(&ctx, &mut modal, &mut graph, 2, vec![]), Some(Err(_))));
+        assert!(matches!(
+            frame(&ctx, &mut modal, &mut graph, 2, vec![]),
+            Some(Err(_))
+        ));
         assert!(!modal.is_open());
         assert_eq!(graph, changed);
     }
