@@ -582,7 +582,14 @@ fn display_label_pos(frame: &egui::FullOutput, label: &str) -> egui::Pos2 {
 fn click_display_choice(test: &mut PreviewTest, label: &str) {
     let frame = test.frame(vec![]);
     let pos = display_label_pos(&frame, label);
-    assert!(!test.app.viewport.test_viewport_rect().unwrap().contains(pos));
+    assert!(
+        !test
+            .app
+            .viewport
+            .test_viewport_rect()
+            .unwrap()
+            .contains(pos)
+    );
     test.frame(vec![egui::Event::PointerMoved(pos)]);
     for pressed in [true, false] {
         test.frame(vec![egui::Event::PointerButton {
