@@ -232,7 +232,11 @@ fn check_native_references(value: Value, expected: [usize; 3], boundary: usize) 
     let shell = snapshot.shell(ShellId::new(0)).unwrap();
     let native = shell.data();
     assert_eq!(
-        [native.faces.len(), native.edges.len(), native.vertices.len()],
+        [
+            native.faces.len(),
+            native.edges.len(),
+            native.vertices.len()
+        ],
         expected
     );
     let trees = check_counts(value.clone(), expected);
@@ -271,7 +275,12 @@ fn check_native_references(value: Value, expected: [usize; 3], boundary: usize) 
             _ => panic!("unexpected box edge incidence"),
         }
         for v in edge.vertices {
-            assert!(shell.incident_edges(VertexId::new(v)).unwrap().contains(&id));
+            assert!(
+                shell
+                    .incident_edges(VertexId::new(v))
+                    .unwrap()
+                    .contains(&id)
+            );
         }
     }
     assert_eq!(boundary_edges, boundary);
