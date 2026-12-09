@@ -136,7 +136,11 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "UV点のX/Yで評価し、0:位置、1:単位法線、2:単位U接線、3:単位V接線、4:直交フレームY軸を選択。正規化UV。方向は点型で返します。極などの特異点では位置・定義可能な法線のみ。",
             "surface frame at evaluate surface uv plane normal tangent 局所座標系",
             Point,
-            [S, g("uv", "UV点", D::Point), i("output", "出力", 0., 0., 4.)]
+            [
+                S,
+                g("uv", "UV点", D::Point),
+                i("output", "出力", 0., 0., 4.)
+            ]
         ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
@@ -171,14 +175,24 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "符号付き主曲率2値。順序0は従来の符号付き昇順、1は絶対値の大きい順。法線Su×Sv、外向き球は-1/r。",
             "surface principal curvature k1 k2 曲率",
             Number,
-            [S, U, V, i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)]
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
         ),
         K::SurfacePrincipalDirection => spec!(
             "主曲率の単位方向",
             "主曲率に対応する2つの単位方向を点型で返します。順序0は符号付き昇順、1は絶対値降順。主曲率が等しい点では方向を定義できません。",
             "principal curvature directions vectors eigenvectors 主曲率方向",
             Point,
-            [S, U, V, i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)]
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
         ),
         K::SurfacePrincipalLines => spec!(
             "主曲率方向の表示",
@@ -466,9 +480,15 @@ fn domain_bounds(s: &Surface, mode: f64) -> Result<[[f64; 2]; 2], String> {
     match mode {
         0. => Ok(s.domain()),
         1. => match s.exact_form()? {
-            ExactSurface::Nurbs { nu, nv, pu, pv, ku, kv, .. } => {
-                Ok([[ku[pu], ku[nu]], [kv[pv], kv[nv]]])
-            }
+            ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => Ok([[ku[pu], ku[nu]], [kv[pv], kv[nv]]]),
             _ => Ok(s.domain()),
         },
         _ => Err("領域モードは0または1にしてください。".into()),
