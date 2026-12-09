@@ -952,9 +952,7 @@ fn intersection_norm(v: P) -> f64 {
 /// bounds and pairs within the requested tolerance.
 fn segment_bounds_near(a: P, b: P, c: P, d: P, tolerance: f64) -> bool {
     (0..3).all(|axis| {
-        let gap = a[axis]
-            .min(b[axis])
-            .max(c[axis].min(d[axis]))
+        let gap = a[axis].min(b[axis]).max(c[axis].min(d[axis]))
             - a[axis].max(b[axis]).min(c[axis].max(d[axis]));
         gap <= tolerance
     })
@@ -2042,7 +2040,6 @@ mod shallow_segment_tests {
     }
 }
 
-
 #[cfg(test)]
 mod self_intersection_scale_tests {
     use super::*;
@@ -2077,10 +2074,8 @@ mod self_intersection_scale_tests {
             .unwrap();
             assert_eq!(hits.len(), 2, "scale={magnitude}");
             for (hit, sign) in hits.iter().zip([1., -1.]) {
-                assert!(
-                    matches!(hit, Value::Point(p)
-                        if intersection_norm(sub(*p, [sign * magnitude, 0., 0.])) <= tolerance)
-                );
+                assert!(matches!(hit, Value::Point(p)
+                        if intersection_norm(sub(*p, [sign * magnitude, 0., 0.])) <= tolerance));
             }
         }
     }
