@@ -445,7 +445,8 @@ fn check_mapped_spans(
         let actual = pair[1] - pair[0];
         if !actual.is_finite()
             || (old == 0. && actual != 0.)
-            || (old > 0. && (expected <= 0. || actual <= 0. || (actual / expected - 1.).abs() > 1e-10))
+            || (old > 0.
+                && (expected <= 0. || actual <= 0. || (actual / expected - 1.).abs() > 1e-10))
         {
             return Err("節点区間を数値精度で保持できません。曲面を変更していません。".into());
         }
