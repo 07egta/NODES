@@ -229,7 +229,11 @@ fn onto_both(a: &sk::FaceSurface, b: &sk::FaceSurface, p: P3) -> P3 {
         }
     }
     match (a.nearest(x), b.nearest(x)) {
-        (Some(qa), Some(qb)) if qa.dist(x) < INTERSECTION_PROJECTION_TOL && qb.dist(x) < INTERSECTION_PROJECTION_TOL && x.dist(v3(p)) < INTERSECTION_SEED_LIMIT => {
+        (Some(qa), Some(qb))
+            if qa.dist(x) < INTERSECTION_PROJECTION_TOL
+                && qb.dist(x) < INTERSECTION_PROJECTION_TOL
+                && x.dist(v3(p)) < INTERSECTION_SEED_LIMIT =>
+        {
             p3(x)
         }
         _ => p,
@@ -2505,7 +2509,10 @@ mod intersection_projection_tests {
             successful += usize::from(r <= INTERSECTION_PROJECTION_TOL);
             worst = worst.max(r);
         }
-        eprintln!("10,000 shallow seeds: {successful} successes, max residual {worst:e}, {:?}", start.elapsed());
+        eprintln!(
+            "10,000 shallow seeds: {successful} successes, max residual {worst:e}, {:?}",
+            start.elapsed()
+        );
         assert_eq!(successful, 10_000);
     }
 }
