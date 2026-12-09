@@ -157,7 +157,10 @@ fn sparse_path_transform_properties_and_empty_branches() -> Result<(), String> {
             for (i, value) in list.iter().enumerate() {
                 let mut child = path.clone();
                 child.push(i as u32);
-                assert_eq!(dt::branch(&grafted, &child), Some(std::slice::from_ref(value)));
+                assert_eq!(
+                    dt::branch(&grafted, &child),
+                    Some(std::slice::from_ref(value))
+                );
             }
         }
         let simple = dt::simplify(&input)?;

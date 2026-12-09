@@ -48,10 +48,16 @@ fn main() -> Result<(), String> {
         let input = fixture(rows, cols);
         dt::validate_topology(&input)?;
         let suffix = format!("{rows}x{cols}");
-        measure(&format!("flatten_{suffix}"), || dt::flatten(black_box(&input)))?;
+        measure(&format!("flatten_{suffix}"), || {
+            dt::flatten(black_box(&input))
+        })?;
         measure(&format!("graft_{suffix}"), || dt::graft(black_box(&input)))?;
-        measure(&format!("simplify_{suffix}"), || dt::simplify(black_box(&input)))?;
-        measure(&format!("flip_{suffix}"), || dt::flip_matrix(black_box(&input)))?;
+        measure(&format!("simplify_{suffix}"), || {
+            dt::simplify(black_box(&input))
+        })?;
+        measure(&format!("flip_{suffix}"), || {
+            dt::flip_matrix(black_box(&input))
+        })?;
         measure(&format!("mapper_{suffix}"), || {
             dt::path_mapper(black_box(&input), "{A;B}->{B;A}")
         })?;
