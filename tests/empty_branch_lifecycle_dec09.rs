@@ -54,7 +54,10 @@ fn zero_items_do_not_imply_zero_paths() {
     assert_eq!(dt::item(&absent, &[4, 7], 0), None);
     assert_eq!(dt::item(&zero, &[4, 7], 0), Some(&Value::Number(0.)));
     assert_eq!(dt::statistics(&absent), vec![]);
-    assert_eq!(dt::statistics(&defined), vec![(vec![4, 7], 0), (vec![9], 0)]);
+    assert_eq!(
+        dt::statistics(&defined),
+        vec![(vec![4, 7], 0), (vec![9], 0)]
+    );
     dt::validate_topology(&defined).unwrap();
 }
 
@@ -65,12 +68,22 @@ fn merge_then_reverse_retains_unique_empty_paths_without_inserting_items() {
     let merged = dt::merge(&[Tree::default(), a.clone(), b.clone()]).unwrap();
     assert_eq!(
         merged,
-        numbers(&[(&[1, 2], &[0.]), (&[3], &[10., 20.]), (&[6], &[]), (&[8], &[])])
+        numbers(&[
+            (&[1, 2], &[0.]),
+            (&[3], &[10., 20.]),
+            (&[6], &[]),
+            (&[8], &[])
+        ])
     );
     let reversed = dt::reverse(&merged).unwrap();
     assert_eq!(
         reversed,
-        numbers(&[(&[1, 2], &[0.]), (&[3], &[20., 10.]), (&[6], &[]), (&[8], &[])])
+        numbers(&[
+            (&[1, 2], &[0.]),
+            (&[3], &[20., 10.]),
+            (&[6], &[]),
+            (&[8], &[])
+        ])
     );
     assert_eq!(dt::branch(&a, &[1, 2]), Some(&[][..]));
     assert_eq!(dt::branch(&b, &[3]), Some(&[][..]));
