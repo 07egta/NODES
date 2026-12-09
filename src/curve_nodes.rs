@@ -683,7 +683,11 @@ fn line_plane(c: &Curve, origin: Point3, normal: Point3, tol: f64) -> R<Vec<Valu
                 Ok(vec![])
             };
         }
-        let (end, d) = if da.abs() <= db.abs() { (a, da) } else { (b, db) };
+        let (end, d) = if da.abs() <= db.abs() {
+            (a, da)
+        } else {
+            (b, db)
+        };
         if d.abs() / den > tol {
             return Ok(vec![]);
         }

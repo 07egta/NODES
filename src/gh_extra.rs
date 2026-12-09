@@ -906,9 +906,7 @@ fn circle_circle(a: &[&Value]) -> Result<Vec<Value>, String> {
     // squaring large radii and dividing a tiny radius by a huge distance
     // before taking its square root. Keep the unscaled gap for contact.
     let small = gap.sqrt() * short.sqrt() * (1. + delta / short).sqrt();
-    let factor = 0.5
-        * (1. + mid / long + short / long).sqrt()
-        * (1. + (mid - short) / long).sqrt();
+    let factor = 0.5 * (1. + mid / long + short / long).sqrt() * (1. + (mid - short) / long).sqrt();
     let h = if d >= long * 0.5 {
         small * ((long / d) * factor)
     } else {
