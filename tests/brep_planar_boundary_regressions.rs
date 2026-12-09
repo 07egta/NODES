@@ -114,10 +114,22 @@ fn adjacent_sheets() -> PlanarBodyInput {
         origin: Vec3::ZERO,
         normal: Vec3::Z,
         loops: vec![vec![
-            PlanarBodyCoedge { edge: 4, forward: true },
-            PlanarBodyCoedge { edge: 5, forward: true },
-            PlanarBodyCoedge { edge: 6, forward: true },
-            PlanarBodyCoedge { edge: 1, forward: false },
+            PlanarBodyCoedge {
+                edge: 4,
+                forward: true,
+            },
+            PlanarBodyCoedge {
+                edge: 5,
+                forward: true,
+            },
+            PlanarBodyCoedge {
+                edge: 6,
+                forward: true,
+            },
+            PlanarBodyCoedge {
+                edge: 1,
+                forward: false,
+            },
         ]],
     });
     input
