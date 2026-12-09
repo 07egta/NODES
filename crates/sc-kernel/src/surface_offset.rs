@@ -457,10 +457,7 @@ mod offset_fit_residual_tests {
     #[test]
     fn boundary_probes_and_invalid_residuals() {
         assert_eq!(sampled_fit_error(12, |_, _| Ok(0.0)).unwrap(), 0.0);
-        assert_eq!(
-            sampled_fit_error(12, |u, _| Ok(if u == 0.0 { 0.03 } else { 0.0 })).unwrap(),
-            0.03
-        );
+        assert_eq!(sampled_fit_error(12, |u, _| Ok(if u == 0.0 { 0.03 } else { 0.0 })).unwrap(), 0.03);
         assert!(sampled_fit_error(12, |_, _| Ok(f64::NAN)).is_err());
         assert!(sampled_fit_error(12, |_, _| Ok(f64::INFINITY)).is_err());
         assert!(sampled_fit_error(12, |_, _| Ok(-1.0)).is_err());
