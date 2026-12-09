@@ -219,13 +219,22 @@ fn nested_feedback_and_independent_instances_survive_project_round_trip() -> Res
     assert_eq!(loaded.graph, graph);
     // Each outer repetition runs three inner repetitions.
     for candidate in [&graph, &loaded.graph] {
-        assert_eq!(evaluate(candidate, outer)?, Tree::single(Value::Number(13.)));
-        assert_eq!(evaluate(candidate, first)?, Tree::single(Value::Number(16.)));
+        assert_eq!(
+            evaluate(candidate, outer)?,
+            Tree::single(Value::Number(13.))
+        );
+        assert_eq!(
+            evaluate(candidate, first)?,
+            Tree::single(Value::Number(16.))
+        );
         assert_eq!(
             evaluate(candidate, second)?,
             Tree::single(Value::Number(22.))
         );
-        assert_eq!(evaluate(candidate, first)?, Tree::single(Value::Number(16.)));
+        assert_eq!(
+            evaluate(candidate, first)?,
+            Tree::single(Value::Number(16.))
+        );
     }
     Ok(())
 }
