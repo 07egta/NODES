@@ -128,7 +128,10 @@ fn write_probe(root: &Path) -> io::Result<()> {
         .unwrap_or_default()
         .as_nanos();
     let path = root.join(format!(".nodes-write-probe-{}-{stamp}", std::process::id()));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
     let result = file.write_all(b"NODES");
     drop(file);
     let cleanup = fs::remove_file(path);
@@ -248,7 +251,8 @@ mod tests {
         assert_eq!(reopened.file("settings.txt").unwrap(), settings);
         assert_eq!(fs::read_to_string(settings).unwrap(), "theme=dark\n");
         assert_eq!(
-            serde_json::from_slice::<BTreeSet<NodeKind>>(&fs::read(favorites_path).unwrap()).unwrap(),
+            serde_json::from_slice::<BTreeSet<NodeKind>>(&fs::read(favorites_path).unwrap())
+                .unwrap(),
             favorites
         );
         let other = scratch.dir("other ZIP");
@@ -303,7 +307,12 @@ mod tests {
         assert!(blocked.file("settings.txt").is_none());
         assert!(blocked.file("favorites.json").is_none());
         assert!(blocked.file("recovery.morph").is_none());
-        assert!(blocked.warning().unwrap().contains("通常版の設定には切り替えません"));
+        assert!(
+            blocked
+                .warning()
+                .unwrap()
+                .contains("通常版の設定には切り替えません")
+        );
         assert_eq!(fs::read(collision.join(DATA)).unwrap(), b"keep");
 
         let readonly = scratch.dir("readonly");
