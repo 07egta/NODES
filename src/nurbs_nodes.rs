@@ -1050,7 +1050,10 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
                 || !(1. ..=crate::curve_geometry::MAX_DEGREE as f64).contains(&degree)
                 || degree >= count
             {
-                return Err("制御点数と次数は範囲内の整数にし、次数を制御点数より小さくしてください。".into());
+                return Err(
+                    "制御点数と次数は範囲内の整数にし、次数を制御点数より小さくしてください。"
+                        .into(),
+                );
             }
             let c = kb::rebuild_curve(c, count as usize, degree as usize, stop)?;
             Ok(vec![Value::Curve(Arc::new(c))])

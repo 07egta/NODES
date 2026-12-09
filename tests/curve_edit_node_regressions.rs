@@ -28,8 +28,7 @@ fn legacy(points: Vec<[f64; 3]>) -> Value {
 
 fn arc(sweep: f64) -> Value {
     value(
-        CurveGeometry::arc([0.; 3], [10., 0., 0.], [0., 10., 0.], 0., sweep)
-            .unwrap(),
+        CurveGeometry::arc([0.; 3], [10., 0., 0.], [0., 10., 0.], 0., sweep).unwrap(),
         8,
     )
 }
@@ -54,9 +53,15 @@ fn trim_uses_arc_length_and_retains_the_analytic_basis() {
     )
     .unwrap();
     let gm = curve(&result[0]).geometry.as_ref().unwrap();
-    near(gm.point(0.).unwrap(), [10. * 0.1_f64.cos(), 10. * 0.1_f64.sin(), 0.]);
+    near(
+        gm.point(0.).unwrap(),
+        [10. * 0.1_f64.cos(), 10. * 0.1_f64.sin(), 0.],
+    );
     let end = FRAC_PI_2 - 0.2;
-    near(gm.point(1.).unwrap(), [10. * end.cos(), 10. * end.sin(), 0.]);
+    near(
+        gm.point(1.).unwrap(),
+        [10. * end.cos(), 10. * end.sin(), 0.],
+    );
     assert!((gm.length_value(&|| false).unwrap() - (10. * FRAC_PI_2 - 3.)).abs() < 1e-8);
     assert!(!curve(&result[0]).closed);
 }
@@ -66,8 +71,8 @@ fn trim_and_offset_zero_preserve_the_original_closed_curve() {
     let input = arc(TAU);
     let zero = Value::Number(-0.);
     let trimmed = edit(K::CurveTrimEnds, &[&input, &zero, &zero]).unwrap();
-    let offset = nodes::curve_nodes::run_item(K::CurveOffsetPreview, &[&input, &zero], &|| false)
-        .unwrap();
+    let offset =
+        nodes::curve_nodes::run_item(K::CurveOffsetPreview, &[&input, &zero], &|| false).unwrap();
     assert!(Arc::ptr_eq(curve(&input), curve(&trimmed[0])));
     assert!(Arc::ptr_eq(curve(&input), curve(&offset[0])));
 }
@@ -76,35 +81,38 @@ fn trim_and_offset_zero_preserve_the_original_closed_curve() {
 fn trim_rejects_negative_overlapping_and_degenerate_lengths() {
     let line = legacy(vec![[0.; 3], [10., 0., 0.]]);
     for (a, b) in [(-1., 0.), (0., -1.), (6., 4.), (0., 11.), (f64::NAN, 0.)] {
-        assert!(edit(
-            K::CurveTrimEnds,
-            &[&line, &Value::Number(a), &Value::Number(b)],
-        )
-        .is_err());
+        assert!(
+            edit(
+                K::CurveTrimEnds,
+                &[&line, &Value::Number(a), &Value::Number(b)],
+            )
+            .is_err()
+        );
     }
     let degenerate = legacy(vec![[0.; 3], [0.; 3]]);
-    assert!(edit(
-        K::CurveTrimEnds,
-        &[&degenerate, &Value::Number(1.), &Value::Number(0.)],
-    )
-    .is_err());
+    assert!(
+        edit(
+            K::CurveTrimEnds,
+            &[&degenerate, &Value::Number(1.), &Value::Number(0.)],
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn explode_uses_actual_segments_and_preserves_smooth_geometry() {
     let input = value(
         CurveGeometry::nurbs(
-            NurbsCurve::polyline(vec![[0.; 3], [2., 0., 0.], [2., 3., 0.]], false)
-                .unwrap(),
+            NurbsCurve::polyline(vec![[0.; 3], [2., 0., 0.], [2., 3., 0.]], false).unwrap(),
         ),
         96,
     );
     let pieces = nodes::gh_gaps::run_item(K::CurveExplode, &[&input], &|| false).unwrap();
     assert_eq!(pieces.len(), 2);
-    for (piece, endpoints) in pieces.iter().zip([
-        [[0.; 3], [2., 0., 0.]],
-        [[2., 0., 0.], [2., 3., 0.]],
-    ]) {
+    for (piece, endpoints) in pieces
+        .iter()
+        .zip([[[0.; 3], [2., 0., 0.]], [[2., 0., 0.], [2., 3., 0.]]])
+    {
         let gm = curve(piece).geometry.as_ref().unwrap();
         near(gm.point(0.).unwrap(), endpoints[0]);
         near(gm.point(1.).unwrap(), endpoints[1]);
@@ -134,11 +142,13 @@ fn fillet_validates_arguments_and_ignores_preview_only_vertices() {
         near(*p, *q);
     }
     for (radius, count) in [(-1., 8.), (1., 0.), (1., 1.5), (1., 65.)] {
-        assert!(edit(
-            K::PolylineFillet,
-            &[&plain, &Value::Number(radius), &Value::Number(count)],
-        )
-        .is_err());
+        assert!(
+            edit(
+                K::PolylineFillet,
+                &[&plain, &Value::Number(radius), &Value::Number(count)],
+            )
+            .is_err()
+        );
     }
     assert!(edit(K::PolylineFillet, &[&arc(FRAC_PI_2), &r, &steps]).is_err());
 }
@@ -172,29 +182,38 @@ fn shatter_checks_missing_parameters_and_preview_counts() {
     near(first.point(1.).unwrap(), second.point(0.).unwrap());
     assert!(nodes::curve_nodes::run_list(K::CurveShatter, &[&input], &|| false).is_err());
     let bad_segments = [Value::Number(2.5)];
-    assert!(nodes::curve_nodes::run_list(
-        K::CurveShatter,
-        &[&input, &params, &bad_segments],
-        &|| false,
-    )
-    .is_err());
-    assert!(nodes::curve_nodes::run_item(
-        K::CurveSubcurve,
-        &[&input[0], &Value::Number(0.), &Value::Number(1.), &bad_segments[0]],
-        &|| false,
-    )
-    .is_err());
+    assert!(
+        nodes::curve_nodes::run_list(K::CurveShatter, &[&input, &params, &bad_segments], &|| {
+            false
+        },)
+        .is_err()
+    );
+    assert!(
+        nodes::curve_nodes::run_item(
+            K::CurveSubcurve,
+            &[
+                &input[0],
+                &Value::Number(0.),
+                &Value::Number(1.),
+                &bad_segments[0]
+            ],
+            &|| false,
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn rebuild_refuses_fractional_or_impossible_counts() {
     let input = arc(FRAC_PI_2);
     for (count, degree) in [(5.5, 2.), (5., 2.5), (3., 3.), (129., 2.), (5., -1.)] {
-        assert!(nodes::nurbs_nodes::run(
-            K::ExactRebuildCurve,
-            &[&input, &Value::Number(count), &Value::Number(degree)],
-            &|| false,
-        )
-        .is_err());
+        assert!(
+            nodes::nurbs_nodes::run(
+                K::ExactRebuildCurve,
+                &[&input, &Value::Number(count), &Value::Number(degree)],
+                &|| false,
+            )
+            .is_err()
+        );
     }
 }

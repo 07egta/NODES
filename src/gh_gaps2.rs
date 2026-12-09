@@ -599,7 +599,10 @@ fn join_curves(
             || c.points.iter().any(|&p| !finite_point(p))
             || c.points.iter().all(|p| p == &c.points[0])
         {
-            return Err(format!("入力 {} の曲線が退化しているか座標が無効です。", index + 1));
+            return Err(format!(
+                "入力 {} の曲線が退化しているか座標が無効です。",
+                index + 1
+            ));
         }
         if c.closed {
             out.push(v.clone());

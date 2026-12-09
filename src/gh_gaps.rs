@@ -514,9 +514,7 @@ pub fn run_item(
                 }
             } else {
                 let points = &c.points;
-                if points.len() < 2
-                    || points.iter().any(|&p| !crate::engine::finite_point(p))
-                {
+                if points.len() < 2 || points.iter().any(|&p| !crate::engine::finite_point(p)) {
                     return Err("分解する曲線の点が不足しているか、座標が無効です。".into());
                 }
                 let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
