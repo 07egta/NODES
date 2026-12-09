@@ -741,13 +741,22 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if !c.closed && c.points.first() != c.points.last() {
                 return Err("閉じた曲線を接続してください。".into());
             }
+            // Use a nearby origin before multiplying; translating a loop must
+            // not cancel its local area or change the degeneracy tolerance.
+            let origin = v[0];
             let mut twice_area = 0.;
-            let mut scale: f64 = 0.;
+            let mut lo = [0.0_f64; 2];
+            let mut hi = [0.0_f64; 2];
             for (k, p) in v.iter().enumerate() {
-                let q = v[(k + 1) % v.len()];
+                let p = sub(*p, origin);
+                let q = sub(v[(k + 1) % v.len()], origin);
                 twice_area += p[0] * q[1] - q[0] * p[1];
-                scale = scale.max(p[0].abs()).max(p[1].abs());
+                for axis in 0..2 {
+                    lo[axis] = lo[axis].min(p[axis]);
+                    hi[axis] = hi[axis].max(p[axis]);
+                }
             }
+            let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
             let limit = 1e-12 * scale * scale;
             number(if twice_area > limit {
                 1.
