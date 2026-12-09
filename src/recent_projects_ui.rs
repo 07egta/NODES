@@ -384,15 +384,15 @@ mod tests {
                 remove_center(&shape.shape).filter(|pos| shape.clip_rect.contains(*pos))
             })
             .expect("long missing row must expose a visible remove button");
-        assert!(pos.x >= 0. && pos.x < 340.);
-        frame(vec![egui::Event::PointerMoved(pos)]);
+        assert!((0.0..340.0).contains(&pos.x));
+        let _ = frame(vec![egui::Event::PointerMoved(pos)]);
         let press = |pressed| egui::Event::PointerButton {
             pos,
             pressed,
             button: egui::PointerButton::Primary,
             modifiers: egui::Modifiers::NONE,
         };
-        frame(vec![press(true)]);
+        let _ = frame(vec![press(true)]);
         let (_, action) = frame(vec![press(false)]);
         assert!(matches!(action, Some(Action::Remove(path)) if path == missing));
         assert_eq!(history.paths, vec![missing]);
