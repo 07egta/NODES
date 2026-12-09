@@ -105,11 +105,7 @@ fn common() -> (Graph, Ids) {
         }
     }
     let distance = add(&mut graph, NodeKind::PlaneSignedDistance);
-    for (source, key) in [
-        (points_id, "point"),
-        (origin, "origin"),
-        (normal, "normal"),
-    ] {
+    for (source, key) in [(points_id, "point"), (origin, "origin"), (normal, "normal")] {
         graph.connect(source, distance, key).unwrap();
     }
     let mask = add(&mut graph, NodeKind::Number);
@@ -159,12 +155,18 @@ fn expected(ids: &Ids) -> [(NodeId, Tree); 8] {
     [
         (ids.origin, Tree::single(Value::Point([2., 3., 4.]))),
         (ids.normal, Tree::single(Value::Point([0., -1., 0.]))),
-        (ids.distance, sparse([&[-2., 2., 4., -4., 9.], &[3., -3., 8.]])),
+        (
+            ids.distance,
+            sparse([&[-2., 2., 4., -4., 9.], &[3., -3., 8.]]),
+        ),
         (ids.dispatch, sparse([&[-2., 4., 9.], &[3., 8.]])),
         (ids.head, sparse([&[-2.], &[3.]])),
         (ids.tail, sparse([&[4., 9.], &[8.]])),
         (ids.quotient, sparse([&[6., -3.], &[-4.]])),
-        (ids.x_sink, sparse([&[11., 12., 13., 14., 15.], &[21., 22., 23.]])),
+        (
+            ids.x_sink,
+            sparse([&[11., 12., 13., 14., 15.], &[21., 22., 23.]]),
+        ),
     ]
 }
 
@@ -204,10 +206,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-1049-plane-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-1049-plane-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -249,7 +249,10 @@ fn assert_cli_tree(report: &Json, id: NodeId, tree: &Tree) {
     assert_eq!(data["branch_count"], tree.branches.len());
     assert_eq!(
         data["empty_branches"],
-        tree.branches.values().filter(|items| items.is_empty()).count()
+        tree.branches
+            .values()
+            .filter(|items| items.is_empty())
+            .count()
     );
     assert_eq!(data["item_count"], tree.item_count());
     assert_eq!(data["preview_truncated"], false);
@@ -314,12 +317,7 @@ fn sparse_plane_dispatch_split_across_tagged_reopen_and_ordinary_cli() {
     // Consumer-side failure only, not a native producer-port error.
     assert!(
         reopened
-            .replace_input_wire(
-                Some(b),
-                Some(PortRef::primary(ids.zero)),
-                ids.quotient,
-                "b",
-            )
+            .replace_input_wire(Some(b), Some(PortRef::primary(ids.zero)), ids.quotient, "b",)
             .unwrap()
     );
     // B is no longer connected: explicitly request it, not a false pass for an absent lane.
@@ -327,12 +325,7 @@ fn sparse_plane_dispatch_split_across_tagged_reopen_and_ordinary_cli() {
     assert_tagged(&broken, &ids, true);
     assert!(
         reopened
-            .replace_input_wire(
-                Some(PortRef::primary(ids.zero)),
-                Some(b),
-                ids.quotient,
-                "b",
-            )
+            .replace_input_wire(Some(PortRef::primary(ids.zero)), Some(b), ids.quotient, "b",)
             .unwrap()
     );
     assert_eq!(reopened.encode().unwrap(), bytes);
