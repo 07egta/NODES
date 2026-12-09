@@ -1455,3 +1455,8 @@
 
 - [#586](https://github.com/07egta/NODES/pull/586) は12:08:55 JSTに検証を経てmainへマージ。書式の上限を超える貼り付けは途中までの式として反映せず、適用済みの式を保持する。上限ちょうどまで直すと再適用できる。署名済みmain `246cb41b` は両OSで合格した候補 `7f77ce4e` と同一ツリー。[候補のCI](https://github.com/07egta/NODES/actions/runs/48210958566) はLinux 2,232・Windows 2,228件合格、失敗0。数式回帰3件、[Windows ZIP](https://github.com/07egta/NODES/actions/runs/48210958566/artifacts/16244641361)の1,033ファイルとCIの展開後CLIを照合。ZIPのビルド元は候補SHAで、[マージ後SHAのCI](https://github.com/07egta/NODES/actions/runs/48218650232)およびWindows 11実機の日本語入力とは別。
 - [#524](https://github.com/07egta/NODES/pull/524) はまだマージしない。旧mainと旧統合候補の公式Linux CLIはバイナリが同じで、1～8,192段の中継を使った回帰比較では、どちらも元のエラーを扱い、失敗時は元ファイルと保存先を保つ。分母を直すと再読込後に終端の答えも復旧する。CLIの確認で、デスクトップのホバー表示改善や新しいmainとの結合検証を代用しない。
+
+### 2026-12-09 12:20 JST — 浅い面の傾斜を再検証、円形配列の終端を明確化
+
+- [#585](https://github.com/07egta/NODES/pull/585) は旧候補 `a93eb332` の Linux 2,231・Windows 2,227件合格、失敗0。[Windows ZIP](https://github.com/07egta/NODES/actions/runs/48212432280/artifacts/16244237900) 1,033ファイルを再照合し、CIの展開後CLIも成功。新しい main `246cb41b` に合わせてPRブランチだけを更新し、候補 `f4af6a77` の[再CI](https://github.com/07egta/NODES/actions/runs/48220321448)を開始。まだマージしていない。旧候補の合格を新候補に引き継いだとは扱わない。
+- B-rep 円形配列は±360°に0.000000001°未満まで近い角度を全周扱いし、始点側の部品を重ねない。実際のLinux CLIで33例を保存・再読込。たとえば半径256 mmで4個、359.9999999995°と指定すると、最後は終端近くでなく約270°に置かれる。終端を厳密に置きたい18例では、最後だけ半角のB-rep配列を2回行って各回の2番目を選び、残りに加える既存配線を検証した。ほぼ全周なら最初と最後がほぼ重なるので、印刷や結合を保証しない。挙動は変更せず、ヘルプと回帰のRust案を準備（未ビルド）。
