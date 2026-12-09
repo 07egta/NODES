@@ -51,7 +51,7 @@ impl GcodeDialog {
             .show(ctx, |ui| {
                 ui.label("螺旋で壁を1枚、連続して印刷します（花瓶モード）。");
                 ui.label(theme::small(
-                    "未検証の機能です。初回は必ず印刷を見守ってください。",
+                    "警告: 未検証の機能です。初回は必ず印刷を見守ってください。",
                 ));
                 ui.add_space(8.0);
                 let previous_settings = self.settings.clone();
@@ -59,16 +59,21 @@ impl GcodeDialog {
                     .num_columns(2)
                     .spacing([16.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("機種");
+                        ui.label("選択中の機種");
                         egui::ComboBox::from_id_salt("gcode_preset")
                             .selected_text(self.settings.preset.label())
                             .show_ui(ui, |ui| {
                                 for preset in Preset::ALL {
+                                    let label = if self.settings.preset == preset {
+                                        format!("選択中: {}", preset.label())
+                                    } else {
+                                        preset.label().to_owned()
+                                    };
                                     if ui
                                         .selectable_value(
                                             &mut self.settings.preset,
                                             preset,
-                                            preset.label(),
+                                            label,
                                         )
                                         .clicked()
                                     {
@@ -234,11 +239,12 @@ impl GcodeDialog {
                         ));
                     }
                     Some(Err(error)) => {
-                        ui.colored_label(theme::ERROR, error.as_str());
+                        ui.colored_label(theme::ERROR, format!("エラー: {error}"));
+                        ui.label(theme::small("保存不可: 見積もりが失敗しました。"));
                     }
                     None => {
                         ui.label(theme::small(
-                            "「見積もりを計算」で印刷時間とフィラメント量を確認できます。",
+                            "保存不可: 「見積もりを計算」で印刷時間とフィラメント量を確認できます。",
                         ));
                     }
                 }
@@ -620,6 +626,64 @@ mod tests {
                 )
             })
         }
+    }
+
+    #[test]
+    fn gcode_state_cues_are_painted_in_every_theme() {
+        for mode in theme::Mode::ALL {
+            let mut fixture = Dialog::new(1100.);
+            theme::configure(&fixture.ctx, mode);
+            fixture.reach("警告: 未検証の機能です。初回は必ず印刷を見守ってください。");
+            fixture.reach("選択中の機種");
+            fixture.reach("保存不可: 「見積もりを計算」で印刷時間とフィラメント量を確認できます。");
+
+            let save = fixture.reach("G-code として保存…");
+            assert!(!fixture.click(save));
+            assert!(fixture.dialog.is_open());
+
+            fixture.trees = Err("fixture input unavailable".into());
+            let estimate = fixture.reach("見積もりを計算");
+            assert!(!fixture.click(estimate));
+            fixture.reach("エラー: fixture input unavailable");
+            fixture.reach("保存不可: 見積もりが失敗しました。");
+            let save = fixture.reach("G-code として保存…");
+            assert!(!fixture.click(save));
+            assert!(fixture.dialog.is_open());
+
+            fixture.trees = Ok(vec![printable_box()]);
+            let estimate = fixture.reach("見積もりを計算");
+            assert!(!fixture.click(estimate));
+            assert!(matches!(fixture.dialog.estimate, Some(Ok(_))));
+            let output = fixture.frame(vec![]).0;
+            assert!(
+                fixture
+                    .visible(&output, "保存不可: 見積もりが失敗しました。")
+                    .is_none()
+            );
+            assert!(
+                fixture
+                    .visible(&output, "エラー: fixture input unavailable")
+                    .is_none()
+            );
+            let save = fixture.reach("G-code として保存…");
+            assert!(fixture.click(save));
+            assert!(!fixture.dialog.is_open());
+        }
+    }
+
+    #[test]
+    fn gcode_preset_selection_has_explicit_row_cue() {
+        let mut fixture = Dialog::new(1100.);
+        let combo = fixture.reach("Bambu Lab A1 mini");
+        assert!(!fixture.click(combo));
+        fixture.reach("選択中: Bambu Lab A1 mini");
+        let row = fixture.reach("Bambu Lab A1");
+        assert!(!fixture.click(row));
+        assert_eq!(fixture.dialog.settings.preset, Preset::BambuA1);
+        assert_eq!(fixture.dialog.settings.bed_mm, Preset::BambuA1.bed_mm());
+        let combo = fixture.reach("Bambu Lab A1");
+        assert!(!fixture.click(combo));
+        fixture.reach("選択中: Bambu Lab A1");
     }
 
     fn estimate_and_save(height: f32) {
