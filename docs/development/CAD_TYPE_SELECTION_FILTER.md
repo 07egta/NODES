@@ -22,7 +22,7 @@ cargo test --locked --test cad_layer_presentation
 cargo fmt --all -- --check
 ```
 
-`tests/cad_selection_filter.rs` checks default/empty/point-only filters, inherited hidden/locked parents, local hidden/locked flags, mismatches, missing IDs, overlap order, stale selection pruning, document serialization independence and deleted IDs. All six registered variants and their user-facing labels are asserted, but construction of non-point actual shapes is not yet performed by this fixture; real curve/surface/mesh/B-rep/SubD hit tests require the native CAD-object viewport stream.
+`tests/cad_selection_filter.rs` checks default/empty/point-only filters, inherited hidden/locked parents, local hidden/locked flags, mismatches, missing IDs, overlap order, stale selection pruning, document serialization independence and deleted IDs. All six registered variants and their user-facing labels are asserted. A mixed actual-geometry fixture constructs point, exact circle, exact NURBS surface, triangle mesh, B-rep box and SubD cage through the existing CAD insertion API; it exercises each single-kind filter, empty selection, allow-all reset, ordered candidates, pruning and save/reopen without changing document content. Native viewport hit testing and UI are still blocked on the integration above; the fixture feeds object IDs, not synthetic pixel/ray hits.
 
 ## CI and Windows acceptance
 - GitHub Check must be inspected for **this draft's exact head**. The standard pull-request workflow may checkout a synthetic merge commit; do not conflate its checked-out ref with this head.
