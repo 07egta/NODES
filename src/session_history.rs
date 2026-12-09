@@ -150,30 +150,22 @@ impl ChangePreview {
                 preview.record(|| format!("#{id}: ノード追加"));
                 continue;
             };
-            for key in previous
-                .params
-                .keys()
-                .chain(
-                    node.params
-                        .keys()
-                        .filter(|key| !previous.params.contains_key(*key)),
-                )
-            {
+            for key in previous.params.keys().chain(
+                node.params
+                    .keys()
+                    .filter(|key| !previous.params.contains_key(*key)),
+            ) {
                 let a = previous.params.get(key).copied();
                 let b = node.params.get(key).copied();
                 if a.map(f64::to_bits) != b.map(f64::to_bits) {
                     preview.record(|| format!("#{id} 数値 {}: {a:?} → {b:?}", short_key(key)));
                 }
             }
-            for key in previous
-                .inputs
-                .keys()
-                .chain(
-                    node.inputs
-                        .keys()
-                        .filter(|key| !previous.inputs.contains_key(*key)),
-                )
-            {
+            for key in previous.inputs.keys().chain(
+                node.inputs
+                    .keys()
+                    .filter(|key| !previous.inputs.contains_key(*key)),
+            ) {
                 let a = previous.inputs.get(key);
                 let b = node.inputs.get(key);
                 if a != b {
