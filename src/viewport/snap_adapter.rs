@@ -48,7 +48,9 @@ impl ViewportSnap {
     }
 
     pub(super) fn grid_mode(&self) -> Option<bool> {
-        self.settings.enabled.then(|| self.settings.mode(SnapKind::Grid))
+        self.settings
+            .enabled
+            .then(|| self.settings.mode(SnapKind::Grid))
     }
 
     #[cfg(test)]

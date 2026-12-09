@@ -1,7 +1,7 @@
 //! Read-only numeric measurements. Candidate acquisition remains in the
 //! object-snap subsystem; this module never performs picking or changes geometry.
 use super::{Camera, V3, cross, dot, sub, valid};
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Kind {
@@ -12,6 +12,14 @@ enum Kind {
 }
 
 impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Distance => "距離",
+            Self::Angle => "角度",
+            Self::Radius => "半径",
+        }
+    }
+
     fn unit(self) -> &'static str {
         match self {
             Self::Angle => "°",
@@ -99,10 +107,16 @@ fn measure(kind: Kind, points: [V3; 3]) -> Result<Measurement, &'static str> {
 
 fn label(value: f64, kind: Kind) -> String {
     let unit = kind.unit();
-    if value != 0.0 && !(0.1..1.0e9).contains(&value) {
+    if value != 0.0 && !(0.001..1.0e9).contains(&value) {
         format!("{value:.6e} {unit}")
     } else {
-        format!("{value:.1} {unit}")
+        let decimal = format!("{value:.3}");
+        let trimmed = decimal.trim_end_matches('0');
+        if trimmed.ends_with('.') {
+            format!("{trimmed}0 {unit}")
+        } else {
+            format!("{trimmed} {unit}")
+        }
     }
 }
 
@@ -128,6 +142,91 @@ impl Measurement {
             value
         }
     }
+
+    fn display_text(self, detailed: bool) -> String {
+        format!("{} {}", self.kind.name(), self.text(detailed))
+    }
+}
+
+// Positions and sizes below are in egui points, not world units or pixels.
+fn label_bounds(viewport: Rect) -> Rect {
+    Rect::from_min_max(
+        viewport.min + Vec2::new(8.0, 44.0),
+        viewport.max - Vec2::new(8.0, 28.0),
+    )
+}
+
+fn label_fits(viewport: Rect, bounds: Rect, label: Rect) -> bool {
+    if !bounds.is_positive() || !bounds.contains(label.min) || !bounds.contains(label.max) {
+        return false;
+    }
+    // The existing orientation triad occupies the lower-right corner.
+    if viewport.width() >= 250.0 && viewport.height() >= 160.0 {
+        let axes = Rect::from_min_max(
+            viewport.max - Vec2::new(86.0, 103.0),
+            viewport.max - Vec2::new(10.0, 27.0),
+        );
+        if axes.intersects(label) {
+            return false;
+        }
+    }
+    true
+}
+
+fn measurement_anchor(kind: Kind, screen: &[Pos2]) -> (Pos2, Vec2) {
+    let ray = screen[1] - screen[0];
+    if kind == Kind::Angle {
+        // Only the label placement uses projected rays; the angle itself
+        // is the original world-space value.
+        let other = screen[2] - screen[0];
+        let direction = ray.normalized() + other.normalized();
+        (screen[0], direction.normalized())
+    } else {
+        (screen[0] + ray * 0.5, Vec2::new(ray.y, -ray.x).normalized())
+    }
+}
+
+fn nearby_label(viewport: Rect, kind: Kind, screen: &[Pos2], size: Vec2) -> Option<Rect> {
+    let bounds = label_bounds(viewport);
+    let (anchor, preferred) = measurement_anchor(kind, screen);
+    if !viewport.contains(anchor) {
+        return None;
+    }
+    let preferred = if preferred.length_sq() > 0.0 {
+        preferred
+    } else {
+        Vec2::new(0.0, -1.0)
+    };
+    for normal in [
+        preferred,
+        -preferred,
+        Vec2::new(0.0, -1.0),
+        Vec2::new(0.0, 1.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(-1.0, 0.0),
+    ] {
+        let offset = normal.x.abs() * size.x * 0.5 + normal.y.abs() * size.y * 0.5 + 10.0;
+        let label = Rect::from_center_size(anchor + normal * offset, size);
+        if label_fits(viewport, bounds, label)
+            && screen.iter().all(|p| !label.expand(6.0).contains(*p))
+        {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn fallback_label(viewport: Rect, size: Vec2) -> Option<Rect> {
+    let bounds = label_bounds(viewport);
+    let y = bounds.max.y - size.y * 0.5;
+    [
+        Pos2::new(bounds.center().x, y),
+        Pos2::new(bounds.min.x + size.x * 0.5, y),
+        Pos2::new(bounds.center().x, bounds.min.y + size.y * 0.5),
+    ]
+    .into_iter()
+    .map(|center| Rect::from_center_size(center, size))
+    .find(|label| label_fits(viewport, bounds, *label))
 }
 
 impl PrecisionMeasure {
@@ -255,7 +354,7 @@ impl PrecisionMeasure {
         if let Some(result) = self.result {
             ui.label(format!(
                 "計測結果（確定時の座標・詳細値）: {}",
-                result.text(true)
+                result.display_text(true)
             ));
         }
         if let Some(error) = self.error {
@@ -278,29 +377,55 @@ impl PrecisionMeasure {
         // Do not feed unbounded screen coordinates to the painter. The
         // result remains available in the controls when off screen.
         let safe = rect.expand(rect.width().max(rect.height()));
-        if !screen[..count]
+        let points = &screen[..count];
+        let safe_projection = points
             .iter()
-            .all(|p| p.x.is_finite() && p.y.is_finite() && safe.contains(*p))
-        {
-            return;
-        }
-        let stroke = Stroke::new(2.0, color);
-        painter.line_segment([screen[0], screen[1]], stroke);
-        if count == 3 {
-            painter.line_segment([screen[0], screen[2]], stroke);
-        }
-        for p in &screen[..count] {
-            if rect.contains(*p) {
-                painter.circle_filled(*p, 3.0, color);
+            .all(|p| p.x.is_finite() && p.y.is_finite() && safe.contains(*p));
+        let painter = painter.with_clip_rect(rect);
+        if safe_projection {
+            let stroke = Stroke::new(2.0, color);
+            painter.line_segment([screen[0], screen[1]], stroke);
+            if count == 3 {
+                painter.line_segment([screen[0], screen[2]], stroke);
+            }
+            for p in points {
+                if rect.contains(*p) {
+                    painter.circle_filled(*p, 3.0, color);
+                }
             }
         }
-        painter.text(
-            rect.center_top() + egui::vec2(0.0, 12.0),
-            Align2::CENTER_TOP,
-            result.text(false),
-            FontId::proportional(13.0),
-            color,
-        );
+
+        let font = FontId::proportional(13.0);
+        let padding = Vec2::new(12.0, 8.0);
+        let galley = painter.layout_no_wrap(result.display_text(false), font.clone(), color);
+        let size = galley.size() + padding;
+        let local = safe_projection
+            .then(|| nearby_label(rect, result.kind, points, size))
+            .flatten();
+        let (galley, label) = if let Some(label) = local {
+            (galley, label)
+        } else {
+            // A detached readout must not imply a visible measurement anchor.
+            let galley = painter.layout_no_wrap(
+                format!("計測結果: {}", result.display_text(false)),
+                font,
+                color,
+            );
+            let Some(label) = fallback_label(rect, galley.size() + padding) else {
+                // The detailed value remains available in the controls.
+                return;
+            };
+            (galley, label)
+        };
+        // The caller supplies light ink on a dark viewport, or dark ink on
+        // a light viewport. Use a solid contrasting surface over geometry.
+        let background = if color.r() > 127 {
+            Color32::from_rgb(25, 40, 48)
+        } else {
+            Color32::from_rgb(250, 253, 253)
+        };
+        painter.rect_filled(label, 4.0, background);
+        painter.galley(label.center() - galley.size() * 0.5, galley, color);
     }
 }
 
@@ -378,6 +503,143 @@ mod tests {
                 text.strip_suffix(" mm").unwrap().parse::<f64>().unwrap(),
                 value
             );
+        }
+    }
+
+    #[test]
+    fn known_measurements_identify_kind_units_and_approximation() {
+        let cases = [
+            (
+                Kind::Distance,
+                [[0.0; 3], [3.0, 4.0, 12.0], [0.0; 3]],
+                13.0,
+                "距離 13.0 mm",
+            ),
+            (
+                Kind::Angle,
+                [[0.0; 3], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
+                90.0,
+                "角度 90.0 °",
+            ),
+            (
+                Kind::Radius,
+                [[2.0, 3.0, 0.0], [5.0, 7.0, 0.0], [0.0; 3]],
+                5.0,
+                "半径 5.0 mm",
+            ),
+        ];
+        for (kind, points, value, expected) in cases {
+            let mut result = measure(kind, points).unwrap();
+            assert_eq!(result.value, value);
+            assert_eq!(result.display_text(false), expected);
+            result.approximate = true;
+            assert!(result.display_text(false).contains("近似 "));
+        }
+        assert_eq!(label(0.125, Kind::Distance), "0.125 mm");
+        assert_eq!(label(0.0, Kind::Distance), "0.0 mm");
+        assert_eq!(label(12.34567, Kind::Radius), "12.346 mm");
+        assert!(label(1.0e-8, Kind::Angle).contains("e-8"));
+    }
+
+    #[test]
+    fn projected_labels_follow_segments_and_angle_vertex() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 360.0));
+        let size = Vec2::new(84.0, 24.0);
+        let segment = [Pos2::new(100.0, 160.0), Pos2::new(220.0, 160.0)];
+        for kind in [Kind::Distance, Kind::Radius] {
+            let label = nearby_label(viewport, kind, &segment, size).unwrap();
+            assert_eq!(label.center(), Pos2::new(160.0, 138.0));
+            assert!(label.max.y < 160.0);
+            let shifted = segment.map(|p| p + Vec2::new(40.0, 30.0));
+            let moved = nearby_label(viewport, kind, &shifted, size).unwrap();
+            assert_eq!(moved.center() - label.center(), Vec2::new(40.0, 30.0));
+        }
+        let rays = [
+            Pos2::new(180.0, 160.0),
+            Pos2::new(280.0, 160.0),
+            Pos2::new(180.0, 260.0),
+        ];
+        let angle = nearby_label(viewport, Kind::Angle, &rays, size).unwrap();
+        assert!(angle.center().x > rays[0].x && angle.center().y > rays[0].y);
+        assert!(angle.center().distance(rays[0]) < 70.0);
+        assert!(label_fits(viewport, label_bounds(viewport), angle));
+        let opposite = [rays[0], rays[1], Pos2::new(80.0, 160.0)];
+        assert!(nearby_label(viewport, Kind::Angle, &opposite, size).is_some());
+    }
+
+    #[test]
+    fn edge_end_on_and_detached_labels_remain_bounded() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 360.0));
+        let size = Vec2::new(84.0, 24.0);
+        let near_top = [Pos2::new(120.0, 50.0), Pos2::new(240.0, 50.0)];
+        let label = nearby_label(viewport, Kind::Distance, &near_top, size).unwrap();
+        assert!(label.min.y > 50.0);
+        let end_on = [Pos2::new(160.0, 150.0); 2];
+        let label = nearby_label(viewport, Kind::Radius, &end_on, size).unwrap();
+        assert!(!label.expand(6.0).contains(end_on[0]));
+        let outside = [Pos2::new(-180.0, -100.0), Pos2::new(-120.0, -100.0)];
+        assert!(nearby_label(viewport, Kind::Distance, &outside, size).is_none());
+        let fallback = fallback_label(viewport, size).unwrap();
+        assert!(label_fits(viewport, label_bounds(viewport), fallback));
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(50.0, 60.0));
+        assert!(fallback_label(tiny, size).is_none());
+    }
+
+    #[test]
+    fn painter_emits_geometry_linked_and_detached_readouts() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 360.0));
+        let camera = Camera {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            eye: [0.0, 0.0, 1.0],
+            target: [0.0; 3],
+            scale: 10.0,
+            center: Pos2::new(180.0, 160.0),
+            perspective: false,
+            distance: 100.0,
+        };
+        let cases = [
+            ([[0.0; 3], [10.0, 0.0, 0.0], [0.0; 3]], "距離 10.0 mm", true),
+            (
+                [[1000.0, 0.0, 0.0], [1010.0, 0.0, 0.0], [0.0; 3]],
+                "計測結果: 距離 10.0 mm",
+                false,
+            ),
+        ];
+        for (points, expected, local) in cases {
+            let m = PrecisionMeasure {
+                result: Some(measure(Kind::Distance, points).unwrap()),
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        m.paint(&ui.painter_at(viewport), viewport, camera, Color32::WHITE);
+                    });
+                },
+            );
+            let readout = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == expected => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("measurement label must be painted");
+            assert!(viewport.contains(readout.min) && viewport.contains(readout.max));
+            if local {
+                assert!((readout.center().x - 230.0).abs() < 0.1);
+                assert!(readout.max.y < 160.0);
+            } else {
+                assert!(readout.min.y > 270.0);
+            }
         }
     }
 
