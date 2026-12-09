@@ -3338,26 +3338,12 @@ impl NodesApp {
             .resizable(true)
             .frame(egui::Frame::new().fill(theme::workspace_bg()))
             .show(ctx, |ui| {
-                // The mode/filter and adopted generation determine status as well
-                // as geometry. Do not present failed or superseded results as OK.
-                let items = self.previews();
-                let result_label = preview_result_label(
-                    self.stale(),
-                    self.worker_failed,
-                    self.evaluation.as_ref(),
-                    self.preview_cache
-                        .as_ref()
-                        .map(|cache| cache.key.as_slice())
-                        .unwrap_or(&[]),
-                );
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("3D プレビュー").strong().size(13.));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(theme::small(result_label));
-                            });
+                            // Status is computed below, after the preview mode controls.
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
@@ -3374,6 +3360,19 @@ impl NodesApp {
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
+                let items = self.previews();
+                let result_label = preview_result_label(
+                    self.stale(),
+                    self.worker_failed,
+                    self.evaluation.as_ref(),
+                    self.preview_cache
+                        .as_ref()
+                        .map(|cache| cache.key.as_slice())
+                        .unwrap_or(&[]),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(theme::small(result_label));
+                });
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
