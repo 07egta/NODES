@@ -119,11 +119,7 @@ fn canvas_invalid_numeric_text_never_changes_graph_or_downstream_result() {
         let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
         let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
         graph.connect(number, add, "a").unwrap();
-        graph
-            .node_mut(add)
-            .unwrap()
-            .params
-            .insert("b".into(), 2.);
+        graph.node_mut(add).unwrap().params.insert("b".into(), 2.);
         let original = if inherited { 1. } else { -12.5 };
         let params = &mut graph.node_mut(number).unwrap().params;
         if inherited {
@@ -191,11 +187,7 @@ fn canvas_finite_numeric_entry_propagates_only_metadata_bounded_values() {
     let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
     let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
     graph.connect(number, add, "a").unwrap();
-    graph
-        .node_mut(add)
-        .unwrap()
-        .params
-        .insert("b".into(), 2.);
+    graph.node_mut(add).unwrap().params.insert("b".into(), 2.);
     let mut test = CanvasTest::new(graph, 1.);
     let mut evaluator = Evaluator::default();
     for (text, expected) in [
