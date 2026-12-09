@@ -8,15 +8,9 @@ use nodes::model::{Curve, MAX_ITEMS, MAX_TOTAL_WEIGHT, Tree, Value};
 use std::sync::Arc;
 
 fn source_with_empty_path(count: usize, empty_path: Vec<u32>) -> Tree {
+    let values = (0..count).map(|i| Value::Number(i as f64)).collect();
     Tree {
-        branches: [
-            (
-                vec![0],
-                (0..count).map(|i| Value::Number(i as f64)).collect(),
-            ),
-            (empty_path, vec![]),
-        ]
-        .into(),
+        branches: [(vec![0], values), (empty_path, vec![])].into(),
     }
 }
 
@@ -38,7 +32,7 @@ fn graft_counts_retained_empty_paths_in_destination_branch_budget() {
     let output = graft(&input).unwrap();
     assert_eq!(output.branches.len(), MAX_ITEMS);
     assert_numeric_children(&output, MAX_ITEMS - 1);
-    assert_eq!(output.branches.get(&[1][..]).unwrap().len(), 0);
+    assert!(output.branches.get(&[1][..]).unwrap().is_empty());
 
     // Both source limits are respected, but the output would have one
     // additional, distinct empty path beyond the maximum branch count.
@@ -59,7 +53,7 @@ fn graft_empty_child_collision_at_branch_budget_is_not_an_extra_branch() {
     let output = graft(&input).unwrap();
     assert_eq!(output.branches.len(), MAX_ITEMS);
     assert_numeric_children(&output, MAX_ITEMS);
-    assert_eq!(input.branches[&child].len(), 0);
+    assert!(input.branches[&child].is_empty());
 }
 
 fn curve_with_weight(weight: usize) -> Value {
@@ -89,7 +83,7 @@ fn graft_accounts_for_expanded_path_weight_at_exact_budget() {
     assert_eq!(output.weight(), budget);
     assert_eq!(output.branches.len(), count);
     assert_eq!(output.item_count(), count);
-    for (i, value) in input.branches[&vec![0]].iter().enumerate() {
+    for (i, value) in input.branches.get(&[0][..]).unwrap().iter().enumerate() {
         let path = [0, i as u32];
         assert_eq!(
             output.branches.get(path.as_slice()).unwrap().as_slice(),
@@ -99,8 +93,7 @@ fn graft_accounts_for_expanded_path_weight_at_exact_budget() {
 
     // Adding one unit to a payload keeps the source valid, but the extra
     // path overhead would take the destination one unit over its budget.
-    input.branches.get_mut(&[0][..]).unwrap()[count - 1] =
-        curve_with_weight(tail_weight + 1);
+    input.branches.get_mut(&[0][..]).unwrap()[count - 1] = curve_with_weight(tail_weight + 1);
     assert_eq!(input.weight(), budget - 3 * count + 3);
     validate_topology(&input).unwrap();
     let before = input.clone();
