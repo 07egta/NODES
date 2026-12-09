@@ -43,11 +43,7 @@ fn rail_error(body: &BrepValue, start: Vec3, end: Vec3) -> f64 {
 fn check_trapezoid(body: &BrepValue) {
     assert!(!body.native_is_closed());
     let a = rail_error(body, Vec3::ZERO, Vec3::new(0.0, 0.0, 40.0));
-    let b = rail_error(
-        body,
-        Vec3::new(10.0, 0.0, 0.0),
-        Vec3::new(20.0, 0.0, 40.0),
-    );
+    let b = rail_error(body, Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 40.0));
     eprintln!("Sweep2 sampled native rail errors (mm): {a:.9e}, {b:.9e}");
     assert!(a < 0.005 && b < 0.005, "rail errors: {a}, {b}");
     let area = solidcraft_kernel::measure(body.body()).unwrap().area;
@@ -76,8 +72,7 @@ fn open_section_matches_both_rails_in_either_direction() {
         if reverse_section {
             c.reverse();
         }
-        let body = kb::sweep2(&poly(&c, false), &poly(&a, false), &poly(&b, false), &go)
-            .unwrap();
+        let body = kb::sweep2(&poly(&c, false), &poly(&a, false), &poly(&b, false), &go).unwrap();
         check_trapezoid(&body);
     }
 }
@@ -85,10 +80,7 @@ fn open_section_matches_both_rails_in_either_direction() {
 #[test]
 fn open_section_with_unequal_nonuniform_rail_parameters() {
     let section = poly(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], false);
-    let left = poly(
-        &[[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 40.0]],
-        false,
-    );
+    let left = poly(&[[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 40.0]], false);
     // Collinear controls with nonuniform knot intervals and a domain not
     // equal to [0, 1]. Both rails describe the same analytic trapezoid.
     let n = NurbsCurve::new(
@@ -134,10 +126,6 @@ fn legacy_closed_profile_with_reversed_rails_stays_solid() {
     assert!(body.is_closed());
     assert!((body.volume().unwrap() - 4000.0).abs() < 4.0);
     let a = rail_error(&body, Vec3::ZERO, Vec3::new(0.0, 0.0, 40.0));
-    let b = rail_error(
-        &body,
-        Vec3::new(10.0, 0.0, 0.0),
-        Vec3::new(10.0, 0.0, 40.0),
-    );
+    let b = rail_error(&body, Vec3::new(10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 40.0));
     assert!(a < 0.005 && b < 0.005, "rail errors: {a}, {b}");
 }

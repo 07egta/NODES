@@ -1248,11 +1248,7 @@ pub fn sweep2(profile_curve: &Curve, rail: &Curve, rail2: &Curve, stop: Stop) ->
         let m = second.len();
         for (p, q, t) in [
             (path[0], second[0], sub(path[1], path[0])),
-            (
-                path[n - 1],
-                second[m - 1],
-                sub(path[n - 1], path[n - 2]),
-            ),
+            (path[n - 1], second[m - 1], sub(path[n - 1], path[n - 2])),
         ] {
             if dot(sub(q, p), t).abs() > tol::PLANAR * norm(t) {
                 return Err("レールの端点が経路に直交する同じ断面上にありません。".into());
