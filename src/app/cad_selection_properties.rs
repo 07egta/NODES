@@ -438,8 +438,14 @@ mod tests {
             assert_eq!(project.graph, before.graph);
             assert_eq!(project.controls, before.controls);
             let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
-            assert_eq!(evaluation.outputs[&source], Ok(Tree::single(expected.clone())));
-            assert_eq!(evaluation.outputs[&sink], Ok(Tree::single(expected.clone())));
+            assert_eq!(
+                evaluation.outputs[&source],
+                Ok(Tree::single(expected.clone()))
+            );
+            assert_eq!(
+                evaluation.outputs[&sink],
+                Ok(Tree::single(expected.clone()))
+            );
         };
         check_graph(&project);
         let survivor = project.cad_scene.get(b).unwrap().clone();
@@ -481,9 +487,9 @@ mod tests {
                     });
                 },
             );
-            let (_, recalculate) =
-                app.edits
-                    .finish(&app.project, down, false, &mut app.history);
+            let (_, recalculate) = app
+                .edits
+                .finish(&app.project, down, false, &mut app.history);
             assert!(
                 !recalculate,
                 "CAD-only deletion must not change graph calculation"
