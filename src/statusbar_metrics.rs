@@ -5,9 +5,24 @@ use nodes::model::Graph;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EvaluationStatus {
     Stopped,
+    Queued,
     Running,
+    RunningWithPending,
+    AwaitingResult,
     Ready,
+    Failed,
+    Cancelled,
     Waiting,
+}
+
+impl EvaluationStatus {
+    pub fn is_running(self) -> bool {
+        matches!(self, Self::Running | Self::RunningWithPending)
+    }
+
+    pub fn has_final_report(self) -> bool {
+        matches!(self, Self::Ready | Self::Failed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,26 +56,41 @@ impl StatusMetrics {
     pub fn evaluation_label(self) -> &'static str {
         match self.evaluation {
             EvaluationStatus::Stopped => "計算停止 · 保存して再起動してください",
-            EvaluationStatus::Running => "計算中…",
-            EvaluationStatus::Ready => "更新済み",
+            EvaluationStatus::Queued => "評価待ち",
+            EvaluationStatus::Running => "評価中…",
+            EvaluationStatus::RunningWithPending => "評価中…（再評価待ち）",
+            EvaluationStatus::AwaitingResult => "最新の評価結果待ち",
+            EvaluationStatus::Ready => "評価完了",
+            EvaluationStatus::Failed => "評価エラーあり",
+            EvaluationStatus::Cancelled => "評価取消",
             EvaluationStatus::Waiting => "未評価",
         }
     }
 }
 
+/// Project existing worker flags and the current report; no estimated progress.
+/// A cancelled report is only displayable if the worker actually publishes one.
+/// The current worker discards cancelled/obsolete reports, so absence is not
+/// evidence of cancellation.
 pub(super) fn evaluation_status(
     worker_failed: bool,
+    pending: bool,
+    in_flight: bool,
     stale: bool,
-    has_evaluation: bool,
+    report_cancelled: Option<bool>,
+    errors: usize,
 ) -> EvaluationStatus {
-    if worker_failed {
-        EvaluationStatus::Stopped
-    } else if stale {
-        EvaluationStatus::Running
-    } else if has_evaluation {
-        EvaluationStatus::Ready
-    } else {
-        EvaluationStatus::Waiting
+    use EvaluationStatus as Status;
+    match (worker_failed, pending, in_flight, stale, report_cancelled) {
+        (true, _, _, _, _) => Status::Stopped,
+        (false, true, true, _, _) => Status::RunningWithPending,
+        (false, false, true, _, _) => Status::Running,
+        (false, true, false, _, _) => Status::Queued,
+        (false, false, false, true, _) => Status::AwaitingResult,
+        (false, false, false, false, Some(true)) => Status::Cancelled,
+        (false, false, false, false, Some(false)) if errors != 0 => Status::Failed,
+        (false, false, false, false, Some(false)) => Status::Ready,
+        (false, false, false, false, None) => Status::Waiting,
     }
 }
 
@@ -120,7 +150,7 @@ mod tests {
             };
             assert_eq!(state.counts_label(), counts);
             assert_eq!(state.save_label(), saved);
-            assert_eq!(state.evaluation_label(), "更新済み");
+            assert_eq!(state.evaluation_label(), "評価完了");
         }
         assert_eq!(
             StatusMetrics {
@@ -134,18 +164,48 @@ mod tests {
             .evaluation_label(),
             "計算停止 · 保存して再起動してください"
         );
-        assert_eq!(
-            evaluation_status(false, true, true),
-            EvaluationStatus::Running
-        );
-        assert_eq!(
-            evaluation_status(true, true, true),
-            EvaluationStatus::Stopped
-        );
-        assert_eq!(
-            evaluation_status(false, false, false),
-            EvaluationStatus::Waiting
-        );
+        use EvaluationStatus as Status;
+        let cases = [
+            (false, false, false, false, None, 0, Status::Waiting),
+            (false, true, false, true, None, 0, Status::Queued),
+            (false, false, true, true, None, 0, Status::Running),
+            (
+                false,
+                true,
+                true,
+                true,
+                Some(false),
+                5,
+                Status::RunningWithPending,
+            ),
+            (
+                false,
+                false,
+                false,
+                true,
+                Some(false),
+                5,
+                Status::AwaitingResult,
+            ),
+            (false, false, false, false, Some(false), 0, Status::Ready),
+            (false, false, false, false, Some(false), 5, Status::Failed),
+            (false, false, false, false, Some(true), 5, Status::Cancelled),
+            (true, true, true, true, Some(true), 5, Status::Stopped),
+            (false, true, false, true, Some(true), 5, Status::Queued),
+            (false, false, true, false, Some(false), 0, Status::Running),
+        ];
+        for (stopped, pending, running, stale, cancelled, errors, expected) in cases {
+            let actual = evaluation_status(stopped, pending, running, stale, cancelled, errors);
+            assert_eq!(actual, expected);
+            assert_eq!(
+                actual.is_running(),
+                matches!(expected, Status::Running | Status::RunningWithPending)
+            );
+            assert_eq!(
+                actual.has_final_report(),
+                matches!(expected, Status::Ready | Status::Failed)
+            );
+        }
     }
 
     #[test]
@@ -191,7 +251,10 @@ mod tests {
         let paint = start.elapsed();
         eprintln!(
             "statusbar fixture: nodes={} edges={} edit_scan_us={} paint_100k_us={}",
-            graph.nodes.len(), count, scan.as_micros(), paint.as_micros()
+            graph.nodes.len(),
+            count,
+            scan.as_micros(),
+            paint.as_micros()
         );
         assert_eq!(snapshot.nodes, 8_192);
         assert_eq!(snapshot.connections, 0);

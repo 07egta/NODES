@@ -2666,8 +2666,11 @@ impl NodesApp {
             connections: self.status_edges,
             evaluation: statusbar_metrics::evaluation_status(
                 self.worker_failed,
+                self.pending_compute,
+                self.in_flight.is_some(),
                 self.stale(),
-                self.evaluation.is_some(),
+                self.evaluation.as_ref().map(|report| report.cancelled),
+                self.status_errors,
             ),
             dirty: self.dirty,
             has_path: self.file_path.is_some(),
@@ -2681,18 +2684,22 @@ impl NodesApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if self.worker_failed {
+                    use statusbar_metrics::EvaluationStatus as Status;
+                    if metrics.evaluation == Status::Stopped {
                         ui.colored_label(theme::error(), metrics.evaluation_label());
-                    } else if self.stale() {
+                    } else if metrics.evaluation.is_running() {
                         ui.spinner();
                         ui.label(theme::small(metrics.evaluation_label()))
-                            .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
-                    } else if let Some(e) = &self.evaluation {
+                            .on_hover_text("グラフを評価中です。進捗率は取得できません。");
+                    } else if metrics.evaluation.has_final_report()
+                        && let Some(e) = &self.evaluation
+                    {
                         let errors = self.status_errors;
                         if errors == 0 {
                             ui.label(RichText::new("●").size(9.).color(theme::teal()));
                             ui.label(theme::small(metrics.evaluation_label()));
                         } else {
+                            ui.colored_label(theme::error(), metrics.evaluation_label());
                             ui.label(
                                 RichText::new(format!("!  {} 個の入力を確認", errors))
                                     .size(11.)
@@ -6599,6 +6606,104 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_evaluation_statusbar_displays_only_current_state() {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("status-fixture.png")));
+        let mut report = Evaluation {
+            elapsed_ms: 123.4,
+            computed: 5,
+            cached: 2,
+            ..Default::default()
+        };
+        app.revision = 2;
+        // No compute_tick: deliver deterministic UI snapshots without starting
+        // a real evaluation or altering scheduler/cancellation behavior.
+        let cases = [
+            (false, false, false, 2, None, 0, "未評価"),
+            (false, true, false, 1, None, 0, "評価待ち"),
+            (false, false, true, 1, None, 0, "評価中…"),
+            (false, false, false, 2, Some(false), 0, "評価完了"),
+            (
+                false,
+                true,
+                true,
+                1,
+                Some(false),
+                0,
+                "評価中…（再評価待ち）",
+            ),
+            (false, false, false, 1, Some(false), 0, "最新の評価結果待ち"),
+            (false, false, false, 2, Some(false), 1, "評価エラーあり"),
+            (false, false, false, 2, Some(true), 1, "評価取消"),
+            (false, true, false, 1, Some(true), 1, "評価待ち"),
+            (
+                true,
+                false,
+                false,
+                1,
+                Some(false),
+                1,
+                "計算停止 · 保存して再起動してください",
+            ),
+        ];
+        for (stopped, pending, running, result_revision, cancelled, errors, expected) in cases {
+            app.worker_failed = stopped;
+            app.pending_compute = pending;
+            app.in_flight = running.then_some(2);
+            app.result_revision = result_revision;
+            report.outputs.clear();
+            if errors != 0 {
+                report.outputs.insert(1, Err("fixture".into()));
+            }
+            app.evaluation = cancelled.map(|cancelled| {
+                report.cancelled = cancelled;
+                report.clone()
+            });
+            app.status_errors = errors;
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600., 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.statusbar(ctx),
+            );
+            let mut labels = Vec::new();
+            for shape in &output.shapes {
+                collect(&shape.shape, &mut labels);
+            }
+            assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+            let final_report = matches!(expected, "評価完了" | "評価エラーあり");
+            assert_eq!(
+                labels.iter().any(|label| label.contains("123.4 ms")),
+                final_report,
+                "{labels:?}"
+            );
+            assert!(!labels.iter().any(|label| label.contains('%')));
+            assert!(!labels.iter().any(|label| label.contains('％')));
+            assert_eq!(
+                labels.iter().any(|label| label.contains("個の入力を確認")),
+                expected == "評価エラーあり"
+            );
+        }
+    }
 
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
