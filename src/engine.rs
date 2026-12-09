@@ -353,12 +353,8 @@ impl Evaluator {
                                 break;
                             }
                             let began = Instant::now();
-                            let r = evaluate_with_import_report(
-                                graph,
-                                slots[i].node,
-                                outputs,
-                                &stop,
-                            );
+                            let r =
+                                evaluate_with_import_report(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -647,7 +643,10 @@ fn evaluate_with_import_report(
         let result = evaluate_node_with_import_report(node, outputs, cancel, Some(&mut report));
         (result, report)
     } else {
-        (crate::cluster::evaluate_any(graph, node, outputs, cancel), None)
+        (
+            crate::cluster::evaluate_any(graph, node, outputs, cancel),
+            None,
+        )
     }
 }
 

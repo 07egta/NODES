@@ -67,8 +67,8 @@ impl Worker {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
                     }
-                    let (result, import_reports) =
-                        evaluator.evaluate_with_import_reports(&request.graph, &|| {
+                    let (result, import_reports) = evaluator
+                        .evaluate_with_import_reports(&request.graph, &|| {
                             revision.load(Ordering::Relaxed) != request.revision
                         });
                     if !result.cancelled && revision.load(Ordering::Relaxed) == request.revision {
@@ -3185,8 +3185,8 @@ impl NodesApp {
             self.import_panel(ui, &node);
             // Inspector edits earlier in this frame have not queued their
             // revision yet. Never describe the previous file/parameters.
-            let current = !self.stale()
-                && same_calculation(&self.edits.previous.graph, &self.project.graph);
+            let current =
+                !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph);
             import_result::show(
                 ui,
                 &node,

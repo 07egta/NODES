@@ -128,10 +128,9 @@ mod tests {
         let (graph, id) = graph(NodeKind::ImportMesh);
         let node = graph.node(id).unwrap();
         let mut evaluation = Evaluation::default();
-        evaluation.outputs.insert(
-            id,
-            Ok(Tree::single(Value::Mesh(Arc::new(Mesh::default())))),
-        );
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Mesh(Arc::new(Mesh::default())))));
         let rows = lines(node, true, false, Some(&evaluation), &ImportReports::new());
         assert_eq!(rows[0], "読み込み完了（対応形状）");
         assert!(rows.contains(&"読込出力：1 件".into()));
@@ -240,10 +239,9 @@ mod tests {
         }
         let (graph, id) = graph(NodeKind::ImportMesh);
         let mut evaluation = Evaluation::default();
-        evaluation.outputs.insert(
-            id,
-            Ok(Tree::single(Value::Mesh(Arc::new(Mesh::default())))),
-        );
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Mesh(Arc::new(Mesh::default())))));
         let reports = ImportReports::new();
         let ctx = egui::Context::default();
         let output = ctx.run(
@@ -267,7 +265,8 @@ mod tests {
                 });
             },
         );
-        for text in ["読み込み結果", "読込出力：1 件", "読込型：メッシュ 1 件"] {
+        for text in ["読み込み結果", "読込出力：1 件", "読込型：メッシュ 1 件"]
+        {
             assert!(
                 output
                     .shapes
@@ -314,8 +313,7 @@ mod tests {
         let (second, second_reports) = evaluator.evaluate_with_import_reports(&graph, &|| false);
         assert!(second.node_timings[&id].cached);
         assert!(Arc::ptr_eq(&first_reports[&id], &second_reports[&id]));
-        graph.node_mut(id).unwrap().script =
-            scratch.0.join("missing.3dm").to_str().unwrap().into();
+        graph.node_mut(id).unwrap().script = scratch.0.join("missing.3dm").to_str().unwrap().into();
         let (failed, failed_reports) = evaluator.evaluate_with_import_reports(&graph, &|| false);
         assert!(failed.outputs[&id].is_err());
         assert!(!failed_reports.contains_key(&id));
