@@ -4749,8 +4749,10 @@ mod premium_tests {
             let a = graph
                 .add(NodeKind::Number, [60. / zoom, 130. / zoom])
                 .unwrap();
+            // Keep the reroute drag origins clear of the Number output socket,
+            // whose hit rectangle extends beyond the card at high zoom.
             let b = graph
-                .add(NodeKind::Reroute, [650. / zoom, 280. / zoom])
+                .add(NodeKind::Reroute, [710. / zoom, 280. / zoom])
                 .unwrap();
             let mut project = Project::new("marquee zoom", graph);
             project.pan = [30., 20.];
