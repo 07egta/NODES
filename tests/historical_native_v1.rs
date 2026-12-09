@@ -13,10 +13,8 @@ impl TempDir {
     fn new() -> Self {
         loop {
             let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "nodes-historical-v1-{}-{id}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("nodes-historical-v1-{}-{id}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -90,30 +88,42 @@ fn check(source: &[u8]) {
 
 #[test]
 fn morphlet_02() {
-    check(include_bytes!("fixtures/historical_native_v1/morphlet-02.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/morphlet-02.morph"
+    ));
 }
 
 #[test]
 fn morphlet_03() {
-    check(include_bytes!("fixtures/historical_native_v1/morphlet-03.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/morphlet-03.morph"
+    ));
 }
 
 #[test]
 fn circle_divisions() {
-    check(include_bytes!("fixtures/historical_native_v1/circle-divisions.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/circle-divisions.morph"
+    ));
 }
 
 #[test]
 fn gui_signed_zero() {
-    check(include_bytes!("fixtures/historical_native_v1/gui-signed-zero.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/gui-signed-zero.morph"
+    ));
 }
 
 #[test]
 fn schwarz_p() {
-    check(include_bytes!("fixtures/historical_native_v1/schwarz-p.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/schwarz-p.morph"
+    ));
 }
 
 #[test]
 fn short_knot_span_baked() {
-    check(include_bytes!("fixtures/historical_native_v1/short-knot-span-baked.morph"));
+    check(include_bytes!(
+        "fixtures/historical_native_v1/short-knot-span-baked.morph"
+    ));
 }
