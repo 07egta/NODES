@@ -32,9 +32,9 @@ function audit(source) {
   const declaration = section("\nfn tools(", "\nfn available(");
   const handlers = section("    fn call(&mut self,", "\nfn node_json(");
   const gates = section("\nfn available(", "\nfn rpc_error(");
-  const definitions = [...declaration.matchAll(/\btool\(\s*"(agent_[a-z0-9_]+)"\s*,\s*"([^"]+)"\s*,\s*([\s\S]*?)\s*,\s*(true|false)\s*,?\s*\)/g)];
-  const arms = [...handlers.matchAll(/^\s{12}"(agent_[a-z0-9_]+)"\s*=>\s*\{/gm)];
-  const gatedNames = [...gates.matchAll(/"(agent_[a-z0-9_]+)"/g)].map(m => m[1]);
+  const definitions = [...declaration.matchAll(/\btool\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*([\s\S]*?)\s*,\s*(true|false)\s*,?\s*\)/g)];
+  const arms = [...handlers.matchAll(/^\s{12}"([^"]+)"\s*=>\s*\{/gm)];
+  const gatedNames = [...gates.matchAll(/"([^"]+)"/g)].map(m => m[1]);
   for (const [label,names] of [["registry",definitions.map(m=>m[1])],["dispatch",arms.map(m=>m[1])],["availability",gatedNames]]) {
     check(names.sort().join(",") === expected, label + ": missing, duplicate, or unexpected name");
   }
@@ -97,6 +97,7 @@ function negativeFixtures(source) {
     ["dispatch", '"agent_geometry" => {', '"agent_not_implemented" => {'],
     ["schema required", '&["project", "revision", "node"],\n    );', '&["project", "revision"],\n    );'],
     ["decoder", "let arg: NodeArg = decode(args)?;", "let arg: Revision = decode(args)?;"],
+    ["extra non-prefixed tool", "    result\n}\n\nfn available(", '    result.push(tool("invented", "Not implemented", object(json!({}), &[]), true));\n    result\n}\n\nfn available('],
     ["handler witness", "stl_export::encode_3mf(&bodies)?", "unimplemented!()"],
   ];
   for (const [label,before,after] of edits) {
