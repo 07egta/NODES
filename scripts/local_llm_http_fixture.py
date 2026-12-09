@@ -17,9 +17,9 @@ TEXT = "設計 fixture"
 CASES = (
     "normal", "stream", "malformed-json", "wrong-shape", "bad-sse",
     "truncated-sse", "http-error", "timeout-headers", "timeout-stream",
-    "refused",
+    "refused", "cancel-stream",
 )
-STREAM_CASES = {"stream", "bad-sse", "truncated-sse", "timeout-stream"}
+STREAM_CASES = {"stream", "bad-sse", "truncated-sse", "timeout-stream", "cancel-stream"}
 MAX_BODY = 65536
 
 
@@ -119,6 +119,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(event({"role": "assistant"}))
             self.wfile.flush()
+            if case == "cancel-stream":
+                # Hold completion until the reference client closes. Observe
+                # EOF or reset, not a timeout or a completed model response.
+                try:
+                    closed = self.connection.recv(1) == b""
+                except ConnectionResetError:
+                    closed = True
+                if closed:
+                    self.server.disconnected.set()
+                return
             if case == "timeout-stream":
                 self.server.stop.wait(1.5)
             if case == "bad-sse":
@@ -150,7 +160,7 @@ class MockServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def running(case):
+def running(case, disconnected=None):
     if case == "refused":
         # Reserve the port without listening to avoid a port-reuse race.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -160,6 +170,7 @@ def running(case):
     with MockServer(("127.0.0.1", 0), Handler) as server:
         server.case = case
         server.stop = threading.Event()
+        server.disconnected = disconnected if disconnected is not None else threading.Event()
         worker = threading.Thread(target=server.serve_forever,
                                   kwargs={"poll_interval": 0.02}, daemon=True)
         worker.start()
@@ -295,8 +306,68 @@ class FixtureTests(unittest.TestCase):
 
     def test_unreachable(self):
         with client("refused", timeout=0.25) as conn:
-            with self.assertRaises(ConnectionRefusedError):
+            # Windows may time out rather than refuse an exclusively bound,
+            # non-listening port. Check the connection stage, not a read.
+            with self.assertRaises((ConnectionRefusedError, TimeoutError)):
+                conn.connect()
+
+    def test_fixture_settings_roundtrip(self):
+        from urllib.parse import urlsplit
+
+        with running("normal") as port:
+            settings = json.loads(encode(fixture_settings("normal", port)))
+            self.assertEqual(set(settings), {"base_url", "case", "models"})
+            self.assertEqual(settings["case"], "normal")
+            self.assertEqual(settings["models"], list(MODELS))
+            url = urlsplit(settings["base_url"])
+            self.assertEqual((url.scheme, url.hostname, url.port, url.path),
+                             ("http", "127.0.0.1", port, "/v1"))
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=2)
+            try:
+                conn.request("GET", url.path + "/models")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual([m["id"] for m in json.load(response)["data"]],
+                                 settings["models"])
+                response = post(conn, model=settings["models"][0],
+                                path=url.path + "/chat/completions")
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response)["model"], settings["models"][0])
+            finally:
+                conn.close()
+
+    def test_client_closes_incomplete_stream(self):
+        disconnected = threading.Event()
+        with running("cancel-stream", disconnected=disconnected) as port:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                response = post(conn, stream=True)
+                self.assertEqual(response.status, 200)
+                try:
+                    frame = next(sse_data(response))
+                    self.assertEqual(json.loads(frame)["choices"][0]["delta"],
+                                     {"role": "assistant"})
+                    self.assertFalse(disconnected.is_set())
+                finally:
+                    response.close()
+            finally:
+                conn.close()
+            self.assertTrue(disconnected.wait(3), "fixture did not observe client close")
+            # The server stays usable after the cancelled reference request.
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
                 conn.request("GET", "/v1/models")
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual([m["id"] for m in json.load(response)["data"]], list(MODELS))
+            finally:
+                conn.close()
+
+
+def fixture_settings(case, port):
+    # The fixture startup receipt, not a NODES product configuration schema.
+    return {"base_url": f"http://127.0.0.1:{port}/v1",
+            "case": case, "models": MODELS}
 
 
 def main():
@@ -308,8 +379,7 @@ def main():
         return
     try:
         with running(args.serve) as port:
-            print(json.dumps({"base_url": f"http://127.0.0.1:{port}/v1",
-                              "case": args.serve, "models": MODELS}), flush=True)
+            print(json.dumps(fixture_settings(args.serve, port)), flush=True)
             threading.Event().wait()
     except KeyboardInterrupt:
         pass
