@@ -497,7 +497,9 @@ impl NodesApp {
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
-            source_read_only: file_path.as_deref().is_some_and(readonly_project::protected),
+            source_read_only: file_path
+                .as_deref()
+                .is_some_and(readonly_project::protected),
             file_path,
             external_open_failure,
             file_picker: None,
@@ -847,7 +849,10 @@ impl NodesApp {
                 true
             }
             Err(e) => {
-                self.notify(e, true);
+                self.notify(
+                    format!("{e}\n必要に応じて書き込み可能な場所へ別名で保存してください。"),
+                    true,
+                );
                 false
             }
         }
@@ -2688,7 +2693,9 @@ impl NodesApp {
                 ui.horizontal(|ui| {
                     if self.source_read_only {
                         ui.label(theme::small("元作品：読み取り専用"))
-                            .on_hover_text("元作品は上書きしません。編集内容は別名で保存できます。");
+                            .on_hover_text(
+                                "元作品は上書きしません。編集内容は別名で保存できます。",
+                            );
                         ui.separator();
                     }
                     if self.worker_failed {
