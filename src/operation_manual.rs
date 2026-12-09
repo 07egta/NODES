@@ -92,9 +92,7 @@ mod tests {
         for (section, label, key) in SECTIONS {
             let body = content(section);
             assert!(body.chars().count() > 90, "{key} is missing content");
-            assert!(body
-                .chars()
-                .any(|c| ('\u{3040}'..='\u{9fff}').contains(&c)));
+            assert!(body.chars().any(|c| ('\u{3040}'..='\u{9fff}').contains(&c)));
             assert!(MANUAL.contains(label), "source manual missing {key}");
             assert!(
                 !body.contains("https://") && !body.contains("http://"),
