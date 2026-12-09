@@ -123,6 +123,7 @@ pub(super) fn show(
                 }
                 if ui.button("取消").clicked() {
                     editing.targets.clear();
+                    action = None;
                 }
             });
             if let Some(choice) = action {
