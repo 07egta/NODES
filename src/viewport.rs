@@ -1982,14 +1982,24 @@ impl Viewport {
         // Points and curves are deliberately drawn on top of solid surfaces.
         // Both paths keep the exact predicates and reverse paint priority.
         let point_hit = indices.map_or_else(
-            || projection.points.iter().rposition(|p| p.p.distance(point) < 8.0),
+            || {
+                projection
+                    .points
+                    .iter()
+                    .rposition(|p| p.p.distance(point) < 8.0)
+            },
             |index| index.point(point, &projection.points),
         );
         if let Some(i) = point_hit {
             return Some((projection.points[i].node_id, ElementKind::Point));
         }
         let segment_hit = indices.map_or_else(
-            || projection.segments.iter().rposition(|s| segment_distance(point, s.a, s.b) < 6.0),
+            || {
+                projection
+                    .segments
+                    .iter()
+                    .rposition(|s| segment_distance(point, s.a, s.b) < 6.0)
+            },
             |index| index.segment(point, &projection.segments),
         );
         if let Some(i) = segment_hit {
@@ -1999,7 +2009,12 @@ impl Viewport {
             // The fallback painter sorts surfaces back-to-front. The last
             // covering triangle is the topmost layer, even in wireframe mode.
             let triangle_hit = indices.map_or_else(
-                || projection.triangles.iter().rposition(|t| in_triangle(point, t.p)),
+                || {
+                    projection
+                        .triangles
+                        .iter()
+                        .rposition(|t| in_triangle(point, t.p))
+                },
                 |index| index.triangle(point, &projection.triangles),
             );
             return triangle_hit.map(|i| (projection.triangles[i].node_id, ElementKind::Face));

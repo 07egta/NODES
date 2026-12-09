@@ -175,7 +175,9 @@ impl PickIndices {
             segments: (segments.len() >= MIN_INDEX_ITEMS).then(|| {
                 Index::new(
                     segments.len(),
-                    segments.iter().map(|s| overlay_bounds(&[s.a, s.b], view, 6.0)),
+                    segments
+                        .iter()
+                        .map(|s| overlay_bounds(&[s.a, s.b], view, 6.0)),
                 )
             }),
             triangles: (triangles.len() >= MIN_INDEX_ITEMS).then(|| {
@@ -277,7 +279,11 @@ mod tests {
                 let x = (i % 400) as f32 * 10.0;
                 let y = (i / 400) as f32 * 10.0;
                 PickTriangle {
-                    p: [Pos2::new(x, y), Pos2::new(x + 5.0, y), Pos2::new(x, y + 5.0)],
+                    p: [
+                        Pos2::new(x, y),
+                        Pos2::new(x + 5.0, y),
+                        Pos2::new(x, y + 5.0),
+                    ],
                     node_id: i as u64,
                 }
             })
