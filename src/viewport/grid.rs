@@ -137,6 +137,11 @@ fn camera_plane_point(camera: Camera, screen: Pos2, plane: Plane) -> Option<Worl
 }
 
 impl GridSettings {
+    /// Reuse the same active CPlane as the grid and the hover probe.
+    pub(super) fn plane(self) -> Option<Plane> {
+        self.plane
+    }
+
     pub(super) fn set_plane(&mut self, plane: Option<Plane>) -> bool {
         // The kernel exposes public fields; reject malformed external planes.
         if let Some(p) = plane
