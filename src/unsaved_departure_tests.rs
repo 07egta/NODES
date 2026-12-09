@@ -204,9 +204,7 @@ impl Fixture {
 fn find_text(output: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
     fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
         match shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
-                Some(t.pos + t.galley.size() * 0.5)
-            }
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
             egui::Shape::Vec(shapes) => shapes.iter().rev().find_map(|s| find(s, label)),
             _ => None,
         }
@@ -319,7 +317,12 @@ fn deferred_untitled_save_retains_its_destination_through_close_and_drop() {
             &f.app.after_save,
             Some(PendingAction::Open(path)) if path == &f.other
         ));
-        assert!(f.app.file_picker.as_ref().is_some_and(|p| p.task == FileTask::Save));
+        assert!(
+            f.app
+                .file_picker
+                .as_ref()
+                .is_some_and(|p| p.task == FileTask::Save)
+        );
 
         let close = f.frame(vec![], true, None);
         assert!(has_command(&close, true));
