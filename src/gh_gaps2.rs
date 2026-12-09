@@ -1126,9 +1126,7 @@ pub fn run_list(
             }
             Ok(out)
         }
-        K::SetSymmetricDifference => {
-            crate::set_ops::run(kind, list, other, MAX_ITEMS, stop)
-        }
+        K::SetSymmetricDifference => crate::set_ops::run(kind, list, other, MAX_ITEMS, stop),
         K::SetIsSubset => crate::set_ops::run(kind, list, other, MAX_ITEMS, stop),
         K::PointCentroid => {
             let points = points_of(list)?;
