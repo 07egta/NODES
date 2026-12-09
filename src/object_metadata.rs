@@ -559,19 +559,33 @@ mod tests {
         full.edit(&edits).unwrap();
         store.register(2, full).unwrap();
         let old = store.clone();
-        let edit = [MetadataEdit::Set(MetadataKey::material_name(), "steel".into())];
+        let edit = [MetadataEdit::Set(
+            MetadataKey::material_name(),
+            "steel".into(),
+        )];
         assert!(store.edit_many(&[1, 2], &edit).is_err());
         assert_eq!(store, old);
         assert!(store.edit_many(&[1, 99], &edit).is_err());
         assert_eq!(store, old);
         assert_eq!(store.edit_many(&[1, 1], &edit).unwrap(), 1);
-        assert_eq!(store.get(&1).unwrap().get(&MetadataKey::material_name()), Some("steel"));
+        assert_eq!(
+            store.get(&1).unwrap().get(&MetadataKey::material_name()),
+            Some("steel")
+        );
         assert_eq!(store.get(&2), old.get(&2));
         let tag = [MetadataEdit::AddTag("assembly".into())];
         assert_eq!(store.edit_many(&[2, 1, 2], &tag).unwrap(), 2);
-        assert_eq!(store.search(&[Predicate::Tag("assembly")]).unwrap(), vec![1, 2]);
-        store.edit_many(&[1], &[MetadataEdit::RemoveTag("assembly".into())]).unwrap();
-        assert_eq!(store.search(&[Predicate::Tag("assembly")]).unwrap(), vec![2]);
+        assert_eq!(
+            store.search(&[Predicate::Tag("assembly")]).unwrap(),
+            vec![1, 2]
+        );
+        store
+            .edit_many(&[1], &[MetadataEdit::RemoveTag("assembly".into())])
+            .unwrap();
+        assert_eq!(
+            store.search(&[Predicate::Tag("assembly")]).unwrap(),
+            vec![2]
+        );
     }
 
     #[test]
@@ -594,12 +608,20 @@ mod tests {
                 .unwrap(),
             vec![1, 3]
         );
-        assert_eq!(store.search(&[Predicate::Equals(&number, "a-002")]).unwrap(), vec![2]);
+        assert_eq!(
+            store
+                .search(&[Predicate::Equals(&number, "a-002")])
+                .unwrap(),
+            vec![2]
+        );
         assert!(store.search(&[Predicate::Contains(&number, "")]).is_err());
         let before = store.payload_bytes();
         let removed = store.remove(&1).unwrap();
         assert_eq!(store.payload_bytes(), before - removed.payload_bytes());
-        assert_eq!(store.search(&[Predicate::Exists(&number)]).unwrap(), vec![2, 3]);
+        assert_eq!(
+            store.search(&[Predicate::Exists(&number)]).unwrap(),
+            vec![2, 3]
+        );
         store.register(1, removed).unwrap();
         assert_eq!(store.payload_bytes(), before);
         assert_eq!(store.search(&[]).unwrap(), vec![1, 2, 3]);
@@ -631,7 +653,10 @@ mod tests {
         store
             .edit_many(&[5], &[MetadataEdit::Remove(MetadataKey::part_number())])
             .unwrap();
-        assert_eq!(store.get(&4).unwrap().get(&MetadataKey::part_number()), Some("P-01"));
+        assert_eq!(
+            store.get(&4).unwrap().get(&MetadataKey::part_number()),
+            Some("P-01")
+        );
         assert_eq!(store.get(&1), old.get(&1));
         assert_eq!(store.get(&2), old.get(&2));
     }
@@ -732,13 +757,25 @@ mod tests {
 
         snapshot.replace_value(Value::Point([5., 6., 7.])).unwrap();
         snapshot
-            .edit_metadata(&[MetadataEdit::Set(MetadataKey::material_name(), "PLA".into())])
+            .edit_metadata(&[MetadataEdit::Set(
+                MetadataKey::material_name(),
+                "PLA".into(),
+            )])
             .unwrap();
         let (edited, attrs) = snapshot.into_parts();
         store.register(direct, attrs).unwrap();
         assert_eq!(edited, Value::Point([5., 6., 7.]));
-        assert_eq!(store.get(&generated).unwrap().get(&MetadataKey::material_name()), None);
-        assert_eq!(store.get(&direct).unwrap().get(&MetadataKey::part_number()), Some("P-42"));
+        assert_eq!(
+            store
+                .get(&generated)
+                .unwrap()
+                .get(&MetadataKey::material_name()),
+            None
+        );
+        assert_eq!(
+            store.get(&direct).unwrap().get(&MetadataKey::part_number()),
+            Some("P-42")
+        );
 
         // Unbake and regenerate. Only caller-confirmed correspondence is used.
         graph.unbake_node(node).unwrap();
@@ -750,9 +787,26 @@ mod tests {
         assert_eq!(new.value(), &Value::Point([12., 0., 0.]));
         let stopped = evaluator.evaluate(&graph, &|| true);
         assert!(stopped.cancelled);
-        assert!(store.snapshot_evaluation(&generated, &stopped, node, path, 0).is_err());
-        assert!(store.snapshot_evaluation(&generated, &regenerated, node + 1, path, 0).is_err());
-        assert_eq!(new.metadata().get(&MetadataKey::part_number()), Some("P-42"));
-        assert_eq!(store.get(&direct).unwrap().get(&MetadataKey::material_name()), Some("PLA"));
+        assert!(
+            store
+                .snapshot_evaluation(&generated, &stopped, node, path, 0)
+                .is_err()
+        );
+        assert!(
+            store
+                .snapshot_evaluation(&generated, &regenerated, node + 1, path, 0)
+                .is_err()
+        );
+        assert_eq!(
+            new.metadata().get(&MetadataKey::part_number()),
+            Some("P-42")
+        );
+        assert_eq!(
+            store
+                .get(&direct)
+                .unwrap()
+                .get(&MetadataKey::material_name()),
+            Some("PLA")
+        );
     }
 }
