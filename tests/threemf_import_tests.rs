@@ -633,10 +633,7 @@ fn nested_components_apply_local_then_parent_then_build_and_units() {
 
 #[test]
 fn component_and_build_reflections_cancel_or_reverse_as_expected() {
-    let xml = NESTED_COMPONENT_MODEL.replace(
-        "2 0 0 0 1 0 0 0 1 5 2 0",
-        "-2 0 0 0 1 0 0 0 1 5 2 0",
-    );
+    let xml = NESTED_COMPONENT_MODEL.replace("2 0 0 0 1 0 0 0 1 5 2 0", "-2 0 0 0 1 0 0 0 1 5 2 0");
     let mesh = parse_3mf(&package(&xml, RELS), &|| false).unwrap();
     assert_eq!(mesh.vertices[2], [70., 70., 0.]);
     assert_eq!(mesh.triangles[0], [0, 1, 2]);
@@ -650,19 +647,10 @@ fn component_structure_errors_fail_without_partial_mesh() {
         xml.replace("<component objectid=\"2\"", "<component objectid=\"3\""),
         xml.replace("<component objectid=\"2\"", "<component objectid=\"99\""),
         xml.replace("<component objectid=\"1\"", "<component objectid=\"3\""),
-        xml.replace(
-            "0 1 0 -1 0 0 0 0 1 0 3 0",
-            "0 0 0 -1 0 0 0 0 1 0 3 0",
-        ),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "0 0 0 -1 0 0 0 0 1 0 3 0"),
         xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0"),
-        xml.replace(
-            "0 1 0 -1 0 0 0 0 1 0 3 0",
-            "1 0 0 0 1 0 0 0 1 NaN 0 0",
-        ),
-        xml.replace(
-            "0 1 0 -1 0 0 0 0 1 0 3 0",
-            "1 0 0 0 1 0 0 0 1 1e308 0 0",
-        ),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0 0 1 0 0 0 1 NaN 0 0"),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0 0 1 0 0 0 1 1e308 0 0"),
         xml.replace(
             "<component objectid=\"2\" transform=\"0 1 0 -1 0 0 0 0 1 0 3 0\"/>",
             "",

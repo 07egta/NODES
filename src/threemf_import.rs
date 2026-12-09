@@ -44,7 +44,9 @@ fn u32_at(b: &[u8], at: usize) -> Res<usize> {
 fn safe_zip_name(name: &[u8]) -> bool {
     let path = name.strip_suffix(b"/").unwrap_or(name);
     !path.is_empty()
-        && !path.iter().any(|&c| c.is_ascii_control() || matches!(c, b'\\' | b':'))
+        && !path
+            .iter()
+            .any(|&c| c.is_ascii_control() || matches!(c, b'\\' | b':'))
         && path
             .split(|&c| c == b'/')
             .all(|part| !part.is_empty() && part != b"." && part != b"..")
