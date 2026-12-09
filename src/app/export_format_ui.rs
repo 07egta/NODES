@@ -204,16 +204,28 @@ mod tests {
         assert_eq!(formats.len(), OutputFormat::ALL.len() + 4);
         for format in OutputFormat::ALL {
             assert_eq!(
-                formats.iter().filter(|f| **f == Format::Mesh(format)).count(),
+                formats
+                    .iter()
+                    .filter(|f| **f == Format::Mesh(format))
+                    .count(),
                 1
             );
         }
-        for format in [Format::Step, Format::Iges, Format::Rhino3dm, Format::VaseGcode] {
+        for format in [
+            Format::Step,
+            Format::Iges,
+            Format::Rhino3dm,
+            Format::VaseGcode,
+        ] {
             assert_eq!(formats.iter().filter(|f| **f == format).count(), 1);
         }
         assert_eq!(GROUPS[3].0, "2D 出力");
         assert!(GROUPS[3].1.is_empty());
-        assert!(Format::Mesh(OutputFormat::Obj).support().contains("プレビュー"));
+        assert!(
+            Format::Mesh(OutputFormat::Obj)
+                .support()
+                .contains("プレビュー")
+        );
         assert!(Format::Rhino3dm.support().contains("最大1体"));
         assert!(Format::Rhino3dm.support().contains("未対応"));
         assert!(Format::VaseGcode.support().contains("メッシュ1体"));
@@ -316,7 +328,11 @@ mod tests {
             }
         }
         assert!(labels.iter().any(|(text, _)| text.contains("SVG・DXF")));
-        assert!(!labels.iter().any(|(text, _)| text == "SVG" || text == "DXF"));
+        assert!(
+            !labels
+                .iter()
+                .any(|(text, _)| text == "SVG" || text == "DXF")
+        );
         assert_eq!(click(&ctx, unavailable, Format::Iges.label()), None);
         let available = Availability {
             updating: false,
