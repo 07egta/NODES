@@ -556,8 +556,7 @@ pub fn run_list(
             Ok(first_seen
                 .into_iter()
                 .filter_map(|(key, value)| {
-                    (votes.get(&key).copied().unwrap_or(0).count_ones() >= 2)
-                        .then_some(value)
+                    (votes.get(&key).copied().unwrap_or(0).count_ones() >= 2).then_some(value)
                 })
                 .collect())
         }
@@ -1040,10 +1039,7 @@ mod tests {
         let a = [nums(&[1.]), point.clone()].concat();
         let b = [point.clone(), nums(&[9.])].concat();
         let c = nums(&[1., 8.]);
-        assert_eq!(
-            list(K::SetMajority, &[&a, &b, &c]),
-            Ok(a)
-        );
+        assert_eq!(list(K::SetMajority, &[&a, &b, &c]), Ok(a));
         assert!(list(K::SetMajority, &[&nums(&[f64::NAN]), &[], &[]]).is_err());
     }
 
@@ -1052,10 +1048,7 @@ mod tests {
         let values = nums(&[1., 2.]);
         for kind in [K::SetCrossA, K::SetCrossB] {
             assert!(run_list(kind, &[&values, &values], &|| true).is_err());
-            assert_eq!(
-                list(kind, &[&[], &values]),
-                Ok(Vec::new())
-            );
+            assert_eq!(list(kind, &[&[], &values]), Ok(Vec::new()));
         }
     }
 
