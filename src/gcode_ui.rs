@@ -687,6 +687,75 @@ mod tests {
         }
     }
 
+    // Count separately painted copies; the closed combo and its selected popup
+    // row deliberately use the same label. Finding only the combo is insufficient.
+    fn visible_label_count(fixture: &Dialog, output: &FullOutput, label: &str) -> usize {
+        fn count(shape: &egui::Shape, clip: Rect, label: &str) -> usize {
+            match shape {
+                egui::Shape::Text(t) => usize::from(
+                    t.galley.text() == label && clip.contains_rect(t.visual_bounding_rect()),
+                ),
+                egui::Shape::Vec(shapes) => shapes.iter().map(|s| count(s, clip, label)).sum(),
+                _ => 0,
+            }
+        }
+
+        output
+            .shapes
+            .iter()
+            .map(|s| count(&s.shape, fixture.screen.intersect(s.clip_rect), label))
+            .sum()
+    }
+
+    #[test]
+    fn gcode_popup_selection_cue_and_estimate_invalidation_all_themes() {
+        for mode in theme::Mode::ALL {
+            let mut fixture = Dialog::new(1100.);
+            theme::configure(&fixture.ctx, mode);
+            let estimate = fixture.reach("見積もりを計算");
+            assert!(!fixture.click(estimate));
+            assert!(matches!(fixture.dialog.estimate, Some(Ok(_))));
+
+            let combo = fixture.reach("選択中: Bambu Lab A1 mini");
+            assert!(!fixture.click(combo));
+            let row = fixture.reach("Bambu Lab A1");
+            let frame = fixture.frame(vec![]).0;
+            assert_eq!(
+                visible_label_count(&fixture, &frame, "選択中: Bambu Lab A1 mini"),
+                2,
+                "both closed combo and selected popup row must have a cue"
+            );
+            assert_eq!(visible_label_count(&fixture, &frame, "Bambu Lab A1"), 1);
+            assert_eq!(
+                visible_label_count(&fixture, &frame, "選択中: Bambu Lab A1"),
+                0
+            );
+            assert!(!fixture.click(row));
+            assert_eq!(fixture.dialog.settings.preset, Preset::BambuA1);
+            assert_eq!(fixture.dialog.settings.bed_mm, Preset::BambuA1.bed_mm());
+            assert!(fixture.dialog.estimate.is_none());
+
+            fixture.reach("保存不可: 有効な見積もりが必要です。");
+            let save = fixture.reach("G-code として保存…");
+            assert!(!fixture.click(save));
+            assert!(fixture.dialog.is_open());
+
+            let combo = fixture.reach("選択中: Bambu Lab A1");
+            assert!(!fixture.click(combo));
+            fixture.reach("Bambu Lab A1 mini");
+            let frame = fixture.frame(vec![]).0;
+            assert_eq!(
+                visible_label_count(&fixture, &frame, "選択中: Bambu Lab A1"),
+                2
+            );
+            assert_eq!(visible_label_count(&fixture, &frame, "Bambu Lab A1 mini"), 1);
+            assert_eq!(
+                visible_label_count(&fixture, &frame, "選択中: Bambu Lab A1 mini"),
+                0
+            );
+        }
+    }
+
     #[test]
     fn gcode_estimate_and_save_remain_reachable_at_scaled_laptop_height() {
         estimate_and_save(480.);
