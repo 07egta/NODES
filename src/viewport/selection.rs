@@ -573,13 +573,7 @@ mod tests {
         let camera = Viewport::default().camera(p.rect);
         let mut cycle = Cycle::default();
         for &expected in nodes.iter().chain(nodes.first()) {
-            let chosen = cycle.choose(
-                &nodes,
-                Some(17),
-                camera,
-                SelectionMode::Object,
-                point,
-            );
+            let chosen = cycle.choose(&nodes, Some(17), camera, SelectionMode::Object, point);
             assert_eq!(chosen, Some(expected));
             cycle.remember(chosen, Some(17), camera, SelectionMode::Object, point);
         }
@@ -589,7 +583,13 @@ mod tests {
             cycle.choose(&nodes, Some(17), camera, SelectionMode::Object, point),
             nodes.first().copied()
         );
-        cycle.remember(Some(nodes[0]), Some(17), camera, SelectionMode::Object, point);
+        cycle.remember(
+            Some(nodes[0]),
+            Some(17),
+            camera,
+            SelectionMode::Object,
+            point,
+        );
         // A blank Alt click does not clear the selection or advance the cycle.
         assert!(click_edit(None, egui::Modifiers::ALT).is_none());
         assert_eq!(
