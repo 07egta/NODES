@@ -1,0 +1,25 @@
+# Independent synthetic Codex fixture. No real credentials.
+model = "fixture-model"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+model_provider = "fixture"
+features = { example = true }
+fixture_path = "C:\\Users\\O'Neil\\設計 データ\\"
+fixture_notes = """
+Keep this text and its whitespace.
+Not a table: [mcp_servers.nodes]
+"""
+[model_providers.fixture]
+name = "Fixture only"
+base_url = "https://example.invalid/v1"
+
+[mcp_servers.other]
+command = 'C:\Program Files\Other\other.exe'
+args = ["", "a\"b", "日本語"]
+startup_timeout_sec = 20
+
+[mcp_servers.other.env]
+EXAMPLE = "SYNTHETIC_NOT_A_SECRET"
+
+[projects.'C:\work\project']
+trust_level = "trusted"
