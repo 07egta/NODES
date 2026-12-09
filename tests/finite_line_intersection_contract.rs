@@ -25,10 +25,9 @@ fn segment([a, b]: Segment, legacy: bool) -> Value {
             geometry: None,
         }))
     } else {
-        run_item(K::CurveLine, &[&Value::Point(a), &Value::Point(b)], &|| false)
-        .unwrap()
-        .pop()
-        .unwrap()
+        let args = [Value::Point(a), Value::Point(b)];
+        let result = run_item(K::CurveLine, &[&args[0], &args[1]], &|| false);
+        result.unwrap().pop().unwrap()
     }
 }
 
@@ -54,10 +53,8 @@ fn check(label: &str, a: &Value, b: &Value, expected: Expected) {
         }
         Expected::ParallelOrOverlap => {
             let err = result.expect_err(label);
-            assert!(
-                err.contains("平行") && err.contains("重複"),
-                "{label}: {err}"
-            );
+            assert!(err.contains("平行"), "{label}: {err}");
+            assert!(err.contains("重複"), "{label}: {err}");
         }
     }
 }
