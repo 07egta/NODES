@@ -28,7 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut model,
         PlanPolicy::default(),
     )?;
-    println!("Creation preview:\n{}", serde_json::to_string_pretty(preview.diff())?);
+    println!(
+        "Creation preview:\n{}",
+        serde_json::to_string_pretty(preview.diff())?
+    );
     let vase = preview.aliases()["vase"];
     let output = preview.aliases()["output"];
     // Demo-only explicit approval, applied to a new in-memory project.
@@ -39,13 +42,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "edits": [{"op":"set","node":vase.to_string(),"input":"height","value":120}]
     }))?;
     let edit = ai_plan::prepare(&project, &patch, PlanPolicy::default())?;
-    println!("Partial edit preview:\n{}", serde_json::to_string_pretty(edit.diff())?);
+    println!(
+        "Partial edit preview:\n{}",
+        serde_json::to_string_pretty(edit.diff())?
+    );
     edit.commit(&mut project)?;
 
     // Evaluation is a separate, explicit host operation, never a model tool.
     let result = graph_api::evaluate(&project.graph, &|| false)?;
-    let tree = result.outputs.get(&output).ok_or("missing output")?
-        .as_ref().map_err(|e| e.as_str())?;
+    let tree = result
+        .outputs
+        .get(&output)
+        .ok_or("missing output")?
+        .as_ref()
+        .map_err(|e| e.as_str())?;
     let items: usize = tree.branches.values().map(Vec::len).sum();
     println!("Output items: {items}");
     Ok(())

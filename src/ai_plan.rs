@@ -246,7 +246,10 @@ fn prepare_inner(
     policy: PlanPolicy,
 ) -> Result<PreparedPlan, PlanError> {
     if response.len() > MAX_PLAN_BYTES {
-        return Err(PlanError::new("limit", "model response exceeds byte budget"));
+        return Err(PlanError::new(
+            "limit",
+            "model response exceeds byte budget",
+        ));
     }
     let request = graph_api::parse_request(response).map_err(|_| parse_error(response))?;
     if request.edits.len() > MAX_PLAN_EDITS {
@@ -265,8 +268,8 @@ fn prepare_inner(
         .validate()
         .map_err(|e| PlanError::new("invalid_graph", e))?;
     snapshot(&candidate)?;
-    let report = project_diff::compare(project, &candidate, false)
-        .map_err(|e| PlanError::new("diff", e))?;
+    let report =
+        project_diff::compare(project, &candidate, false).map_err(|e| PlanError::new("diff", e))?;
     Ok(PreparedPlan {
         baseline,
         candidate,
@@ -297,7 +300,10 @@ fn parse_error(bytes: &[u8]) -> PlanError {
     }
     // Native parser errors may echo arbitrary provider fields. Bound the error
     // and avoid reflecting model output into UI/logs.
-    PlanError::new("invalid_response", "expected strict versioned graph edit JSON")
+    PlanError::new(
+        "invalid_response",
+        "expected strict versioned graph edit JSON",
+    )
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -308,9 +314,7 @@ fn distance(a: &str, b: &str) -> usize {
         row[0] = i + 1;
         for (j, y) in b.iter().enumerate() {
             let saved = row[j + 1];
-            row[j + 1] = (row[j] + 1)
-                .min(saved + 1)
-                .min(prev + (x != *y) as usize);
+            row[j + 1] = (row[j] + 1).min(saved + 1).min(prev + (x != *y) as usize);
             prev = saved;
         }
     }
@@ -393,7 +397,10 @@ fn check_scope(node: &Tracked, policy: &PlanPolicy) -> Result<(), PlanError> {
         && let Some(allowed) = &policy.editable_existing_ids
         && !allowed.contains(&id)
     {
-        return Err(PlanError::new("scope", "existing node is outside the edit selection"));
+        return Err(PlanError::new(
+            "scope",
+            "existing node is outside the edit selection",
+        ));
     }
     Ok(())
 }
@@ -524,20 +531,18 @@ fn check_edit(
             let target = editable(nodes, to, policy)?;
             let p = port(target.kind, input)?;
             if !p.kind.accepts(source) {
-                return Err(
-                    PlanError::new("connection_type", "incompatible port types")
-                        .with_suggestions(
-                            target
-                                .kind
-                                .spec()
-                                .inputs
-                                .iter()
-                                .filter(|p| p.kind.accepts(source))
-                                .take(3)
-                                .map(|p| p.key.into())
-                                .collect(),
-                        ),
-                );
+                return Err(PlanError::new("connection_type", "incompatible port types")
+                    .with_suggestions(
+                        target
+                            .kind
+                            .spec()
+                            .inputs
+                            .iter()
+                            .filter(|p| p.kind.accepts(source))
+                            .take(3)
+                            .map(|p| p.key.into())
+                            .collect(),
+                    ));
             }
             if target.inputs.get(p.key).is_some_and(|old| old != from) {
                 require_destructive(policy)?;
