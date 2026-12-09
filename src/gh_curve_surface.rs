@@ -923,8 +923,7 @@ pub(crate) fn closest_segments(p1: P, q1: P, p2: P, q2: P) -> (P, P) {
 fn self_hit_bounds_within(a: (P, P), b: (P, P), tolerance: f64) -> bool {
     (0..3).all(|k| {
         let gap = a.0[k].max(b.0[k]) - a.1[k].min(b.1[k]);
-        gap <= tolerance
-            || (gap.is_finite() && gap - tolerance <= 4. * f64::EPSILON * gap.abs())
+        gap <= tolerance || (gap.is_finite() && gap - tolerance <= 4. * f64::EPSILON * gap.abs())
     })
 }
 
