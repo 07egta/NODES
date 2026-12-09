@@ -300,7 +300,10 @@ fn construct_deconstruct_roundtrip_and_reject_invalid_paths() {
         assert_eq!(construct_path(&indices).unwrap(), path);
     }
     let deep = vec![5; MAX_DEPTH];
-    assert_eq!(construct_path(&deconstruct_path(&deep).unwrap()).unwrap(), deep);
+    assert_eq!(
+        construct_path(&deconstruct_path(&deep).unwrap()).unwrap(),
+        deep
+    );
     assert!(deconstruct_path(&[]).is_err());
     assert!(deconstruct_path(&[i32::MAX as u32 + 1]).is_err());
     assert!(deconstruct_path(&[0; MAX_DEPTH + 1]).is_err());
@@ -318,12 +321,22 @@ fn replaced_paths_compose_with_existing_tree_modifiers_and_matching() {
     let grafted = data_tree::graft(&simple).unwrap();
     assert_eq!(
         grafted,
-        numbers(&[(&[0, 0], &[1.0]), (&[0, 1], &[2.0]), (&[1], &[]), (&[3, 0], &[3.0])])
+        numbers(&[
+            (&[0, 0], &[1.0]),
+            (&[0, 1], &[2.0]),
+            (&[1], &[]),
+            (&[3, 0], &[3.0])
+        ])
     );
     let mapped = data_tree::path_mapper(&grafted, "{A;B}->{B;A}").unwrap();
     assert_eq!(
         mapped,
-        numbers(&[(&[0, 0], &[1.0]), (&[0, 3], &[3.0]), (&[1], &[]), (&[1, 0], &[2.0])])
+        numbers(&[
+            (&[0, 0], &[1.0]),
+            (&[0, 3], &[3.0]),
+            (&[1], &[]),
+            (&[1, 0], &[2.0])
+        ])
     );
     assert_eq!(
         data_tree::flatten(&mapped).unwrap(),
