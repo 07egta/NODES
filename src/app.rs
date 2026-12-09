@@ -1010,14 +1010,16 @@ impl NodesApp {
                         let trees = if let Some((captured, revision)) = captured {
                             let current: Vec<_> = self.canvas.selected.iter().copied().collect();
                             if current != captured || self.result_revision != revision {
-                                Err("選択が変わりました。対象を確認してから書き出してください。".into())
+                                Err("選択が変わりました。対象を確認してから書き出してください。"
+                                    .into())
                             } else if !self.stale()
                                 && !same_calculation(
                                     &self.edits.previous.graph,
                                     &self.project.graph,
                                 )
                             {
-                                Err("形状を更新中です。更新が終わってから書き出してください。".into())
+                                Err("形状を更新中です。更新が終わってから書き出してください。"
+                                    .into())
                             } else {
                                 self.selected_trees()
                             }
@@ -4006,9 +4008,7 @@ impl NodesApp {
     }
 
     fn open_selected_3dm_export(&mut self) {
-        if !self.stale()
-            && !same_calculation(&self.edits.previous.graph, &self.project.graph)
-        {
+        if !self.stale() && !same_calculation(&self.edits.previous.graph, &self.project.graph) {
             self.notify(
                 "形状を更新中です。更新が終わってから書き出してください。",
                 true,
