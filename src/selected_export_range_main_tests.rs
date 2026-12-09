@@ -117,7 +117,9 @@ fn facet_x_minima(path: &Path) -> Vec<i32> {
     let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
     assert_eq!(bytes.len(), 84 + count * 50);
     let mut xs = Vec::new();
-    for facet in bytes[84..].chunks_exact(50) {
+    let (facets, remainder) = bytes[84..].as_chunks::<50>();
+    assert!(remainder.is_empty());
+    for facet in facets {
         let mut points = [[0.0_f32; 3]; 3];
         for (i, point) in points.iter_mut().enumerate() {
             for (axis, coordinate) in point.iter_mut().enumerate() {
