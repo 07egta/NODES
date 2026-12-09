@@ -30,17 +30,38 @@ fn inspect_preserves_supported_names_nicknames_positions_and_original_document()
 
     // Public report retains otherwise uninterpreted container descriptions in details.
     let items = &objects[0]["details"]["children"][0]["children"];
-    let container = items.as_array().unwrap().iter()
+    let container = items
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|part| part["tag"] == "chunk" && part["attributes"]["name"] == "Container")
         .expect("serialized object container");
-    let container_items = container["children"].as_array().unwrap().iter()
-        .find(|part| part["tag"] == "items").unwrap();
-    assert!(container_items["children"].as_array().unwrap().iter().any(|item|
-        item["attributes"]["name"] == "Description"
-            && item["text"] == "User slider description & 文書"
-    ));
-    assert!(report["source_xml"].as_str().unwrap().contains("DocumentID"));
-    assert!(report["source_xml"].as_str().unwrap().contains("Metadata roundtrip source"));
+    let container_items = container["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|part| part["tag"] == "items")
+        .unwrap();
+    assert!(
+        container_items["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["attributes"]["name"] == "Description"
+                && item["text"] == "User slider description & 文書")
+    );
+    assert!(
+        report["source_xml"]
+            .as_str()
+            .unwrap()
+            .contains("DocumentID")
+    );
+    assert!(
+        report["source_xml"]
+            .as_str()
+            .unwrap()
+            .contains("Metadata roundtrip source")
+    );
 }
 
 #[test]
@@ -58,7 +79,11 @@ fn native_conversion_carries_only_supported_names_and_positions() {
 #[test]
 fn inspection_file_emits_original_ghx_without_becoming_a_ghx_exporter() {
     let mut input = std::env::temp_dir();
-    input.push(format!("nodes-ghx-meta-{}-{}.ghx", std::process::id(), "source"));
+    input.push(format!(
+        "nodes-ghx-meta-{}-{}.ghx",
+        std::process::id(),
+        "source"
+    ));
     let mut output = PathBuf::from(&input);
     output.set_extension("json");
     let _ = fs::remove_file(&input);
