@@ -36,9 +36,7 @@ fn validate(options: FitOptions) -> R<()> {
         || options.degree >= options.count
         || !options.smoothing.is_finite()
         || !(0. ..=1e6).contains(&options.smoothing)
-        || options
-            .max_error
-            .is_some_and(|e| !e.is_finite() || e < 0.)
+        || options.max_error.is_some_and(|e| !e.is_finite() || e < 0.)
     {
         return Err("近似の制御点数・次数・平滑化・許容誤差が無効です。".into());
     }
@@ -114,7 +112,9 @@ impl Qr {
             let diag = self.upper[j * self.n + j];
             // Conservative rank/conditioning guard, not a singular-value estimate.
             if !diag.is_finite() || diag <= largest * 1e-12 || diag <= 0. {
-                return Err("近似方程式が特異または悪条件です。制御点数を減らしてください。".into());
+                return Err(
+                    "近似方程式が特異または悪条件です。制御点数を減らしてください。".into(),
+                );
             }
             let mut v = self.rhs[j];
             for (&a, p) in self.upper[j * self.n + j + 1..(j + 1) * self.n]
@@ -315,7 +315,14 @@ pub fn fit(points: &[Point3], options: FitOptions, stop: Stop) -> R<FitResult> {
             row.fill(0.);
             let mut rhs = [0.; 3];
             for (j, coefficient) in [w, -2. * w, w].into_iter().enumerate() {
-                term(&mut row, &mut rhs, ends, options.periodic, i + j, coefficient);
+                term(
+                    &mut row,
+                    &mut rhs,
+                    ends,
+                    options.periodic,
+                    i + j,
+                    coefficient,
+                );
             }
             qr.push(&mut row, rhs);
         }
@@ -371,7 +378,9 @@ pub fn fit_to_tolerance(
     stop: Stop,
 ) -> R<FitResult> {
     validate(options)?;
-    let tolerance = options.max_error.ok_or("近似の許容誤差を指定してください。")?;
+    let tolerance = options
+        .max_error
+        .ok_or("近似の許容誤差を指定してください。")?;
     if !(options.count..=MAX_CONTROLS).contains(&max_count) {
         return Err("近似の最大制御点数が無効です。".into());
     }
@@ -561,8 +570,13 @@ mod tests {
         use crate::model::Curve;
 
         let source = CurveGeometry::nurbs(
-            NurbsCurve::bezier(vec![[0., 0., 0.], [3., 4., 0.], [8., 2., 1.], [10., 0., 0.]])
-                .unwrap(),
+            NurbsCurve::bezier(vec![
+                [0., 0., 0.],
+                [3., 4., 0.],
+                [8., 2., 1.],
+                [10., 0., 0.],
+            ])
+            .unwrap(),
         )
         .reversed();
         let input = Curve {
@@ -598,7 +612,10 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 1100
         };
-        assert_eq!(fit(&points, options(32), &stop).unwrap_err(), super::super::STOPPED);
+        assert_eq!(
+            fit(&points, options(32), &stop).unwrap_err(),
+            super::super::STOPPED
+        );
         let mut opts = options(32);
         opts.smoothing = f64::INFINITY;
         assert!(fit(&points, opts, &|| false).is_err());
@@ -616,7 +633,10 @@ mod tests {
             let result = fit(&points, options(count), &|| false).unwrap();
             eprintln!(
                 "samples={} controls={count} elapsed={:?} rms={:.6e} max={:.6e}",
-                result.sample_count, start.elapsed(), result.rms_error, result.max_error
+                result.sample_count,
+                start.elapsed(),
+                result.rms_error,
+                result.max_error
             );
             assert!(result.max_error < 0.1);
         }
