@@ -40,7 +40,10 @@ fn stock_project_exports_closed_desk_token_that_reimports_with_exact_dimensions(
     let project_bytes = include_bytes!("../examples/printable/desk-token-24x18x6.morph");
     let project = persistence::decode_project(project_bytes).unwrap();
     assert_eq!(project.graph.nodes.len(), 2);
-    assert_eq!(project.graph.node(0).unwrap().kind, nodes::model::NodeKind::Box);
+    assert_eq!(
+        project.graph.node(0).unwrap().kind,
+        nodes::model::NodeKind::Box
+    );
 
     let temp = Scratch::new();
     let input = temp.0.join("desk-token.morph");
@@ -72,11 +75,7 @@ fn stock_project_exports_closed_desk_token_that_reimports_with_exact_dimensions(
 
     let mut edges: HashMap<(u32, u32), (usize, i32)> = HashMap::new();
     for face in &mesh.triangles {
-        for (a, b) in [
-            (face[0], face[1]),
-            (face[1], face[2]),
-            (face[2], face[0]),
-        ] {
+        for (a, b) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
             assert_ne!(a, b);
             let key = (a.min(b), a.max(b));
             let entry = edges.entry(key).or_insert((0, 0));
