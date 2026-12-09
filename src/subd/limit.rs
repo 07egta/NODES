@@ -25,9 +25,7 @@ impl Cage {
         let count = self.vertices.len();
         let mut cage = self.clone();
         let mut rings = cage.limit_rings(stop)?;
-        while cage.faces.iter().any(|f| f.len() != 4)
-            || cage.semi_sharp.values().any(|&w| w > 0.)
-        {
+        while cage.faces.iter().any(|f| f.len() != 4) || cage.semi_sharp.values().any(|&w| w > 0.) {
             kb_stop(stop)?;
             cage = cage.catmull_clark(stop, MAX_CAGE_VERTICES)?;
             rings = cage.limit_rings(stop)?;
@@ -41,9 +39,7 @@ impl Cage {
                 .neighbors
                 .iter()
                 .copied()
-                .filter(|&j| {
-                    ring.boundary.contains(&j) || cage.creases.contains(&key(i as u32, j))
-                })
+                .filter(|&j| ring.boundary.contains(&j) || cage.creases.contains(&key(i as u32, j)))
                 .collect();
             let position = match sharp.as_slice() {
                 [] if ring.neighbors.is_empty() => p,
