@@ -55,21 +55,27 @@ fn assert_padded_cards(project: &Project, viewport: Rect) -> [f32; 2] {
 fn mixed_negative_cards_have_numeric_margins_on_both_limiting_axes() {
     // Independent oracle: bounds 618x194 or 318x724, usable area
     // 592x416. The non-limiting axis has more than the minimum margin.
-    for (dot, large, expected_zoom, expected_margins) in [
-        (
-            [-500., -240.],
-            [-100., -200.],
-            592. / 618.,
-            [24., 147.081],
-        ),
-        (
-            [-500., -600.],
-            [-400., -30.],
-            416. / 724.,
-            [228.641, 32.],
-        ),
+    struct Case {
+        dot: [f32; 2],
+        large: [f32; 2],
+        zoom: f32,
+        margins: [f32; 2],
+    }
+    for case in [
+        Case {
+            dot: [-500., -240.],
+            large: [-100., -200.],
+            zoom: 592. / 618.,
+            margins: [24., 147.081],
+        },
+        Case {
+            dot: [-500., -600.],
+            large: [-400., -30.],
+            zoom: 416. / 724.,
+            margins: [228.641, 32.],
+        },
     ] {
-        let graph = mixed_cards(dot, large);
+        let graph = mixed_cards(case.dot, case.large);
         let selection = BTreeSet::from([graph.nodes[0].id]);
         let canvas = GraphCanvas {
             selected: selection.clone(),
@@ -81,9 +87,9 @@ fn mixed_negative_cards_have_numeric_margins_on_both_limiting_axes() {
         let viewport = fixture_viewport();
         canvas.fit(&mut project, viewport);
         let margins = assert_padded_cards(&project, viewport);
-        assert!((project.zoom - expected_zoom).abs() < 1e-6);
-        assert_close(margins[0], expected_margins[0]);
-        assert_close(margins[1], expected_margins[1]);
+        assert!((project.zoom - case.zoom).abs() < 1e-6);
+        assert_close(margins[0], case.margins[0]);
+        assert_close(margins[1], case.margins[1]);
 
         let first = (project.pan, project.zoom);
         canvas.fit(&mut project, viewport);
