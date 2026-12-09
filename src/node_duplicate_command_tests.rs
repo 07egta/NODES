@@ -299,10 +299,18 @@ fn ctrl_d_connected_selection_keeps_only_original_inbound_external_routes() {
 
     // Reverse isolation: editing the original source does not change
     // the copied calculation. Shared external input is still intentional.
-    graph.node_mut(a).unwrap().params.insert("value".into(), -2.);
+    graph
+        .node_mut(a)
+        .unwrap()
+        .params
+        .insert("value".into(), -2.);
     assert_eq!(evaluated_number(graph, b), 9.);
     assert_eq!(evaluated_number(graph, b2), 22.);
-    graph.node_mut(outside).unwrap().params.insert("value".into(), 12.);
+    graph
+        .node_mut(outside)
+        .unwrap()
+        .params
+        .insert("value".into(), 12.);
     assert_eq!(evaluated_number(graph, b), 10.);
     assert_eq!(evaluated_number(graph, b2), 24.);
     assert_eq!(graph.node(a2).unwrap().params["value"], 20.);
