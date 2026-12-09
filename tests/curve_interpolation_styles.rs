@@ -12,10 +12,7 @@ const POINTS: [Point3; 5] = [
 ];
 const CASES: [(Style, [f64; 5]); 3] = [
     (Style::Uniform, [0., 0.25, 0.5, 0.75, 1.]),
-    (
-        Style::ChordLength,
-        [0., 1. / 30., 5. / 30., 14. / 30., 1.],
-    ),
+    (Style::ChordLength, [0., 1. / 30., 5. / 30., 14. / 30., 1.]),
     (Style::Centripetal, [0., 0.1, 0.3, 0.6, 1.]),
 ];
 
@@ -81,8 +78,7 @@ fn kernel_boundaries_and_cancellation() {
         near(line.point(0.5).unwrap(), [0.5, 0., 0.]);
         for points in [&POINTS[..1], &repeated[..], &invalid[..]] {
             assert!(
-                NurbsCurve::interpolate_with_parameterization(points, 1, style, &|| false)
-                    .is_err()
+                NurbsCurve::interpolate_with_parameterization(points, 1, style, &|| false).is_err()
             );
         }
         for degree in [0, 5, 13] {
@@ -117,12 +113,8 @@ fn node_modes_use_native_geometry_and_preserve_legacy_inputs() {
     let legacy = curve_nodes::run_list(kind, &[&points, &degree, &segments], &|| false).unwrap();
     for (index, (_, parameters)) in CASES.into_iter().enumerate() {
         let style = [Value::Number(index as f64)];
-        let out = curve_nodes::run_list(
-            kind,
-            &[&points, &degree, &segments, &style],
-            &|| false,
-        )
-        .unwrap();
+        let out =
+            curve_nodes::run_list(kind, &[&points, &degree, &segments, &style], &|| false).unwrap();
         assert_eq!(out.len(), 1);
         if index == 1 {
             assert_eq!(out, legacy);
@@ -138,8 +130,7 @@ fn node_modes_use_native_geometry_and_preserve_legacy_inputs() {
     for invalid in [-1., 0.5, 3., f64::NAN, f64::INFINITY] {
         let style = [Value::Number(invalid)];
         assert!(
-            curve_nodes::run_list(kind, &[&points, &degree, &segments, &style], &|| false)
-                .is_err()
+            curve_nodes::run_list(kind, &[&points, &degree, &segments, &style], &|| false).is_err()
         );
     }
 }
