@@ -22,8 +22,8 @@ fn anchored(project: &Project, rect: Rect, pointer: Pos2, world: [f32; 2], dpr: 
     let actual = to_screen(world, rect, project.pan, project.zoom);
     assert!((actual - pointer).length() * dpr < 0.02);
     let actual_world = to_world(pointer, rect, project.pan, project.zoom);
-    for i in 0..2 {
-        close(actual_world[i], world[i], 0.02 / (dpr * project.zoom));
+    for (actual, expected) in actual_world.into_iter().zip(world) {
+        close(actual, expected, 0.02 / (dpr * project.zoom));
     }
 }
 
@@ -147,9 +147,12 @@ fn cursor_zoom_ignores_invalid_and_outside_input_and_keeps_pan_bound() {
         assert_eq!((project.pan, project.zoom), before);
     }
     project.pan = [9.9e6, -9.9e6];
+    let before = (project.pan, project.zoom);
     zoom_about(&mut project, rect, rect.center(), 500.);
-    assert_eq!(project.zoom, 2.5);
-    assert_eq!(project.pan, [1.0e7, -1.0e7]);
+    assert_eq!((project.pan, project.zoom), before);
+    zoom_about(&mut project, rect, rect.center(), -500.);
+    assert!(project.zoom < before.1);
+    assert!(project.pan.iter().all(|v| v.abs() <= 1.0e7));
 }
 
 fn sample_frame(
@@ -207,7 +210,14 @@ fn cursor_zoom_real_egui_trackpad_ctrl_scroll_and_modifier_release() {
     );
     assert_eq!(scroll, Vec2::ZERO);
     close(factor, 0.02_f32.exp(), 1e-6);
-    zoom_pointer(&mut project, rect, at, NavPreset::Trackpad, scroll.y, factor);
+    zoom_pointer(
+        &mut project,
+        rect,
+        at,
+        NavPreset::Trackpad,
+        scroll.y,
+        factor,
+    );
     close(project.zoom, 0.02_f32.exp(), 1e-5);
     anchored(&project, rect, pointer, [120., 75.], 1.);
 
@@ -215,12 +225,26 @@ fn cursor_zoom_real_egui_trackpad_ctrl_scroll_and_modifier_release() {
     let (scroll, factor, at) = sample_frame(&ctx, 1., 0.016, command, vec![wheel(40., command)]);
     assert_eq!(scroll, Vec2::ZERO);
     assert!(factor > 1.);
-    zoom_pointer(&mut project, rect, at, NavPreset::Trackpad, scroll.y, factor);
+    zoom_pointer(
+        &mut project,
+        rect,
+        at,
+        NavPreset::Trackpad,
+        scroll.y,
+        factor,
+    );
     let previous = project.zoom;
     let (scroll, factor, at) = sample_frame(&ctx, 1., 0.032, egui::Modifiers::NONE, vec![]);
     assert_eq!(scroll, Vec2::ZERO);
     assert!(factor > 1.);
-    zoom_pointer(&mut project, rect, at, NavPreset::Trackpad, scroll.y, factor);
+    zoom_pointer(
+        &mut project,
+        rect,
+        at,
+        NavPreset::Trackpad,
+        scroll.y,
+        factor,
+    );
     assert!(project.zoom > previous);
     anchored(&project, rect, pointer, [120., 75.], 1.);
 
@@ -239,7 +263,14 @@ fn cursor_zoom_real_egui_trackpad_ctrl_scroll_and_modifier_release() {
     assert_eq!(scroll.y, 4.);
     assert_eq!(factor, 1.);
     let before = (project.zoom, project.pan);
-    zoom_pointer(&mut project, rect, at, NavPreset::Trackpad, scroll.y, factor);
+    zoom_pointer(
+        &mut project,
+        rect,
+        at,
+        NavPreset::Trackpad,
+        scroll.y,
+        factor,
+    );
     assert_eq!((project.zoom, project.pan), before);
 }
 
@@ -249,10 +280,7 @@ fn cursor_zoom_real_egui_pinch_across_native_dpi_transitions() {
     let (mut project, _) = fixture();
     let mut time = 0.;
     for scale in [1., 1.25, 1.5, 2., 1.] {
-        let rect = Rect::from_min_size(
-            egui::pos2(37., 19.),
-            egui::vec2(1600., 1200.) / scale,
-        );
+        let rect = Rect::from_min_size(egui::pos2(37., 19.), egui::vec2(1600., 1200.) / scale);
         // Quantize an independent screen target to physical pixels, then
         // pass logical points, as the native integration does.
         let pointer = egui::pos2(
@@ -278,11 +306,71 @@ fn cursor_zoom_real_egui_pinch_across_native_dpi_transitions() {
             assert_eq!(scroll, Vec2::ZERO);
             close(factor, pinch, 1e-6);
             assert_eq!(at, Some(pointer));
-            zoom_pointer(&mut project, rect, at, NavPreset::Trackpad, scroll.y, factor);
+            zoom_pointer(
+                &mut project,
+                rect,
+                at,
+                NavPreset::Trackpad,
+                scroll.y,
+                factor,
+            );
             anchored(&project, rect, pointer, world, scale);
         }
         close(project.zoom, before.0, 1e-6);
         close(project.pan[0], before.1[0], 1e-3);
         close(project.pan[1], before.1[1], 1e-3);
+    }
+}
+
+#[test]
+fn cursor_zoom_extreme_pan_rejects_infeasible_steps_without_anchor_jump() {
+    let (initial, rect) = fixture();
+    for pan in [
+        [9.0e6, -9.0e6],
+        [-9.0e6, 9.0e6],
+        [9.9e6, 0.],
+        [0., -9.9e6],
+        [1.0e7, -1.0e7],
+    ] {
+        for start in [0.1, 0.2, 1., 2., 2.5] {
+            for pointer in [
+                rect.left_top(),
+                rect.right_top(),
+                rect.left_bottom(),
+                rect.right_bottom(),
+                rect.center(),
+            ] {
+                let mut project = initial.clone();
+                project.pan = pan;
+                project.zoom = start;
+                let local = pointer - rect.min;
+                let local = [f64::from(local.x), f64::from(local.y)];
+                for delta in [500., 500., 40., -40., -500., -500., 40., 40., -40.] {
+                    let before = (project.pan, project.zoom);
+                    // Independent inverse/forward oracle, not to_world or zoom_about.
+                    let world: [f64; 2] = std::array::from_fn(|i| {
+                        (local[i] - f64::from(before.0[i])) / f64::from(before.1)
+                    });
+                    let requested = (before.1 * (delta * 0.002_f32).exp()).clamp(0.1, 2.5);
+                    let ideal: [f64; 2] =
+                        std::array::from_fn(|i| local[i] - world[i] * f64::from(requested));
+                    zoom_about(&mut project, rect, pointer, delta);
+                    if requested == before.1 || ideal.iter().any(|v| v.abs() > 1.0e7) {
+                        assert_eq!((project.pan, project.zoom), before);
+                    } else {
+                        assert_eq!(project.zoom, requested);
+                    }
+                    // At 10 million points f32 pan has a 1-point ULP.
+                    // One rounding back to f32 permits <= 0.5 point per axis.
+                    for ((offset, coordinate), target) in
+                        project.pan.into_iter().zip(world).zip(local)
+                    {
+                        let actual = f64::from(offset) + coordinate * f64::from(project.zoom);
+                        assert!((actual - target).abs() <= 0.500_01);
+                    }
+                    assert!(project.pan.iter().all(|v| v.abs() <= 1.0e7));
+                }
+            }
+        }
     }
 }
