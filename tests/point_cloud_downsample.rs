@@ -74,7 +74,10 @@ fn translated_centroid_and_planar_grid() {
     assert_eq!(centroids[15], [55.5 / 128., 55.5 / 128., 0.]);
     let samples = voxel_representatives(&points, 0.125, &|| false).unwrap();
     assert_eq!(
-        samples.iter().map(|sample| sample.source_count).sum::<usize>(),
+        samples
+            .iter()
+            .map(|sample| sample.source_count)
+            .sum::<usize>(),
         points.len()
     );
     assert_eq!(points[samples[0].source_index], [7. / 128., 7. / 128., 0.]);
@@ -117,7 +120,11 @@ fn invalid_and_cancelled_inputs() {
     assert!(sample_count(&[[f64::NAN, 0., 0.]], 0, &|| false).is_err());
     assert!(voxel_representatives(&[[0., f64::INFINITY, 0.]], 1., &|| false).is_err());
     assert!(sample_count(&[], 10, &|| false).unwrap().is_empty());
-    assert!(voxel_representatives(&[], 1., &|| false).unwrap().is_empty());
+    assert!(
+        voxel_representatives(&[], 1., &|| false)
+            .unwrap()
+            .is_empty()
+    );
     assert!(sample_count(&[], 0, &|| true).is_err());
     assert!(voxel_centroids(&[], 1., &|| true).is_err());
     assert!(voxel_representatives(&[[0.; 3]], 1., &|| true).is_err());
@@ -167,8 +174,13 @@ fn measure(name: &str, points: &[Point], sample: impl Fn() -> Vec<Point>) {
     let plane_max = output.iter().map(|p| p[2].abs()).fold(0., f64::max);
     println!(
         "mode={name} in={} out={} reduction_pct={:.6} rms={:.12} max={:.12} plane_max={:.12} median_ms={:.3}",
-        points.len(), output.len(), 100. * (1. - output.len() as f64 / points.len() as f64),
-        stats.rms, stats.max, plane_max, elapsed[1]
+        points.len(),
+        output.len(),
+        100. * (1. - output.len() as f64 / points.len() as f64),
+        stats.rms,
+        stats.max,
+        plane_max,
+        elapsed[1]
     );
     let expected = match name {
         "centroid" => (3969, 0.050_719_914_881_878_5, 0.082_864_075_920_298_54),
