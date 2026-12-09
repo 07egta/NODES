@@ -5,14 +5,24 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn box_mesh(origin: Vec3, size: Vec3) -> Mesh {
-    let positions = [
-        [0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.],
-        [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.],
-    ].map(|[x, y, z]| origin + Vec3::new(x * size.x, y * size.y, z * size.z));
+    let positions = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]]
+        .map(|[x, y, z]| origin + Vec3::new(x * size.x, y * size.y, z * size.z));
     Mesh {
         positions: positions.to_vec(),
-        triangles: vec![[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
-            [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]],
+        triangles: vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
         ..Mesh::default()
     }
 }
@@ -23,8 +33,9 @@ fn near(got: f64, expected: f64, rel: f64) {
 
 #[test]
 fn boxes_at_tiny_huge_and_translated_scales() {
-    for (s, origin) in [(1e-50, Vec3::ZERO), (1e-8, Vec3::ZERO), (1.0, Vec3::new(2_f64.powi(40), -2_f64.powi(40), 2_f64.powi(40))),
-        (1e50, Vec3::ZERO)] {
+    for (s, origin) in
+        [(1e-50, Vec3::ZERO), (1e-8, Vec3::ZERO), (1.0, Vec3::new(2_f64.powi(40), -2_f64.powi(40), 2_f64.powi(40))), (1e50, Vec3::ZERO)]
+    {
         let size = Vec3::new(s, 2. * s, 3. * s);
         let mut mesh = box_mesh(origin, size);
         mesh.positions.push(Vec3::new(1e300, 0., 0.)); // Unreferenced.

@@ -210,11 +210,8 @@ fn finish<const AREA: bool>(s: Sums, origin: Vec3, scale: f64) -> Option<(MassPr
 impl Mesh {
     fn closed_mass<const AREA: bool>(&self) -> Option<(MassProperties, f64)> {
         let (origin, scale) = prepare(self)?;
-        let workers = if self.triangles.len() >= PARALLEL_MIN {
-            std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_WORKERS)
-        } else {
-            1
-        };
+        let workers =
+            if self.triangles.len() >= PARALLEL_MIN { std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_WORKERS) } else { 1 };
         finish::<AREA>(reduce::<AREA>(self, origin, scale, workers), origin, scale)
     }
 
@@ -247,9 +244,7 @@ mod tests {
         // large topology table. Public entry points separately test closure.
         let mesh = Mesh {
             positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z],
-            triangles: (0..BLOCK * 9 + 13)
-                .map(|i| if i % 3 == 0 { [1, 2, 3] } else { [3, 2, 1] })
-                .collect(),
+            triangles: (0..BLOCK * 9 + 13).map(|i| if i % 3 == 0 { [1, 2, 3] } else { [3, 2, 1] }).collect(),
             ..Mesh::default()
         };
         let serial = reduce::<true>(&mesh, Vec3::ZERO, 1.0, 1).values();
