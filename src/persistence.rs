@@ -1173,8 +1173,9 @@ mod manual_save_interruption_regression {
         let Some(path) = std::env::var_os(CHILD_PATH) else {
             return;
         };
-        let result = save_with_backup_before_publish(Path::new(&path), &project("abandoned"), || {
-            std::process::exit(CHILD_EXIT);
+        let abandoned = project("abandoned");
+        let result = save_with_backup_before_publish(Path::new(&path), &abandoned, || {
+            std::process::exit(CHILD_EXIT)
         });
         panic!("child did not reach post-backup boundary: {result:?}");
     }
