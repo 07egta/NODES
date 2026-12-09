@@ -100,7 +100,11 @@ fn graph_registration_and_save_reload_preserve_values_and_branch_paths() {
     let mut graph = Graph::default();
     let source = graph.add(GhRange, [0.0; 2]).unwrap();
     for (key, value) in [("start", 0.0), ("end", 8.0), ("steps", 4.0)] {
-        graph.node_mut(source).unwrap().params.insert(key.into(), value);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert(key.into(), value);
     }
     let graft = graph.add(Graft, [0.0; 2]).unwrap();
     graph.connect(source, graft, "geometry").unwrap();
@@ -131,6 +135,9 @@ fn graph_registration_and_save_reload_preserve_values_and_branch_paths() {
     let branches = &result.outputs[&quartiles].as_ref().unwrap().branches;
     assert_eq!(branches.len(), 5);
     for j in 0..5 {
-        assert_eq!(branches[&vec![0, j]], vec![Value::Number(f64::from(j) * 2.0); 5]);
+        assert_eq!(
+            branches[&vec![0, j]],
+            vec![Value::Number(f64::from(j) * 2.0); 5]
+        );
     }
 }
