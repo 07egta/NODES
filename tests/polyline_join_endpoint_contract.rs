@@ -154,10 +154,7 @@ fn loop_with_a_tail_stops_at_the_ambiguous_junction() {
 #[test]
 fn tolerance_uses_direct_unique_matches_not_transitive_clustering() {
     let edges = [[p(0., 0.), p(1., 0.)], [p(1.0005, 0.), p(2., 0.)]];
-    assert_all_orientations(
-        &edges,
-        &[(false, vec![p(0., 0.), p(1., 0.), p(2., 0.)])],
-    );
+    assert_all_orientations(&edges, &[(false, vec![p(0., 0.), p(1., 0.), p(2., 0.)])]);
 
     let disconnected = [
         polyline(&[p(0., 0.), p(1., 0.)], false),
@@ -199,10 +196,7 @@ fn untouched_curves_keep_identity_and_short_backtracks_do_not_close() {
     ];
     assert_eq!(join(&backtrack, 0.001), backtrack);
 
-    let almost_closed = polyline(
-        &[p(0., 0.), p(1., 0.), p(0., 1.), p(0.0001, 0.)],
-        false,
-    );
+    let almost_closed = polyline(&[p(0., 0.), p(1., 0.), p(0., 1.), p(0.0001, 0.)], false);
     assert_eq!(
         signatures(&join(&[almost_closed], 0.001)),
         [(true, vec![p(0., 0.), p(1., 0.), p(0., 1.)])]
