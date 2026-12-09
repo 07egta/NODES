@@ -290,6 +290,18 @@ pub fn rows(tree: &Tree, limit: usize) -> (Vec<Row>, usize) {
 const BRANCH_PAGE: usize = 32;
 const ITEM_PAGE: usize = 100;
 
+fn parse_page_number(text: &str) -> Option<f64> {
+    let page = text.trim().chars().try_fold(0_u32, |page, ch| {
+        let digit = match ch {
+            '0'..='9' => u32::from(ch) - u32::from('0'),
+            '０'..='９' => u32::from(ch) - u32::from('０'),
+            _ => return None,
+        };
+        page.checked_mul(10)?.checked_add(digit)
+    })?;
+    (page > 0).then(|| f64::from(page))
+}
+
 fn page_bounds(count: usize, requested: usize, size: usize) -> (usize, usize, usize) {
     let last = count.saturating_sub(1) / size;
     let page = requested.min(last);
@@ -319,6 +331,8 @@ fn page_control(ui: &mut egui::Ui, id: egui::Id, count: usize, size: usize) -> (
             ui.add(
                 egui::DragValue::new(&mut display_page)
                     .range(1..=last + 1)
+                    .custom_parser(parse_page_number)
+                    .update_while_editing(false)
                     .prefix("ページ "),
             )
             .on_hover_text("ページ番号を入力して Enter");
@@ -649,6 +663,79 @@ mod tests {
             vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
         );
         viewer_frame(ctx, tree, vec![])
+    }
+
+    #[test]
+    fn japanese_full_width_digit_selects_the_requested_page() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "２");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "{32} · 1 件").is_some());
+    }
+
+    #[test]
+    fn japanese_ime_commit_waits_for_page_editor_confirmation() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let initial = viewer_frame(&ctx, &t, vec![]);
+        click_label(&ctx, &t, &initial, "ページ 1");
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            physical_key: None,
+            repeat: false,
+        };
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::A, true, egui::Modifiers::COMMAND)],
+        );
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![
+                key(egui::Key::A, false, egui::Modifiers::COMMAND),
+                egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("２".into())),
+            ],
+        );
+        let composing = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&composing, "{0} · 1 件").is_some());
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("２".into()))],
+        );
+        let unsubmitted = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&unsubmitted, "{0} · 1 件").is_some());
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::Enter, true, egui::Modifiers::NONE)],
+        );
+        viewer_frame(
+            &ctx,
+            &t,
+            vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
+        );
+        let confirmed = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&confirmed, "ページ 2").is_some());
+        assert!(visible_label(&confirmed, "{32} · 1 件").is_some());
+    }
+
+    #[test]
+    fn text_page_rejects_exponents_and_zero_without_changing_the_page() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "2e1");
+        assert!(visible_label(&f, "ページ 1").is_some());
+        let f = type_page(&ctx, &t, "ページ 1", "２");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        let f = type_page(&ctx, &t, "ページ 2", "０");
+        assert!(visible_label(&f, "ページ 2").is_some());
     }
 
     #[test]
