@@ -44,7 +44,11 @@ fn assert_frame(value: &Value, source: &[Point], lo: Point, hi: Point) {
         assert!(curve.geometry.is_none());
     }
     for axis in 0..3 {
-        assert!(source.iter().all(|p| p[axis] >= lo[axis] && p[axis] <= hi[axis]));
+        assert!(
+            source
+                .iter()
+                .all(|p| p[axis] >= lo[axis] && p[axis] <= hi[axis])
+        );
         // Each tight face must have at least one source vertex on it.
         assert!(source.iter().any(|p| p[axis] == lo[axis]));
         assert!(source.iter().any(|p| p[axis] == hi[axis]));
