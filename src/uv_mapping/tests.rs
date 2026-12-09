@@ -22,7 +22,10 @@ fn options() -> PackOptions {
 }
 
 fn near(a: f64, b: f64) {
-    assert!((a - b).abs() <= 1e-10 * a.abs().max(b.abs()).max(1.0), "{a} != {b}");
+    assert!(
+        (a - b).abs() <= 1e-10 * a.abs().max(b.abs()).max(1.0),
+        "{a} != {b}"
+    );
 }
 
 #[test]
@@ -64,7 +67,10 @@ fn explicit_cut_splits_islands_and_never_averages_seam_uv() {
     assert_eq!(uv.seam_counts().explicit, 1);
     assert!(uv.seams().contains(&[0, 2]));
     let packed = uv.pack(options(), &|| false).unwrap();
-    assert_eq!(packed.vertex_uvs(&m, &|| false), Err(UvError::VertexSeam(0)));
+    assert_eq!(
+        packed.vertex_uvs(&m, &|| false),
+        Err(UvError::VertexSeam(0))
+    );
     let bounds = |face: usize| {
         packed.corners()[face].iter().fold(
             ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
@@ -80,9 +86,7 @@ fn explicit_cut_splits_islands_and_never_averages_seam_uv() {
     let (lo0, hi0) = bounds(0);
     let (lo1, hi1) = bounds(1);
     let gap = 8.0 / 1024.0;
-    assert!((0..2).any(|i| {
-        lo1[i] - hi0[i] >= gap - 1e-12 || lo0[i] - hi1[i] >= gap - 1e-12
-    }));
+    assert!((0..2).any(|i| { lo1[i] - hi0[i] >= gap - 1e-12 || lo0[i] - hi1[i] >= gap - 1e-12 }));
     assert!(Arc::ptr_eq(packed.mesh(), &m));
     let report = packed.overlaps(1e-12, 100, &|| false).unwrap();
     assert!(report.complete);
@@ -160,12 +164,18 @@ fn box_uses_face_direction_and_has_six_nonoverlapping_charts() {
             [0., 1., 1.],
         ],
         vec![
-            [0, 2, 1], [0, 3, 2],
-            [4, 5, 6], [4, 6, 7],
-            [0, 1, 5], [0, 5, 4],
-            [1, 2, 6], [1, 6, 5],
-            [2, 3, 7], [2, 7, 6],
-            [3, 0, 4], [3, 4, 7],
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
         ],
     );
     let packed = project(m.clone(), Frame::default(), Projection::Box, &[], &|| false)
@@ -189,10 +199,12 @@ fn box_uses_face_direction_and_has_six_nonoverlapping_charts() {
 
 #[test]
 fn area_and_texture_density_have_independent_analytic_expectations() {
-    let packed = project(square(), Frame::default(), Projection::Planar, &[], &|| false)
-        .unwrap()
-        .pack(options(), &|| false)
-        .unwrap();
+    let packed = project(square(), Frame::default(), Projection::Planar, &[], &|| {
+        false
+    })
+    .unwrap()
+    .pack(options(), &|| false)
+    .unwrap();
     let d = packed.distortion(&|| false).unwrap();
     let scale = (1.0 - 8.0 / 1024.0) / 2.0;
     near(d.total_area_3d, 2.0);
@@ -211,7 +223,13 @@ fn area_and_texture_density_have_independent_analytic_expectations() {
 #[test]
 fn tilted_and_edge_on_faces_report_area_distortion() {
     let m = mesh(
-        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 1., 3.], [0., 0., 1.]],
+        vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 1., 3.],
+            [0., 0., 1.],
+        ],
         vec![[0, 1, 2], [0, 1, 3], [0, 1, 4]],
     );
     let uv = project(m, Frame::default(), Projection::Planar, &[], &|| false)
@@ -263,26 +281,61 @@ fn invalid_input_and_cancellation_are_explicit() {
         Err(UvError::InvalidFrame)
     ));
     assert!(matches!(
-        project(square(), Frame::default(), Projection::Planar, &[[1, 3]], &|| false),
+        project(
+            square(),
+            Frame::default(),
+            Projection::Planar,
+            &[[1, 3]],
+            &|| false
+        ),
         Err(UvError::InvalidSeam([1, 3]))
     ));
     assert!(matches!(
-        project(square(), Frame::default(), Projection::Cylinder { radius: 0.0 }, &[], &|| false),
+        project(
+            square(),
+            Frame::default(),
+            Projection::Cylinder { radius: 0.0 },
+            &[],
+            &|| false
+        ),
         Err(UvError::InvalidRadius)
     ));
     assert!(matches!(
-        project(square(), Frame::default(), Projection::Cylinder { radius: 1.0 }, &[], &|| false),
+        project(
+            square(),
+            Frame::default(),
+            Projection::Cylinder { radius: 1.0 },
+            &[],
+            &|| false
+        ),
         Err(UvError::UndefinedProjection(0))
     ));
     assert!(matches!(
-        project(square(), Frame::default(), Projection::Planar, &[], &|| true),
+        project(square(), Frame::default(), Projection::Planar, &[], &|| {
+            true
+        }),
         Err(UvError::Cancelled)
     ));
-    let raw = project(square(), Frame::default(), Projection::Planar, &[], &|| false).unwrap();
-    assert!(matches!(raw.pack(options(), &|| true), Err(UvError::Cancelled)));
-    let raw = project(square(), Frame::default(), Projection::Planar, &[], &|| false).unwrap();
+    let raw = project(square(), Frame::default(), Projection::Planar, &[], &|| {
+        false
+    })
+    .unwrap();
     assert!(matches!(
-        raw.pack(PackOptions { resolution: 8, padding_pixels: 4 }, &|| false),
+        raw.pack(options(), &|| true),
+        Err(UvError::Cancelled)
+    ));
+    let raw = project(square(), Frame::default(), Projection::Planar, &[], &|| {
+        false
+    })
+    .unwrap();
+    assert!(matches!(
+        raw.pack(
+            PackOptions {
+                resolution: 8,
+                padding_pixels: 4
+            },
+            &|| false
+        ),
         Err(UvError::InvalidPacking)
     ));
 }
@@ -290,10 +343,16 @@ fn invalid_input_and_cancellation_are_explicit() {
 #[test]
 fn empty_and_unreferenced_vertices_are_not_fabricated() {
     let m = mesh(vec![[0., 0., 0.]], vec![]);
-    let uv = project(m.clone(), Frame::default(), Projection::Planar, &[], &|| false)
-        .unwrap()
-        .pack(options(), &|| false)
-        .unwrap();
+    let uv = project(
+        m.clone(),
+        Frame::default(),
+        Projection::Planar,
+        &[],
+        &|| false,
+    )
+    .unwrap()
+    .pack(options(), &|| false)
+    .unwrap();
     assert_eq!(uv.island_count(), 0);
     assert_eq!(uv.vertex_uvs(&m, &|| false), Err(UvError::UnusedVertex(0)));
     assert!(uv.overlaps(0.0, 0, &|| false).unwrap().complete);

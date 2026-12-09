@@ -239,10 +239,11 @@ fn project_face(
                 };
             }
             let bounds = |a: &[Option<f64>; 3]| {
-                a.iter().flatten().fold(
-                    (f64::INFINITY, f64::NEG_INFINITY),
-                    |(lo, hi), &x| (lo.min(x), hi.max(x)),
-                )
+                a.iter()
+                    .flatten()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
+                        (lo.min(x), hi.max(x))
+                    })
             };
             let (lo, hi) = bounds(&angles);
             if !lo.is_finite() {
@@ -317,7 +318,11 @@ pub fn project(
         }
         let p = indices.map(|i| local[i as usize]);
         let original = indices.map(|i| mesh.vertices[i as usize]);
-        if norm(cross(sub(original[1], original[0]), sub(original[2], original[0]))) == 0.0 {
+        if norm(cross(
+            sub(original[1], original[0]),
+            sub(original[2], original[0]),
+        )) == 0.0
+        {
             return Err(UvError::InvalidFace(face));
         }
         let (uv, chart) = project_face(p, projection, face)?;

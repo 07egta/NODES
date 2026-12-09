@@ -269,7 +269,8 @@ impl UvLayout {
             let area_uv = signed.abs();
             let ratio = area_uv / area_3d;
             let density = ratio.sqrt() * resolution;
-            if area_3d <= 0.0 || !area_3d.is_finite() || !ratio.is_finite() || !density.is_finite() {
+            if area_3d <= 0.0 || !area_3d.is_finite() || !ratio.is_finite() || !density.is_finite()
+            {
                 return Err(UvError::Numeric);
             }
             result.total_area_3d += area_3d;
