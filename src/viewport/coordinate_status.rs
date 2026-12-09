@@ -24,7 +24,7 @@ impl CoordinateStatus {
     ) -> Self {
         let finite = |coords: &[f64; 3]| coords.iter().all(|v| v.is_finite());
         let world = world.filter(finite);
-        let local = world.and(local.filter(finite));
+        let local = local.filter(finite).filter(|_| world.is_some());
         Self { world, local, snap }
     }
 
