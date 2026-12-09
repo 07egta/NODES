@@ -78,7 +78,10 @@ fn generic_help_never_claims_a_zero_input_node_can_run_without_setup() {
     assert!(text.contains("個別の実行例は未登録"));
     assert!(!text.contains("そのまま使えます"));
     assert!(worked_example(NodeKind::RemoteReceive).is_none());
-    assert_eq!(example(NodeKind::Add), "A = 2、B = 3 にする。出力: 数値 5。");
+    assert_eq!(
+        example(NodeKind::Add),
+        "A = 2、B = 3 にする。出力: 数値 5。"
+    );
     assert!(worked_example(NodeKind::Cluster).is_none());
 }
 
@@ -153,7 +156,11 @@ fn generic_page_renders_setup_guide_and_unknown_units_without_availability_claim
             .iter()
             .any(|label| label.contains("登録上の入力はありません"))
     );
-    assert!(!labels.iter().any(|label| label.contains("そのまま使えます")));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.contains("そのまま使えます"))
+    );
     let labels = rendered_labels(NodeKind::Add);
     assert!(labels.iter().any(|label| label.contains("単位: 記載なし")));
 }

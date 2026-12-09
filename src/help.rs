@@ -426,9 +426,15 @@ fn output_detail(kind: NodeKind, port: &OutputPort) -> String {
 
 fn worked_example(kind: NodeKind) -> Option<&'static str> {
     match kind {
-        NodeKind::Box => Some("幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 mm の直方体メッシュ。底は Z = 0。"),
-        NodeKind::Move => Some("箱の出力を「形状」につなぐ。X = 20 mm、Y = Z = 0。出力: X 方向に 20 mm 移動した箱。大きさは変わりません。"),
-        NodeKind::Output => Some("移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。"),
+        NodeKind::Box => {
+            Some("幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 mm の直方体メッシュ。底は Z = 0。")
+        }
+        NodeKind::Move => Some(
+            "箱の出力を「形状」につなぐ。X = 20 mm、Y = Z = 0。出力: X 方向に 20 mm 移動した箱。大きさは変わりません。",
+        ),
+        NodeKind::Output => Some(
+            "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。",
+        ),
         NodeKind::Point => Some("X = 10、Y = 20、Z = 0 mm にする。出力: 点 (10, 20, 0)。"),
         NodeKind::Add => Some("A = 2、B = 3 にする。出力: 数値 5。"),
         _ => None,
@@ -480,7 +486,9 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
     if kind == NodeKind::Cluster {
-        ui.label(theme::small("登録上の入力枠です。実際の入力は部品の定義ごとに異なります。"));
+        ui.label(theme::small(
+            "登録上の入力枠です。実際の入力は部品の定義ごとに異なります。",
+        ));
     }
     if spec.inputs.is_empty() {
         ui.label(theme::small("登録上の入力はありません。"));
