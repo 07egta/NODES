@@ -1,7 +1,7 @@
 use nodes::gh_box_analysis::{
-    BOX_CORNERS_PORTS, BOX_PROPERTIES_PORTS, DECONSTRUCT_BOX_PORTS, EVALUATE_BOX_PORTS, AxisDomain,
-    BoxInput, BoxSample, BoxTree, OutputType, box_corners, box_properties, deconstruct_boxes,
-    evaluate_boxes,
+    AxisDomain, BOX_CORNERS_PORTS, BOX_PROPERTIES_PORTS, BoxInput, BoxSample, BoxTree,
+    DECONSTRUCT_BOX_PORTS, EVALUATE_BOX_PORTS, OutputType, box_corners, box_properties,
+    deconstruct_boxes, evaluate_boxes,
 };
 use solidcraft_geom::{Plane, Vec3};
 use std::collections::BTreeMap;
@@ -218,7 +218,10 @@ fn flat_line_and_point_boxes_keep_duplicate_corner_slots() {
     let tree = BTreeMap::from([(vec![2], vec![flat, line, point])]);
     let result = box_corners(&tree).unwrap();
     for (i, port) in result.ports.iter().enumerate() {
-        assert_eq!(port[&vec![2]], [expected[0][i], expected[1][i], expected[2][i]]);
+        assert_eq!(
+            port[&vec![2]],
+            [expected[0][i], expected[1][i], expected[2][i]]
+        );
     }
     let p = box_properties(&tree).unwrap();
     assert_eq!(p.degeneracy[&vec![2]], [1, 2, 3]);
@@ -337,11 +340,13 @@ fn invalid_planes_decreasing_domains_nonfinite_values_and_paths_fail() {
         assert!(box_properties(&input).is_err());
     }
     assert!(box_corners(&BTreeMap::from([(vec![], vec![b])])).is_err());
-    assert!(evaluate_boxes(&one(BoxSample {
-        box_input: b,
-        uvw: [f64::NAN, 0., 0.],
-    }))
-    .is_err());
+    assert!(
+        evaluate_boxes(&one(BoxSample {
+            box_input: b,
+            uvw: [f64::NAN, 0., 0.],
+        }))
+        .is_err()
+    );
     let overflow = BoxInput {
         plane: Plane {
             origin: v(f64::MAX, 0., 0.),
