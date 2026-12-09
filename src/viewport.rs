@@ -955,7 +955,11 @@ impl Viewport {
             Align2::LEFT_TOP,
             format!(
                 "{}  ·  mm  ·  {}",
-                if self.orthographic { "正投影" } else { "透視" },
+                if self.orthographic {
+                    "正投影"
+                } else {
+                    "透視"
+                },
                 self.snap.status(ctrl)
             ),
             FontId::proportional(10.0),
