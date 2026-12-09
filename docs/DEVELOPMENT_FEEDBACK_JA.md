@@ -1376,3 +1376,9 @@
 
 - [#595](https://github.com/07egta/NODES/pull/595) の旧候補 `b2346d69` は [Check 48187853031](https://github.com/07egta/NODES/actions/runs/48187853031) で Linux 2,227 件、Windows 2,223 件合格、0 件失敗。Windows ZIPを独立に照合し1,033ファイルが一致。公式の展開後CLIも合格。Windows 11実機UIは未検証。
 - 保護キューが「候補が最新でない」と保留したため、PRを現行 main `4b5b1fc5` に追従。差分はSTL読み込みとその回帰試験の2ファイル。新しい署名済み候補 `eac1e1e32c773a30a1497d98d98d8ba2d30a1bc6` の [Check 48199020445](https://github.com/07egta/NODES/actions/runs/48199020445) は実行中。mainは変更していない。
+
+### 2026-12-09 09:50 JST — エラー原因表示 #524 を現行 main に追従、頂点法線の境界を再現
+
+- [#524](https://github.com/07egta/NODES/pull/524) の旧候補 `88981417` は [Check 48190969205](https://github.com/07egta/NODES/actions/runs/48190969205) でLinux 2,228件・Windows 2,224件合格。長い接続、循環、復旧の3つの回帰試験も両OSで合格し、WindowsのZIP 1,033ファイルを独立照合。公式の展開後CLIも合格。Windowsの実機UI検証とは別。
+- 保護キューが旧ベースを理由に保留したため、現行main `4b5b1fc5` に追従。変更は `src/melt.rs` のみ。署名済み候補 `1ea6200469701f12facba29db7150b7072d675b5` の [Check 48199909450](https://github.com/07egta/NODES/actions/runs/48199909450) を開始。mainは変更していない。
+- [#585](https://github.com/07egta/NODES/pull/585) の直前main候補の実行版で、作成可能な最小面積の三角形を水平・垂直、表裏で検証。面法線は正しいのに頂点法線が全てゼロになることを再現した。反対向きの面が本当に打ち消し合う共有頂点はゼロのまま、それ以外の頂点と面の傾きを直す差分と回帰試験を準備。未コンパイルで、進行中のPRは変更していない。
