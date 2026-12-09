@@ -306,8 +306,7 @@ mod tests {
             .collect();
         let knots = vec![0., 0., 0., 1., 1., 1.];
         let geometry = Surface::nurbs(
-            NurbsSurface::new(3, 3, 2, 2, knots.clone(), knots, points, vec![1.; 9])
-                .unwrap(),
+            NurbsSurface::new(3, 3, 2, 2, knots.clone(), knots, points, vec![1.; 9]).unwrap(),
         );
         let expected = SurfaceValue::new(geometry.clone(), &|| false).unwrap();
         let actual = run(8, 4, "test", &|| false, |_, stop| {
