@@ -1,7 +1,9 @@
 //! IGES-only analytic boundary, output and partial-import regressions.
 use nodes::kernel_bridge as kb;
 use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec2, Vec3};
-use solidcraft_kernel::{ExportBody, StepHeader, box_solid, iges_export_bodies, iges_import, measure};
+use solidcraft_kernel::{
+    ExportBody, StepHeader, box_solid, iges_export_bodies, iges_import, measure,
+};
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::fmt::Write as _;
 
@@ -45,12 +47,7 @@ fn authored_annular_sector_keeps_arc_line_rational_curve_and_scale() {
         // Area of a quarter annulus: pi/4 * (4^2 - 2^2).
         close(m.area, 3.0 * PI * scale.powi(2), 0.03 * scale.powi(2));
         assert!(m.bbox.min.dist(Vec3::ZERO) < 0.02 * scale);
-        assert!(
-            m.bbox
-                .max
-                .dist(Vec3::new(4.0 * scale, 4.0 * scale, 0.0))
-                < 0.02 * scale
-        );
+        assert!(m.bbox.max.dist(Vec3::new(4.0 * scale, 4.0 * scale, 0.0)) < 0.02 * scale);
         // The strict NODES entry point rejects even a deliberately open body
         // when the underlying reader reports a warning.
         let error = kb::iges_import_document(fixture, &go).err().unwrap();
