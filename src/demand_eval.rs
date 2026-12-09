@@ -35,7 +35,10 @@ impl<'a> OutputPlan<'a> {
         let mut senders: BTreeMap<&str, Vec<NodeId>> = BTreeMap::new();
         for node in &graph.nodes {
             if node.kind == crate::model::NodeKind::RemoteSend {
-                senders.entry(node.script.as_str()).or_default().push(node.id);
+                senders
+                    .entry(node.script.as_str())
+                    .or_default()
+                    .push(node.id);
             }
         }
         let mut expanded_channels = BTreeSet::new();
@@ -244,16 +247,24 @@ mod tests {
         let receiver = add(&mut graph, NodeKind::RemoteReceive);
         graph.node_mut(sender).unwrap().script = "channel".into();
         graph.node_mut(receiver).unwrap().script = "channel".into();
-        graph.connect(source, sender, crate::remote_nodes::VALUE_KEY).unwrap();
+        graph
+            .connect(source, sender, crate::remote_nodes::VALUE_KEY)
+            .unwrap();
         let skipped = number(&mut graph, 42.);
         let mut demand = DemandEvaluator::default();
 
         {
             let plan = OutputPlan::compile(&graph, &[receiver]).unwrap();
-            assert_eq!(plan.required_nodes(), &BTreeSet::from([source, sender, receiver]));
+            assert_eq!(
+                plan.required_nodes(),
+                &BTreeSet::from([source, sender, receiver])
+            );
             let full = Evaluator::default().evaluate(&graph, &|| false);
             let result = demand.evaluate(&plan, &|| false);
-            assert_eq!(result.outputs[&receiver], Ok(Tree::single(Value::Number(17.))));
+            assert_eq!(
+                result.outputs[&receiver],
+                Ok(Tree::single(Value::Number(17.)))
+            );
             assert_eq!(result.outputs[&receiver], full.outputs[&receiver]);
             assert!(!result.outputs.contains_key(&skipped));
             assert!(std::ptr::eq(plan.runtime_graph(), plan.runtime_graph()));
@@ -262,18 +273,27 @@ mod tests {
         }
 
         let number_key = NodeKind::Number.spec().inputs[0].key;
-        graph.node_mut(source).unwrap().params.insert(number_key.into(), 23.);
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert(number_key.into(), 23.);
         {
             let plan = OutputPlan::compile(&graph, &[receiver]).unwrap();
             let updated = demand.evaluate(&plan, &|| false);
-            assert_eq!(updated.outputs[&receiver], Ok(Tree::single(Value::Number(23.))));
+            assert_eq!(
+                updated.outputs[&receiver],
+                Ok(Tree::single(Value::Number(23.)))
+            );
         }
 
         // A duplicate sender must not disappear merely because it has no wire to
         // the requested output. The full-graph duplicate diagnostic is normative.
         let duplicate = add(&mut graph, NodeKind::RemoteSend);
         graph.node_mut(duplicate).unwrap().script = "channel".into();
-        graph.connect(skipped, duplicate, crate::remote_nodes::VALUE_KEY).unwrap();
+        graph
+            .connect(skipped, duplicate, crate::remote_nodes::VALUE_KEY)
+            .unwrap();
         let plan = OutputPlan::compile(&graph, &[receiver, sender]).unwrap();
         let full = Evaluator::default().evaluate(&graph, &|| false);
         let result = demand.evaluate(&plan, &|| false);
@@ -340,7 +360,11 @@ mod tests {
                 );
             }
             let number_key = NodeKind::Number.spec().inputs[0].key;
-            graph.node_mut(0).unwrap().params.insert(number_key.into(), 2.);
+            graph
+                .node_mut(0)
+                .unwrap()
+                .params
+                .insert(number_key.into(), 2.);
             let plan = OutputPlan::compile(&graph, &targets).unwrap();
             let edited = parallel.evaluate(&plan, &|| false);
             let reference = serial.evaluate(&plan, &|| false);
