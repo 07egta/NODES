@@ -351,6 +351,8 @@ impl FilePicker {
                                     let label = if entry.is_dir {
                                         RichText::new(format!("▸  {}", entry.name))
                                             .color(crate::theme::teal())
+                                    } else if selected {
+                                        RichText::new(format!("選択中: {}", entry.name)).strong()
                                     } else {
                                         RichText::new(format!("    {}", entry.name))
                                     };
@@ -387,7 +389,7 @@ impl FilePicker {
                 if let Some(error) = &self.error {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(error)
+                            RichText::new(format!("エラー: {error}"))
                                 .small()
                                 .color(ui.visuals().error_fg_color),
                         )
@@ -396,7 +398,7 @@ impl FilePicker {
                 } else if self.truncated {
                     ui.label(
                         RichText::new(
-                            "一覧を一部だけ表示しています（最大 2,000 件）。場所欄へ直接入力できます。",
+                            "警告: 一覧を一部だけ表示しています（最大 2,000 件）。場所欄へ直接入力できます。",
                         )
                         .small()
                         .weak(),
@@ -438,11 +440,17 @@ impl FilePicker {
                     }
                     ui.label(RichText::new("拡張子がない場合は自動で補います").small().weak());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_submit = !self.filename.trim().is_empty();
+                        let action_label = if can_submit {
+                            self.task.action_label().to_owned()
+                        } else {
+                            format!("{}（入力待ち）", self.task.action_label())
+                        };
                         if ui
                             .add_enabled(
-                                !self.filename.trim().is_empty(),
+                                can_submit,
                                 egui::Button::new(
-                                    RichText::new(self.task.action_label())
+                                    RichText::new(action_label)
                                         .strong()
                                         .color(crate::theme::teal()),
                                 ),
@@ -1517,6 +1525,81 @@ mod directory_listing_tests {
                 .find_map(|shape| find_refresh_qa_label(shape, label)),
             _ => None,
         }
+    }
+
+    // Inspect the text actually submitted to egui's painter, not a parallel
+    // status model or a screenshot whose colours alone could differ.
+    #[test]
+    fn file_picker_non_color_state_cues() {
+        let directory = temp_directory("non-color-states");
+        let first = directory.0.join("a.morph");
+        let second = directory.0.join("b.morph");
+        fs::write(&first, b"first").unwrap();
+        fs::write(&second, b"second").unwrap();
+
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            let ctx = egui::Context::default();
+            ctx.set_visuals(visuals);
+            let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+            picker.shortcuts.clear();
+            let render = |picker: &mut FilePicker| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| assert!(picker.show(ctx).is_none()),
+                )
+            };
+            let has_label = |output: &egui::FullOutput, label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| find_refresh_qa_label(&shape.shape, label).is_some())
+            };
+            let _ = render(&mut picker);
+            let output = render(&mut picker);
+            assert!(has_label(&output, "開く（入力待ち）"));
+            assert!(!has_label(&output, "選択中: a.morph"));
+            assert!(!has_label(&output, "選択中: b.morph"));
+
+            // Exercise the actual validation path, not a made-up error string.
+            assert!(picker.choose().is_none());
+            let output = render(&mut picker);
+            assert!(has_label(&output, "エラー: ファイル名を入力してください。"));
+
+            // The existing scan-limit flag is set directly to keep this fixture
+            // small; read_directory's own tests cover the scan limits.
+            picker.truncated = true;
+            let output = render(&mut picker);
+            assert!(!has_label(
+                &output,
+                "警告: 一覧を一部だけ表示しています（最大 2,000 件）。場所欄へ直接入力できます。"
+            ));
+
+            picker.select(first.clone());
+            let output = render(&mut picker);
+            assert!(has_label(&output, "開く"));
+            assert!(!has_label(&output, "開く（入力待ち）"));
+            assert!(has_label(&output, "選択中: a.morph"));
+            assert!(!has_label(&output, "選択中: b.morph"));
+            assert!(!has_label(&output, "エラー: ファイル名を入力してください。"));
+            assert!(has_label(
+                &output,
+                "警告: 一覧を一部だけ表示しています（最大 2,000 件）。場所欄へ直接入力できます。"
+            ));
+
+            picker.select(second.clone());
+            let output = render(&mut picker);
+            assert!(!has_label(&output, "選択中: a.morph"));
+            assert!(has_label(&output, "選択中: b.morph"));
+            assert_eq!(picker.selected_file.as_ref(), Some(&second));
+        }
+        assert_eq!(fs::read(first).unwrap(), b"first");
+        assert_eq!(fs::read(second).unwrap(), b"second");
     }
 
     #[test]
