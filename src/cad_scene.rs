@@ -361,9 +361,9 @@ fn reference_fingerprint(graph: &Graph, id: NodeId) -> Option<u64> {
 }
 
 fn reference_matches(graph: &Graph, reference: &CadReference) -> bool {
-    reference.snapshot_fingerprint.is_some_and(|expected| {
-        reference_fingerprint(graph, reference.node) == Some(expected)
-    })
+    reference
+        .snapshot_fingerprint
+        .is_some_and(|expected| reference_fingerprint(graph, reference.node) == Some(expected))
 }
 
 fn geometry_kind(value: &Value) -> Result<(), String> {
