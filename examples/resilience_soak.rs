@@ -5,9 +5,7 @@
 //! removal require a separate interactive hardware session.
 
 use nodes::{
-    compute::{
-        AcceleratorFailure, Backend, ComputeMode, Vector, VectorAccelerator, add_vectors,
-    },
+    compute::{AcceleratorFailure, Backend, ComputeMode, Vector, VectorAccelerator, add_vectors},
     compute_wgpu::WgpuVectorAccelerator,
     engine::Evaluator,
     latest_channel,
@@ -16,8 +14,7 @@ use nodes::{
 };
 use serde_json::{Value, json};
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{self, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
     path::PathBuf,

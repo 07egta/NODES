@@ -1100,5 +1100,4 @@ mod atomic_save_regression {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
-
 }

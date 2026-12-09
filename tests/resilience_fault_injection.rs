@@ -4,13 +4,9 @@
 //! They never fill a real disk, exhaust system memory, or touch a user's project.
 
 use nodes::{
-    compute::{
-        AcceleratorFailure, Backend, ComputeMode, Vector, VectorAccelerator, add_vectors,
-    },
+    compute::{AcceleratorFailure, Backend, ComputeMode, Vector, VectorAccelerator, add_vectors},
     engine::Evaluator,
-    latest_channel,
-    persistence,
-    templates,
+    latest_channel, persistence, templates,
 };
 use std::{
     fs,
@@ -95,11 +91,16 @@ fn panicking_worker_closes_the_result_channel_and_releases_its_pending_payload()
     let weak = Arc::downgrade(&payload);
 
     let worker = thread::spawn(move || {
-        sender.send(payload).expect("publish final complete snapshot");
+        sender
+            .send(payload)
+            .expect("publish final complete snapshot");
         panic!("injected worker panic");
     });
 
-    assert!(worker.join().is_err(), "the worker panic must be observable");
+    assert!(
+        worker.join().is_err(),
+        "the worker panic must be observable"
+    );
     let delivered = receiver
         .recv()
         .expect("a completed pending snapshot remains readable");
@@ -204,7 +205,10 @@ fn cancelled_evaluation_can_be_retried_without_a_stale_partial_result() {
     let interrupted = evaluator.evaluate(&project.graph, &|| {
         polls.fetch_add(1, Ordering::Relaxed) >= 2
     });
-    assert!(interrupted.cancelled, "the injected cancellation must be observed");
+    assert!(
+        interrupted.cancelled,
+        "the injected cancellation must be observed"
+    );
 
     let recovered = evaluator.evaluate(&project.graph, &|| false);
     assert!(!recovered.cancelled);
