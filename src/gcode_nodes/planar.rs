@@ -708,7 +708,11 @@ mod tests {
     #[test]
     fn pattern_families_are_bounded_and_clipped_to_material() {
         let rings = [square(0., 0., 10.), square(3., 3., 4.)];
-        for pattern in [FillPattern::Zigzag, FillPattern::Grid, FillPattern::Triangle] {
+        for pattern in [
+            FillPattern::Zigzag,
+            FillPattern::Grid,
+            FillPattern::Triangle,
+        ] {
             for angle in [0., 30., 90., 150.] {
                 let mut budget = Budget::new(&|| false);
                 let lines = scan_pattern(&rings, 1., 0.5, pattern, angle, &mut budget).unwrap();
@@ -742,8 +746,8 @@ mod tests {
         assert!((length(&zigzag) - 19. * 9.5).abs() < 1e-8);
         let grid = scan_pattern(&rings, 0.5, 0.5, FillPattern::Grid, 0., &mut budget).unwrap();
         assert!((length(&grid) - 2. * 10. * 9.5).abs() < 1e-8);
-        let triangle = scan_pattern(&rings, 0.5, 0.5, FillPattern::Triangle, 0., &mut budget)
-            .unwrap();
+        let triangle =
+            scan_pattern(&rings, 0.5, 0.5, FillPattern::Triangle, 0., &mut budget).unwrap();
         // Independent slab intersection of the rotated rows with the
         // clearance square [0.25, 9.75]^2: 7 horizontal rows of 9.5 mm,
         // plus 9 clipped rows at each of 60 and 120 degrees.

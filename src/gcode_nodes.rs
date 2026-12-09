@@ -141,7 +141,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("density", "充填密度 %（0=なし）", 0., 0., 100., 1.),
                 i("pattern", "充填（0=ジグザグ 1=格子 2=三角）", 0., 0., 2.),
                 n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
-                i("alternate", "層ごとに90度ずらす（0=しない 1=する）", 0., 0., 1.)
+                i(
+                    "alternate",
+                    "層ごとに90度ずらす（0=しない 1=する）",
+                    0.,
+                    0.,
+                    1.
+                )
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -2080,7 +2086,8 @@ mod tests {
         job.profile.layer_h = 0.5;
         let slices = slice_mesh(&tree, &mesh, &job, 0.5, true, &never).unwrap();
         assert_eq!(slices[9].loops.len(), 2);
-        let (_, depth) = planar::prepare(&slices[9].loops, &mut planar::Budget::new(&never)).unwrap();
+        let (_, depth) =
+            planar::prepare(&slices[9].loops, &mut planar::Budget::new(&never)).unwrap();
         assert_eq!(depth.iter().sum::<usize>(), 1);
         job.slices = vec![slices[9].clone()];
         let cfg = ContourConfig {
