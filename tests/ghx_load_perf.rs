@@ -166,7 +166,10 @@ fn verify(case: Case, bytes: &[u8], result: Result<ghx::Report, String>) {
     }
 
     let report = result.expect("generated archive must inspect");
-    assert!(report.source_xml.as_bytes() == bytes, "exact source changed");
+    assert!(
+        report.source_xml.as_bytes() == bytes,
+        "exact source changed"
+    );
     assert_eq!(report.summary.objects, case.count);
     assert_eq!(report.objects.len(), case.count);
     let unmapped = if case.shape == Shape::Sliders {
