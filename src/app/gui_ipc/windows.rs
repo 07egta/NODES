@@ -245,7 +245,8 @@ mod tests {
 
     #[test]
     fn idle_listener_is_not_a_connection_and_reaccepts_clients() {
-        let (mut listener, endpoint) = Listener::bind(&super::super::random_hex().unwrap()).unwrap();
+        let (mut listener, endpoint) =
+            Listener::bind(&super::super::random_hex().unwrap()).unwrap();
         for byte in [1_u8, 2, 3] {
             // Exercise initial listening and the transition after disconnect.
             assert!(listener.accept().unwrap().is_none());
