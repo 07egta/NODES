@@ -194,17 +194,15 @@ impl Region {
             return Ok(Self {
                 grid,
                 rings: Vec::new(),
-                boundary: BoundaryReport { point_contact: false },
+                boundary: BoundaryReport {
+                    point_contact: false,
+                },
             });
         }
         let paths = |rings: &[Ring]| -> Paths64 {
             rings
                 .iter()
-                .map(|r| {
-                    r.iter()
-                        .map(|p| Point64 { x: p[0], y: p[1] })
-                        .collect()
-                })
+                .map(|r| r.iter().map(|p| Point64 { x: p[0], y: p[1] }).collect())
                 .collect()
         };
         let mut engine = Clipper64::new();
@@ -236,9 +234,10 @@ impl Region {
                 return Err("Boolean の出力輪郭が退化しています。".into());
             }
             let mut seen = BTreeMap::new();
-            let repeated = ring.iter().enumerate().find_map(|(j, &p)| {
-                seen.insert(p, j).map(|i| (i, j))
-            });
+            let repeated = ring
+                .iter()
+                .enumerate()
+                .find_map(|(j, &p)| seen.insert(p, j).map(|i| (i, j)));
             if let Some((i, j)) = repeated {
                 let part = ring[i..j].to_vec();
                 drop(ring.drain(i..j));
@@ -467,7 +466,9 @@ fn snap_contours(
         for &p in contour {
             let q = grid.snap(p)?;
             if authored.insert(q, p).is_some_and(|old| old != p) {
-                return Err("格子丸めで異なる頂点が重なります。格子間隔を小さくしてください。".into());
+                return Err(
+                    "格子丸めで異なる頂点が重なります。格子間隔を小さくしてください。".into(),
+                );
             }
             if ring.last() != Some(&q) {
                 ring.push(q);
@@ -538,7 +539,11 @@ fn contact(a: IPoint, b: IPoint, c: IPoint, d: IPoint) -> Contact {
             return Contact::Invalid;
         }
         if lo == hi {
-            return if shared { Contact::Endpoint } else { Contact::Invalid };
+            return if shared {
+                Contact::Endpoint
+            } else {
+                Contact::Invalid
+            };
         }
         return Contact::None;
     }
@@ -546,7 +551,11 @@ fn contact(a: IPoint, b: IPoint, c: IPoint, d: IPoint) -> Contact {
         return Contact::Invalid;
     }
     if on_segment(a, b, c) || on_segment(a, b, d) || on_segment(c, d, a) || on_segment(c, d, b) {
-        return if shared { Contact::Endpoint } else { Contact::Invalid };
+        return if shared {
+            Contact::Endpoint
+        } else {
+            Contact::Invalid
+        };
     }
     Contact::None
 }
@@ -554,10 +563,7 @@ fn contact(a: IPoint, b: IPoint, c: IPoint, d: IPoint) -> Contact {
 // Split only at vertices already represented on the grid. This handles a
 // point on the middle of another contour's edge without a geometric nudge.
 // Overlapping edges and genuine crossings remain errors in audit().
-fn insert_contact_vertices(
-    rings: &mut [Ring],
-    cancel: &dyn Fn() -> bool,
-) -> Result<(), String> {
+fn insert_contact_vertices(rings: &mut [Ring], cancel: &dyn Fn() -> bool) -> Result<(), String> {
     let points: BTreeSet<_> = rings.iter().flatten().copied().collect();
     if points
         .iter()
@@ -601,7 +607,11 @@ fn audit(
     let mut edges = Vec::new();
     for (r, ring) in rings.iter().enumerate() {
         check_cancel(cancel)?;
-        if ring.iter().flatten().any(|v| v.unsigned_abs() > MAX_GRID as u64) {
+        if ring
+            .iter()
+            .flatten()
+            .any(|v| v.unsigned_abs() > MAX_GRID as u64)
+        {
             return Err("輪郭の座標が格子範囲を超えています。".into());
         }
         if ring.len() < 3 || ring_area2(ring) == 0 {
@@ -766,7 +776,8 @@ impl PlaneFrame {
         let local = std::array::from_fn(|i| p[i] - self.origin[i]);
         let distance = dot(local, self.normal);
         let xy = [dot(local, self.x), dot(local, self.y)];
-        if !distance.is_finite() || distance.abs() > tolerance || xy.iter().any(|v| !v.is_finite()) {
+        if !distance.is_finite() || distance.abs() > tolerance || xy.iter().any(|v| !v.is_finite())
+        {
             return Err("点が平面の許容誤差を超えています。".into());
         }
         Ok(xy)
