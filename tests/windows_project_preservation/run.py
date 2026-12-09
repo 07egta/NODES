@@ -24,6 +24,7 @@ SAMPLES = {
     "nested/longer.morph": b"short",
     "clean.morph": b"unchanged\x00\xff",
     "empty.morph": b"",
+    "untouched-empty.morph": b"",
     "missing.morph": b"removed before uninstall",
 }
 EDITED = {
@@ -187,7 +188,7 @@ def candidate_packages(nsis, work, source):
             build = f"{source[:12]}-test{i}"
             package = work / build
             distribution.prepare(bins, package, build, source)
-            setup = package / "Setup.exe"
+            setup = package / f"NODES-{build}-Setup-x64.exe"
             command([str(nsis), "/INPUTCHARSET", "UTF8", f"/DBUILD_ID={build}",
                      f"/DPAYLOAD={package / 'payload'}", f"/DOUTPUT={setup}",
                      f"/DPAYLOAD_INCLUDE={package / 'payload.nsh'}",
@@ -217,7 +218,7 @@ def candidate(nsis, work, root, outside, source):
     second_hash = digest(second / "NODES.exe")
     uninstall(first, work)
     absent([first / "examples/clean.morph", first / "examples/missing.morph",
-            first / "MANIFEST.json"], "candidate remove unchanged payload")
+            first / "examples/untouched-empty.morph", first / "MANIFEST.json"], "candidate remove unchanged payload")
     unchanged(expected, "candidate uninstall retains edited project")
     require(digest(second / "NODES.exe") == second_hash, "Other build changed")
     # An occupied slot must not be reused. This is a safe refusal, not a successful reinstall.

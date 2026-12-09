@@ -55,7 +55,7 @@ Function .onInit
   IfFileExists "$INSTDIR" existing
   Return
   existing:
-    MessageBox MB_ICONSTOP|MB_OK "このビルドは既に存在します。先にアンインストールしてください。" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "このビルドは既に存在するか、作品などが残っています。インストール済みの場合は先にアンインストールし、残った作品は別のフォルダーに移してから再試行してください。" /SD IDOK
     SetErrorLevel 2
     Abort
 FunctionEnd
