@@ -2,8 +2,7 @@
 use serde_json::{Value, json};
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{
-    Body, BoolOp, Result, boolean, box_solid, capture_boolean_diagnostics, cylinder, guard,
-    join_apart, measure_volume, profile, sphere,
+    Body, BoolOp, Result, boolean, box_solid, capture_boolean_diagnostics, cylinder, guard, join_apart, measure_volume, profile, sphere,
 };
 use std::{hint::black_box, time::Instant};
 
@@ -21,79 +20,38 @@ fn cube(origin: Vec3) -> Result<Body> {
 }
 
 fn compound(count: usize, offset: f64) -> Result<Body> {
-    let pieces = (0..count)
-        .map(|i| cube(Vec3::new(i as f64 * 30. + offset, 0., 0.)))
-        .collect::<Result<Vec<_>>>()?;
+    let pieces = (0..count).map(|i| cube(Vec3::new(i as f64 * 30. + offset, 0., 0.))).collect::<Result<Vec<_>>>()?;
     Ok(join_apart(&pieces)?.expect("fixture pieces are separated"))
 }
 
 fn fixture(name: &str) -> Result<Fixture> {
     let (a, b, va, vb, vi, tolerance) = match name {
         "overlap" | "apart" | "touch" | "thin" | "translated" => {
-            let origin = if name == "translated" {
-                Vec3::new(100_000., -100_000., 80_000.)
-            } else {
-                Vec3::ZERO
-            };
+            let origin = if name == "translated" { Vec3::new(100_000., -100_000., 80_000.) } else { Vec3::ZERO };
             let offset = match name {
                 "apart" => 12.,
                 "touch" => 10.,
                 "thin" => 9.999,
                 _ => 5.,
             };
-            (
-                cube(origin)?,
-                cube(origin + Vec3::X * offset)?,
-                1000.,
-                1000.,
-                (10.0_f64 - offset).max(0.) * 100.,
-                1e-5,
-            )
+            (cube(origin)?, cube(origin + Vec3::X * offset)?, 1000., 1000., (10.0_f64 - offset).max(0.) * 100., 1e-5)
         }
-        "contained" => (
-            cube(Vec3::ZERO)?,
-            box_solid(Vec3::new(2., 2., 2.), Vec3::new(8., 8., 8.))?,
-            1000.,
-            216.,
-            216.,
-            1e-5,
-        ),
+        "contained" => (cube(Vec3::ZERO)?, box_solid(Vec3::new(2., 2., 2.), Vec3::new(8., 8., 8.))?, 1000., 216., 216., 1e-5),
         "sphere_lens" => {
             let v = 4. * std::f64::consts::PI * 5_f64.powi(3) / 3.;
             // Equal radius r=5, centre distance d=5; V=pi(4r+d)(2r-d)^2/12.
             let vi = std::f64::consts::PI * 25. * 25. / 12.;
-            (
-                sphere(Vec3::ZERO, 5.)?,
-                sphere(Vec3::X * 5., 5.)?,
-                v,
-                v,
-                vi,
-                0.005 * v,
-            )
+            (sphere(Vec3::ZERO, 5.)?, sphere(Vec3::X * 5., 5.)?, v, v, vi, 0.005 * v)
         }
         "crossed_cylinders" => {
             let v = std::f64::consts::PI * 3_f64.powi(2) * 12.;
             // Perpendicular equal cylinders, long enough to contain the Steinmetz solid.
-            (
-                cylinder(Vec3::X * -6., Vec3::X, 3., 12.)?,
-                cylinder(Vec3::Y * -6., Vec3::Y, 3., 12.)?,
-                v,
-                v,
-                16. * 3_f64.powi(3) / 3.,
-                0.005 * v,
-            )
+            (cylinder(Vec3::X * -6., Vec3::X, 3., 12.)?, cylinder(Vec3::Y * -6., Vec3::Y, 3., 12.)?, v, v, 16. * 3_f64.powi(3) / 3., 0.005 * v)
         }
         "compound8" | "compound32" => {
             let n = if name == "compound8" { 8 } else { 32 };
             let count = n as f64;
-            (
-                compound(n, 0.)?,
-                compound(n, 5.)?,
-                1000. * count,
-                1000. * count,
-                500. * count,
-                1e-5 * count,
-            )
+            (compound(n, 0.)?, compound(n, 5.)?, 1000. * count, 1000. * count, 500. * count, 1e-5 * count)
         }
         _ => panic!("unknown case: {name}"),
     };
@@ -104,8 +62,7 @@ fn fixture(name: &str) -> Result<Fixture> {
 #[inline(never)]
 fn run_boolean(a: &Body, b: &Body, op: BoolOp) -> (Result<Option<Body>>, solidcraft_kernel::BooleanDiagnostics, f64, f64) {
     let start = Instant::now();
-    let ((result, diagnostics), times) =
-        profile::capture(|| capture_boolean_diagnostics(|| black_box(boolean(black_box(a), black_box(b), op))));
+    let ((result, diagnostics), times) = profile::capture(|| capture_boolean_diagnostics(|| black_box(boolean(black_box(a), black_box(b), op))));
     (result, diagnostics, start.elapsed().as_secs_f64() * 1000., times.boolean_ms)
 }
 
@@ -131,9 +88,7 @@ fn one(name: &str, op_name: &str, op: BoolOp, f: &Fixture, iteration: usize) -> 
         Ok(None) => "unexpected_or_unverified_empty",
         Ok(Some(body)) => {
             faces = Some(body.face_count());
-            closed = guard("benchmark topology", || {
-                Ok(solidcraft_kernel::boolean_checked::has_closed_native_shells(&body))
-            }).ok();
+            closed = guard("benchmark topology", || Ok(solidcraft_kernel::boolean_checked::has_closed_native_shells(&body))).ok();
             match guard("benchmark volume", || measure_volume(&body)) {
                 Ok(v) if v.is_finite() => volume = Some(v),
                 Ok(_) => detail = Some("nonfinite volume".into()),
@@ -143,9 +98,7 @@ fn one(name: &str, op_name: &str, op: BoolOp, f: &Fixture, iteration: usize) -> 
                 "unverified"
             } else if approximate {
                 "approximate"
-            } else if expected > 0. && closed == Some(true)
-                && volume.is_some_and(|v| (v - expected).abs() <= f.tolerance)
-            {
+            } else if expected > 0. && closed == Some(true) && volume.is_some_and(|v| (v - expected).abs() <= f.tolerance) {
                 "validated_nonempty"
             } else {
                 "oracle_failed"
