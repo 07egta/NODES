@@ -94,3 +94,73 @@ function run() {
   return results;
 }
 console.log(JSON.stringify(run(), null, 2));
+
+// Follow-up: distinguish a legal visible node anchor from a theoretical empty
+// canvas point at world +/-9e6. Main model.rs:3115-3118 bounds node positions
+// to +/-1e6; persistence.rs:115-119 permits pan +/-1e7 and zoom 0.1..=8.
+// Use f32 renderer order, place the cursor at the actual projected node origin,
+// test 7 positions x 5 pointers x 4 zooms x (400 reciprocal + 14 limit steps).
+// No pan clamp should occur in this bounded visible-node matrix. The limits
+// here are characterization thresholds in logical points, not a native UI
+// acceptance promise. At 200% DPI, 0.707 logical points is 1.414 physical px.
+// JS exp is an approximation of Rust f32 exp. Only common transform arithmetic
+// is modeled; input routing, node sizes and native OS event delivery are not.
+function visibleNodeMatrix() {
+  const f = Math.fround;
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const origin = [37.25, 19.5];
+  const screen = (w, s) => w.map((v, i) => f(origin[i] + f(f(v * s.z) + s.p[i])));
+  const scale = (z, d) => f(clamp(f(z * f(Math.exp(f(f(clamp(d, -500, 500)) * f(.002))))), f(.1), f(2.5)));
+  const initial = (w, z, c) => ({z:f(z), p:w.map((v,i)=>f(f(c[i]-origin[i])-f(v*f(z))))});
+  const step = (s,c,d,mode) => {
+    const z = scale(s.z,d);
+    if (mode !== "main" && z === s.z) return s;
+    const p = c.map((v,i)=>{
+      const l = v-origin[i];
+      if(mode==="f64") return f(clamp(l+(s.p[i]-l)*z/s.z,-1e7,1e7));
+      const world = f(f(f(l)-s.p[i])/s.z);
+      return f(clamp(f(f(l)-f(world*z)),-1e7,1e7));
+    });
+    return {z,p};
+  };
+  const error = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1]);
+  const worlds = [[0,0],[125.125,-82.75],[-1e6,-1e6],[-1e6,1e6],[1e6,-1e6],[1e6,1e6],[999999.75,-999999.5]];
+  const cursors = [[38.125,20.375],[936.5,20.375],[38.125,718.25],[936.5,718.25],[487.625,369.125]];
+  const modes = ["main","guard","f64"];
+  const results = [];
+  for(const mode of modes) {
+    let maxOrdinary=0,maxExtreme=0,maxSingle=0,maxPan=0,steps=0,clamped=0,where=null;
+    for(const w of worlds) for(const c of cursors) for(const start of [.1,.2,1,2.5]){
+      let s=initial(w,start,c);
+      const anchor=screen(w,s);
+      if(anchor.some((v,i)=>v<origin[i]||v>origin[i]+[900,700][i]))throw Error("anchor outside canvas");
+      for(let cycle=0;cycle<200;cycle++){
+        for(const d of [120,-120]){
+          const before=screen(w,s); s=step(s,anchor,d,mode);const after=screen(w,s);
+          const e=error(anchor,after);
+          maxSingle=Math.max(maxSingle,error(before,after));maxPan=Math.max(maxPan,...s.p.map(Math.abs));steps++;
+          if(s.p.some(v=>Math.abs(v)===1e7))clamped++;
+          if(Math.max(...w.map(Math.abs))<1000)maxOrdinary=Math.max(maxOrdinary,e);
+          else if(e>maxExtreme){maxExtreme=e;where={w,c,start,cycle,d};}
+        }
+      }
+      for(const d of [500,500,500,500,500,-500,-500,-500,-500,-500,-500,500,500,500]){
+        const before=screen(w,s);s=step(s,anchor,d,mode);const after=screen(w,s);const e=error(anchor,after);
+        maxSingle=Math.max(maxSingle,error(before,after));maxPan=Math.max(maxPan,...s.p.map(Math.abs));steps++;
+        if(s.p.some(v=>Math.abs(v)===1e7))clamped++;
+        if(Math.max(...w.map(Math.abs))<1000)maxOrdinary=Math.max(maxOrdinary,e);
+        else if(e>maxExtreme){maxExtreme=e;where={w,c,start,extreme:d};}
+      }
+    }
+    // Project::validate accepts 8.0, but the common manual transform clamps to 2.5.
+    // Model the common function only, not #1634's pointer-only outward guard.
+    const saved=initial([1e6,-1e6],8,cursors[4]);const savedAnchor=screen([1e6,-1e6],saved);
+    const zoomIn=step(saved,savedAnchor,120,mode);const zoomOut=step(saved,savedAnchor,-120,mode);
+    if(clamped||maxPan>2501000||maxOrdinary>=.1||!(maxExtreme<=1)||steps!==57960)throw Error("visible node characterization changed");
+    if(mode==="f64"&&maxExtreme>.5)throw Error("f64 extreme control changed");
+    if(zoomIn.z!==2.5||zoomOut.z!==2.5)throw Error("saved zoom range characterization changed");
+    results.push({mode,steps,maxOrdinary,maxExtreme,maxSingle,maxPan,clamped,where,savedZoom:{in:zoomIn.z,out:zoomOut.z,inError:error(savedAnchor,screen([1e6,-1e6],zoomIn)),outError:error(savedAnchor,screen([1e6,-1e6],zoomOut))}});
+  }
+  return results;
+}
+console.log(JSON.stringify({visibleNodes: visibleNodeMatrix()}, null, 2));
