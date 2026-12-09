@@ -62,7 +62,7 @@ fn fixture(workload: Workload, count: usize, raster: bool) -> (Viewport, Vec<Que
     view.show_grid = false;
     view.accurate_depth = raster;
     let cells = if matches!(workload, Workload::DenseMeshLayers) {
-        assert_eq!(count % 2, 0);
+        assert_eq!(count & 1, 0);
         count / 2
     } else {
         count
@@ -91,7 +91,7 @@ fn fixture(workload: Workload, count: usize, raster: bool) -> (Viewport, Vec<Que
                 // Both insertion orders occur; owner 43 must always win.
                 let near = face(camera, x, y, 20.0, id);
                 let far = face(camera, x, y, -20.0, 42);
-                if i % 2 == 0 {
+                if i & 1 == 0 {
                     view.scene.triangles.extend([near, far]);
                 } else {
                     view.scene.triangles.extend([far, near]);
@@ -220,7 +220,7 @@ fn measure(workload: Workload, count: usize, raster: bool) {
         // Rotate start and reverse order on alternating rounds.
         for j in 0..queries.len() {
             let offset = (j + round * 17) % queries.len();
-            let i = if round % 2 == 0 {
+            let i = if round & 1 == 0 {
                 offset
             } else {
                 queries.len() - 1 - offset
@@ -260,7 +260,7 @@ fn stock_viewport_pick_latency_baseline() {
     let mut timer: Vec<_> = (0..2048)
         .map(|_| {
             let start = Instant::now();
-            black_box(0_u64);
+            let _ = black_box(0_u64);
             start.elapsed().as_nanos()
         })
         .collect();
