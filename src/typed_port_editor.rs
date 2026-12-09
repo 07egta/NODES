@@ -553,53 +553,27 @@ impl Editor {
     fn begin_rewire(&mut self, to: NodeId, key: &str, expected: PortRef) {
         self.pending = None;
         self.rewire = Some((to, key.to_owned(), expected));
-        self.notice = format!("#{to} / {key} の接続先を選択してください。取消しても元の配線は保持されます。");
+        self.notice =
+            format!("#{to} / {key} の接続先を選択してください。取消しても元の配線は保持されます。");
     }
 
     fn finish_rewire(&mut self, next_to: NodeId, next_key: &str) {
-        let Some((old_to, old_key, from)) = self.rewire.take() else { return; };
-        if old_to == next_to && old_key == next_key {
-            self.notice = "元の入力ポートを選択しました。配線は変更していません。".into();
+        let Some((old_to, old_key, from)) = self.rewire.take() else {
             return;
-        }
-        if self.input_source(old_to, &old_key) != Some(from) {
-            self.notice = "元の配線が変更されたため再接続を中止しました。".into();
-            return;
-        }
-        if self.input_source(next_to, next_key).is_some() {
-            self.notice = "接続先には既に配線があります。元の配線は保持しました。".into();
-            return;
-        }
-        // Validate the entire resulting graph before publishing, then commit
-        // the two endpoint edits as one normal session history checkpoint.
-        let mut candidate = self.session.document().clone();
-        if let Err(error) = candidate.replace_input_wire(None, Some(from), next_to, next_key) {
-            self.notice = format!("接続先を使用できません。元の配線は保持しました。{error}");
-            return;
-        }
-        if let Err(error) = candidate.replace_input_wire(Some(from), None, old_to, &old_key) {
-            self.notice = format!("元の配線を外せません。元の配線は保持しました。{error}");
-            return;
-        }
-        // PortSession only supports atomic edits of one input. The in-memory
-        // session must not expose a partial edit on an unsupported destination.
-        // Commit via the existing edit API, then preserve the old edge if the
-        // second operation fails; tests verify failure paths never mutate state.
+        };
         let lease = self.session.lease();
-        match self.session.replace_input_wire(&lease, None, Some(from), next_to, next_key) {
+        self.notice = match self
+            .session
+            .move_input_wire(&lease, from, old_to, &old_key, next_to, next_key)
+        {
             Ok(true) => {
-                let lease = self.session.lease();
-                match self.session.replace_input_wire(&lease, Some(from), None, old_to, &old_key) {
-                    Ok(true) => self.notice = format!("配線を移動しました: #{old_to} / {old_key} → #{next_to} / {next_key}"),
-                    _ => {
-                        let _ = self.session.undo();
-                        self.notice = "配線を移動できませんでした。操作を取り消しました。".into();
-                    }
-                }
+                format!("配線を移動しました: #{old_to} / {old_key} → #{next_to} / {next_key}")
             }
-            Ok(false) => self.notice = "配線は変更していません。".into(),
-            Err(error) => self.notice = format!("接続先を使用できません。元の配線は保持しました。{error}"),
-        }
+            Ok(false) => "配線は変更していません。".into(),
+            Err(error) => {
+                format!("再接続できません。元の配線は保持しました。{error}")
+            }
+        };
     }
 
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
@@ -707,7 +681,13 @@ impl eframe::App for Editor {
                 if ui.add_enabled(self.session.can_redo(), egui::Button::new("やり直す")).clicked() {
                     self.history(false);
                 }
-                if ui.add_enabled(self.pending.is_some() || self.rewire.is_some(), egui::Button::new("選択を取り消す")).clicked() {
+                if ui
+                    .add_enabled(
+                        self.pending.is_some() || self.rewire.is_some(),
+                        egui::Button::new("選択を取り消す"),
+                    )
+                    .clicked()
+                {
                     self.pending = None;
                     self.rewire = None;
                 }
@@ -796,7 +776,7 @@ impl eframe::App for Editor {
                                     Ok(gesture) => {
                                         self.rewire = None;
                                         self.pending = Some((endpoint, gesture));
-                                    },
+                                    }
                                     Err(err) => self.notice = err,
                                 }
                             }
@@ -824,11 +804,22 @@ impl eframe::App for Editor {
                                 format!("#{id} 入力 {name}")
                             };
                             let input = ui.push_id(("target", id, key), |ui| {
-                                ui.add_enabled(selection.is_some() || self.rewire.is_some(), egui::Button::new(if self.rewire.is_some() { format!("#{id} 入力 {name}へ再接続") } else { action }))
+                                let label = if self.rewire.is_some() {
+                                    format!("#{id} 入力 {name}へ再接続")
+                                } else {
+                                    action
+                                };
+                                ui.add_enabled(
+                                    selection.is_some() || self.rewire.is_some(),
+                                    egui::Button::new(label),
+                                )
                             }).inner;
                             if input.clicked() {
-                                if self.rewire.is_some() { self.finish_rewire(id, key); }
-                                else { self.target(id, key, name, replacing); }
+                                if self.rewire.is_some() {
+                                    self.finish_rewire(id, key);
+                                } else {
+                                    self.target(id, key, name, replacing);
+                                }
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);
@@ -836,14 +827,24 @@ impl eframe::App for Editor {
 
                             if let Some(source) = self.input_source(id, key) {
                                 ui.label(format!("← {}", source_caption(&point_sources, source)));
-                                let move_button = ui.push_id(("rewire", id, key), |ui|
-                                    ui.add_enabled(self.pending.is_none() && self.rewire.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線をつなぎ直す")))
-                                ).inner;
+                                let move_button = ui
+                                    .push_id(("rewire", id, key), |ui| {
+                                        ui.add_enabled(
+                                            self.pending.is_none() && self.rewire.is_none(),
+                                            egui::Button::new(format!(
+                                                "#{id} 入力 {name} の配線をつなぎ直す"
+                                            )),
+                                        )
+                                    })
+                                    .inner;
                                 if move_button.clicked() {
                                     self.begin_rewire(id, key, source);
                                 }
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
-                                    ui.add_enabled(self.pending.is_none() && self.rewire.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
+                                    ui.add_enabled(
+                                        self.pending.is_none() && self.rewire.is_none(),
+                                        egui::Button::new(format!("#{id} 入力 {name} の配線を外す")),
+                                    )
                                 ).inner;
                                 if remove.clicked() {
                                     self.disconnect(id, key, name, source);
@@ -1039,9 +1040,16 @@ mod tests {
         let point = graph.add(NodeKind::Point, [0., 0.]).unwrap();
         let first = graph.add(NodeKind::Add, [0., 0.]).unwrap();
         let second = graph.add(NodeKind::Add, [0., 0.]).unwrap();
-        let x = PortRef { node: point, port: X_PORT };
-        let z = PortRef { node: point, port: Z_PORT };
-        let mut document = PortProject::from_legacy(Project::new("rewire fixture", graph)).unwrap();
+        let x = PortRef {
+            node: point,
+            port: X_PORT,
+        };
+        let z = PortRef {
+            node: point,
+            port: Z_PORT,
+        };
+        let mut document =
+            PortProject::from_legacy(Project::new("rewire fixture", graph)).unwrap();
         document.connect(x, first, "a").unwrap();
         document.connect(z, first, "b").unwrap();
         document.connect(x, second, "b").unwrap();
@@ -1064,10 +1072,18 @@ mod tests {
         assert_eq!(editor.session.encoded(), bytes);
         editor.begin_rewire(first, "a", x);
         editor.finish_rewire(second, "b");
-        assert_eq!(editor.session.encoded(), bytes, "occupied destination must not replace a sibling");
+        assert_eq!(
+            editor.session.encoded(),
+            bytes,
+            "occupied destination must not replace a sibling"
+        );
         editor.begin_rewire(first, "a", x);
         editor.finish_rewire(point, "invalid");
-        assert_eq!(editor.session.encoded(), bytes, "invalid input must not detach original");
+        assert_eq!(
+            editor.session.encoded(),
+            bytes,
+            "invalid input must not detach original"
+        );
         editor.begin_rewire(first, "a", x);
         editor.finish_rewire(second, "a");
         assert_eq!(editor.input_source(first, "a"), None);
@@ -1076,9 +1092,11 @@ mod tests {
         assert_eq!(editor.input_source(second, "b"), Some(x));
         assert!(editor.session.undo().unwrap());
         assert_eq!(editor.input_source(first, "a"), Some(x));
-        assert_eq!(editor.input_source(second, "a"), Some(x));
-        assert!(editor.session.undo().unwrap());
+        assert_eq!(editor.input_source(second, "a"), None);
         assert_eq!(editor.session.encoded(), bytes);
+        assert!(editor.session.redo().unwrap());
+        assert_eq!(editor.input_source(first, "a"), None);
+        assert_eq!(editor.input_source(second, "a"), Some(x));
     }
 
     #[test]
