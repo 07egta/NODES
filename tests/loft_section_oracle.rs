@@ -267,7 +267,12 @@ fn circular_sections_report_native_curve_fitting_error() {
             }
         }
     }
-    record("closed circle/seam/winding", &residual, pairing, CIRCLE_LIMIT);
+    record(
+        "closed circle/seam/winding",
+        &residual,
+        pairing,
+        CIRCLE_LIMIT,
+    );
 }
 
 #[test]
