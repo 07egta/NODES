@@ -182,7 +182,10 @@ fn authored(reverse: bool, holes_first: bool) -> Brep {
     let mut loops = Vec::new();
     for ring in [&OUTER[..], &HOLE_A[..], &HOLE_B[..]] {
         let base = vertices.len() as u32;
-        vertices.extend(ring.iter().map(|&p| <[f64; 3]>::from(chart.world(p.into()))));
+        vertices.extend(
+            ring.iter()
+                .map(|&p| <[f64; 3]>::from(chart.world(p.into()))),
+        );
         let mut uses = Vec::new();
         for i in 0..ring.len() {
             let a = base + i as u32;
@@ -284,9 +287,8 @@ fn authored_uv_regions_ignore_wire_order_and_orientation() {
                 for y in -1..11 {
                     let u = f64::from(x) + 0.5;
                     let v = f64::from(y) + 0.5;
-                    let outer = (0.0..10.0).contains(&u)
-                        && (0.0..10.0).contains(&v)
-                        && (u < 6. || v < 4.);
+                    let outer =
+                        (0.0..10.0).contains(&u) && (0.0..10.0).contains(&v) && (u < 6. || v < 4.);
                     let hole = ((2.0..4.0).contains(&u) && (2.0..4.0).contains(&v))
                         || ((7.0..9.0).contains(&u) && (1.0..2.0).contains(&v));
                     let expected = if !outer {
