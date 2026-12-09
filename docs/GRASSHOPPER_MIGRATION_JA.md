@@ -97,7 +97,7 @@ GH との実測比較ではない。
 | 点・ベクトルの X/Y/Z、Dispatch A/B | 部分対応 | 実験的な PortProject/PortEvaluator に名前付き出力がある。通常 GUI の任意ノードに開放されたわけではない |
 | XYZ の編集画面 | 部分対応 | NODES --edit-ports PROJECT.morph で試験形式の編集画面。点・ベクトルから限定された入力への配線。通常形式コピーは対応する XYZ の明示ノード化など、制限内のみ |
 | Dispatch A/B の直接配線 | 部分対応 | API と検証用グラフでは独立した A/B を扱う。試験 GUI の XYZ 編集対象と同一とみなさない |
-| Split Tree、その他の多出力 GH 部品 | 部分対応または未確認 | Split Tree は通常版の側選択で取得する経路を確認。GH の全多出力をそのまま配線できない |
+| Split Tree | 部分対応 | 通常版の側選択で取得する経路を確認。二つの出力を直接独立配線する経路とは異なる |
 | 任意の GH 部品のネイティブ多出力・可変 fan-in | 未対応 | ポートを追加できると仮定せず、明示の中継ノード・別の部品で再構成する |
 
 試験形式の元作品を上書きせず、必要に応じて「試験形式のコピーを保存」を使う。
@@ -126,7 +126,8 @@ GH との実測比較ではない。
 | PLY | 部分対応 | メッシュ書き出し経路あり。通常メッシュ入力の形式一覧にはない |
 | 3DM | 部分対応 | メッシュ入力、別経路の厳密 B-rep 読込、3DM 出力。Rhino の任意のオブジェクト・曲面・属性を保証しない |
 | STEP | 部分対応 | 厳密形状の別の入出力経路。対応形状の制約、トポロジー・単位・寸法の確認が必要 |
-| IGES / IGS | 未確認 | ファイル選択で拡張子が許可されることのみ確認。入出力の実際の対応範囲は別途確認する |
+| IGES / IGS | 部分対応 | STEP 用の入出力経路が拡張子で IGES に分岐する。B-rep に対応するが部分読込を拒否し、面だけのファイルなどは非対応の場合がある |
+| G-code | 部分対応 | G-code ノードの結果を書き出す経路がある。GH 定義や造形メッシュの互換形式ではなく、実機プリンタの対応・安全性は別途確認 |
 | FBX / glTF 等の全 CAD/CG 形式 | 未確認 | 今回の通常メッシュ入出力経路の確認対象外。登録・拡張子だけで対応とは判断しない |
 
 ### GHX を試す
@@ -157,8 +158,8 @@ nodes-cli evaluate migrated.morph
 [GHX 移行レポート仕様](development/GHX_MIGRATION_REPORT.md)。
 形状入出力: [src/import.rs L60-L104](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/import.rs#L60-L104)、
 [src/stl_export_ui.rs L314-L317](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/stl_export_ui.rs#L314-L317)、[src/file_picker.rs L94-L122](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/file_picker.rs#L94-L122)、
-[src/app.rs L982-L1020](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/app.rs#L982-L1020)、[3DM 平面 NURBS 読込](development/3DM_PLANAR_NURBS_IMPORT.md)、
-[入出力詳細](IO_NOTES.md)。同じ拡張子でも読み込み・書き出しの双方で対応範囲を確認する。
+[src/app.rs L982-L1020](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/app.rs#L982-L1035)、[3DM 平面 NURBS 読込](development/3DM_PLANAR_NURBS_IMPORT.md)、
+[入出力詳細](IO_NOTES.md)、[IGES 入出力分岐](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/nurbs_nodes.rs#L1542-L1649)、[カーネルの IGES 読込](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/kernel_bridge.rs#L1983-L2004)、[IGES fixture](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/tests/kernel_iges_surface_references.rs#L4)。同じ拡張子でも読み込み・書き出しの双方で対応範囲を確認する。
 
 ## 6. 移行のチェックリスト
 
