@@ -57,7 +57,11 @@ impl Plane {
 
     pub(super) fn caption(self) -> String {
         let sign = if self.keep_positive { "≥" } else { "≤" };
-        format!("断面（表示のみ） {} {sign} {} mm", self.axis.label(), self.position)
+        format!(
+            "断面（表示のみ） {} {sign} {} mm",
+            self.axis.label(),
+            self.position
+        )
     }
 
     pub(super) fn hash_into(self, h: &mut impl Hasher) {
@@ -109,7 +113,9 @@ impl Settings {
                         ui.selectable_value(&mut self.axis, axis, axis.label());
                     }
                 });
-            if previous_axis != self.axis && let Some(bounds) = bounds {
+            if previous_axis != self.axis
+                && let Some(bounds) = bounds
+            {
                 self.position = bounds.center()[self.axis.index()];
             }
             ui.checkbox(&mut self.keep_positive, "正側を残す")
@@ -146,7 +152,9 @@ impl Settings {
             }
         });
         if self.enabled {
-            ui.label("表示用の切断のみ（断面の塗りつぶしなし）。寸法・体積・書き出しは元の形状です。");
+            ui.label(
+                "表示用の切断のみ（断面の塗りつぶしなし）。寸法・体積・書き出しは元の形状です。",
+            );
         }
     }
 }
@@ -298,7 +306,12 @@ mod tests {
                 let parts: Vec<_> = triangle_clip(&source, cut).into_iter().flatten().collect();
                 assert_eq!(parts.len(), if positive { 2 } else { 1 });
                 assert!(parts.iter().all(|t| t.node_id == 42 && t.selected));
-                assert!(parts.iter().flat_map(|t| t.p).all(|p| cut.distance(p) >= 0.0));
+                assert!(
+                    parts
+                        .iter()
+                        .flat_map(|t| t.p)
+                        .all(|p| cut.distance(p) >= 0.0)
+                );
                 assert!(parts.iter().flat_map(|t| t.p).any(|p| p[i] == 1.0));
                 assert_eq!(source.p, p);
             }
@@ -316,7 +329,10 @@ mod tests {
         assert!(result.p.contains(&[0.0, 1.0, 0.0]));
         assert!(result.p.contains(&[1.0, 1.0, 0.0]));
         let coplanar = triangle([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        assert_eq!(triangle_clip(&coplanar, cut)[0].as_ref().unwrap().p, coplanar.p);
+        assert_eq!(
+            triangle_clip(&coplanar, cut)[0].as_ref().unwrap().p,
+            coplanar.p
+        );
         let outside = triangle([[0.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 0.0, 1.0]]);
         assert!(triangle_clip(&outside, cut).iter().all(Option::is_none));
     }
@@ -432,7 +448,10 @@ mod tests {
         assert_eq!(view.scene.report.as_ref(), Some(&report));
         assert_eq!(view.model_box(), bounds);
         persistence::export_stl(&after, std::slice::from_ref(&items[0].tree)).unwrap();
-        assert_eq!(std::fs::read(before).unwrap(), std::fs::read(after).unwrap());
+        assert_eq!(
+            std::fs::read(before).unwrap(),
+            std::fs::read(after).unwrap()
+        );
     }
 
     #[test]

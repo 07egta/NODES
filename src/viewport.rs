@@ -949,7 +949,11 @@ impl Viewport {
         } else {
             Color32::from_rgb(47, 68, 78)
         };
-        let projection_label = if self.orthographic { "正投影  ·  mm" } else { "透視  ·  mm" };
+        let projection_label = if self.orthographic {
+            "正投影  ·  mm"
+        } else {
+            "透視  ·  mm"
+        };
         let caption = self.section.plane().map_or_else(
             || projection_label.to_owned(),
             |plane| format!("{projection_label}  ·  {}", plane.caption()),
@@ -1680,9 +1684,13 @@ impl Viewport {
         let plane = self.section.plane();
         match plane {
             Some(plane) => {
-                if self.section_scene.as_ref().is_some_and(|(generation, cached, _)| {
-                    *generation == self.generation && *cached == plane
-                }) {
+                if self
+                    .section_scene
+                    .as_ref()
+                    .is_some_and(|(generation, cached, _)| {
+                        *generation == self.generation && *cached == plane
+                    })
+                {
                     return;
                 }
                 let clipped = section_display::clipped_scene(&self.scene, plane);
