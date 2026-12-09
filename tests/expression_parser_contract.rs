@@ -133,7 +133,10 @@ fn bounds_and_runtime_errors_are_separate_from_syntax() {
         let vars = [f64::NAN, 0., 0., 0.];
         let error = parse(source).unwrap().eval(vars).unwrap_err();
         assert_eq!(
-            CompiledExpr::compile(source).unwrap().eval(vars).unwrap_err(),
+            CompiledExpr::compile(source)
+                .unwrap()
+                .eval(vars)
+                .unwrap_err(),
             error
         );
     }
