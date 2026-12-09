@@ -24,7 +24,8 @@ fn fixture(total: usize, items: usize) -> (Graph, Vec<Range<usize>>) {
         let root = graph.nodes.len();
         let mut node = source.clone();
         node.id = root as NodeId;
-        node.params.insert("start".into(), 10. * (group + 1) as f64);
+        node.params
+            .insert("start".into(), 10. * (group + 1) as f64);
         graph.nodes.push(node);
         for i in root + 1..root + width {
             let mut node = child.clone();
@@ -55,7 +56,7 @@ fn verify(
     dirty: Option<&Range<usize>>,
 ) {
     let total = groups.last().unwrap().end;
-    let expected_computed = dirty.map_or(total, Range::len);
+    let expected_computed = dirty.map_or(total, |range| range.len());
     assert!(!result.cancelled);
     assert_eq!(result.computed, expected_computed);
     assert_eq!(result.cached, total - expected_computed);
@@ -78,10 +79,18 @@ fn verify(
             for (j, value) in branch.iter().enumerate() {
                 // Independent arithmetic oracle, not just agreement between caches.
                 let expected = base + 2. * j as f64 + offset;
-                assert_eq!(value.number().unwrap().to_bits(), expected.to_bits(), "node {id} item {j}");
+                assert_eq!(
+                    value.number().unwrap().to_bits(),
+                    expected.to_bits(),
+                    "node {id} item {j}"
+                );
             }
             let timing = &result.node_timings[&id];
-            assert_eq!(timing.cached, dirty.is_some_and(|r| !r.contains(&i)), "node {id}");
+            assert_eq!(
+                timing.cached,
+                dirty.is_some_and(|r| !r.contains(&i)),
+                "node {id}"
+            );
             assert!(timing.elapsed_ms.is_finite() && timing.elapsed_ms >= 0.);
         }
     }
@@ -89,7 +98,12 @@ fn verify(
 
 fn median(mut samples: Vec<f64>) -> f64 {
     samples.sort_by(f64::total_cmp);
-    samples[samples.len() / 2]
+    let middle = samples.len() / 2;
+    if samples.len() % 2 == 0 {
+        (samples[middle - 1] + samples[middle]) / 2.
+    } else {
+        samples[middle]
+    }
 }
 
 fn exercise(total: usize, items: usize, threads: usize, pairs: usize) {
@@ -114,7 +128,11 @@ fn exercise(total: usize, items: usize, threads: usize, pairs: usize) {
         // parameter. No fixture setup, mutation, assertions or printing is timed.
         for trial in 0..=pairs {
             let start = original + if trial % 2 == 0 { 1. } else { 2. };
-            graph.node_mut(root).unwrap().params.insert("start".into(), start);
+            graph
+                .node_mut(root)
+                .unwrap()
+                .params
+                .insert("start".into(), start);
             let mut fresh = evaluator(threads);
             let delta_first = trial % 2 == 0;
             let (delta, full) = if delta_first {
@@ -137,13 +155,19 @@ fn exercise(total: usize, items: usize, threads: usize, pairs: usize) {
             println!(
                 "sample nodes={total} items={items} thread_cap={threads} root={root} trial={trial} order={} delta_computed={} delta_cached={} full_computed={} full_cached={} delta_ms={:.6} full_ms={:.6}",
                 if delta_first { "delta-first" } else { "full-first" },
-                delta.computed, delta.cached, full.computed, full.cached,
-                delta.elapsed_ms, full.elapsed_ms
+                delta.computed,
+                delta.cached,
+                full.computed,
+                full.cached,
+                delta.elapsed_ms,
+                full.elapsed_ms
             );
         }
         println!(
             "summary nodes={total} items={items} thread_cap={threads} root={root} affected={} pairs={pairs} delta_p50_ms={:.6} full_p50_ms={:.6}",
-            dirty.len(), median(delta_ms), median(full_ms)
+            dirty.len(),
+            median(delta_ms),
+            median(full_ms)
         );
     }
 }
