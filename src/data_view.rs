@@ -399,12 +399,9 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                             ui.label(theme::small("（空の枝）"));
                             return;
                         }
-                        let (first, last) = page_control(
-                            ui,
-                            ui.make_persistent_id((salt, path, "items")),
-                            values.len(),
-                            ITEM_PAGE,
-                        );
+                        let item_page_id = ui.make_persistent_id((salt, path, "items"));
+                        let page_top = ui.next_widget_position();
+                        let (first, last) = page_control(ui, item_page_id, values.len(), ITEM_PAGE);
                         for (i, value) in values.iter().enumerate().skip(first).take(last - first) {
                             ui.push_id((salt, path, i), |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -439,6 +436,24 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                 }
                             });
                         }
+                        if last < values.len() {
+                            let next = ui
+                                .push_id((salt, path, "item_page_footer"), |ui| {
+                                    ui.button("次の項目ページ")
+                                })
+                                .inner;
+                            if next.clicked() {
+                                ui.data_mut(|data| {
+                                    data.insert_temp(item_page_id, last / ITEM_PAGE)
+                                });
+                                next.surrender_focus();
+                                ui.scroll_to_rect_animation(
+                                    egui::Rect::from_min_size(page_top, egui::vec2(1., 1.)),
+                                    Some(egui::Align::Min),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                        }
                     });
             }
         });
@@ -449,6 +464,111 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn item_page_footer_does_not_change_another_branchs_page() {
+        let ctx = egui::Context::default();
+        let tree = numbers(&[(&[3], 105), (&[9], 105)]);
+        let initial = viewer_frame(&ctx, &tree, vec![]);
+        click_label(&ctx, &tree, &initial, "{3} · 105 件");
+        let opened = viewer_frame(&ctx, &tree, vec![]);
+        let row = visible_label(&opened, "[0]").expect("first branch opens at its first item");
+        viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(row)]);
+        let wheel = |y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., y),
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..6 {
+            viewer_frame(&ctx, &tree, vec![wheel(-620.)]);
+        }
+        let bottom = (0..36).fold(opened, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        assert!(visible_label(&bottom, "[99]").is_some());
+        assert!(visible_label(&bottom, "次の項目ページ").is_some());
+        click_label(&ctx, &tree, &bottom, "次の項目ページ");
+        let advanced = viewer_frame(&ctx, &tree, vec![]);
+        let first_next = visible_label(&advanced, "[100]").expect("the first branch advanced");
+        assert!(visible_label(&advanced, "ページ 2").is_some());
+        viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(first_next)]);
+        viewer_frame(&ctx, &tree, vec![wheel(-180.)]);
+        let lower = (0..24).fold(advanced, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        click_label(&ctx, &tree, &lower, "{9} · 105 件");
+        let open_other = viewer_frame(&ctx, &tree, vec![]);
+        viewer_frame(&ctx, &tree, vec![wheel(-85.)]);
+        let other = (0..24).fold(open_other, |_, _| viewer_frame(&ctx, &tree, vec![]));
+        assert!(
+            visible_label(&other, "[0]").is_some(),
+            "next branch kept first item"
+        );
+        assert!(
+            visible_label(&other, "ページ 1").is_some(),
+            "next branch kept first page"
+        );
+    }
+
+    #[test]
+    fn item_page_footer_advances_once_and_returns_to_that_pages_first_row() {
+        let ctx = egui::Context::default();
+        let tree = numbers(&[(&[0], 205)]);
+        let move_to_bottom = |first: &str, last: &str| {
+            let frame = viewer_frame(&ctx, &tree, vec![]);
+            let row = visible_label(&frame, first).expect("page should start at its first item");
+            viewer_frame(&ctx, &tree, vec![egui::Event::PointerMoved(row)]);
+            for _ in 0..6 {
+                viewer_frame(
+                    &ctx,
+                    &tree,
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., -620.),
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let bottom = (0..36).fold(frame, |_, _| viewer_frame(&ctx, &tree, vec![]));
+            assert!(
+                visible_label(&bottom, last).is_some(),
+                "{last} not reachable"
+            );
+            assert!(
+                visible_label(&bottom, first).is_none(),
+                "wheel did not reach the page end"
+            );
+            bottom
+        };
+        let f = move_to_bottom("[0]", "[99]");
+        assert!(visible_label(&f, "ページ 1").is_none());
+        assert!(
+            visible_label(&f, "次の項目ページ").is_some(),
+            "item-page footer must be visible at the last row"
+        );
+        let idle = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&idle, "[99]").is_some());
+        assert!(visible_label(&idle, "[100]").is_none());
+        assert!(visible_label(&idle, "次の項目ページ").is_some());
+        click_label(&ctx, &tree, &idle, "次の項目ページ");
+        let second = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&second, "ページ 2").is_some());
+        assert!(visible_label(&second, "[100]").is_some());
+        assert!(visible_label(&second, "[200]").is_none());
+        assert!(ctx.memory(|m| m.focused()).is_none());
+
+        let f = move_to_bottom("[100]", "[199]");
+        click_label(&ctx, &tree, &f, "次の項目ページ");
+        let third = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&third, "ページ 3").is_some());
+        assert!(visible_label(&third, "[200]").is_some());
+        assert!(visible_label(&third, "次の項目ページ").is_none());
+
+        let smaller = numbers(&[(&[0], 4)]);
+        let shrink = viewer_frame(&ctx, &smaller, vec![]);
+        assert!(visible_label(&shrink, "[0]").is_some());
+        assert!(visible_label(&shrink, "次の項目ページ").is_none());
+        let expanded = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&expanded, "ページ 1").is_some());
+        assert!(visible_label(&expanded, "[0]").is_some());
+        assert!(visible_label(&expanded, "[200]").is_none());
+    }
     use super::*;
     use std::collections::BTreeMap;
 
