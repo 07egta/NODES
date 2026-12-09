@@ -295,8 +295,7 @@ fn contained_witness(
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Point>, String> {
     let islands = split_islands(source, stop)?;
-    if islands.len() > MAX_PARTS
-        || islands.len().saturating_mul(target.triangles.len()) > MAX_RAYS
+    if islands.len() > MAX_PARTS || islands.len().saturating_mul(target.triangles.len()) > MAX_RAYS
     {
         return Err("包含検査: 殻の数または作業量が上限です。".into());
     }
@@ -533,8 +532,7 @@ fn bed_boundary(
 /// Include the six axis directions and a bounded azimuth/elevation grid.
 /// Coarsen the requested step until all directions fit the face-work budget.
 fn orientation_directions(face_count: usize, requested: u32) -> (Vec<Point>, u32) {
-    let max_count = (MAX_ORIENTATION_FACE_TESTS / (2 * face_count))
-        .clamp(6, MAX_ORIENTATIONS);
+    let max_count = (MAX_ORIENTATION_FACE_TESTS / (2 * face_count)).clamp(6, MAX_ORIENTATIONS);
     let mut step = requested;
     while step < 90 {
         let estimate = 6 + (179 / step) * (359 / step + 1);
@@ -574,8 +572,7 @@ fn orientations(
     let mut ranks = Vec::new();
     let mut locations = Vec::new();
     let mut overhang_faces = 0;
-    let (directions, step) =
-        orientation_directions(m.triangles.len(), cfg.orientation_step_deg);
+    let (directions, step) = orientation_directions(m.triangles.len(), cfg.orientation_step_deg);
     for (direction, up) in directions.into_iter().enumerate() {
         cancelled(stop)?;
         let mut floor = f64::INFINITY;

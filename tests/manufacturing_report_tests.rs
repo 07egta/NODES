@@ -65,7 +65,10 @@ fn analytic_wall_bed_and_volume() {
         assert!((wall.metrics["minimum_sample_mm"].as_f64().unwrap() - height).abs() < 0.01);
         assert_eq!(wall.severity == Severity::Warning, thin);
         assert_eq!(wall.metrics["sample_count"], 12);
-        assert_eq!(wall.metrics["sample_mm_by_face"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            wall.metrics["sample_mm_by_face"].as_array().unwrap().len(),
+            12
+        );
         assert_eq!(wall.metrics["thin_faces"], if thin { 4 } else { 0 });
         assert!(
             (get(&report, "warp_hint").metrics["projected_bed_area_mm2"]
@@ -304,7 +307,12 @@ fn warp_hint_merges_collinear_boundary_segments() {
             < 1e-9
     );
     assert!(
-        (warp.metrics["longest_boundary_segment_mm"].as_f64().unwrap() - 20.).abs() < 1e-9
+        (warp.metrics["longest_boundary_segment_mm"]
+            .as_f64()
+            .unwrap()
+            - 20.)
+            .abs()
+            < 1e-9
     );
 }
 
