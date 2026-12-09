@@ -91,7 +91,9 @@ impl Frame {
     /// Consume the frame, including the optional pick buffer. The owner at a
     /// pixel changes only when the same pixel wins the colour/depth test.
     pub fn into_rgba_and_owners(self) -> (Vec<u8>, Option<Vec<u32>>) {
-        let Self { rgba, key, owners, .. } = self;
+        let Self {
+            rgba, key, owners, ..
+        } = self;
         return_depth(key);
         (rgba, owners)
     }
