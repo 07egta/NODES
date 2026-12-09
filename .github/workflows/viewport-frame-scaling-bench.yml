@@ -1,0 +1,77 @@
+name: Viewport frame scaling benchmark
+
+on:
+  pull_request:
+    paths:
+      - 'src/viewport/frame_scaling_bench_tests.rs'
+      - '.github/workflows/viewport-frame-scaling-bench.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viewport-frame-scaling-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows-headless:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record exact source and environment
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $sha -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          "HEAD=$sha" | Tee-Object -FilePath viewport-environment.txt
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | Out-String | Tee-Object -FilePath viewport-environment.txt -Append
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Out-String | Tee-Object -FilePath viewport-environment.txt -Append
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Out-String | Tee-Object -FilePath viewport-environment.txt -Append
+          "Headless CPU benchmark; no physical GPU or present timing" | Tee-Object -FilePath viewport-environment.txt -Append
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-viewport-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Run existing viewport scaling measurement
+        shell: pwsh
+        run: |
+          rustc --version --verbose | Tee-Object -FilePath viewport-environment.txt -Append
+          cargo --version | Tee-Object -FilePath viewport-environment.txt -Append
+          cargo test --release --locked --bin NODES viewport_frame_scaling_fixture_smoke -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Smoke test failed" }
+          cargo test --release --locked --bin NODES benchmark_viewport_frame_scaling -- --ignored --nocapture --test-threads=1 2>&1 | Tee-Object -FilePath viewport-frame-scaling.txt
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark failed" }
+          $rows = @(Get-Content viewport-frame-scaling.txt | Select-String '^VIEWPORT_FRAME_SCALING ' | ForEach-Object { $_.Line.Substring(23) })
+          if ($rows.Count -ne 11) { throw "Expected 11 complete benchmark rows" }
+          $rows | Set-Content -Encoding utf8 viewport-frame-scaling.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: viewport-frame-scaling-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            viewport-environment.txt
+            viewport-frame-scaling.txt
+            viewport-frame-scaling.jsonl
+          if-no-files-found: warn
+          retention-days: 14
