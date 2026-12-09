@@ -1068,7 +1068,10 @@ mod tests {
                 Ok(Tree {
                     branches: BTreeMap::from([(
                         vec![0],
-                        vec![Value::Gcode(Arc::clone(&job)), Value::Gcode(Arc::clone(&job))],
+                        vec![
+                            Value::Gcode(Arc::clone(&job)),
+                            Value::Gcode(Arc::clone(&job)),
+                        ],
                     )]),
                 }),
             );
