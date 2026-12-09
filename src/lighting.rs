@@ -128,9 +128,8 @@ impl LightingSettings {
     /// The camera light is supplied by the existing viewport.
     pub fn compile(&self, camera_light: V3, eye: V3) -> Result<Option<PreviewLighting>, String> {
         self.validate()?;
-        let standard_light = self.mode == LightMode::Camera
-            && self.intensity == 1.0
-            && self.color_srgb == [255; 3];
+        let standard_light =
+            self.mode == LightMode::Camera && self.intensity == 1.0 && self.color_srgb == [255; 3];
         let area_fallback = self.mode == LightMode::Area;
         if (standard_light || area_fallback) && self.exposure_ev == 0.0 {
             return Ok(None);
@@ -461,7 +460,10 @@ mod tests {
                 hdri_intensity: 1.25,
                 ..Default::default()
             };
-            assert_eq!(LightingSettings::from_json(&s.to_json().unwrap()).unwrap(), s);
+            assert_eq!(
+                LightingSettings::from_json(&s.to_json().unwrap()).unwrap(),
+                s
+            );
         }
     }
 }

@@ -4054,7 +4054,10 @@ mod rendering_tests {
         viewport.accurate_depth = true;
         viewport.scene.triangles[0].selected = true;
         let selected = viewport.project(camera, rect, 1.0, true, new_hash);
-        viewport.lighting.apply(LightingSettings::default()).unwrap();
+        viewport
+            .lighting
+            .apply(LightingSettings::default())
+            .unwrap();
         let legacy = viewport.project(camera, rect, 1.0, true, old_hash);
         assert_eq!(selected.image.unwrap().pixels, legacy.image.unwrap().pixels);
         viewport.scene.triangles[0].selected = false;
