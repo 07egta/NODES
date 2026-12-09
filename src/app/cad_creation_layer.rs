@@ -21,9 +21,10 @@ impl Default for CreationLayer {
 
 impl CreationLayer {
     pub(super) fn current<'a>(&'a mut self, project: &Project) -> &'a str {
-        // A removed explicit layer or renamed subtree must not leave a stale target.
+        // A renamed/deleted layer must not leave a stale destination. The
+        // default is virtual until an explicit definition is created.
         if self.path != DEFAULT_CREATION_LAYER
-            && !project.cad_scene.cad_layer_paths().contains(&self.path)
+            && project.cad_scene.cad_layer_style(&self.path).is_none()
         {
             self.reset();
         }
@@ -32,7 +33,7 @@ impl CreationLayer {
 
     pub(super) fn set(&mut self, project: &Project, path: &str) -> Result<(), String> {
         if path != DEFAULT_CREATION_LAYER
-            && !project.cad_scene.cad_layer_paths().contains(path)
+            && project.cad_scene.cad_layer_style(path).is_none()
         {
             return Err("作成先の CAD レイヤーが見つかりません。".into());
         }
@@ -118,12 +119,11 @@ mod tests {
         target.set(&p, "消去").unwrap();
         let previous = insert(&mut target, &mut p, 1.0);
         p.cad_clear_layer_style("消去").unwrap();
-        // The old object still references the implicit layer; this is not deletion.
-        assert_eq!(target.current(&p), "消去");
-        p.cad_move_layer("消去", "移動後").unwrap();
+        // The old object's implicit layer remains, but is not an eligible
+        // destination once its explicit definition is deleted.
         assert_eq!(target.current(&p), DEFAULT_CREATION_LAYER);
         let next = insert(&mut target, &mut p, 2.0);
-        assert_eq!(p.cad_scene.get(previous).unwrap().metadata().layer, "移動後");
+        assert_eq!(p.cad_scene.get(previous).unwrap().metadata().layer, "消去");
         assert_eq!(p.cad_scene.get(next).unwrap().metadata().layer, "Default");
         assert!(target.set(&p, "消去").is_err());
     }
