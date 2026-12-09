@@ -4571,3 +4571,7 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "viewport/grid_spacing_baseline_tests.rs"]
+mod grid_spacing_baseline_tests;
