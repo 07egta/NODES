@@ -1812,7 +1812,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             numbers_out(
                 normals
                     .into_iter()
-                    .map(|nrm| nrm[2].clamp(-1., 1.).acos().to_degrees())
+                    .map(|nrm| {
+                        if nrm == [0.; 3] {
+                            90. // Preserve the fallback for an undefined face normal.
+                        } else {
+                            // The lateral components retain shallow tilt even when
+                            // the normalized Z rounds to exactly +1 or -1.
+                            nrm[0].hypot(nrm[1]).atan2(nrm[2]).to_degrees()
+                        }
+                    })
                     .collect(),
             )
         }
