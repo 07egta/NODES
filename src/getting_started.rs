@@ -61,7 +61,7 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                     ui.label("Grasshopper互換は開発中です。GHX は CLI での検査・限定変換に対応しています。GH バイナリと外部Grasshopperプラグインの実行には対応していません。");
                     ui.label(theme::small("書き出し前の検査は、自己交差・最小肉厚・実機での造形成功を保証するものではありません。"));
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("表示サイズ");
                         let response =
                             ui.add(egui::Slider::new(scale, ui_polish::UI_SCALE_RANGE).step_by(0.05));
@@ -69,10 +69,27 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                         // Commit on release; keyboard and typed edits still apply immediately.
                         scale_committed =
                             response.drag_stopped() || (response.changed() && !response.dragged());
-                        if scale_committed {
-                            ctx.set_zoom_factor(*scale);
+                        if ui
+                            .add_enabled(*scale != 1.0, egui::Button::new("標準に戻す"))
+                            .clicked()
+                        {
+                            *scale = 1.0;
+                            scale_committed = true;
                         }
                     });
+                    if scale_committed {
+                        ctx.set_zoom_factor(*scale);
+                    }
+                    ui.label(theme::small(
+                        "表示サイズはアプリ内の倍率です。OSのディスプレイ拡大率とは別に調整できます。",
+                    ));
+                    if let Some(native) = ctx.native_pixels_per_point() {
+                        ui.label(theme::small(format!(
+                            "OS倍率: {:.0}% / 実効倍率: {:.0}%",
+                            native * 100.0,
+                            ctx.pixels_per_point() * 100.0
+                        )));
+                    }
                     ui.label(theme::small(concat!("NODES ", env!("CARGO_PKG_VERSION"))));
                 });
         });
@@ -225,6 +242,22 @@ mod tests {
         );
         assert!(!fixture.frame(vec![]).1);
         assert_eq!(fixture.ctx.zoom_factor(), chosen);
+    }
+
+    #[test]
+    fn reset_display_scale_commits_once_and_restores_default_zoom() {
+        let mut fixture = Settings::new();
+        fixture.scale = 1.2;
+        fixture.ctx.set_zoom_factor(1.2);
+        let frame = fixture.ready();
+        let logical = text_pos(&frame, "標準に戻す").expect("reset display size");
+        let physical = (logical.to_vec2() * fixture.ctx.pixels_per_point()).to_pos2();
+        assert!(!fixture.pointer(physical));
+        assert!(!fixture.button(physical, true));
+        assert!(fixture.button(physical, false));
+        assert!(!fixture.frame(vec![]).1);
+        assert_eq!(fixture.scale, 1.0);
+        assert_eq!(fixture.ctx.zoom_factor(), 1.0);
     }
 
     #[test]

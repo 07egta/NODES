@@ -355,17 +355,24 @@ pub fn tool_button(
     show_label: bool,
 ) -> Response {
     if !theme::is_melt() {
-        if show_label {
-            return ui.selectable_label(on, label).on_hover_text(tip);
-        }
-        let response = ui.add_sized([28.0, 28.0], egui::Button::new("").selected(on));
-        let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
-        node_icons::draw(
-            ui.painter(),
-            icon_rect.expand(2.88),
-            tool.glyph(),
-            ui.style().interact(&response).fg_stroke.color,
+        let response = ui.add(
+            egui::Button::new(if show_label { label } else { "" })
+                .min_size(egui::vec2(28.0, 28.0))
+                .selected(on),
         );
+        if !show_label {
+            let icon_rect = Rect::from_center_size(response.rect.center(), egui::vec2(16.0, 16.0));
+            node_icons::draw(
+                ui.painter(),
+                icon_rect.expand(2.88),
+                tool.glyph(),
+                ui.style().interact(&response).fg_stroke.color,
+            );
+        }
+        paint_toolbar_state(ui, &response, on);
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), on, label)
+        });
         return response.on_hover_text(tip);
     }
     let enabled = ui.is_enabled();
@@ -405,14 +412,10 @@ pub fn tool_button(
         Stroke::new(1.0_f32, edge),
         StrokeKind::Inside,
     );
-    if enabled && resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect.shrink(1.0),
-            5,
-            Stroke::new(2.0_f32, theme::MELT_FOCUS),
-            StrokeKind::Inside,
-        );
-    }
+    paint_toolbar_state(ui, &resp, on);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, label)
+    });
     let ink = if !enabled {
         theme::MELT_DIM.gamma_multiply(0.5)
     } else if on {
@@ -439,6 +442,33 @@ pub fn tool_button(
         ui.painter().galley(pos, g, ink);
     }
     resp.on_hover_text(tip)
+}
+
+/// A focused button has an outline; a toggled button has a persistent underline.
+/// Neither state requires distinguishing the green accent from the background.
+fn paint_toolbar_state(ui: &Ui, response: &Response, on: bool) {
+    if !ui.is_enabled() {
+        return;
+    }
+    let rect = response.rect;
+    let color = theme::focus_color();
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            5,
+            Stroke::new(2.0, color),
+            StrokeKind::Inside,
+        );
+    }
+    if on {
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left() + 6.0, rect.bottom() - 3.0),
+                egui::pos2(rect.right() - 6.0, rect.bottom() - 3.0),
+            ],
+            Stroke::new(2.0, color),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -575,6 +605,39 @@ mod tests {
         assert!(!open.clicked() && !save.clicked());
         assert!(!focus_ring(&disabled, &open) && !focus_ring(&disabled, &save));
         assert!(button_rect(&released, open.rect).is_some());
+    }
+
+    #[test]
+    fn toolbar_selected_marker_and_focus_are_present_in_all_themes() {
+        for mode in theme::Mode::ALL {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, mode);
+            let mut button = None;
+            let render = |ctx: &egui::Context, button: &mut Option<Response>| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    *button = Some(tool_button(ui, Tool::Grid, "格子", "格子", true, false));
+                });
+            };
+            let _ = ctx.run(egui::RawInput::default(), |ctx| render(ctx, &mut button));
+            button.as_ref().unwrap().request_focus();
+            let output = ctx.run(egui::RawInput::default(), |ctx| render(ctx, &mut button));
+            let response = button.unwrap();
+            assert!(response.has_focus());
+            assert!(response.rect.width() >= 28. && response.rect.height() >= 28.);
+            let rect = response.rect;
+            let stroke = Stroke::new(2.0, theme::focus_color());
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r)
+                    if r.rect == rect.shrink(1.0) && r.stroke == stroke
+                        && r.fill == Color32::TRANSPARENT)
+            }));
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::LineSegment { points, stroke: line }
+                    if *line == stroke
+                        && points[0] == egui::pos2(rect.left() + 6.0, rect.bottom() - 3.0)
+                        && points[1] == egui::pos2(rect.right() - 6.0, rect.bottom() - 3.0))
+            }));
+        }
     }
 
     use nodes::model::NodeKind;

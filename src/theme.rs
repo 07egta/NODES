@@ -110,6 +110,11 @@ pub fn is_dark() -> bool {
 pub fn is_melt() -> bool {
     mode() == Mode::Melt
 }
+
+/// High-contrast non-hue-dependent outline on the active toolbar surfaces.
+pub fn focus_color() -> Color32 {
+    if is_dark() { MELT_FOCUS } else { INK }
+}
 fn pick(light: Color32, dark: Color32) -> Color32 {
     if is_dark() { dark } else { light }
 }
@@ -348,7 +353,7 @@ pub fn apply_style(ctx: &egui::Context) {
     );
     style.visuals.override_text_color = if dark { None } else { Some(INK) };
     style.visuals.selection.bg_fill = pick(TEAL_PALE, Color32::from_rgb(28, 76, 66));
-    style.visuals.selection.stroke = Stroke::new(1.0_f32, teal());
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, focus_color());
     let idle = pick(
         Color32::from_rgb(240, 244, 239),
         Color32::from_rgb(45, 52, 54),
@@ -382,7 +387,7 @@ fn apply_accessible_dark(ctx: &egui::Context) {
     v.override_text_color = Some(ink());
     v.hyperlink_color = teal();
     v.selection.bg_fill = c(24, 65, 78);
-    v.selection.stroke = Stroke::new(2.0_f32, teal());
+    v.selection.stroke = Stroke::new(2.0_f32, focus_color());
     v.window_stroke = Stroke::new(1.0_f32, line());
     v.window_corner_radius = egui::CornerRadius::same(8);
     v.menu_corner_radius = egui::CornerRadius::same(6);
@@ -440,7 +445,7 @@ fn apply_melt(ctx: &egui::Context) {
     v.faint_bg_color = MELT_CARD;
     v.override_text_color = Some(MELT_TEXT);
     v.selection.bg_fill = MELT_ACCENT_SOFT;
-    v.selection.stroke = Stroke::new(1.0_f32, MELT_ACCENT);
+    v.selection.stroke = Stroke::new(1.0_f32, focus_color());
     v.hyperlink_color = MELT_ACCENT;
     v.window_corner_radius = egui::CornerRadius::same(10);
     v.menu_corner_radius = egui::CornerRadius::same(8);
@@ -493,7 +498,8 @@ const SMALL_TEXT_SIZE: f32 = 12.0;
 fn apply_shared_layout(style: &mut egui::Style) {
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size = egui::vec2(40.0, 26.0);
+    // Logical points: egui converts once using OS DPI × user zoom.
+    style.spacing.interact_size = egui::vec2(40.0, 28.0);
     style.spacing.slider_width = 120.0;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.animation_time = 0.12;
@@ -656,6 +662,45 @@ mod tests {
             (c(255, 178, 126), c(65, 30, 18), 7.0),
         ] {
             assert!(contrast(text, surface) >= floor);
+        }
+    }
+
+    #[test]
+    fn toolbar_focus_and_body_text_have_contrast_in_every_theme() {
+        for mode in Mode::ALL {
+            let ctx = egui::Context::default();
+            configure(&ctx, mode);
+            let style = ctx.style();
+            for surface in [panel_bg(), card_bg(), toolbar_bg(), status_bg()] {
+                assert!(contrast(ink(), surface) >= 4.5, "{mode:?}: body");
+                assert!(contrast(muted(), surface) >= 4.5, "{mode:?}: muted");
+                assert!(contrast(focus_color(), surface) >= 3.0, "{mode:?}: focus");
+            }
+            assert!(
+                contrast(focus_color(), style.visuals.selection.bg_fill) >= 3.0,
+                "{mode:?}: selected focus"
+            );
+            assert!(style.spacing.interact_size.y >= 28.0);
+        }
+    }
+
+    #[test]
+    fn bundled_font_covers_representative_japanese_ui_at_fractional_dpi() {
+        let ctx = egui::Context::default();
+        configure(&ctx, Mode::Melt);
+        let sample = "ファイル 編集 表示 ヘルプ 曲線 精密曲面 点群 選択 接続 書き出し 未保存 詳細設定";
+        for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut raw = egui::RawInput::default();
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(dpi);
+            let _ = ctx.run(raw, |ctx| {
+                for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                    let font = FontId::new(13., family);
+                    assert!(ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, sample)));
+                }
+            });
         }
     }
 
