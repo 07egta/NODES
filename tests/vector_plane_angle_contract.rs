@@ -20,8 +20,8 @@ fn planar(a: [f64; 3], b: [f64; 3], n: [f64; 3]) -> Result<f64, String> {
 
 fn unsigned(a: [f64; 3], b: [f64; 3]) -> f64 {
     let values = [Value::Point(a), Value::Point(b)];
-    let out = math_nodes::run_item(NodeKind::VectorAngle, &[&values[0], &values[1]], &|| false)
-        .unwrap();
+    let out =
+        math_nodes::run_item(NodeKind::VectorAngle, &[&values[0], &values[1]], &|| false).unwrap();
     assert_eq!(out.len(), 1);
     out[0].number().unwrap()
 }
