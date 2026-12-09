@@ -6,21 +6,40 @@ use nodes::{
     model::NodeKind,
     persistence::{self, History, Project},
 };
-use std::{env, fs, path::PathBuf, time::{Instant, SystemTime, UNIX_EPOCH}};
+use std::{
+    env, fs,
+    path::PathBuf,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
 fn cycles() -> usize {
     let value = env::var("NODES_LIFECYCLE_CYCLES").unwrap_or_else(|_| "128".into());
-    let count: usize = value.parse().expect("NODES_LIFECYCLE_CYCLES must be an integer");
-    assert!((1..=100_000).contains(&count), "cycle count must be 1..=100000");
+    let count: usize = value
+        .parse()
+        .expect("NODES_LIFECYCLE_CYCLES must be an integer");
+    assert!(
+        (1..=100_000).contains(&count),
+        "cycle count must be 1..=100000"
+    );
     count
 }
 
 fn assert_evaluates(project: &Project, evaluator: &mut Evaluator, cycle: usize, stage: &str) {
     let result = evaluator.evaluate(&project.graph, &|| false);
-    assert!(!result.cancelled, "cycle {cycle} {stage}: unexpected cancellation");
-    assert_eq!(result.outputs.len(), project.graph.nodes.len(), "cycle {cycle} {stage}: missing output");
+    assert!(
+        !result.cancelled,
+        "cycle {cycle} {stage}: unexpected cancellation"
+    );
+    assert_eq!(
+        result.outputs.len(),
+        project.graph.nodes.len(),
+        "cycle {cycle} {stage}: missing output"
+    );
     for (id, value) in &result.outputs {
-        assert!(value.is_ok(), "cycle {cycle} {stage}: node {id}: {value:?}");
+        assert!(
+            value.is_ok(),
+            "cycle {cycle} {stage}: node {id}: {value:?}"
+        );
     }
 }
 
@@ -30,8 +49,14 @@ fn repeated_project_switch_create_delete_and_undo_redo() {
     let count = cycles();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
     let templates = ["04.morph", "01.morph", "02.morph"];
-    let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let temp = env::temp_dir().join(format!("nodes-lifecycle-{}-{unique}", std::process::id()));
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp = env::temp_dir().join(format!(
+        "nodes-lifecycle-{}-{unique}",
+        std::process::id()
+    ));
     fs::create_dir(&temp).expect("isolated lifecycle workspace");
     let path = temp.join("active.morph");
     let started = Instant::now();
@@ -48,7 +73,10 @@ fn repeated_project_switch_create_delete_and_undo_redo() {
         history.checkpoint(&project);
         // Point is a real geometric output. Do not wire it, so deletion cannot
         // invalidate pre-existing example connections.
-        let added = project.graph.add(NodeKind::Point, [72.0, 48.0]).expect("create point");
+        let added = project
+            .graph
+            .add(NodeKind::Point, [72.0, 48.0])
+            .expect("create point");
         assert_evaluates(&project, &mut evaluator, cycle, "point-created");
         let created = project.clone();
         assert!(history.undo(&mut project), "cycle {cycle}: undo creation");
@@ -72,11 +100,19 @@ fn repeated_project_switch_create_delete_and_undo_redo() {
         drop(history);
         completed += 1;
         if completed % 16 == 0 || completed == count {
-            println!("lifecycle_sample cycle={completed} elapsed_ms={:.3} template={} document_nodes={}", started.elapsed().as_secs_f64() * 1000.0, templates[cycle % templates.len()], project.graph.nodes.len());
+            println!(
+                "lifecycle_sample cycle={completed} elapsed_ms={:.3} template={} document_nodes={}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                templates[cycle % templates.len()],
+                project.graph.nodes.len()
+            );
         }
     }
     drop(evaluator);
     fs::remove_dir_all(&temp).expect("release isolated test files");
     assert!(!temp.exists(), "test work directory was not removed");
-    println!("lifecycle_summary cycles={completed} actual_elapsed_seconds={:.3} crash=false rss_bytes=not_measured vram_bytes=not_measured gui=not_exercised", started.elapsed().as_secs_f64());
+    println!(
+        "lifecycle_summary cycles={completed} actual_elapsed_seconds={:.3} crash=false rss_bytes=not_measured vram_bytes=not_measured gui=not_exercised",
+        started.elapsed().as_secs_f64()
+    );
 }
