@@ -141,3 +141,68 @@ impl CadSelectionFilter {
         selected.retain(|id| self.accepts(scene, *id));
     }
 }
+
+/// A completed independent-object selection action, not a raw pointer/key event.
+///
+/// `None` is a confirmed empty click; callers must not convert a canceled,
+/// stale or unavailable pick into an empty click. The host owns focus,
+/// gesture validation, keyboard dispatch and document-replacement resets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CadSelectionOperation {
+    /// Plain click replaces selection; a confirmed empty click clears it.
+    Click(Option<ObjectId>),
+    /// Shift-click per the existing shortcut help (add or remove).
+    Toggle(Option<ObjectId>),
+    /// Explicit additive action without toggling an already selected object.
+    Add(Option<ObjectId>),
+    /// Explicit removal; never selects a new object.
+    Remove(Option<ObjectId>),
+    Clear,
+    SelectAll,
+}
+
+impl CadSelectionFilter {
+    /// Reduce a validated action onto the host's transient ObjectId set.
+    /// Never edits geometry, the document, history or a node selection.
+    /// Returns whether the resulting set changed, including revalidation.
+    pub fn apply_operation(
+        &self,
+        scene: &CadScene,
+        selected: &mut BTreeSet<ObjectId>,
+        operation: CadSelectionOperation,
+    ) -> bool {
+        let before = selected.clone();
+        self.retain_eligible(scene, selected);
+        match operation {
+            CadSelectionOperation::Click(None) | CadSelectionOperation::Clear => {
+                selected.clear();
+            }
+            CadSelectionOperation::Click(Some(id)) if self.accepts(scene, id) => {
+                selected.clear();
+                selected.insert(id);
+            }
+            CadSelectionOperation::Toggle(Some(id)) if self.accepts(scene, id) => {
+                if !selected.remove(&id) {
+                    selected.insert(id);
+                }
+            }
+            CadSelectionOperation::Add(Some(id)) if self.accepts(scene, id) => {
+                selected.insert(id);
+            }
+            CadSelectionOperation::Remove(Some(id)) => {
+                selected.remove(&id);
+            }
+            CadSelectionOperation::SelectAll => {
+                *selected = scene
+                    .objects()
+                    .iter()
+                    .map(CadObject::id)
+                    .filter(|&id| self.accepts(scene, id))
+                    .collect();
+            }
+            // An ineligible hit is not proof of empty viewport space.
+            _ => {}
+        }
+        *selected != before
+    }
+}

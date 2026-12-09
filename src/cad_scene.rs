@@ -14,8 +14,10 @@ use std::sync::Arc;
 
 mod presentation;
 mod selection;
-pub use selection::{CadSelectionFilter, CadSelectionKind};
-pub use presentation::{CadLayerStyle, CadLineType, CadObjectPresentation, EffectiveCadPresentation};
+pub use presentation::{
+    CadLayerStyle, CadLineType, CadObjectPresentation, EffectiveCadPresentation,
+};
+pub use selection::{CadSelectionFilter, CadSelectionKind, CadSelectionOperation};
 
 pub const MAX_CAD_OBJECTS: usize = 1024;
 pub const MAX_CAD_REFERENCES: usize = 4096;
