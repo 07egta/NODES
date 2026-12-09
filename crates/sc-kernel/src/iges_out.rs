@@ -552,10 +552,31 @@ fn shell(w: &mut W, s: &S, id: u64, colors: &HashMap<u64, [f32; 3]>) -> Result<i
     Ok(w.add(514, 1, sp))
 }
 
+/// The STEP void list names oriented uses of closed shells; the IGES
+/// solid likewise stores the shell reference and its orientation separately.
+fn shell_use(s: &S, id: u64) -> Result<(u64, bool)> {
+    let wrapper = s.e(id)?;
+    let (id, forward) = if wrapper.name() == "ORIENTED_CLOSED_SHELL" {
+        let p = wrapper.params();
+        let orientation = p.get(3).and_then(Param::as_bool).ok_or_else(|| KernelError::Failed("IGES export: missing shell orientation".into()))?;
+        (s.r(p.get(2))?, orientation)
+    } else {
+        (id, true)
+    };
+    if s.e(id)?.name() != "CLOSED_SHELL" {
+        return Err(KernelError::Failed("IGES export: expected a closed shell".into()));
+    }
+    Ok((id, forward))
+}
+
 /// IGES text (5.3, millimetres) for bodies.
 pub fn iges_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<String> {
     let step = crate::step_export_bodies(bodies, header)?;
-    let ex = p21::parse(&step).map_err(|e| KernelError::Failed(format!("IGES export: {e}")))?;
+    iges_from_step(&step, header)
+}
+
+fn iges_from_step(step: &str, header: &StepHeader) -> Result<String> {
+    let ex = p21::parse(step).map_err(|e| KernelError::Failed(format!("IGES export: {e}")))?;
     let s = S { ex: &ex };
     let colors = colours(&ex);
     let mut w = W::default();
@@ -573,16 +594,23 @@ pub fn iges_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
     for id in solids {
         let e = s.e(id)?;
         let name = e.params().first().and_then(Param::as_str).unwrap_or("").to_string();
-        let outer = shell(&mut w, &s, s.r(e.params().get(1))?, &colors)?;
-        let mut p = vec![outer.to_string(), "1".into()];
-        let voids: Vec<i64> = if e.name() == "BREP_WITH_VOIDS" {
-            s.list(e.params().get(2))?.iter().map(|v| shell(&mut w, &s, s.r(Some(v))?, &colors)).collect::<Result<_>>()?
+        let (outer_id, outer_forward) = shell_use(&s, s.r(e.params().get(1))?)?;
+        let outer = shell(&mut w, &s, outer_id, &colors)?;
+        let mut p = vec![outer.to_string(), u8::from(outer_forward).to_string()];
+        let voids: Vec<(i64, bool)> = if e.name() == "BREP_WITH_VOIDS" {
+            s.list(e.params().get(2))?
+                .iter()
+                .map(|v| {
+                    let (id, forward) = shell_use(&s, s.r(Some(v))?)?;
+                    Ok((shell(&mut w, &s, id, &colors)?, forward))
+                })
+                .collect::<Result<_>>()?
         } else {
             Vec::new()
         };
         p.push(voids.len().to_string());
-        for v in voids {
-            p.extend([v.to_string(), "1".into()]);
+        for (v, forward) in voids {
+            p.extend([v.to_string(), u8::from(forward).to_string()]);
         }
         // The body's name as a name property (406 form 15).
         let np = w.add(406, 15, vec!["1".into(), holl(&name)]);
@@ -708,4 +736,86 @@ fn wrap(fields: &[&str], delim: char, end: char, width: usize) -> Vec<String> {
         lines.push(cur);
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use solidcraft_geom::Vec3;
+
+    #[test]
+    fn iges_export_keeps_an_internal_void_shell() {
+        let outer = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let core = crate::box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
+        let hollow = crate::boolean(&outer, &core, crate::BoolOp::Cut).unwrap().unwrap();
+        assert_eq!(hollow.shell_count(), 2);
+        let text = iges_export_bodies(&[ExportBody { body: &hollow, name: "Hollow".into(), color: None }], &StepHeader::default()).unwrap();
+        assert_eq!(void_flag(&text), "1");
+        assert_void(&text);
+    }
+
+    fn void_flag(text: &str) -> String {
+        let seq = text.lines().filter(|l| l.as_bytes()[72] == b'D').step_by(2).find(|l| l[..8].trim() == "186").unwrap()[73..].trim();
+        let data: String = text.lines().filter(|l| l.as_bytes()[72] == b'P' && l[64..72].trim() == seq).map(|l| &l[..64]).collect();
+        data.split(',').nth(5).unwrap().trim().to_owned()
+    }
+
+    fn assert_void(text: &str) {
+        let model = crate::iges_import(text).unwrap();
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        assert_eq!(model.bodies.len(), 1);
+        let body = &model.bodies[0];
+        assert!(body.closed);
+        assert_eq!(body.body.shell_count(), 2);
+        let volume = crate::measure(&body.body).unwrap().volume;
+        assert!((volume - 936.).abs() < 1e-6, "got {volume}");
+    }
+
+    #[test]
+    fn iges_export_keeps_a_reversed_use_of_an_outward_shell() {
+        let outer = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+        let core = crate::box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
+        let header = StepHeader::default();
+        let base = crate::step_export_bodies(
+            &[ExportBody { body: &outer, name: "Outer".into(), color: None }, ExportBody { body: &core, name: "Inner".into(), color: None }],
+            &header,
+        )
+        .unwrap();
+        let ex = p21::parse(&base).unwrap();
+        let find_solid = |name: &str| {
+            let (&id, ent) = ex
+                .entities
+                .iter()
+                .find(|(_, ent)| ent.name() == "MANIFOLD_SOLID_BREP" && ent.params().first().and_then(Param::as_str) == Some(name))
+                .unwrap();
+            (id, ent.params()[1].as_ref_id().unwrap())
+        };
+        let (outer_id, outer_shell) = find_solid("Outer");
+        let (inner_id, outward_core_shell) = find_solid("Inner");
+        // Use the independently outward core's closed shell in reverse.
+        // These two existing entity IDs are reused, not globally rewritten.
+        let outer_line = base.lines().find(|line| line.starts_with(&format!("#{outer_id}="))).unwrap();
+        let inner_line = base.lines().find(|line| line.starts_with(&format!("#{inner_id}="))).unwrap();
+        let inner_use = format!("#{inner_id}=ORIENTED_CLOSED_SHELL('',*,#{outward_core_shell},.F.);");
+        let source = base
+            .replacen(outer_line, &format!("#{outer_id}=BREP_WITH_VOIDS('Hollow',#{outer_shell},(#{inner_id}));"), 1)
+            .replacen(inner_line, &inner_use, 1);
+        let text = iges_from_step(&source, &header).unwrap();
+        assert_eq!(void_flag(&text), "0");
+        assert_void(&text);
+        let unknown = source.replacen(&inner_use, &inner_use.replace(".F.", "$"), 1);
+        assert!(iges_from_step(&unknown, &header).unwrap_err().to_string().contains("missing shell orientation"));
+    }
+
+    #[test]
+    fn iges_shell_uses_preserve_explicit_step_orientation() {
+        let text = "ISO-10303-21;DATA;#1=CLOSED_SHELL('',());#2=ORIENTED_CLOSED_SHELL('',*,#1,.F.);#3=ORIENTED_CLOSED_SHELL('',*,#1,.T.);#4=ORIENTED_CLOSED_SHELL('',*,#1,$);#5=OPEN_SHELL('',());#6=ORIENTED_CLOSED_SHELL('',*,#5,.T.);ENDSEC;END-ISO-10303-21;";
+        let ex = p21::parse(text).unwrap();
+        let s = S { ex: &ex };
+        assert_eq!(shell_use(&s, 1).unwrap(), (1, true));
+        assert_eq!(shell_use(&s, 2).unwrap(), (1, false));
+        assert_eq!(shell_use(&s, 3).unwrap(), (1, true));
+        assert!(shell_use(&s, 4).is_err());
+        assert!(shell_use(&s, 6).is_err());
+    }
 }

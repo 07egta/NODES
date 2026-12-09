@@ -469,3 +469,191 @@ mod binary_stl_degenerate_facets {
         }
     }
 }
+
+#[cfg(test)]
+mod obj_legacy_faces {
+    use nodes::import::parse_obj;
+    use nodes::mesh_fabrication::{audit, signed_volume};
+
+    const MIXED: &str = concat!(
+        "# two tetrahedra\n",
+        "o Modern\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n",
+        "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n",
+        "o Legacy\nv 10 0 0\nv 11 0 0\nv 10 1 0\nv 10 0 1\n",
+        "fo 5 7 6\nfo -4 -3 -1\nfo 5 8 \\\n 7\nfo -3 -2 -1\n",
+    );
+
+    #[test]
+    fn mixed_modern_and_legacy_faces_do_not_silently_drop_a_model() {
+        let model = parse_obj(MIXED.as_bytes(), &|| false).unwrap();
+        let canonical = parse_obj(MIXED.replace("\nfo ", "\nf ").as_bytes(), &|| false).unwrap();
+        assert_eq!(model.vertices.len(), 8);
+        assert_eq!(model.triangles.len(), 8);
+        assert_eq!(model.vertices, canonical.vertices);
+        assert_eq!(model.triangles, canonical.triangles);
+        assert!(audit(&model, &|| false).unwrap().closed_oriented());
+        assert!((signed_volume(&model, &|| false).unwrap() - 1.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn invalid_legacy_face_fails_under_the_same_index_and_polygon_checks() {
+        for invalid in ["0 2 3", "1 2 99", "1 1 2"] {
+            let result = parse_obj(format!("{MIXED}fo {invalid}\n").as_bytes(), &|| false);
+            assert!(
+                result.is_err(),
+                "invalid legacy face {invalid} dropped instead of rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn unrelated_point_line_material_statements_remain_ignored() {
+        let mesh = parse_obj(
+            b"v 0 0 0\nv 1 0 0\nv 0 1 0\no triangle\nusemtl dark\np 1\nl 1 2\nf 1 2 3\n",
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.triangles.len(), 1);
+    }
+}
+
+/// Regression tests moved from ascii_stl_line_endings.rs.
+mod ascii_stl_line_endings {
+    use nodes::{import::parse_stl, mesh_fabrication::signed_volume};
+
+    fn tetrahedron_records() -> Vec<String> {
+        let mut records = vec!["solid name with spaces".to_string()];
+        let points = [[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 4]];
+        for triangle in [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            records.extend(["facet normal 0 0 0".into(), "outer loop".into()]);
+            for i in triangle {
+                let [x, y, z] = points[i];
+                records.push(format!("vertex {x} {y} {z}"));
+            }
+            records.extend(["endloop".into(), "endfacet".into()]);
+        }
+        records.push("endsolid name with spaces".into());
+        records
+    }
+
+    #[test]
+    fn ascii_stl_keeps_geometry_across_record_endings() {
+        let records = tetrahedron_records();
+        let lf = records.join("\n");
+        let crlf = records.join("\r\n");
+        let cr = records.join("\r");
+        let endings = ["\r", "\n", "\r\n"];
+        let mixed: String = records
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("{line}{}", endings[i % endings.len()]))
+            .collect();
+        let bom_cr = format!("\u{feff}{cr}");
+        let control = parse_stl(lf.as_bytes(), &|| false).unwrap();
+        assert_eq!(control.triangles.len(), 4);
+        for variant in [crlf, cr, mixed, bom_cr] {
+            let loaded = parse_stl(variant.as_bytes(), &|| false).unwrap();
+            assert_eq!(loaded.vertices, control.vertices);
+            assert_eq!(loaded.triangles, control.triangles);
+            assert!((signed_volume(&loaded, &|| false).unwrap() - 4.0).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ascii_stl_mixed_records_keep_line_numbers_and_structural_validation() {
+        const BAD: &[u8] = b"solid test\r\r\nfacet normal 0 0 1\router loop\r\nwrong 0 0 0\r";
+        assert!(parse_stl(BAD, &|| false).unwrap_err().contains("5 行目"));
+        let mut records = tetrahedron_records();
+        records.pop();
+        assert!(parse_stl(records.join("\r").as_bytes(), &|| false).is_err());
+    }
+}
+
+// Regression: separately declared ASCII STL solids are not welded together when they touch.
+mod ascii_stl_solid_scope {
+    use nodes::import::parse_stl;
+    use nodes::mesh_fabrication::{audit, signed_volume, split_islands};
+
+    type Triangle = [[f64; 3]; 3];
+
+    fn tetra(sign: f64) -> [Triangle; 4] {
+        let vertices = [[0., 0., 0.], [1., 0., 0.], [0., sign, 0.], [0., 0., sign]];
+        [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]].map(|face| face.map(|i| vertices[i]))
+    }
+
+    fn solid(name: &str, triangles: &[Triangle]) -> String {
+        use std::fmt::Write;
+        let mut out = format!("solid {name}\r\n");
+        for face in triangles {
+            out.push_str("  facet normal 0 0 0\r\n    outer loop\r\n");
+            for &[x, y, z] in face {
+                writeln!(&mut out, "      vertex {x} {y} {z}\r").unwrap();
+            }
+            out.push_str("    endloop\r\n  endfacet\r\n");
+        }
+        write!(&mut out, "endsolid {name}\r\n").unwrap();
+        out
+    }
+
+    fn pair(name_a: &str, name_b: &str) -> String {
+        format!(
+            "{}{}",
+            solid(name_a, &tetra(1.)),
+            solid(name_b, &tetra(-1.))
+        )
+    }
+
+    #[test]
+    fn ascii_stl_touching_solid_blocks_keep_their_own_topology() {
+        for (a, b) in [("upper", "lower"), ("part", "part"), ("", "")] {
+            let text = format!("\u{feff}{}", pair(a, b));
+            let mesh = parse_stl(text.as_bytes(), &|| false).unwrap();
+            assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 8));
+            assert!(audit(&mesh, &|| false).unwrap().closed_oriented());
+            let islands = split_islands(&mesh, &|| false).unwrap();
+            assert_eq!(islands.len(), 2);
+            for island in islands {
+                assert_eq!((island.vertices.len(), island.triangles.len()), (4, 4));
+                assert!(audit(&island, &|| false).unwrap().closed_oriented());
+                assert!((signed_volume(&island, &|| false).unwrap() - 1. / 6.).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn one_ascii_solid_and_binary_keep_existing_position_welding() {
+        let both = [tetra(1.), tetra(-1.)].concat();
+        let ascii = solid("combined", &both);
+        let mut binary = vec![0u8; 80];
+        binary.extend_from_slice(&(both.len() as u32).to_le_bytes());
+        for triangle in &both {
+            binary.extend_from_slice(&[0u8; 12]);
+            for corner in triangle {
+                for coordinate in corner {
+                    binary.extend_from_slice(&(*coordinate as f32).to_le_bytes());
+                }
+            }
+            binary.extend_from_slice(&[0u8; 2]);
+        }
+        for file in [ascii.as_bytes(), &binary] {
+            let mesh = parse_stl(file, &|| false).unwrap();
+            assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (6, 8));
+            assert_eq!(audit(&mesh, &|| false).unwrap().non_manifold_edges, 1);
+        }
+    }
+
+    #[test]
+    fn empty_blocks_and_second_block_failure_do_not_change_atomic_import() {
+        let one = solid("first", &tetra(1.));
+        let empty = solid("empty", &[]);
+        let text = format!("{empty}{one}{empty}");
+        assert_eq!(
+            parse_stl(text.as_bytes(), &|| false).unwrap(),
+            parse_stl(one.as_bytes(), &|| false).unwrap()
+        );
+        let cropped = format!("{one}solid second\nfacet normal 0 0 1\n");
+        assert!(parse_stl(cropped.as_bytes(), &|| false).is_err());
+        assert!(parse_stl(text.as_bytes(), &|| true).is_err());
+    }
+}
