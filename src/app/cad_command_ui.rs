@@ -1082,4 +1082,282 @@ mod tests {
         assert!(!modal.is_open());
         assert_eq!(graph, changed);
     }
+
+    // The fixture uses real runner/egui cancellation paths, but controls
+    // worker delivery with a channel instead of timing sleeps.
+    fn assert_cancelled_modal(modal: &CommandUi) {
+        assert!(!modal.is_open());
+        assert!(modal.runner.kind().is_none());
+        assert!(modal.runner.args().is_empty());
+        assert!(modal.runner.next_step().is_none());
+        assert!(!modal.runner.pending());
+        assert!(modal.runner.preview().is_none());
+        assert!(modal.preview.is_none());
+        assert!(!modal.preview_presented);
+        assert!(modal.entry.is_empty());
+        assert_eq!(modal.numeric_unit, NumericUnit::default());
+        assert!(!modal.focus_entry);
+        assert!(!modal.ime_composing);
+        assert!(modal.message.is_none());
+    }
+
+    #[test]
+    fn cancel_fixture_all_drawing_input_prefixes_keep_document_and_repeat() {
+        use nodes::model::NodeKind;
+        use nodes::persistence::Project;
+
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [17., -4.]).unwrap();
+        let mut project = Project::new("取消 fixture", graph);
+        project.controls.push(number);
+        project.pan = [-20., 15.];
+        let mut modal = CommandUi::default();
+        let line = [Arg::Point([1., 2., 3.]), Arg::Point([4., 5., 6.])];
+        let box_args = [
+            Arg::Point([8., -3., 2.]),
+            Arg::Length(2.),
+            Arg::Length(3.),
+            Arg::Length(4.),
+        ];
+        modal
+            .runner
+            .start_with_args(CommandKind::Line, &line, &project.graph, 1, [0.; 2])
+            .unwrap();
+        let request = modal
+            .runner
+            .request_preview(&project.graph, 1, None)
+            .unwrap();
+        assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
+        modal.runner.confirm(&mut project.graph, 1).unwrap();
+        let before = project.clone();
+        let bytes = serde_json::to_vec(&project).unwrap();
+        let history = modal.runner.history().clone();
+
+        for (kind, args) in [
+            (CommandKind::Line, line.as_slice()),
+            (CommandKind::Box, box_args.as_slice()),
+        ] {
+            for prefix in 0..=args.len() {
+                let ctx = egui::Context::default();
+                modal.open();
+                modal
+                    .runner
+                    .start(kind, &project.graph, 2, [0.; 2])
+                    .unwrap();
+                for &arg in &args[..prefix] {
+                    modal.runner.submit(arg).unwrap();
+                }
+                modal.entry = "123".into();
+                modal.numeric_unit = NumericUnit::Inch;
+                modal.message = Some("fixture draft".into());
+                let outcome = frame(&ctx, &mut modal, &mut project.graph, 2, vec![]);
+                assert!(outcome.is_none());
+                let outcome = frame(&ctx, &mut modal, &mut project.graph, 2, vec![escape()]);
+                assert!(outcome.is_none());
+                assert_cancelled_modal(&modal);
+                assert_eq!(project, before);
+                assert_eq!(serde_json::to_vec(&project).unwrap(), bytes);
+                assert_eq!(modal.runner.history(), &history);
+                assert_eq!(modal.runner.last(), Some(CommandKind::Line));
+                assert!(modal.runner.confirm(&mut project.graph, 2).is_err());
+
+                modal.open();
+                modal.runner.repeat(&project.graph, 2, [0.; 2]).unwrap();
+                assert_eq!(modal.runner.kind(), Some(CommandKind::Line));
+                assert!(modal.runner.args().is_empty());
+                assert!(modal.entry.is_empty());
+                assert_eq!(modal.numeric_unit, NumericUnit::default());
+                assert!(modal.runner.preview().is_none());
+                modal.cancel();
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_fixture_late_worker_replies_do_not_contaminate_next_command() {
+        for success in [true, false] {
+            let ctx = egui::Context::default();
+            let mut graph = Graph::default();
+            graph.add(nodes::model::NodeKind::Point, [3., 4.]).unwrap();
+            let before = graph.clone();
+            let mut modal = CommandUi::default();
+            modal.open();
+            let line = [Arg::Point([1., 2., 3.]), Arg::Point([4., 5., 6.])];
+            modal
+                .runner
+                .start_with_args(CommandKind::Line, &line, &graph, 1, [0.; 2])
+                .unwrap();
+            let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+            let ticket = request.ticket();
+            let prepared = request.run(&|| false).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            modal.job = Some(Job {
+                ticket,
+                cancelled: Arc::clone(&cancelled),
+                receiver,
+            });
+            assert!(modal.runner.pending());
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+            assert_cancelled_modal(&modal);
+            assert!(cancelled.load(Ordering::Relaxed));
+            assert_eq!(graph, before);
+
+            // The old job occupies the existing single-worker slot until
+            // its reply is drained. The next command can still collect input.
+            modal.open();
+            modal
+                .runner
+                .start(CommandKind::Box, &graph, 1, [0.; 2])
+                .unwrap();
+            let new_point = Arg::Point([-7., 8., 9.]);
+            modal.runner.submit(new_point).unwrap();
+            let reply = if success {
+                Ok(prepared)
+            } else {
+                Err("late cancelled worker".into())
+            };
+            assert!(sender.send(reply).is_ok());
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+            assert!(modal.is_open());
+            assert!(modal.job.is_none());
+            assert_eq!(modal.runner.kind(), Some(CommandKind::Box));
+            assert_eq!(modal.runner.args(), &[new_point]);
+            assert!(!modal.runner.pending());
+            assert!(modal.runner.preview().is_none());
+            assert!(modal.preview.is_none());
+            assert!(!modal.preview_presented);
+            assert!(modal.message.is_none());
+            assert!(modal.runner.history().is_empty());
+            assert_eq!(graph, before);
+        }
+    }
+
+    #[test]
+    fn cancel_fixture_rendered_preview_is_discarded_then_fresh_line_confirms() {
+        use nodes::engine::Evaluator;
+        use nodes::model::Value;
+
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        graph.add(nodes::model::NodeKind::Point, [3., 4.]).unwrap();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        let args = [
+            Arg::Point([2., 3., 4.]),
+            Arg::Length(2.),
+            Arg::Length(3.),
+            Arg::Length(4.),
+        ];
+        modal
+            .runner
+            .start_with_args(CommandKind::Box, &args, &graph, 1, [0.; 2])
+            .unwrap();
+        let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+        let ticket = request.ticket();
+        let prepared = request.run(&|| false).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        modal.job = Some(Job {
+            ticket,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            receiver,
+        });
+        assert!(sender.send(Ok(prepared)).is_ok());
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+        let items = modal.preview.as_ref().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(&items[0].tree, modal.runner.preview().unwrap());
+        assert!(modal.preview_presented);
+        assert_eq!(graph, before);
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+        assert_cancelled_modal(&modal);
+        assert!(modal.job.is_none());
+        assert!(modal.runner.confirm(&mut graph, 1).is_err());
+        assert!(modal.runner.history().is_empty());
+        assert_eq!(graph, before);
+
+        modal.open();
+        modal
+            .runner
+            .start(CommandKind::Line, &graph, 1, [0.; 2])
+            .unwrap();
+        assert!(modal.runner.args().is_empty());
+        assert!(modal.preview.is_none());
+        let start = [-12., 7., 3.];
+        let end = [-6., 7., 3.];
+        modal.runner.submit(Arg::Point(start)).unwrap();
+        modal.runner.submit(Arg::Point(end)).unwrap();
+        let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
+        let expected = modal.runner.preview().unwrap().clone();
+        let output = modal.runner.confirm(&mut graph, 1).unwrap();
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        let tree = result.outputs[&output].as_ref().unwrap();
+        assert_eq!(tree, &expected);
+        let Value::Curve(curve) = tree.branches.values().flatten().next().unwrap() else {
+            panic!("expected line");
+        };
+        assert_eq!(curve.points.first(), Some(&start));
+        assert_eq!(curve.points.last(), Some(&end));
+        assert_eq!(graph.nodes.len(), before.nodes.len() + 3);
+        assert_eq!(modal.runner.history().len(), 1);
+        assert_eq!(modal.runner.last(), Some(CommandKind::Line));
+    }
+
+    #[test]
+    fn cancel_fixture_selection_argument_must_be_explicitly_resubmitted() {
+        use nodes::model::NodeKind;
+
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::ExactBox, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::ExactBox, [12., 0.]).unwrap();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat: false,
+        };
+        for selected in [first, second] {
+            let ctx = egui::Context::default();
+            modal.open();
+            modal
+                .runner
+                .start(CommandKind::MoveBrep, &graph, 1, [0.; 2])
+                .unwrap();
+            assert!(modal.runner.args().is_empty());
+            assert!(eligible_shape_arg(&modal.runner, None, &graph).is_none());
+            let outcome =
+                frame_with_selection(&ctx, &mut modal, &mut graph, 1, Some(selected), vec![]);
+            assert!(outcome.is_none());
+            assert!(modal.runner.args().is_empty());
+            let outcome = frame_with_selection(
+                &ctx,
+                &mut modal,
+                &mut graph,
+                1,
+                Some(selected),
+                vec![enter()],
+            );
+            assert!(outcome.is_none());
+            assert_eq!(modal.runner.args(), &[Arg::BrepNode(selected)]);
+            modal.entry = "10, 0, 0".into();
+            let outcome = frame_with_selection(
+                &ctx,
+                &mut modal,
+                &mut graph,
+                1,
+                Some(selected),
+                vec![escape()],
+            );
+            // The app only changes its selection on Some(Ok(id)).
+            assert!(outcome.is_none());
+            assert_cancelled_modal(&modal);
+            assert_eq!(graph, before);
+        }
+    }
 }
