@@ -5264,7 +5264,10 @@ mod premium_tests {
         test.frame(vec![egui::Event::PointerMoved(output)]);
         test.frame(vec![WireDragTest::button(output, true)]);
         test.frame(vec![wire_escape(true)]);
-        test.frame(vec![wire_escape(false), WireDragTest::button(output, false)]);
+        test.frame(vec![
+            wire_escape(false),
+            WireDragTest::button(output, false),
+        ]);
         assert!(test.canvas.connecting.is_none());
         assert!(!test.canvas.wire_drag && !test.canvas.wire_cancelled_until_release);
         assert_eq!(test.project.graph, before);
@@ -5347,7 +5350,10 @@ mod premium_tests {
         assert_eq!(test.canvas.selected, BTreeSet::from([other]));
         test.begin_drag();
         let out = test.release(at, egui::Event::PointerMoved(at));
-        assert_eq!(test.project.graph.node(relay).unwrap().inputs["value"], source);
+        assert_eq!(
+            test.project.graph.node(relay).unwrap().inputs["value"],
+            source
+        );
         assert_eq!(test.source_of(1), Some(old));
         assert!(out.error.is_none() && out.drop_wire.is_none());
     }
