@@ -2074,9 +2074,8 @@ mod tests {
 
     #[test]
     fn range_slider_keeps_exact_endpoints_and_integer_bounds() {
-        let slider = |t, lo, hi, integer| {
-            scalar(run(K::ParamRangeSlider, &nums(&[t, lo, hi, integer])))
-        };
+        let slider =
+            |t, lo, hi, integer| scalar(run(K::ParamRangeSlider, &nums(&[t, lo, hi, integer])));
         assert_eq!(slider(0., -0.0, 5., 0.).to_bits(), (-0.0f64).to_bits());
         assert_eq!(slider(1., BIG, 0.00001, 0.), 0.00001);
         assert_eq!(slider(0., 0.2, 2.8, 1.), 1.);
