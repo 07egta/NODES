@@ -415,7 +415,13 @@ fn evaluate_point_uv(s: &Surface, u: f64, v: f64, mode: f64) -> Result<[f64; 3],
         0. => (u, v),
         1. => match s.exact_form()? {
             crate::surface_kernel::ExactSurface::Nurbs {
-                nu, nv, pu, pv, ku, kv, ..
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
             } => (
                 native_evaluation_axis(u, &ku, pu, nu)?,
                 native_evaluation_axis(v, &kv, pv, nv)?,
