@@ -6302,7 +6302,11 @@ pub(crate) fn parameter_track<'a>(
         response.on_hover_ui(|ui| {
             ui.label(format!("スライダー範囲: {} ～ {}", range.0, range.1));
             ui.label(format!("刻み: {}", spec.step));
-            ui.label(if spec.integer { "整数モード" } else { "小数モード" });
+            ui.label(if spec.integer {
+                "整数モード"
+            } else {
+                "小数モード"
+            });
             ui.label(format!("入力の上下限: {} ～ {}", spec.min, spec.max));
             ui.label("表示範囲外の値は数値欄から直接入力できます。");
         })
