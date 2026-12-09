@@ -243,9 +243,10 @@ mod tests {
         let mut expected_v = IntervalTree::new();
         for (i, (values, [u0, u1], [v0, v1])) in cases.into_iter().enumerate() {
             let path = vec![3, 2 * i as u32 + 1];
-            input
-                .branches
-                .insert(path.clone(), values.into_iter().map(Value::Number).collect());
+            input.branches.insert(
+                path.clone(),
+                values.into_iter().map(Value::Number).collect(),
+            );
             expected_u.insert(path.clone(), vec![Interval { start: u0, end: u1 }]);
             expected_v.insert(path, vec![Interval { start: v0, end: v1 }]);
         }
