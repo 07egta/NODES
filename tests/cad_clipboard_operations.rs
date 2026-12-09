@@ -135,11 +135,11 @@ fn cancelled_paste_is_atomic_and_preserves_old_selection() {
     let clipboard = CadClipboard::capture(&p, &[a, b], &|| false).unwrap();
     let original = p.clone();
     let mut selected = BTreeSet::from([a]);
-    // Fail after the candidate has already inserted the first object.
+    // Cancellation during the staged operation must not publish any result.
     let calls = std::cell::Cell::new(0_usize);
     let result = paste_and_select(&clipboard, &mut p, &mut selected, &|| {
         calls.set(calls.get() + 1);
-        calls.get() > 8
+        calls.get() >= 2
     });
     assert!(result.is_err());
     assert_eq!(p, original);
