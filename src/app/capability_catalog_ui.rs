@@ -28,7 +28,11 @@ impl Tab {
 // Presentation-only descriptions of the existing nodes-cli usage, not a new
 // capability registry. The fixture checks every signature against CLI help.
 const OPERATIONS: &[(Tab, &str, &str)] = &[
-    (Tab::Read, "catalog", "入力不要。許可済みノードと入力仕様を取得。"),
+    (
+        Tab::Read,
+        "catalog",
+        "入力不要。許可済みノードと入力仕様を取得。",
+    ),
     (
         Tab::Read,
         "validate PROJECT.morph",
@@ -156,7 +160,12 @@ impl CapabilityCatalogWindow {
         let pages = matches.len().div_ceil(PAGE_SIZE).max(1);
         self.page = self.page.min(pages - 1);
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{} 件 / {}/{}", matches.len(), self.page + 1, pages));
+            ui.label(format!(
+                "{} 件 / {}/{}",
+                matches.len(),
+                self.page + 1,
+                pages
+            ));
             if ui
                 .add_enabled(self.page > 0, egui::Button::new("前へ"))
                 .clicked()
@@ -401,7 +410,11 @@ mod tests {
         window.page = usize::MAX;
         let texts = rendered(|ui| window.contents(ui));
         assert!(texts.iter().any(|text| text == SCOPE));
-        assert!(texts.iter().any(|text| text == "一致するノードがありません。"));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "一致するノードがありません。")
+        );
         assert_eq!(window.page, 0);
         assert!(window.catalog.is_some());
     }
