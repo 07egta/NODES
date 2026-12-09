@@ -30,15 +30,20 @@ fn frame(
     app.edits.begin(&app.project, pressed);
     edit(app);
     assert_eq!(
-        app.edits.finish(&app.project, down, false, &mut app.history),
+        app.edits
+            .finish(&app.project, down, false, &mut app.history),
         expected
     );
 }
 
 fn finish_restore(app: &mut NodesApp) {
-    assert!(app.suppress_history, "navigation did not restore a snapshot");
+    assert!(
+        app.suppress_history,
+        "navigation did not restore a snapshot"
+    );
     assert_eq!(
-        app.edits.finish(&app.project, false, true, &mut app.history),
+        app.edits
+            .finish(&app.project, false, true, &mut app.history),
         (false, false)
     );
     app.suppress_history = false;
@@ -154,7 +159,10 @@ fn completed_operations_restore_every_snapshot_in_both_directions() {
         );
         finish_restore(&mut app);
     }
-    assert!(!app.history.can_undo(), "an edit was split into extra steps");
+    assert!(
+        !app.history.can_undo(),
+        "an edit was split into extra steps"
+    );
     app.undo(&ctx);
     assert!(!app.suppress_history);
     assert_eq!(snapshot(&app), states[0]);
