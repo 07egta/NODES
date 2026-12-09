@@ -237,7 +237,13 @@ fn geometry_progress(graph: &Graph, evaluation: Option<&Evaluation>) -> (usize, 
     if circles.is_empty() {
         return (1, Vec::new());
     }
-    if ids(NodeKind::PlaneSurface, DataType::Surface, &["width", "depth"]).is_empty() {
+    if ids(
+        NodeKind::PlaneSurface,
+        DataType::Surface,
+        &["width", "depth"],
+    )
+    .is_empty()
+    {
         return (2, Vec::new());
     }
     let number_ids = ids(NodeKind::Number, DataType::Number, &["value"]);
