@@ -244,6 +244,51 @@ fn note_fill() -> Color32 {
     theme::note_fill()
 }
 
+/// Keep the existing inline note editor inside the visible canvas. TextEdit
+/// grows to fit multiline text; a bounded scroll area keeps the caret reachable
+/// even when a Japanese paragraph is taller than the window.
+fn note_text_editor(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    text_id: Id,
+    viewport: Rect,
+    zoom: f32,
+    reset_scroll: bool,
+) -> egui::scroll_area::ScrollAreaOutput<egui::Response> {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id(("note_editor", text_id))
+            .max_rect(viewport)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("note_body")
+                .max_height(viewport.height())
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..Default::default()
+                });
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .id(text_id)
+                        .font(FontId::proportional(12. * zoom))
+                        .frame(false)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                )
+            })
+        },
+    )
+    .inner
+}
+
 fn height(node: &Node) -> f32 {
     if node.kind == NodeKind::Reroute {
         return DOT_H;
@@ -2708,7 +2753,8 @@ impl GraphCanvas {
                 (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
             let text_id = ui.make_persistent_id(("note_text", ni));
-            if editing && !rect.intersects(nr) {
+            let editor_rect = nr.shrink(6. * p.zoom).intersect(rect);
+            if editing && !editor_rect.is_positive() {
                 // Hidden text widgets must not hold focus or return in edit mode.
                 ui.memory_mut(|memory| memory.surrender_focus(text_id));
                 self.editing_note = None;
@@ -2732,14 +2778,15 @@ impl GraphCanvas {
             );
             if editing {
                 if let Some(n) = p.graph.notes.get_mut(ni) {
-                    let te = ui.put(
-                        nr.shrink(6. * p.zoom),
-                        egui::TextEdit::multiline(&mut n.text)
-                            .id(text_id)
-                            .font(FontId::proportional(12. * p.zoom))
-                            .frame(false)
-                            .desired_width(width - 12. * p.zoom),
-                    );
+                    let te = note_text_editor(
+                        ui,
+                        &mut n.text,
+                        text_id,
+                        editor_rect,
+                        p.zoom,
+                        self.note_focus,
+                    )
+                    .inner;
                     if n.text.len() > MAX_NOTE_BYTES {
                         n.text = annotations::truncate_bytes(&n.text, MAX_NOTE_BYTES);
                     }
@@ -2747,7 +2794,20 @@ impl GraphCanvas {
                         te.request_focus();
                         self.note_focus = false;
                     } else if te.lost_focus() {
-                        self.editing_note = None;
+                        // Clicking/dragging the scrollbar is part of editing,
+                        // not an instruction to close the editor.
+                        let inside_press = ui.input(|i| {
+                            i.raw.focused
+                                && i.pointer.any_down()
+                                && i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|pos| editor_rect.contains(pos))
+                        });
+                        if inside_press {
+                            te.request_focus();
+                        } else {
+                            self.editing_note = None;
+                        }
                     }
                 }
                 continue;
@@ -4325,6 +4385,106 @@ mod premium_tests {
         assert_eq!(f.canvas.editing_note, Some(0));
     }
 
+    fn note_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn japanese_note_can_be_created_edited_cleared_and_moved() {
+        let mut f = NoteFixture::new();
+        f.project.graph.notes.clear();
+        let index = annotations::add_note(&mut f.project.graph, "", [620., 100.]).unwrap();
+        assert_eq!(index, 0);
+        f.canvas.edit_note(index);
+        f.frame(vec![]);
+        f.frame(vec![]);
+        assert!(f.ctx.wants_keyboard_input());
+
+        let text = "日本語の説明とメモ\n".repeat(100);
+        assert!(text.len() < MAX_NOTE_BYTES);
+        f.frame(vec![egui::Event::Paste(text.clone())]);
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        assert_eq!(f.project.graph.notes[0].text, text);
+        assert_eq!(f.canvas.editing_note, Some(0));
+
+        f.frame(vec![
+            note_key(egui::Key::A, egui::Modifiers::COMMAND),
+            note_key(egui::Key::Backspace, egui::Modifiers::NONE),
+        ]);
+        f.frame(vec![]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+        assert!(f.project.graph.validate().is_ok());
+
+        // Clicking away ends editing; the empty placeholder remains draggable.
+        let outside = f.canvas.last_rect.unwrap().left_top() + egui::vec2(20., 20.);
+        f.frame(vec![egui::Event::PointerMoved(outside)]);
+        f.button(outside, true);
+        f.button(outside, false);
+        f.frame(vec![]);
+        assert_eq!(f.canvas.editing_note, None);
+        let pos = f.point();
+        f.frame(vec![egui::Event::PointerMoved(pos)]);
+        f.button(pos, true);
+        let end = pos + egui::vec2(50., 20.);
+        f.frame(vec![egui::Event::PointerMoved(end)]);
+        f.button(end, false);
+        assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+    }
+
+    #[test]
+    fn long_note_editor_has_scrollable_content_inside_visible_canvas() {
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(egui::pos2(24., 36.), egui::vec2(190., 100.));
+        let mut text = "日本語の説明\n".repeat(100);
+        let mut scrolled = false;
+        for frame in 0..8 {
+            let events = match frame {
+                2 => vec![egui::Event::PointerMoved(viewport.center())],
+                3 => vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out = note_text_editor(
+                            ui,
+                            &mut text,
+                            Id::new("long_note_fixture"),
+                            viewport,
+                            1.,
+                            frame == 0,
+                        );
+                        assert!(out.inner_rect.height() <= viewport.height() + 1.);
+                        assert!(viewport.contains(out.inner_rect.min));
+                        assert!(viewport.expand(1.).contains(out.inner_rect.max));
+                        assert!(out.content_size.y > out.inner_rect.height() * 2.);
+                        scrolled |= out.state.offset.y > 0.;
+                    });
+                },
+            );
+        }
+        assert!(scrolled, "the wheel must scroll the note body");
+        assert_eq!(text, "日本語の説明\n".repeat(100));
+    }
+
     #[test]
     fn canvas_node_lookup_follows_reordered_and_replaced_graphs() {
         let mut graph = nodes::model::Graph::default();
@@ -4570,7 +4730,10 @@ mod premium_tests {
         frame(vec![egui::Event::PointerMoved(start)]);
         frame(vec![button(start, true)]);
         frame(vec![egui::Event::PointerMoved(end)]);
-        assert_eq!(canvas.selected, expected, "live marquee {start:?} -> {end:?}");
+        assert_eq!(
+            canvas.selected, expected,
+            "live marquee {start:?} -> {end:?}"
+        );
         assert!(canvas.box_start.is_some());
         wire_frame(ctx, canvas, project, shift, vec![button(end, false)]);
         assert_eq!(canvas.selected, expected, "released marquee");
@@ -4709,11 +4872,9 @@ mod premium_tests {
     #[test]
     fn marquee_clipping_excludes_invisible_cards_and_empty_rectangles() {
         let bounds = Rect::from_min_max(Pos2::ZERO, egui::pos2(100., 100.));
-        let selection = Rect::from_two_pos(egui::pos2(80., 70.), egui::pos2(140., 90.))
-            .intersect(bounds);
-        let card = |left, right| {
-            Rect::from_min_max(egui::pos2(left, 60.), egui::pos2(right, 85.))
-        };
+        let selection =
+            Rect::from_two_pos(egui::pos2(80., 70.), egui::pos2(140., 90.)).intersect(bounds);
+        let card = |left, right| Rect::from_min_max(egui::pos2(left, 60.), egui::pos2(right, 85.));
         assert!(marquee_hits_card(selection, card(90., 120.), bounds));
         assert!(marquee_hits_card(selection, card(60., 80.), bounds));
         assert!(!marquee_hits_card(selection, card(100., 120.), bounds));
@@ -4722,6 +4883,84 @@ mod premium_tests {
         assert!(!marquee_hits_card(line, card(90., 120.), bounds));
         let point = Rect::from_two_pos(egui::pos2(95., 75.), egui::pos2(95., 75.));
         assert!(!marquee_hits_card(point, card(90., 120.), bounds));
+    }
+
+    #[test]
+    fn marquee_containment_multiple_cards_and_blank_area() {
+        let (ctx, mut canvas, mut project, first, second) =
+            canvas_selection_fixture(NodeKind::Number, 1.);
+        let rect = canvas.last_rect.unwrap();
+        let pos = |x, y| rect.min + egui::vec2(x, y);
+        let first_min = pos(20., 90.);
+        let first_max = pos(310., 270.);
+        let second_min = pos(310., 90.);
+        let both_max = pos(600., 270.);
+        let before: Vec<_> = project
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.position))
+            .collect();
+
+        // Plain containment replaces the previous selection.
+        canvas.select_only(second);
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            first_min,
+            first_max,
+            false,
+            &[first],
+        );
+        // One Shift marquee adds a different fully contained card.
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            second_min,
+            both_max,
+            true,
+            &[first, second],
+        );
+        // A single reversed marquee selects both cards from an empty set.
+        canvas.selected.clear();
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            both_max,
+            first_min,
+            false,
+            &[first, second],
+        );
+        let empty_min = pos(20., 320.);
+        let empty_max = pos(120., 370.);
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            empty_min,
+            empty_max,
+            true,
+            &[first, second],
+        );
+        assert_marquee_drag(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            empty_max,
+            empty_min,
+            false,
+            &[],
+        );
+        let after: Vec<_> = project
+            .graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.position))
+            .collect();
+        assert_eq!(after, before);
     }
 
     #[test]
