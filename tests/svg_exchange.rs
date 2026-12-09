@@ -46,13 +46,20 @@ fn w3c_compact_path_grammar_oracles() {
 fn rotated_ellipse_and_nested_group_roundtrip() {
     let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="25.4mm" viewBox="-10 -5 40 20" preserveAspectRatio="none"><g transform="translate(1 2)" fill-rule="evenodd" fill="#234567"><g transform="matrix(1 0.2 0.4 1 0 0)"><path d="M0 0 A8 5 32 1 0 8 9 Z M2 3 Q4 9 6 3 Z"/></g></g></svg>"##;
     let doc = roundtrip(source);
-    let Geometry::Group(groups) = doc.root().geometry() else { panic!("root group") };
+    let Geometry::Group(groups) = doc.root().geometry() else {
+        panic!("root group")
+    };
     assert_eq!(groups[0].style().get("fill-rule"), Some("evenodd"));
     let paths = doc.curves_mm(&|| false).unwrap();
     assert_eq!(paths[0].subpaths.len(), 2);
     let first = &paths[0].subpaths[0];
     assert!(first.closed);
-    assert!(first.spans.iter().any(|c| c.degree() == 2 && c.weights().iter().any(|w| *w < 1.)));
+    assert!(
+        first
+            .spans
+            .iter()
+            .any(|c| c.degree() == 2 && c.weights().iter().any(|w| *w < 1.))
+    );
     let points = first.spans[0].control_points();
     let expected = [11. * 50.8 / 40., 25.4 - 7. * 25.4 / 20., 0.];
     for (a, b) in points[0].iter().zip(expected) {
@@ -71,6 +78,18 @@ fn reject_unbounded_depth_and_relative_viewport() {
     }
     nested.push_str("</svg>");
     assert!(parse_svg(nested.as_bytes(), &|| false).is_err());
-    assert!(parse_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%"/>"#, &|| false).is_err());
-    assert!(parse_svg(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 1"/>"#, &|| false).is_err());
+    assert!(
+        parse_svg(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%"/>"#,
+            &|| false
+        )
+        .is_err()
+    );
+    assert!(
+        parse_svg(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 0 1"/>"#,
+            &|| false
+        )
+        .is_err()
+    );
 }

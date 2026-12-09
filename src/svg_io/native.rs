@@ -1,8 +1,8 @@
 //! Convert static SVG outlines to native NURBS without tessellation.
 //! Rational quadratic spans represent elliptical arcs (up to rounding in f64).
 
-use super::{Affine, Aspect, Geometry, Node, Style, SvgDocument, length_px};
 use super::path::{Command, MAX_COMMANDS, Point, Res, finite};
+use super::{Affine, Aspect, Geometry, Node, Style, SvgDocument, length_px};
 use crate::curve_geometry::NurbsCurve;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +24,10 @@ fn point3(matrix: Affine, p: Point) -> Res<[f64; 3]> {
 }
 
 fn bezier(matrix: Affine, points: &[Point]) -> Res<NurbsCurve> {
-    let controls = points.iter().map(|&p| point3(matrix, p)).collect::<Res<Vec<_>>>()?;
+    let controls = points
+        .iter()
+        .map(|&p| point3(matrix, p))
+        .collect::<Res<Vec<_>>>()?;
     NurbsCurve::bezier(controls)
 }
 
@@ -48,7 +51,13 @@ struct ArcData {
 // of at most 90 degrees. The affine transform applies to the control points,
 // including shear/reflection, so the conic remains a conic.
 fn arc(matrix: Affine, start: Point, data: ArcData, out: &mut Vec<NurbsCurve>) -> Res<()> {
-    let ArcData { radii: [mut rx, mut ry], rotation, large, sweep, end } = data;
+    let ArcData {
+        radii: [mut rx, mut ry],
+        rotation,
+        large,
+        sweep,
+        end,
+    } = data;
     if start == end {
         return Ok(());
     }
@@ -84,7 +93,11 @@ fn arc(matrix: Affine, start: Point, data: ArcData, out: &mut Vec<NurbsCurve>) -
     let (ax, ay) = (ux - cx, uy - cy);
     let angle = ay.atan2(ax);
     let short = 2. * length.asin();
-    let magnitude = if large { std::f64::consts::TAU - short } else { short };
+    let magnitude = if large {
+        std::f64::consts::TAU - short
+    } else {
+        short
+    };
     let delta = if sweep { magnitude } else { -magnitude };
     if delta == 0. || !delta.is_finite() {
         return Err("SVG: unresolved arc angle".into());
@@ -103,9 +116,22 @@ fn arc(matrix: Affine, start: Point, data: ArcData, out: &mut Vec<NurbsCurve>) -
         let t = angle + i as f64 * step;
         let w = (step / 2.).cos();
         let control = ellipse(t + step / 2., w);
-        let b = if i + 1 == count { end } else { ellipse(t + step, 1.) };
-        let controls = vec![point3(matrix, a)?, point3(matrix, control)?, point3(matrix, b)?];
-        out.push(NurbsCurve::new(2, controls, vec![1., w, 1.], vec![0., 0., 0., 1., 1., 1.])?);
+        let b = if i + 1 == count {
+            end
+        } else {
+            ellipse(t + step, 1.)
+        };
+        let controls = vec![
+            point3(matrix, a)?,
+            point3(matrix, control)?,
+            point3(matrix, b)?,
+        ];
+        out.push(NurbsCurve::new(
+            2,
+            controls,
+            vec![1., w, 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )?);
         a = b;
     }
     Ok(())
@@ -160,8 +186,25 @@ fn curves(commands: &[Command], matrix: Affine, stop: &dyn Fn() -> bool) -> Res<
                 item.spans.push(bezier(matrix, &[current, c, d, p])?);
                 current = p;
             }
-            Command::Arc { radii, rotation, large, sweep, end } => {
-                arc(matrix, current, ArcData { radii, rotation, large, sweep, end }, &mut item.spans)?;
+            Command::Arc {
+                radii,
+                rotation,
+                large,
+                sweep,
+                end,
+            } => {
+                arc(
+                    matrix,
+                    current,
+                    ArcData {
+                        radii,
+                        rotation,
+                        large,
+                        sweep,
+                        end,
+                    },
+                    &mut item.spans,
+                )?;
                 current = end;
             }
             Command::Close => {
@@ -180,7 +223,12 @@ fn curves(commands: &[Command], matrix: Affine, stop: &dyn Fn() -> bool) -> Res<
     Ok(result)
 }
 
-fn visit(node: &Node, parent: Affine, stop: &dyn Fn() -> bool, out: &mut Vec<CurvePath>) -> Res<()> {
+fn visit(
+    node: &Node,
+    parent: Affine,
+    stop: &dyn Fn() -> bool,
+    out: &mut Vec<CurvePath>,
+) -> Res<()> {
     if stop() {
         return Err("SVG: cancelled".into());
     }
@@ -249,7 +297,9 @@ impl SvgDocument {
                 || k[..=degree].iter().any(|x| *x != a)
                 || k[k.len() - degree - 1..].iter().any(|x| *x != b)
             {
-                return Err("SVG: native curve is not a clamped polynomial NURBS of degree 1-3".into());
+                return Err(
+                    "SVG: native curve is not a clamped polynomial NURBS of degree 1-3".into(),
+                );
             }
             let mut refined = curve.clone();
             let mut i = degree + 1;
@@ -263,23 +313,29 @@ impl SvgDocument {
                     if stop() {
                         return Err("SVG: cancelled".into());
                     }
-                    insertion_work = insertion_work.checked_sub(refined.knots().len())
+                    insertion_work = insertion_work
+                        .checked_sub(refined.knots().len())
                         .ok_or("SVG: native Bézier decomposition work limit")?;
                     refined = refined.insert_knot(k[i])?;
                 }
                 i = j;
             }
-            let points = refined.control_points().into_iter().map(|[x, y, z]| {
-                if z != 0. {
-                    return Err("SVG: non-planar curve".into());
-                }
-                Ok([finite(x)?, finite(height - y)?])
-            }).collect::<Res<Vec<_>>>()?;
+            let points = refined
+                .control_points()
+                .into_iter()
+                .map(|[x, y, z]| {
+                    if z != 0. {
+                        return Err("SVG: non-planar curve".into());
+                    }
+                    Ok([finite(x)?, finite(height - y)?])
+                })
+                .collect::<Res<Vec<_>>>()?;
             if (points.len() - 1) % degree != 0 {
                 return Err("SVG: inconsistent Bézier decomposition".into());
             }
             let count = (points.len() - 1) / degree;
-            remaining_commands = remaining_commands.checked_sub(count + 1)
+            remaining_commands = remaining_commands
+                .checked_sub(count + 1)
                 .ok_or("SVG: path command limit")?;
             let mut commands = Vec::with_capacity(count + 1);
             commands.push(Command::Move(points[0]));
@@ -336,10 +392,16 @@ mod tests {
     #[test]
     fn quadratic_cubic_and_close_are_native_spans() {
         let src = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><g transform="translate(2 1)"><path d="M0 0 Q1 2 3 0 C4 1 5 2 6 0 Z M8 0 L9 0"/></g></svg>"#;
-        let paths = parse_svg(src.as_bytes(), &|| false).unwrap().curves_mm(&|| false).unwrap();
+        let paths = parse_svg(src.as_bytes(), &|| false)
+            .unwrap()
+            .curves_mm(&|| false)
+            .unwrap();
         let sub = &paths[0].subpaths[0];
         assert!(sub.closed);
-        assert_eq!(sub.spans.iter().map(NurbsCurve::degree).collect::<Vec<_>>(), [2, 3, 1]);
+        assert_eq!(
+            sub.spans.iter().map(NurbsCurve::degree).collect::<Vec<_>>(),
+            [2, 3, 1]
+        );
         let controls = sub.spans[0].control_points();
         for (a, b) in controls[1].iter().zip([3., 7., 0.]) {
             assert!((a - b).abs() < 1e-12);
@@ -350,7 +412,19 @@ mod tests {
     #[test]
     fn circle_quarter_is_rational_not_sampled() {
         let mut out = Vec::new();
-        arc(Affine::IDENTITY, [1., 0.], ArcData { radii: [1., 1.], rotation: 0., large: false, sweep: true, end: [0., 1.] }, &mut out).unwrap();
+        arc(
+            Affine::IDENTITY,
+            [1., 0.],
+            ArcData {
+                radii: [1., 1.],
+                rotation: 0.,
+                large: false,
+                sweep: true,
+                end: [0., 1.],
+            },
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(out.len(), 1);
         let c = &out[0];
         assert_eq!(c.degree(), 2);
@@ -368,7 +442,10 @@ mod tests {
         let curve = NurbsCurve::bezier(vec![[1., 2., 0.], [3., 4., 0.], [5., 2., 0.]]).unwrap();
         let doc = SvgDocument::from_beziers_mm(20., 10., std::slice::from_ref(&curve)).unwrap();
         let output = encode_svg(&doc, &|| false).unwrap();
-        let restored = parse_svg(output.as_bytes(), &|| false).unwrap().curves_mm(&|| false).unwrap();
+        let restored = parse_svg(output.as_bytes(), &|| false)
+            .unwrap()
+            .curves_mm(&|| false)
+            .unwrap();
         let actual = restored[0].subpaths[0].spans[0].control_points();
         for (a, b) in actual.iter().zip(curve.control_points()) {
             for (x, y) in a.iter().zip(b) {
@@ -379,9 +456,7 @@ mod tests {
 
     #[test]
     fn multispan_polynomial_export_preserves_exact_locus() {
-        let original = NurbsCurve::bezier(vec![
-            [0., 0., 0.], [2., 4., 0.], [4., 0., 0.],
-        ]).unwrap();
+        let original = NurbsCurve::bezier(vec![[0., 0., 0.], [2., 4., 0.], [4., 0., 0.]]).unwrap();
         let split = original.insert_knot(0.5).unwrap();
         let doc = SvgDocument::from_polynomial_nurbs_mm(10., 10., &[split], &|| false).unwrap();
         let restored = doc.curves_mm(&|| false).unwrap();
@@ -405,23 +480,31 @@ mod tests {
         let radii = [8.0, 2.0];
         let phi: f64 = 0.37;
         let (sin, cos) = phi.sin_cos();
-        let at = |angle: f64| [
-            center[0] + cos * radii[0] * angle.cos() - sin * radii[1] * angle.sin(),
-            center[1] + sin * radii[0] * angle.cos() + cos * radii[1] * angle.sin(),
-        ];
+        let at = |angle: f64| {
+            [
+                center[0] + cos * radii[0] * angle.cos() - sin * radii[1] * angle.sin(),
+                center[1] + sin * radii[0] * angle.cos() + cos * radii[1] * angle.sin(),
+            ]
+        };
         for sweep in [false, true] {
             for large in [false, true] {
                 let start_angle = 0.83;
                 let magnitude = if large { 4.7 } else { 1.1 };
                 let delta = if sweep { magnitude } else { -magnitude };
                 let mut out = Vec::new();
-                arc(Affine::IDENTITY, at(start_angle), ArcData {
-                    radii,
-                    rotation: phi.to_degrees(),
-                    large,
-                    sweep,
-                    end: at(start_angle + delta),
-                }, &mut out).unwrap();
+                arc(
+                    Affine::IDENTITY,
+                    at(start_angle),
+                    ArcData {
+                        radii,
+                        rotation: phi.to_degrees(),
+                        large,
+                        sweep,
+                        end: at(start_angle + delta),
+                    },
+                    &mut out,
+                )
+                .unwrap();
                 assert!(!out.is_empty() && out.len() <= 4);
                 for (i, piece) in out.iter().enumerate() {
                     let midpoint = piece.point(0.5).unwrap();
@@ -432,13 +515,19 @@ mod tests {
             }
         }
         let mut corrected = Vec::new();
-        arc(Affine::IDENTITY, [-2., 0.], ArcData {
-            radii: [1., 1.],
-            rotation: 0.,
-            large: false,
-            sweep: true,
-            end: [2., 0.],
-        }, &mut corrected).unwrap();
+        arc(
+            Affine::IDENTITY,
+            [-2., 0.],
+            ArcData {
+                radii: [1., 1.],
+                rotation: 0.,
+                large: false,
+                sweep: true,
+                end: [2., 0.],
+            },
+            &mut corrected,
+        )
+        .unwrap();
         assert_eq!(corrected.len(), 2);
         for piece in corrected {
             let p = piece.point(0.5).unwrap();

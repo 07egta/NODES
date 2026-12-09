@@ -40,12 +40,26 @@ fn run() -> Result<(), String> {
             let [width, height] = doc.dimensions_mm();
             let paths = doc.curves_mm(&|| false)?;
             let subpaths = paths.iter().map(|p| p.subpaths.len()).sum::<usize>();
-            let spans = paths.iter().flat_map(|p| &p.subpaths).map(|p| p.spans.len()).sum::<usize>();
-            let closed = paths.iter().flat_map(|p| &p.subpaths).filter(|p| p.closed).count();
-            println!("width_mm={width} height_mm={height} paths={} subpaths={subpaths} closed={closed} nurbs_spans={spans}", paths.len());
+            let spans = paths
+                .iter()
+                .flat_map(|p| &p.subpaths)
+                .map(|p| p.spans.len())
+                .sum::<usize>();
+            let closed = paths
+                .iter()
+                .flat_map(|p| &p.subpaths)
+                .filter(|p| p.closed)
+                .count();
+            println!(
+                "width_mm={width} height_mm={height} paths={} subpaths={subpaths} closed={closed} nurbs_spans={spans}",
+                paths.len()
+            );
             Ok(())
         }
-        _ => Err("Usage: nodes-svg --roundtrip INPUT.svg OUTPUT.svg | nodes-svg --inspect INPUT.svg".into()),
+        _ => Err(
+            "Usage: nodes-svg --roundtrip INPUT.svg OUTPUT.svg | nodes-svg --inspect INPUT.svg"
+                .into(),
+        ),
     }
 }
 

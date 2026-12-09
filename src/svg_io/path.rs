@@ -94,9 +94,12 @@ impl<'a> Scanner<'a> {
         let token = std::str::from_utf8(&self.input[start..self.at])
             .map_err(|_| "SVG: invalid numeric token")?;
         let value = finite(token.parse().map_err(|_| "SVG: invalid number")?)?;
-        if value == 0. && token.split(['e', 'E']).next().is_some_and(|m| {
-            m.bytes().any(|c| matches!(c, b'1'..=b'9'))
-        }) {
+        if value == 0.
+            && token
+                .split(['e', 'E'])
+                .next()
+                .is_some_and(|m| m.bytes().any(|c| matches!(c, b'1'..=b'9')))
+        {
             return Err("SVG: number underflows to zero".into());
         }
         Ok(value)
@@ -286,19 +289,42 @@ mod tests {
 
     #[test]
     fn shorthand_and_compact_flags() {
-        let p = parse_path("m1,2 3,4h2v-1q2 3 4 5t4 5c1 2 3 4 5 6s7 8 9 10a3 4 0 015 6z", &|| false)
-            .unwrap();
+        let p = parse_path(
+            "m1,2 3,4h2v-1q2 3 4 5t4 5c1 2 3 4 5 6s7 8 9 10a3 4 0 015 6z",
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(p[1], Command::Line([4.0, 6.0]));
         assert_eq!(p[4], Command::Quadratic([8.0, 8.0], [10.0, 10.0]));
         assert_eq!(p[5], Command::Quadratic([12.0, 12.0], [14.0, 15.0]));
-        assert_eq!(p[7], Command::Cubic([21.0, 23.0], [26.0, 29.0], [28.0, 31.0]));
-        assert!(matches!(p[8], Command::Arc { large: false, sweep: true, .. }));
+        assert_eq!(
+            p[7],
+            Command::Cubic([21.0, 23.0], [26.0, 29.0], [28.0, 31.0])
+        );
+        assert!(matches!(
+            p[8],
+            Command::Arc {
+                large: false,
+                sweep: true,
+                ..
+            }
+        ));
         assert_eq!(parse_path(&path_text(&p), &|| false).unwrap(), p);
     }
 
     #[test]
     fn reject_incomplete_or_invalid_commands() {
-        for bad in ["L1 2", "M1", "M,1 2", "M1,,2", "M1 2,", "M0 0 A1 1 0 2 1 3 4", "M1e 2", "M1e999 0", "M0 0 Z 1 2"] {
+        for bad in [
+            "L1 2",
+            "M1",
+            "M,1 2",
+            "M1,,2",
+            "M1 2,",
+            "M0 0 A1 1 0 2 1 3 4",
+            "M1e 2",
+            "M1e999 0",
+            "M0 0 Z 1 2",
+        ] {
             assert!(parse_path(bad, &|| false).is_err(), "{bad}");
         }
         assert!(parse_path("M0 0", &|| true).is_err());

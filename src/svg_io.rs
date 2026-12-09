@@ -1,7 +1,7 @@
 //! Static SVG exchange: a bounded vector document, not a web renderer.
 //! SVG path coordinates and group transforms remain intact on re-export.
-mod path;
 mod native;
+mod path;
 
 pub use native::{CurvePath, CurveSubpath};
 pub use path::{Command, Point, parse_path};
@@ -141,7 +141,12 @@ impl Style {
             "stroke-width" => value == "inherit" || length_px(value).is_ok_and(|v| v >= 0.),
             "stroke-linecap" => matches!(value, "butt" | "round" | "square" | "inherit"),
             "stroke-linejoin" => matches!(value, "miter" | "round" | "bevel" | "inherit"),
-            "stroke-miterlimit" => value == "inherit" || value.parse::<f64>().is_ok_and(|x| (1.0..=1e12).contains(&x)),
+            "stroke-miterlimit" => {
+                value == "inherit"
+                    || value
+                        .parse::<f64>()
+                        .is_ok_and(|x| (1.0..=1e12).contains(&x))
+            }
             _ => false,
         };
         if !valid {
@@ -153,8 +158,17 @@ impl Style {
 }
 
 const STYLE_KEYS: &[&str] = &[
-    "fill", "stroke", "color", "fill-rule", "opacity", "fill-opacity",
-    "stroke-opacity", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+    "fill",
+    "stroke",
+    "color",
+    "fill-rule",
+    "opacity",
+    "fill-opacity",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
 ];
 
 fn solid_paint(value: &str) -> bool {
@@ -178,21 +192,28 @@ fn solid_paint(value: &str) -> bool {
         "slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen ",
         "none transparent currentcolor inherit"
     );
-    if value.len() <= 32 && NAMES.split_ascii_whitespace().any(|name| name.eq_ignore_ascii_case(value)) {
+    if value.len() <= 32
+        && NAMES
+            .split_ascii_whitespace()
+            .any(|name| name.eq_ignore_ascii_case(value))
+    {
         return true;
     }
     for (prefix, count) in [("rgb(", 3), ("rgba(", 4)] {
         if let Some(body) = value.strip_prefix(prefix).and_then(|v| v.strip_suffix(')')) {
             let args: Vec<_> = body.split(',').collect();
-            return args.len() == count && args.iter().enumerate().all(|(i, s)| {
-                let s = s.trim();
-                let (number, limit) = if let Some(p) = s.strip_suffix('%') {
-                    (p, 100.)
-                } else {
-                    (s, if i == 3 { 1. } else { 255. })
-                };
-                number.parse::<f64>().is_ok_and(|x| (0.0..=limit).contains(&x))
-            });
+            return args.len() == count
+                && args.iter().enumerate().all(|(i, s)| {
+                    let s = s.trim();
+                    let (number, limit) = if let Some(p) = s.strip_suffix('%') {
+                        (p, 100.)
+                    } else {
+                        (s, if i == 3 { 1. } else { 255. })
+                    };
+                    number
+                        .parse::<f64>()
+                        .is_ok_and(|x| (0.0..=limit).contains(&x))
+                });
         }
     }
     false
@@ -278,7 +299,9 @@ impl Aspect {
         match self {
             Self::None => "none".into(),
             Self::Meet(x, y) => format!(
-                "x{}Y{} meet", ["Min", "Mid", "Max"][usize::from(x)], ["Min", "Mid", "Max"][usize::from(y)]
+                "x{}Y{} meet",
+                ["Min", "Mid", "Max"][usize::from(x)],
+                ["Min", "Mid", "Max"][usize::from(y)]
             ),
         }
     }
@@ -313,7 +336,12 @@ impl SvgDocument {
             Aspect::None => (sx, sy, 0., 0.),
             Aspect::Meet(x, y) => {
                 let s = sx.min(sy);
-                (s, s, (self.width_px - w * s) * f64::from(x) / 2., (self.height_px - h * s) * f64::from(y) / 2.)
+                (
+                    s,
+                    s,
+                    (self.width_px - w * s) * f64::from(x) / 2.,
+                    (self.height_px - h * s) * f64::from(y) / 2.,
+                )
             }
         };
         Affine::checked([sx, 0., 0., sy, dx - x * sx, dy - y * sy])
@@ -322,9 +350,16 @@ impl SvgDocument {
     // Root SVG transform is outside its viewBox transform. CAD has y up;
     // the bottom-left of the viewport becomes the CAD origin.
     fn root_mm(&self) -> Res<Affine> {
-        Affine([MM_PER_PX, 0., 0., -MM_PER_PX, 0., self.height_px * MM_PER_PX])
-            .then(self.root.transform)?
-            .then(self.viewport()?)
+        Affine([
+            MM_PER_PX,
+            0.,
+            0.,
+            -MM_PER_PX,
+            0.,
+            self.height_px * MM_PER_PX,
+        ])
+        .then(self.root.transform)?
+        .then(self.viewport()?)
     }
 }
 
@@ -342,7 +377,11 @@ fn attributes(attrs: Vec<OwnedAttribute>) -> Res<Attrs> {
 
 fn common(attrs: &mut Attrs, geometry: Geometry) -> Res<Node> {
     let id = attrs.remove("id");
-    let transform = attrs.remove("transform").map(|x| parse_transform(&x)).transpose()?.unwrap_or(Affine::IDENTITY);
+    let transform = attrs
+        .remove("transform")
+        .map(|x| parse_transform(&x))
+        .transpose()?
+        .unwrap_or(Affine::IDENTITY);
     let mut style = Style::default();
     for key in STYLE_KEYS {
         if let Some(value) = attrs.remove(*key) {
@@ -351,18 +390,29 @@ fn common(attrs: &mut Attrs, geometry: Geometry) -> Res<Node> {
     }
     if let Some(inline) = attrs.remove("style") {
         for property in inline.split(';').filter(|x| !x.trim().is_empty()) {
-            let (key, value) = property.split_once(':').ok_or("SVG: malformed inline style")?;
+            let (key, value) = property
+                .split_once(':')
+                .ok_or("SVG: malformed inline style")?;
             style.set(key.trim(), value)?;
         }
     }
     if let Some(key) = attrs.keys().next() {
         return Err(format!("SVG: unsupported attribute: {key}"));
     }
-    Ok(Node { id, transform, style, geometry })
+    Ok(Node {
+        id,
+        transform,
+        style,
+        geometry,
+    })
 }
 
 fn take_length(attrs: &mut Attrs, key: &str, default: f64) -> Res<f64> {
-    attrs.remove(key).map(|x| length_px(&x)).transpose().map(|x| x.unwrap_or(default))
+    attrs
+        .remove(key)
+        .map(|x| length_px(&x))
+        .transpose()
+        .map(|x| x.unwrap_or(default))
 }
 
 fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<Command>> {
@@ -381,13 +431,24 @@ fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<
             Line([take_length(attrs, "x2", 0.)?, take_length(attrs, "y2", 0.)?]),
         ],
         "polyline" | "polygon" => {
-            let values = numbers(&attrs.remove("points").unwrap_or_default(), 2 * MAX_COMMANDS)?;
+            let values = numbers(
+                &attrs.remove("points").unwrap_or_default(),
+                2 * MAX_COMMANDS,
+            )?;
             if values.len() % 2 != 0 {
                 return Err("SVG: odd coordinate count".into());
             }
-            let mut result: Vec<_> = values.chunks_exact(2).enumerate().map(|(i, p)| {
-                if i == 0 { Move([p[0], p[1]]) } else { Line([p[0], p[1]]) }
-            }).collect();
+            let mut result: Vec<_> = values
+                .chunks_exact(2)
+                .enumerate()
+                .map(|(i, p)| {
+                    if i == 0 {
+                        Move([p[0], p[1]])
+                    } else {
+                        Line([p[0], p[1]])
+                    }
+                })
+                .collect();
             if name == "polygon" && !result.is_empty() {
                 result.push(Close);
             }
@@ -411,18 +472,44 @@ fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<
             let (x2, y2) = (finite(x + w)?, finite(y + h)?);
             let (rx, ry) = (rx.min(w / 2.), ry.min(h / 2.));
             if rx == 0. || ry == 0. {
-                vec![Move([x, y]), Line([x2, y]), Line([x2, y2]), Line([x, y2]), Close]
+                vec![
+                    Move([x, y]),
+                    Line([x2, y]),
+                    Line([x2, y2]),
+                    Line([x, y2]),
+                    Close,
+                ]
             } else {
-                let arc = |end| Arc { radii: [rx, ry], rotation: 0., large: false, sweep: true, end };
-                vec![Move([x + rx, y]), Line([x2 - rx, y]), arc([x2, y + ry]), Line([x2, y2 - ry]),
-                    arc([x2 - rx, y2]), Line([x + rx, y2]), arc([x, y2 - ry]), Line([x, y + ry]), arc([x + rx, y]), Close]
+                let arc = |end| Arc {
+                    radii: [rx, ry],
+                    rotation: 0.,
+                    large: false,
+                    sweep: true,
+                    end,
+                };
+                vec![
+                    Move([x + rx, y]),
+                    Line([x2 - rx, y]),
+                    arc([x2, y + ry]),
+                    Line([x2, y2 - ry]),
+                    arc([x2 - rx, y2]),
+                    Line([x + rx, y2]),
+                    arc([x, y2 - ry]),
+                    Line([x, y + ry]),
+                    arc([x + rx, y]),
+                    Close,
+                ]
             }
         }
         "circle" | "ellipse" => {
             let x = take_length(attrs, "cx", 0.)?;
             let y = take_length(attrs, "cy", 0.)?;
             let rx = take_length(attrs, if name == "circle" { "r" } else { "rx" }, 0.)?;
-            let ry = if name == "circle" { rx } else { take_length(attrs, "ry", 0.)? };
+            let ry = if name == "circle" {
+                rx
+            } else {
+                take_length(attrs, "ry", 0.)?
+            };
             if rx < 0. || ry < 0. {
                 return Err("SVG: negative ellipse radius".into());
             }
@@ -431,7 +518,13 @@ fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<
             }
             let a = [finite(x + rx)?, y];
             let b = [finite(x - rx)?, y];
-            let arc = |end| Arc { radii: [rx, ry], rotation: 0., large: false, sweep: true, end };
+            let arc = |end| Arc {
+                radii: [rx, ry],
+                rotation: 0.,
+                large: false,
+                sweep: true,
+                end,
+            };
             vec![Move(a), arc(b), arc(a), Close]
         }
         _ => return Err(format!("SVG: unsupported element: {name}")),
@@ -461,7 +554,11 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
             return Err("SVG: cancelled".into());
         }
         match event.map_err(|e| format!("SVG: XML error: {e}"))? {
-            XmlEvent::StartElement { name, attributes: raw, .. } => {
+            XmlEvent::StartElement {
+                name,
+                attributes: raw,
+                ..
+            } => {
                 elements += 1;
                 if elements > MAX_ELEMENTS || stack.len() >= MAX_DEPTH {
                     return Err("SVG: element or nesting limit".into());
@@ -486,8 +583,16 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                         return Err("SVG: expected one svg root".into());
                     }
                     attrs.remove("version");
-                    let width_attr = attrs.remove("width").unwrap_or_else(|| "300px".into()).trim().to_owned();
-                    let height_attr = attrs.remove("height").unwrap_or_else(|| "150px".into()).trim().to_owned();
+                    let width_attr = attrs
+                        .remove("width")
+                        .unwrap_or_else(|| "300px".into())
+                        .trim()
+                        .to_owned();
+                    let height_attr = attrs
+                        .remove("height")
+                        .unwrap_or_else(|| "150px".into())
+                        .trim()
+                        .to_owned();
                     let w = length_px(&width_attr)?;
                     let h = length_px(&height_attr)?;
                     if w <= 0. || h <= 0. {
@@ -495,7 +600,9 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     }
                     let vb = if let Some(raw) = attrs.remove("viewBox") {
                         let v = numbers(&raw, 4)?;
-                        let a: [f64; 4] = v.try_into().map_err(|_| "SVG: viewBox needs four numbers")?;
+                        let a: [f64; 4] = v
+                            .try_into()
+                            .map_err(|_| "SVG: viewBox needs four numbers")?;
                         if a[2] <= 0. || a[3] <= 0. {
                             return Err("SVG: invalid viewBox dimensions".into());
                         }
@@ -503,7 +610,11 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     } else {
                         None
                     };
-                    let aspect = Aspect::parse(&attrs.remove("preserveAspectRatio").unwrap_or_else(|| "xMidYMid meet".into()))?;
+                    let aspect = Aspect::parse(
+                        &attrs
+                            .remove("preserveAspectRatio")
+                            .unwrap_or_else(|| "xMidYMid meet".into()),
+                    )?;
                     root_info = Some((w, h, width_attr, height_attr, vb, aspect));
                     Geometry::Group(Vec::new())
                 } else if tag == "g" {
@@ -516,7 +627,10 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     }
                     Geometry::Path(path)
                 };
-                if stack.last().is_some_and(|n| matches!(&n.geometry, Geometry::Path(_))) {
+                if stack
+                    .last()
+                    .is_some_and(|n| matches!(&n.geometry, Geometry::Path(_)))
+                {
                     return Err("SVG: geometry element cannot contain elements".into());
                 }
                 stack.push(common(&mut attrs, geometry)?);
@@ -533,13 +647,25 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
                     };
                     children.push(node);
                 } else {
-                    let (width_px, height_px, width_attr, height_attr, view_box, aspect) = root_info.take().ok_or("SVG: missing root")?;
-                    document = Some(SvgDocument { width_px, height_px, width_attr, height_attr, view_box, aspect, root: node });
+                    let (width_px, height_px, width_attr, height_attr, view_box, aspect) =
+                        root_info.take().ok_or("SVG: missing root")?;
+                    document = Some(SvgDocument {
+                        width_px,
+                        height_px,
+                        width_attr,
+                        height_attr,
+                        view_box,
+                        aspect,
+                        root: node,
+                    });
                 }
             }
             XmlEvent::Characters(s) if in_metadata || s.trim().is_empty() => {}
             XmlEvent::CData(_) if in_metadata => {}
-            XmlEvent::StartDocument { .. } | XmlEvent::EndDocument | XmlEvent::Comment(_) | XmlEvent::Whitespace(_) => {}
+            XmlEvent::StartDocument { .. }
+            | XmlEvent::EndDocument
+            | XmlEvent::Comment(_)
+            | XmlEvent::Whitespace(_) => {}
             _ => return Err("SVG: active content or unsupported text".into()),
         }
     }
@@ -549,7 +675,11 @@ pub fn parse_svg(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<SvgDocument> {
 }
 
 fn escape(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn write_common(out: &mut String, node: &Node) {
@@ -558,7 +688,11 @@ fn write_common(out: &mut String, node: &Node) {
     }
     if node.transform != Affine::IDENTITY {
         let [a, b, c, d, e, f] = node.transform.0;
-        write!(out, " transform=\"matrix({a:e} {b:e} {c:e} {d:e} {e:e} {f:e})\"").expect("String");
+        write!(
+            out,
+            " transform=\"matrix({a:e} {b:e} {c:e} {d:e} {e:e} {f:e})\""
+        )
+        .expect("String");
     }
     for (key, value) in &node.style.0 {
         write!(out, " {key}=\"{}\"", escape(value)).expect("String");
@@ -590,7 +724,11 @@ fn write_node(out: &mut String, node: &Node, stop: &dyn Fn() -> bool) -> Res<()>
 
 /// Deterministic static SVG output; groups and compound paths are not flattened.
 pub fn encode_svg(doc: &SvgDocument, stop: &dyn Fn() -> bool) -> Res<String> {
-    let mut out = format!("<svg xmlns=\"{NS}\" width=\"{}\" height=\"{}\"", escape(&doc.width_attr), escape(&doc.height_attr));
+    let mut out = format!(
+        "<svg xmlns=\"{NS}\" width=\"{}\" height=\"{}\"",
+        escape(&doc.width_attr),
+        escape(&doc.height_attr)
+    );
     if let Some([x, y, w, h]) = doc.view_box {
         write!(out, " viewBox=\"{x:e} {y:e} {w:e} {h:e}\"").expect("String");
     }
@@ -632,27 +770,51 @@ mod tests {
 
     #[test]
     fn viewport_and_transform_oracles() {
-        let doc = parse(r#"<svg xmlns="http://www.w3.org/2000/svg" width="96px" height="96px" viewBox="0 0 100 50"><g transform="translate(10 20) scale(2)"><path d="M1 2 L3 4"/></g></svg>"#);
+        let doc = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="96px" height="96px" viewBox="0 0 100 50"><g transform="translate(10 20) scale(2)"><path d="M1 2 L3 4"/></g></svg>"#,
+        );
         let viewport = doc.root_mm().unwrap();
         let p = viewport.apply([0., 0.]).unwrap();
         assert!((p[0]).abs() < 1e-12 && (p[1] - 19.05).abs() < 1e-12);
-        assert_eq!(parse_transform("translate(10 20) scale(2)").unwrap().apply([1., 2.]).unwrap(), [12., 24.]);
+        assert_eq!(
+            parse_transform("translate(10 20) scale(2)")
+                .unwrap()
+                .apply([1., 2.])
+                .unwrap(),
+            [12., 24.]
+        );
         assert!(parse_transform("scale(1),").is_err());
     }
 
     #[test]
     fn reject_active_or_visually_unsupported_content() {
         for body in [
-            "<script/>", "<image href=\"https://example.invalid/a\"/>", "<use href=\"#a\"/>",
-            "<path d=\"M0 0\" onclick=\"evil()\"/>", "<path fill=\"url(#paint)\"/>",
-            "<path style=\"display:none\" d=\"M0 0\"/>", "<text>abc</text>",
+            "<script/>",
+            "<image href=\"https://example.invalid/a\"/>",
+            "<use href=\"#a\"/>",
+            "<path d=\"M0 0\" onclick=\"evil()\"/>",
+            "<path fill=\"url(#paint)\"/>",
+            "<path style=\"display:none\" d=\"M0 0\"/>",
+            "<text>abc</text>",
             "<g clip-path=\"url(#clip)\"/>",
         ] {
             let text = format!("<svg xmlns=\"{NS}\">{body}</svg>");
             assert!(parse_svg(text.as_bytes(), &|| false).is_err(), "{body}");
         }
-        assert!(parse_svg(b"<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///a'>]><svg/>", &|| false).is_err());
-        assert!(parse_svg(b"<?xml-stylesheet href='https://example.invalid/a'?><svg/>", &|| false).is_err());
+        assert!(
+            parse_svg(
+                b"<!DOCTYPE svg [<!ENTITY x SYSTEM 'file:///a'>]><svg/>",
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(
+            parse_svg(
+                b"<?xml-stylesheet href='https://example.invalid/a'?><svg/>",
+                &|| false
+            )
+            .is_err()
+        );
         assert!(parse_svg(&vec![b' '; MAX_SVG_BYTES + 1], &|| false).is_err());
         assert!(parse_svg(format!("<svg xmlns=\"{NS}\"/>").as_bytes(), &|| true).is_err());
     }
