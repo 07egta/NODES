@@ -222,7 +222,9 @@ pub fn preview_brep_heal(b: &BrepValue, tolerance: f64, stop: Stop) -> R<(BrepVa
     {
         // Closed edge incidence is necessary, not a solid validity certificate.
         // Run the same existing kernel check as for a newly closed candidate.
-        let issues = kernel("修復不要な閉殻の検証", stop, || Ok(b.body().validity()))?;
+        let issues = kernel("修復不要な閉殻の検証", stop, || {
+            Ok(b.body().validity())
+        })?;
         if !issues.is_empty() {
             return Err(reject(&format!(
                 "閉殻の既存カーネル検証で異常: {}",
