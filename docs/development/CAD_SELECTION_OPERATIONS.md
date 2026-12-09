@@ -1,6 +1,6 @@
 # Independent CAD selection operation boundary
 
-Draft only. Do not merge to main or parent. Starting main `81d759c0149ca1969e0fa13d98c2c6f274322ab2`. Stacked on #1865 `e6db67328cc12b00a450590e0912e3dae1a8f4e0`, which already owns native ObjectId eligibility (including layer/object visibility and locks). #1128 is the workspace shell, #1134/#1471 own the scene/layers. #1018 owns graph-preview NodeId picking. #1680 owns list filtering/single selection and #1801/#1803 own performance audits. None of these provides the integrated independent viewport picker on starting main.
+Draft only. Do not merge to main or parent. Starting main `81d759c0149ca1969e0fa13d98c2c6f274322ab2`. Stacked on #1865 `324d71c04647faf4b68565330b8af3bd2366c0e0` (advanced from `e6db67328cc12b00a450590e0912e3dae1a8f4e0` during work; its real geometry fixtures and formatting changes were retained), which already owns native ObjectId eligibility (including layer/object visibility and locks). #1128 is the workspace shell, #1134/#1471 own the scene/layers. #1018 owns graph-preview NodeId picking. #1680 owns list filtering/single selection and #1801/#1803 own performance audits. None of these provides the integrated independent viewport picker on starting main.
 
 ## Contract
 
