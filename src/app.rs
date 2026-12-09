@@ -6560,6 +6560,10 @@ mod numeric_editor_tests;
 mod viewport_cache_tests;
 
 #[cfg(test)]
+#[path = "crash_recovery_dialog_tests.rs"]
+mod crash_recovery_dialog_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
