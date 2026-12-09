@@ -66,10 +66,7 @@ fn context() -> egui::Context {
     // Prime the context before timing initial scene adoption.
     let _ = ctx.run(
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(SCREEN[0], SCREEN[1]),
-            )),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::from(SCREEN))),
             ..Default::default()
         },
         |ctx| {
@@ -95,10 +92,7 @@ fn frame(ctx: &egui::Context, view: &mut Viewport, items: &Arc<Vec<PreviewItem>>
     let start = Instant::now();
     let output = ctx.run(
         egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(SCREEN[0], SCREEN[1]),
-            )),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::from(SCREEN))),
             ..Default::default()
         },
         |ctx| {
@@ -235,6 +229,92 @@ fn benchmark_viewport_frame_scaling() {
         println!(
             "VIEWPORT_FRAME_SCALING {}",
             measure("preview_object_count", 128, tiles, SAMPLES)
+        );
+    }
+}
+
+/// Generate public, synthetic .morph + OBJ files for native Windows capture.
+/// An explicitly named, nonexistent directory is mandatory. No existing files
+/// are replaced; the generated project is tied to its absolute OBJ paths.
+#[test]
+#[ignore = "manual native benchmark fixture export"]
+fn export_viewport_scaling_native_fixtures() {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, NodeKind};
+    use std::io::{BufWriter, Write};
+
+    let destination = std::path::PathBuf::from(
+        std::env::var_os("NODES_VIEWPORT_FIXTURE_DIR").expect("set new fixture directory"),
+    );
+    std::fs::create_dir(&destination).expect("fixture directory must be new");
+    let destination = destination.canonicalize().unwrap();
+
+    for (series, side, tiles) in [
+        ("triangles", 16, 1),
+        ("triangles", 64, 1),
+        ("triangles", 128, 1),
+        ("triangles", 224, 1),
+        ("triangles", 256, 1),
+        ("triangles", 316, 1),
+        ("triangles", 320, 1),
+        ("objects", 128, 4),
+        ("objects", 128, 16),
+        ("objects", 128, 32),
+    ] {
+        let stem = format!("{series}-{side}-{tiles}");
+        let dir = destination.join(&stem);
+        std::fs::create_dir(&dir).unwrap();
+        let mut graph = Graph::default();
+        let mut output_ids = Vec::new();
+        let items = patch(side, tiles);
+        for (index, item) in items.iter().enumerate() {
+            let value = item.tree.branches.values().flatten().next().unwrap();
+            let Value::Mesh(mesh) = value else {
+                panic!("patch must contain a mesh");
+            };
+            let obj = dir.join(format!("mesh-{index}.obj"));
+            let mut writer = BufWriter::new(std::fs::File::create_new(&obj).unwrap());
+            for [x, y, z] in &mesh.vertices {
+                writeln!(writer, "v {x} {y} {z}").unwrap();
+            }
+            for [a, b, c] in &mesh.triangles {
+                writeln!(writer, "f {} {} {}", a + 1, b + 1, c + 1).unwrap();
+            }
+            writer.flush().unwrap();
+
+            let y = index as f32 * 180.0;
+            let import = graph.add(NodeKind::ImportMesh, [0.0, y]).unwrap();
+            let node = graph.node_mut(import).unwrap();
+            node.script = obj.to_str().expect("UTF-8 fixture path").to_owned();
+            // ImportMesh engine inputs are scale, centre, bed, in this order.
+            let inputs = NodeKind::ImportMesh.spec().inputs;
+            assert_eq!(inputs.len(), 3);
+            for (input, value) in inputs.iter().zip([1.0, 0.0, 0.0]) {
+                node.params.insert(input.key.to_owned(), value);
+            }
+            let output = graph.add(NodeKind::Output, [300.0, y]).unwrap();
+            graph.connect(import, output, "geometry").unwrap();
+            output_ids.push(output);
+        }
+        let project = persistence::Project::new(&stem, graph);
+        let project_path = dir.join(format!("{stem}.morph"));
+        persistence::save(&project_path, &project).unwrap();
+        let loaded = persistence::load(&project_path).unwrap();
+        let evaluation = Evaluator::default().evaluate(&loaded.graph, &|| false);
+        let mut total = 0;
+        for id in output_ids {
+            let tree = evaluation.outputs[&id].as_ref().unwrap();
+            let mut values = tree.branches.values().flatten();
+            let Some(Value::Mesh(mesh)) = values.next() else {
+                panic!("native fixture output must be a mesh");
+            };
+            assert!(values.next().is_none());
+            total += mesh.triangles.len();
+        }
+        assert_eq!(total, (2 * side * side) as usize);
+        println!(
+            "NATIVE_FIXTURE {stem}: {} preview objects, {total} source triangles",
+            items.len()
         );
     }
 }
