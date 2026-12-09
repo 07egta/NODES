@@ -228,7 +228,8 @@ impl SketchSession {
                 .join("、");
             format!("矛盾を確認: 同じ寸法に異なる値が指定されています ({pairs})")
         } else if report.numerical_outcome() == NumericalOutcome::Unresolved {
-            "未収束（矛盾の可能性・特異な配置・初期値を確認してください。矛盾の証明ではありません）".to_owned()
+            "未収束（矛盾の可能性・特異な配置・初期値を確認してください。矛盾の証明ではありません）"
+                .to_owned()
         } else {
             "数値解を採用できませんでした".to_owned()
         };
@@ -321,7 +322,10 @@ mod tests {
         assert_eq!(attempt.dof(), None);
         let message = session.failure_message(&attempt);
         assert!(message.contains("矛盾を確認"), "{message}");
-        assert!(message.contains("5 行目") && message.contains("6 行目"), "{message}");
+        assert!(
+            message.contains("5 行目") && message.contains("6 行目"),
+            "{message}"
+        );
         Ok(())
     }
 
@@ -339,10 +343,10 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_fixed_geometry_is_unresolved_without_direct_certificate() -> Result<(), String> {
-        let mut session = SketchSession::from_text(
-            "point a 0 0\npoint b 10 0\nfix a\nfix b\ndistance a b 12",
-        )?;
+    fn incompatible_fixed_geometry_is_unresolved_without_direct_certificate() -> Result<(), String>
+    {
+        let mut session =
+            SketchSession::from_text("point a 0 0\npoint b 10 0\nfix a\nfix b\ndistance a b 12")?;
         let attempt = session.solve();
         assert!(!attempt.committed);
         assert!(session.confirmed_dimension_conflicts().is_empty());

@@ -1029,9 +1029,7 @@ fn angular_slope(s: &State, block: &Block, v: usize) -> Option<f64> {
     };
     let slope = |a, b, g| point(b, g) - point(a, g);
     let derivative = match **kind {
-        ConstraintKind::Parallel { a, b }
-        | ConstraintKind::Perpendicular { a, b }
-        | ConstraintKind::Angle { a, b, .. } => {
+        ConstraintKind::Parallel { a, b } | ConstraintKind::Perpendicular { a, b } | ConstraintKind::Angle { a, b, .. } => {
             let (a0, a1, da) = line(a)?;
             let (b0, b1, db) = line(b)?;
             let (la, lb) = (da.len(), db.len());
@@ -1110,7 +1108,9 @@ fn system(sk: &Sketch, lay: &Layout, blocks: &[(Block, Vec<usize>)], x: &mut [f6
         let rows = plus.len();
         for &v in vars {
             let Some(x0) = x.get(v).copied() else { continue };
-            if rows == 1 && let Some(d) = angular_slope(&State { sk, lay, x }, b, v) {
+            if rows == 1
+                && let Some(d) = angular_slope(&State { sk, lay, x }, b, v)
+            {
                 j.set(row, v, d);
                 continue;
             }
@@ -1166,7 +1166,9 @@ fn local_system(
         for &v in vars {
             let Some(c) = col.get(v).copied().filter(|c| *c < ncols) else { continue };
             let Some(x0) = x.get(v).copied() else { continue };
-            if rows == 1 && let Some(d) = angular_slope(&State { sk, lay, x }, b, v) {
+            if rows == 1
+                && let Some(d) = angular_slope(&State { sk, lay, x }, b, v)
+            {
                 j.set(row, c, d);
                 continue;
             }
@@ -1642,7 +1644,9 @@ fn accumulate(sk: &Sketch, lay: &Layout, b: &Block, unit: &[usize], x: &mut [f64
     let (mut plus, mut minus) = (Vec::new(), Vec::new());
     for (&v, dk) in unit.iter().zip(&mut d) {
         let Some(x0) = x.get(v).copied() else { continue };
-        if r.len() == 1 && let Some(slope) = angular_slope(&State { sk, lay, x }, b, v) {
+        if r.len() == 1
+            && let Some(slope) = angular_slope(&State { sk, lay, x }, b, v)
+        {
             dk.push(slope);
             continue;
         }
