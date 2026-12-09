@@ -94,7 +94,7 @@ fn oblique_planes_preserve_line_under_normal_scaling_and_reversal() {
     let m = [0.0, 1.0, 2.0];
     let expected = [1.0, 4.0, 4.0];
     let d = [4.0, -2.0, 1.0];
-    for (sa, sb) in [(1.0, 1.0), (8.0, 0.25), (-2.0, 16.0), (1e-100, 1e6)] {
+    for (sa, sb) in [(1.0_f64, 1.0_f64), (8.0, 0.25), (-2.0, 16.0), (1e-100, 1e6)] {
         let a = n.map(|x| x * sa);
         let b = m.map(|x| x * sb);
         let tangent = d.map(|x| x * sa.signum() * sb.signum());
@@ -155,7 +155,7 @@ fn invalid_normals_and_out_of_range_points_are_not_fabricated() {
         assert!(output(NodeKind::PlaneIntersectionDirection, &[m, n]).is_err());
     }
     // Valid angle, but x=2^40 lies outside the existing 1e9 Point domain.
-    let m = [2_f64.powi(-40 + 2), 0.0, 1.0];
+    let m = [2_f64.powi(-38), 0.0, 1.0];
     let q = [0.0, 0.0, 4.0];
     assert!(output(NodeKind::PlaneIntersectionPoint, &[p, n, q, m]).is_err());
     assert!(output(NodeKind::PlaneIntersectionDirection, &[n, m]).is_ok());
