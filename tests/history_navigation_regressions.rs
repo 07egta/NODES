@@ -51,7 +51,11 @@ fn desktop_history_restores_each_operation_and_exact_serialized_state() {
             .insert("value".into(), 1.25);
     });
     record(&mut history, &mut project, &mut states, |p| {
-        p.graph.node_mut(0).unwrap().params.insert("value".into(), 0.);
+        p.graph
+            .node_mut(0)
+            .unwrap()
+            .params
+            .insert("value".into(), 0.);
     });
     record(&mut history, &mut project, &mut states, |p| {
         p.graph
