@@ -184,7 +184,10 @@ fn typed_mesh_and_polyline_snapshots_are_not_coerced_to_numbers() -> Result<(), 
         closed: false,
         geometry: None,
     }));
-    for (kind, key, value) in [(K::ParamMesh, "mesh", mesh), (K::ParamCurve, "curve", curve)] {
+    for (kind, key, value) in [
+        (K::ParamMesh, "mesh", mesh),
+        (K::ParamCurve, "curve", curve),
+    ] {
         let mut graph = Graph::default();
         let source = add(&mut graph, kind)?;
         let parameter = add(&mut graph, kind)?;
@@ -233,7 +236,10 @@ fn wrong_type_snapshot_must_be_rejected_before_cutting_parameter_wire() -> Resul
     graph.connect(source, parameter, "point")?;
     let before = graph.clone();
     let result = graph.bake_node(parameter, &Tree::single(Value::Number(42.)));
-    assert!(result.is_err(), "point parameter admitted a numeric snapshot");
+    assert!(
+        result.is_err(),
+        "point parameter admitted a numeric snapshot"
+    );
     assert_eq!(graph, before);
     Ok(())
 }
