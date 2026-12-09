@@ -58,18 +58,19 @@ fn member_index_public_adapter_empty_and_budget_boundaries() {
     assert!(search(&[], &queries).is_empty());
     assert!(search(&list, &[]).is_empty());
     let inputs = [list.as_slice(), queries.as_slice()];
-    let run = |remaining, weight| {
-        run_list(NodeKind::MemberIndex, &inputs, remaining, weight, &|| {
-            false
-        })
-    };
+    let run =
+        |remaining, weight| run_list(NodeKind::MemberIndex, &inputs, remaining, weight, &|| false);
     assert_eq!(run(4, 4).unwrap(), numbers(&[0., 1., 0., 1.]));
     assert!(run(3, 4).is_err());
     assert!(run(4, 3).is_err());
     assert!(
-        run_list(NodeKind::MemberIndex, &inputs, MAX_ITEMS, MAX_TOTAL_WEIGHT, &|| {
-            true
-        })
+        run_list(
+            NodeKind::MemberIndex,
+            &inputs,
+            MAX_ITEMS,
+            MAX_TOTAL_WEIGHT,
+            &|| { true }
+        )
         .is_err()
     );
 }
