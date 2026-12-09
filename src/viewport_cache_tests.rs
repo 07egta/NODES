@@ -626,13 +626,19 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
         test.app.pending_compute,
     );
     let before = test.app.viewport.test_cache_state();
+    let floor = test.app.viewport.test_floor_line_count();
     assert!(before.triangles > 0);
+    assert!(floor > 2);
 
     for snap in [false, true] {
         test.app.canvas.snap = snap;
         test.app.canvas.hide_grid = !snap;
+        click(&mut test, "床XY軸");
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor - 2);
+        assert_eq!(axes(&test.frame(vec![])), 3);
         click(&mut test, "3D グリッド");
         assert!(!test.app.viewport.show_grid);
+        assert_eq!(test.app.viewport.test_floor_line_count(), 0);
         assert_eq!(axes(&test.frame(vec![])), 3);
         click(&mut test, "XYZ軸");
         assert_eq!(axes(&test.frame(vec![])), 0);
@@ -641,9 +647,12 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
             .execute_command(CommandAction::ToggleViewportGrid, &test.context);
         test.frame(vec![]);
         assert!(test.app.viewport.show_grid);
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor - 2);
         assert_eq!(axes(&test.frame(vec![])), 0);
         click(&mut test, "XYZ軸");
         assert_eq!(axes(&test.frame(vec![])), 3);
+        click(&mut test, "床XY軸");
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor);
 
         assert_eq!(test.app.canvas.snap, snap);
         assert_eq!(test.app.canvas.hide_grid, !snap);
@@ -670,6 +679,12 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
 
     test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
     assert!(has_label(&test.frame(vec![]), "間隔: 10 mm 固定"));
+    let bed = test.app.viewport.test_floor_line_count();
+    click(&mut test, "床XY軸");
+    assert_eq!(test.app.viewport.test_floor_line_count(), bed);
+    test.app.viewport.printer = nodes::print_info::Printer::Off;
+    test.frame(vec![]);
+    assert_eq!(test.app.viewport.test_floor_line_count(), floor);
     assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), saved);
     assert!(Arc::ptr_eq(&test.mesh(), &original));
     assert!(test.app.canvas.snap);
