@@ -22,24 +22,9 @@ fn presets() -> [(&'static str, V3, V3, V3); 4] {
     let b = 1.0 / 6.0_f64.sqrt();
     let c = 1.0 / 3.0_f64.sqrt();
     [
-        (
-            "front",
-            [1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, -1.0, 0.0],
-        ),
-        (
-            "right",
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [1.0, 0.0, 0.0],
-        ),
-        (
-            "top",
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ),
+        ("front", [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        ("right", [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ("top", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
         ("iso", [a, a, 0.0], [-b, b, 2.0 * b], [c, -c, c]),
     ]
 }
@@ -176,7 +161,10 @@ fn toolbar_projection_round_trip_keeps_focal_plane_size() {
         let camera = view.camera(rect);
         close2(camera.project(pivot), expected_center);
         close2(camera.project(left), expected_center - Vec2::new(50.0, 0.0));
-        close2(camera.project(right), expected_center + Vec2::new(50.0, 0.0));
+        close2(
+            camera.project(right),
+            expected_center + Vec2::new(50.0, 0.0),
+        );
         let near_width = camera
             .project(near_left)
             .distance(camera.project(near_right));
