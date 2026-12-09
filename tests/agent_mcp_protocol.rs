@@ -197,16 +197,17 @@ fn legacy_handshake_and_same_registry() {
         let list = server.legacy_request("tools/list", json!({}));
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
         assert!(list["result"].get("resultType").is_none());
-        let result = server.legacy_request(
-            "tools/call",
-            json!({"name":"agent_status","arguments":{}}),
-        );
+        let result =
+            server.legacy_request("tools/call", json!({"name":"agent_status","arguments":{}}));
         assert_eq!(result["result"]["isError"], false);
         assert!(result["result"]["structuredContent"]["project"].is_string());
         assert!(result["result"]["content"][0]["text"].is_string());
         assert!(result["result"].get("_meta").is_none());
         assert_eq!(server.initialize(requested)["error"]["code"], -32600);
-        assert_eq!(server.request("tools/list", json!({}))["error"]["code"], -32600);
+        assert_eq!(
+            server.request("tools/list", json!({}))["error"]["code"],
+            -32600
+        );
     }
 }
 
@@ -218,9 +219,11 @@ fn modern_without_discover_and_error_recovery() {
     assert_eq!(server.receive()["error"]["code"], -32700);
     let missing = server.legacy_request("tools/list", json!({}));
     assert_eq!(missing["error"]["code"], -32602);
-    server.send(json!({"jsonrpc":"2.0","id":"unsupported","method":"server/discover",
+    server.send(
+        json!({"jsonrpc":"2.0","id":"unsupported","method":"server/discover",
         "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1900-01-01",
-        "io.modelcontextprotocol/clientCapabilities":{}}}}));
+        "io.modelcontextprotocol/clientCapabilities":{}}}}),
+    );
     let unsupported = server.receive();
     assert_eq!(unsupported["id"], "unsupported");
     assert_eq!(unsupported["error"]["code"], -32022);

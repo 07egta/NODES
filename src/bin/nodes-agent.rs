@@ -212,12 +212,11 @@ impl Workspace {
         if evaluation.cancelled {
             return Err("preview evaluation cancelled".into());
         }
-        let report = nodes::diagnostics::diagnose_cancellable(
-            &candidate.graph,
-            &evaluation,
-            || budget.stopped(),
-        )
-        .ok_or("preview diagnostics cancelled")?;
+        let report =
+            nodes::diagnostics::diagnose_cancellable(&candidate.graph, &evaluation, || {
+                budget.stopped()
+            })
+            .ok_or("preview diagnostics cancelled")?;
         budget.check()?;
         let success = report.summary.complete && report.summary.failed_count == 0;
         let outputs: Vec<_> = candidate
@@ -922,7 +921,10 @@ fn initialize(message: &Value) -> (Value, bool) {
         || !params["clientInfo"]["name"].is_string()
         || !params["clientInfo"]["version"].is_string()
     {
-        return (rpc_error(id, -32602, "clientInfo and capabilities required"), false);
+        return (
+            rpc_error(id, -32602, "clientInfo and capabilities required"),
+            false,
+        );
     }
     let selected = if requested == LEGACY_STRUCTURED_VERSION {
         LEGACY_STRUCTURED_VERSION
@@ -943,7 +945,11 @@ fn initialize(message: &Value) -> (Value, bool) {
 
 fn legacy_dispatch(workspace: &mut Workspace, mut message: Value, budget: &Budget) -> Value {
     if message["method"] == "server/discover" {
-        return rpc_error(message["id"].clone(), -32601, "Method not found in legacy MCP");
+        return rpc_error(
+            message["id"].clone(),
+            -32601,
+            "Method not found in legacy MCP",
+        );
     }
     // The same tool registry, authorization and implementation are used in both
     // eras. Synthesize metadata internally, never trust it as authorization.
@@ -968,12 +974,10 @@ struct Active {
 }
 
 fn cancel_active(active: &Active) {
-    let _ = active.cancelled.compare_exchange(
-        RUNNING,
-        CANCELLED,
-        Ordering::AcqRel,
-        Ordering::Acquire,
-    );
+    let _ =
+        active
+            .cancelled
+            .compare_exchange(RUNNING, CANCELLED, Ordering::AcqRel, Ordering::Acquire);
 }
 
 struct Job {
@@ -1058,13 +1062,18 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             write_response(&reply)?;
             continue;
         }
-        if message.get("params").is_some_and(|params| !params.is_object()) {
+        if message
+            .get("params")
+            .is_some_and(|params| !params.is_object())
+        {
             write_response(&rpc_error(id, -32602, "params must be an object"))?;
             continue;
         }
         let method = message["method"].as_str().unwrap_or_default();
         let meta = &message["params"]["_meta"];
-        let modern = meta.get("io.modelcontextprotocol/protocolVersion").is_some();
+        let modern = meta
+            .get("io.modelcontextprotocol/protocolVersion")
+            .is_some();
         if method == "initialize" {
             if session != Session::Fresh || modern {
                 write_response(&rpc_error(id, -32600, "Invalid initialization state"))?;
