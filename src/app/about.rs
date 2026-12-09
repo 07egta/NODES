@@ -64,6 +64,10 @@ fn show_with_info(ctx: &egui::Context, open: &mut bool, info: &AboutInfo) -> Opt
         .collapsible(false)
         .resizable(false)
         .default_width(500.0)
+        // The guidance body is taller than a window's default size, and an
+        // auto-sized window cannot grow around a scroll area. Give it room to
+        // show the whole body; smaller screens fall back to the scroll area.
+        .default_height(620.0)
         .max_width((available.x - 48.0).clamp(240.0, 500.0))
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
