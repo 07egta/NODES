@@ -217,6 +217,8 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Visibility of the floor axes and corner orientation indicator only.
+    pub show_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -270,6 +272,7 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -1089,7 +1092,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1200,6 +1205,14 @@ impl Viewport {
         self.projected = None;
     }
 
+    /// Shared display-only controls; neither changes canvas snapping or model data.
+    pub fn grid_display_controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.show_grid, "グリッド")
+            .on_hover_text("3Dビューの格子表示だけを切り替えます（造形台の外枠は残ります）");
+        ui.checkbox(&mut self.show_axes, "座標軸")
+            .on_hover_text("格子上のX/Y軸と右下のXYZ方向表示を切り替えます");
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -1237,7 +1250,7 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド");
+            self.grid_display_controls(ui);
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
@@ -1291,6 +1304,11 @@ impl Viewport {
                             .suffix(" mm"),
                     );
                 }
+            }
+            if self.printer == Printer::Off {
+                ui.label("グリッド間隔: 自動（ズーム連動）");
+            } else {
+                ui.label(format!("グリッド間隔: {BED_GRID_MM} mm（固定）"));
             }
         });
     }
@@ -1761,6 +1779,7 @@ impl Viewport {
         }
         self.wireframe.hash(&mut h);
         self.show_grid.hash(&mut h);
+        self.show_axes.hash(&mut h);
         dark.hash(&mut h);
         self.orthographic.hash(&mut h);
         self.printer.hash(&mut h);
@@ -1784,7 +1803,9 @@ impl Viewport {
         );
         match bed {
             Some(plan) => paint_bed(&mut under, &mut over, camera, plan, self.show_grid, dark),
-            None if self.show_grid => paint_grid(&mut under, camera, self.span, ground, dark),
+            None if self.show_grid => {
+                paint_grid(&mut under, camera, self.span, ground, dark, self.show_axes);
+            }
             None => {}
         }
         if let Some(bounds) = self.scene.bounds {
@@ -2483,7 +2504,14 @@ fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
     lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
 }
 
-fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
+fn paint_grid(
+    shapes: &mut Vec<Shape>,
+    camera: Camera,
+    span: f64,
+    z: f64,
+    dark: bool,
+    show_axes: bool,
+) {
     let desired = (span / 13.0).max(1.0e-9);
     let power = 10.0_f64.powf(desired.log10().floor());
     let fraction = desired / power;
@@ -2521,6 +2549,9 @@ fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: 
             ],
             Stroke::new(width, color),
         ));
+    }
+    if !show_axes {
+        return;
     }
     let axis_alpha = if dark { 66 } else { 83 };
     shapes.push(Shape::line_segment(
@@ -3922,6 +3953,68 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn grid_axes_display_is_independent_of_ruling_and_printer_outline() {
+        fn has_label(shape: &Shape, caption: &str) -> bool {
+            match shape {
+                Shape::Text(text) => text.galley.text() == caption,
+                Shape::Vec(shapes) => shapes.iter().any(|s| has_label(s, caption)),
+                _ => false,
+            }
+        }
+
+        fn visible(f: &mut BedGridFixture, caption: &str) -> bool {
+            f.frame(vec![])
+                .shapes
+                .iter()
+                .any(|s| has_label(&s.shape, caption))
+        }
+
+        let mut f = BedGridFixture::new();
+        f.frame(vec![]);
+        assert!(f.viewport.show_grid && f.viewport.show_axes);
+        assert!(visible(&mut f, "グリッド間隔: 自動（ズーム連動）"));
+        assert!(visible(&mut f, "X"));
+        let original_lines = f.floor_lines();
+        let original_point = f.viewport.projected.as_ref().unwrap().points[0].p;
+        let original_work = f.viewport.test_cache_state().work;
+
+        f.click("座標軸");
+        assert!(f.viewport.show_grid && !f.viewport.show_axes);
+        assert_eq!(f.floor_lines(), original_lines - 2);
+        assert!(!visible(&mut f, "X"));
+        assert_eq!(
+            f.viewport.projected.as_ref().unwrap().points[0].p,
+            original_point
+        );
+
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        f.click("座標軸");
+        assert!(!f.viewport.show_grid && f.viewport.show_axes);
+        assert_eq!(f.floor_lines(), 0);
+        assert!(visible(&mut f, "X"));
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), original_lines);
+
+        f.click("なし");
+        f.click("Bambu A1");
+        assert_eq!(f.viewport.printer, Printer::BambuA1);
+        assert!(visible(&mut f, "グリッド間隔: 10 mm（固定）"));
+        let bed_lines = f.floor_lines();
+        assert!(bed_lines > 4);
+        f.click("座標軸");
+        assert!(!visible(&mut f, "X"));
+        assert_eq!(f.floor_lines(), bed_lines);
+        assert_eq!(f.volume_lines(), 8);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 4);
+        assert_eq!(f.volume_lines(), 8);
+        assert_eq!(f.viewport.projected.as_ref().unwrap().points.len(), 1);
+        assert_eq!(f.viewport.test_cache_state().work, original_work);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 
     #[test]
