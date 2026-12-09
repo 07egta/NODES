@@ -67,9 +67,7 @@ fn package(permutation: [usize; 3], sign: [f64; 3]) -> Vec<u8> {
 // Independent landmark oracle: no production transform or matrix multiplication.
 fn expected(permutation: [usize; 3], sign: [f64; 3]) -> [[f64; 3]; 4] {
     SOURCE.map(|point| {
-        std::array::from_fn(|axis| {
-            sign[axis] * point[permutation[axis]] + TRANSLATION[axis]
-        })
+        std::array::from_fn(|axis| sign[axis] * point[permutation[axis]] + TRANSLATION[axis])
     })
 }
 
@@ -156,11 +154,19 @@ fn core_3mf_all_48_signed_axis_maps_keep_landmarks_and_outward_faces() {
 // PLY import is not present in this main; do not claim a PLY round trip.
 fn read_ply_axis_fixture(bytes: &[u8]) -> Mesh {
     let marker = b"end_header\n";
-    let end = bytes.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len();
+    let header_start = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap();
+    let end = header_start + marker.len();
     let header = std::str::from_utf8(&bytes[..end]).unwrap();
     assert!(header.starts_with("ply\nformat binary_little_endian 1.0\n"));
-    assert!(header.contains("element vertex 4\nproperty double x\nproperty double y\nproperty double z\n"));
-    assert!(header.contains("element face 4\nproperty list uchar uint vertex_indices\n"));
+    for layout in [
+        "element vertex 4\nproperty double x\nproperty double y\nproperty double z\n",
+        "element face 4\nproperty list uchar uint vertex_indices\n",
+    ] {
+        assert!(header.contains(layout));
+    }
     let data = &bytes[end..];
     assert_eq!(data.len(), 4 * 24 + 4 * 13);
     let vertices = data[..96]
