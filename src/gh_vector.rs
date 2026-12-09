@@ -445,9 +445,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let t = dot(n, sub(o, p)) / slope;
             point(add(p, scale(d, t)))
         }
-        K::PlaneFromNormal => {
-            PlaneFrame::from_normal(pt(a, 0)?, pt(a, 1)?)?.part(part_of(a, 2)?)
-        }
+        K::PlaneFromNormal => PlaneFrame::from_normal(pt(a, 0)?, pt(a, 1)?)?.part(part_of(a, 2)?),
         K::PlaneOffsetNormal => {
             let f = frame_args(a)?;
             point(add(f.origin, scale(f.z, num(a, 3)?)))
