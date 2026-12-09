@@ -43,7 +43,7 @@ fn main() -> eframe::Result<()> {
         }
         let report = serde_json::json!({
             "app_version": env!("CARGO_PKG_VERSION"),
-            "release_status": "unverified",
+            "release_channel": null,
         });
         if writeln!(std::io::stdout().lock(), "{report}").is_err() {
             std::process::exit(1);
