@@ -57,7 +57,10 @@ impl AttributeKey {
     pub fn new(namespace: &str, name: &str) -> Result<Self> {
         if namespace.len() > 64
             || !namespace.split('.').all(|segment| {
-                segment.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                segment
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_lowercase)
                     && segment.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
                     })
@@ -148,7 +151,9 @@ impl Patch {
             // Allow line breaks and tabs in manufacturing notes, but not NUL or
             // other control characters. Values are otherwise preserved exactly.
             if value.len() > 4096
-                || value.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || value
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             {
                 return Err(MetadataError::InvalidValue);
             }
@@ -216,14 +221,16 @@ impl Snapshot<'_> {
             return Err(MetadataError::InvalidSource);
         }
         let (revision, tree) = match self {
-            Self::Primary { revision, evaluation }
-                if !evaluation.cancelled && slot.port.port == PRIMARY_PORT =>
-            {
+            Self::Primary {
+                revision,
+                evaluation,
+            } if !evaluation.cancelled && slot.port.port == PRIMARY_PORT => {
                 (revision, evaluation.outputs.get(&slot.port.node))
             }
-            Self::Ports { revision, evaluation } if !evaluation.cancelled => {
-                (revision, evaluation.outputs.get(&slot.port))
-            }
+            Self::Ports {
+                revision,
+                evaluation,
+            } if !evaluation.cancelled => (revision, evaluation.outputs.get(&slot.port)),
             _ => return Err(MetadataError::InvalidSource),
         };
         let value = tree
@@ -233,12 +240,20 @@ impl Snapshot<'_> {
             .ok_or(MetadataError::InvalidSource)?;
         if !matches!(
             value,
-            Value::Point(_) | Value::Curve(_) | Value::Mesh(_) | Value::Surface(_)
-                | Value::Solid(_) | Value::Brep(_) | Value::Cage(_)
+            Value::Point(_)
+                | Value::Curve(_)
+                | Value::Mesh(_)
+                | Value::Surface(_)
+                | Value::Solid(_)
+                | Value::Brep(_)
+                | Value::Cage(_)
         ) {
             return Err(MetadataError::InvalidSource);
         }
-        Ok(Binding { revision, slot: slot.clone() })
+        Ok(Binding {
+            revision,
+            slot: slot.clone(),
+        })
     }
 }
 
@@ -355,10 +370,13 @@ impl<K: Ord + Clone> Store<K> {
     }
 
     pub fn register_direct(&mut self, id: K) -> Result<()> {
-        self.insert(id, Record {
-            origin: Origin::Direct { from: None },
-            metadata: Metadata::default(),
-        })
+        self.insert(
+            id,
+            Record {
+                origin: Origin::Direct { from: None },
+                metadata: Metadata::default(),
+            },
+        )
     }
 
     pub fn register_generated(
@@ -367,10 +385,13 @@ impl<K: Ord + Clone> Store<K> {
         slot: &OutputSlot,
         snapshot: Snapshot<'_>,
     ) -> Result<()> {
-        self.insert(id, Record {
-            origin: Origin::Generated(snapshot.bind(slot)?),
-            metadata: Metadata::default(),
-        })
+        self.insert(
+            id,
+            Record {
+                origin: Origin::Generated(snapshot.bind(slot)?),
+                metadata: Metadata::default(),
+            },
+        )
     }
 
     /// Explicit Bake/copy into a new independent object. Later changes to
@@ -391,12 +412,17 @@ impl<K: Ord + Clone> Store<K> {
     /// Preserve the existing object ID and all attributes while severing the
     /// generated link. A stale command cannot detach a newly remapped object.
     pub fn detach(&mut self, id: &K, expected: &Binding) -> Result<()> {
-        let record = self.records.get_mut(id).ok_or(MetadataError::UnknownObject)?;
+        let record = self
+            .records
+            .get_mut(id)
+            .ok_or(MetadataError::UnknownObject)?;
         if record.origin != Origin::Generated(expected.clone()) {
             return Err(MetadataError::StaleBinding);
         }
         self.slots.remove(expected);
-        record.origin = Origin::Direct { from: Some(expected.clone()) };
+        record.origin = Origin::Direct {
+            from: Some(expected.clone()),
+        };
         Ok(())
     }
 
@@ -489,7 +515,9 @@ impl<K: Ord + Clone> Store<K> {
             return Err(MetadataError::LimitExceeded);
         }
         let bounds = (after.map_or(Unbounded, Excluded), Unbounded);
-        Ok(self.records.range::<K, _>(bounds)
+        Ok(self
+            .records
+            .range::<K, _>(bounds)
             .filter(|(_, record)| predicates.iter().all(|p| p.matches(record)))
             .take(limit)
             .map(|(id, _)| id)
