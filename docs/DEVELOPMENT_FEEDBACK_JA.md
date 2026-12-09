@@ -1450,3 +1450,8 @@
 
 - 現行 main `59e818c1` の公式 Linux CLI で、X・Y反転、原点付近と平面に沿って65,536 mm離した位置、元を残す設定の有無を含む32例を保存・再読込・STL出力まで照合。辺だけで触れる2形状は結合されず、書き出したSTLの共有辺を4枚の三角形が使った（閉じた1部品ではない）。わずかに重ねた場合は1形状、体積47.8125 mm³で理論値と一致。ヘルプを実際の動作に合わせ、和の計算をキャンセルしたときだけ中断を返す修正案を用意。Rustの修正とテストは未ビルドで、GUIや造形可否は断定しない。
 - 現行 main の[検証](https://github.com/07egta/NODES/actions/runs/48208592716)は Linux 2,229・Windows 2,225件合格、失敗0。Windowsの[開発用ZIP](https://github.com/07egta/NODES/actions/runs/48208592716/artifacts/16242029459)は1,033ファイルを照合し、CIの展開後CLIも成功。[#541](https://github.com/07egta/NODES/pull/541) は現行候補のLinuxで2,232件・失敗0、[公式Linux配布物](https://github.com/07egta/NODES/actions/runs/48213882985/artifacts/16243756796)を実行した独立40例でも別々のASCII STL部品を保てた。#541のWindowsは実行中、まだマージしていない。
+
+### 2026-12-09 12:10 JST — 数式の貼り付け修正をmainに統合
+
+- [#586](https://github.com/07egta/NODES/pull/586) は12:08:55 JSTに検証を経てmainへマージ。書式の上限を超える貼り付けは途中までの式として反映せず、適用済みの式を保持する。上限ちょうどまで直すと再適用できる。署名済みmain `246cb41b` は両OSで合格した候補 `7f77ce4e` と同一ツリー。[候補のCI](https://github.com/07egta/NODES/actions/runs/48210958566) はLinux 2,232・Windows 2,228件合格、失敗0。数式回帰3件、[Windows ZIP](https://github.com/07egta/NODES/actions/runs/48210958566/artifacts/16244641361)の1,033ファイルとCIの展開後CLIを照合。ZIPのビルド元は候補SHAで、[マージ後SHAのCI](https://github.com/07egta/NODES/actions/runs/48218650232)およびWindows 11実機の日本語入力とは別。
+- [#524](https://github.com/07egta/NODES/pull/524) はまだマージしない。旧mainと旧統合候補の公式Linux CLIはバイナリが同じで、1～8,192段の中継を使った回帰比較では、どちらも元のエラーを扱い、失敗時は元ファイルと保存先を保つ。分母を直すと再読込後に終端の答えも復旧する。CLIの確認で、デスクトップのホバー表示改善や新しいmainとの結合検証を代用しない。
