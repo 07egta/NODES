@@ -6041,6 +6041,19 @@ fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Opti
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
 /// shared by every selected node. Clusters have definition-dependent ports.
+/// Restore only an unconnected numeric input with a declared metadata default.
+/// No-default and connected inputs are deliberately ineligible; this never
+/// changes wires, sibling parameters or saved parameter representations.
+fn reset_unconnected_input(node: &mut Node, key: &str) -> bool {
+    let Some(input) = node.kind.spec().inputs.iter().find(|input| input.key == key) else {
+        return false;
+    };
+    if input.default.is_none() || node.inputs.contains_key(key) || node.baked.is_some() {
+        return false;
+    }
+    node.params.remove(key).is_some()
+}
+
 fn inspector_numeric_parameter(
     ui: &mut egui::Ui,
     node: &mut Node,
@@ -6054,7 +6067,7 @@ fn inspector_numeric_parameter(
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
-        node.params.remove(input.key);
+        reset_unconnected_input(node, input.key);
     } else if value.to_bits() != before {
         node.params.insert(input.key.into(), value);
     }
@@ -6554,6 +6567,10 @@ mod live_preview_tests;
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]
 mod numeric_editor_tests;
+#[cfg(test)]
+#[path = "default_input_reset_tests.rs"]
+mod default_input_reset_tests;
+
 
 #[cfg(test)]
 #[path = "viewport_cache_tests.rs"]
