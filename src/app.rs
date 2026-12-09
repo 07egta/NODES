@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 
 mod cad_workspace;
 mod cold_open;
+#[cfg(test)]
+mod mode_transition_tests;
 
 struct ComputeRequest {
     revision: u64,
