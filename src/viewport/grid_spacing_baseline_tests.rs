@@ -84,20 +84,20 @@ fn legacy_custom_bed_grid_keeps_ten_mm_spacing_under_zoom() {
             // 35 x 25 mm: four vertical and three horizontal ruling lines,
             // in addition to the floor fill and four outline segments.
             assert_eq!(on.under.len(), 12);
-            for i in 1..=4 {
-                let x = -17.5 + (i - 1) as f64 * 10.0;
+            for (i, shape) in on.under[1..=4].iter().enumerate() {
+                let x = -17.5 + i as f64 * 10.0;
                 assert_eq!(
-                    line(&on.under[i]),
+                    line(shape),
                     [
                         camera.project([x, -12.5, 0.0]),
                         camera.project([x, 12.5, 0.0]),
                     ]
                 );
             }
-            for i in 5..=7 {
-                let y = -12.5 + (i - 5) as f64 * 10.0;
+            for (i, shape) in on.under[5..=7].iter().enumerate() {
+                let y = -12.5 + i as f64 * 10.0;
                 assert_eq!(
-                    line(&on.under[i]),
+                    line(shape),
                     [
                         camera.project([-17.5, y, 0.0]),
                         camera.project([17.5, y, 0.0]),
