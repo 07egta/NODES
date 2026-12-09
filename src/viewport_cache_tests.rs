@@ -619,7 +619,6 @@ fn benchmark_pending_preview() {
     }
 }
 
-
 /// The actual 3D preview header must drive the same display-only Ctrl+Q action.
 /// Run with: cargo test --locked --bin NODES node_preview_toggle
 fn click_node_preview_header(test: &mut PreviewTest, label: &str) {
