@@ -1,8 +1,8 @@
 //! Independent analytic fixtures: do not calculate expected poses with the
 //! assembly module under test. Angles use radians, distances model units.
 use nodes::assembly::{
-    Anchor, ContactStatus, Frame, Limits, Mate, MateKind, Motion, Part, Tolerance, analyze, contact,
-    plan_placements,
+    Anchor, ContactStatus, Frame, Limits, Mate, MateKind, Motion, Part, Tolerance, analyze,
+    contact, plan_placements,
 };
 use solidcraft_geom::Vec3;
 use solidcraft_kernel::{box_solid, nodes_topology};
@@ -374,11 +374,7 @@ fn native_contact_separated_touching_overlapping_and_contained_boxes() {
     assert!(separated.contact_gap > 0.0);
 
     for min_x in [10.0, 9.0, 2.0] {
-        let b = box_solid(
-            Vec3::new(min_x, 2.0, 2.0),
-            Vec3::new(min_x + 1.0, 8.0, 8.0),
-        )
-        .unwrap();
+        let b = box_solid(Vec3::new(min_x, 2.0, 2.0), Vec3::new(min_x + 1.0, 8.0, 8.0)).unwrap();
         let result = contact(&a, &b, &|| false).unwrap();
         assert_eq!(result.status, ContactStatus::ContactOrOverlap);
         assert!(result.clearance.is_none());
@@ -429,14 +425,16 @@ fn chained_hinge_slider_placement_plan_is_order_independent_and_atomic() {
     vector_near(plan[&2].x(), -Vec3::X);
     vector_near(plan[&3].origin(), Vec3::new(11.0, -1.0, 3.0));
     vector_near(plan[&3].x(), -Vec3::X);
-    let resolved_world = |anchor: &Anchor<String>| {
-        plan[&anchor.object].transform_frame(local(anchor)?)
-    };
+    let resolved_world =
+        |anchor: &Anchor<String>| plan[&anchor.object].transform_frame(local(anchor)?);
     let report = analyze(&parts, &mates, TOL, resolved_world, &|| false).unwrap();
     assert_eq!(report.nominal_dof, 2);
     assert!(report.current_satisfied);
     near(report.mates[0].residual.unwrap().coordinate.unwrap(), 4.0);
-    near(report.mates[1].residual.unwrap().coordinate.unwrap(), FRAC_PI_2);
+    near(
+        report.mates[1].residual.unwrap().coordinate.unwrap(),
+        FRAC_PI_2,
+    );
 
     let json = serde_json::to_string(&motions).unwrap();
     let roundtrip: BTreeMap<u64, Motion> = serde_json::from_str(&json).unwrap();

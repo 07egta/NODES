@@ -545,8 +545,10 @@ pub fn contact(a: &Body, b: &Body, cancel: &dyn Fn() -> bool) -> Result<ContactR
             return Err("干渉診断は小規模な単一閉シェルB-repのみ対応します。".into());
         }
         let valid = solidcraft_kernel::guard("assembly validation", || {
-            Ok(solidcraft_kernel::boolean_checked::has_closed_native_shells(body)
-                && body.validity().is_empty())
+            Ok(
+                solidcraft_kernel::boolean_checked::has_closed_native_shells(body)
+                    && body.validity().is_empty(),
+            )
         })
         .map_err(|e| e.to_string())?;
         stop(cancel)?;
@@ -567,8 +569,8 @@ pub fn contact(a: &Body, b: &Body, cancel: &dyn Fn() -> bool) -> Result<ContactR
             return Err("干渉診断の三角形数が範囲外です。".into());
         }
     }
-    let meets = solidcraft_kernel::guard("assembly contact", || a.meets(b))
-        .map_err(|e| e.to_string())?;
+    let meets =
+        solidcraft_kernel::guard("assembly contact", || a.meets(b)).map_err(|e| e.to_string())?;
     stop(cancel)?;
     if meets {
         return Ok(ContactReport {
