@@ -634,7 +634,10 @@ impl GraphCanvas {
             return false;
         }
         // Preserve the normal margins, but do not spend most of a narrow panel on padding.
-        let margin = egui::vec2(48_f32.min(rect.width() / 2.), 64_f32.min(rect.height() / 2.));
+        let margin = egui::vec2(
+            48_f32.min(rect.width() / 2.),
+            64_f32.min(rect.height() / 2.),
+        );
         (project.pan, project.zoom) = fit_transform(bounds, rect, margin, MIN_CANVAS_ZOOM);
         true
     }
@@ -4105,7 +4108,10 @@ mod premium_tests {
                     to_screen(n.position, rect, project.pan, project.zoom),
                     node_size(n) * project.zoom,
                 );
-                assert!(rect.expand(0.25).contains_rect(card), "{card:?} outside {rect:?}");
+                assert!(
+                    rect.expand(0.25).contains_rect(card),
+                    "{card:?} outside {rect:?}"
+                );
                 bounds = bounds.union(card);
             }
         }
@@ -4246,7 +4252,10 @@ mod premium_tests {
         project.zoom = 0.5;
         let before = project.clone();
         let canvas = GraphCanvas::default();
-        for rect in [Rect::NOTHING, Rect::from_min_size(Pos2::ZERO, egui::vec2(2., 0.))] {
+        for rect in [
+            Rect::NOTHING,
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(2., 0.)),
+        ] {
             canvas.fit(&mut project, rect);
             assert_eq!(project, before);
         }
