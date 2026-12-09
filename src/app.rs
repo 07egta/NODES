@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod window_title;
 
 struct ComputeRequest {
     revision: u64,
@@ -311,6 +312,7 @@ pub struct NodesApp {
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
     dirty: bool,
+    last_window_title: String,
     search: String,
     palette_query: String,
     palette_ime: bool,
@@ -497,6 +499,7 @@ impl NodesApp {
             file_picker: None,
             after_save: None,
             dirty: false,
+            last_window_title: String::new(),
             search: String::new(),
             palette_query: String::new(),
             palette_ime: false,
@@ -4699,6 +4702,8 @@ impl eframe::App for NodesApp {
             }
         }
         self.save_recovery();
+        // Reflect the final document state, after edits, saves and replacements.
+        window_title::sync(self, ctx);
         if self.dirty {
             ctx.request_repaint_after(Duration::from_secs(20));
         }
