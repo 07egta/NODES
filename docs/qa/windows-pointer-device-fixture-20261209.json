@@ -56,7 +56,7 @@
       "preset": "matching",
       "action": "Click node 1 header; release without movement",
       "expected": "Node 1 can be selected; graph unchanged.",
-      "source": "src/canvas.rs:1755-1792",
+      "source": "src/canvas.rs:1741-1754",
       "physical_status": "not_run"
     },
     {
