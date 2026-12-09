@@ -7275,3 +7275,194 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+// Baseline export contract: selection is a source choice, not a visibility filter.
+#[cfg(test)]
+mod selected_export_scope_fixtures {
+    use super::*;
+    use nodes::model::{Mesh, Value};
+    use nodes::stl_export::{ExportOptions, OutputFormat, gather_meshes, prepare_bodies, write_bodies};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-selected-export-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn triangle(x: f64) -> Tree {
+        Tree::single(Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        })))
+    }
+
+    // Use distinguishable synthetic completed results to isolate source routing
+    // from geometry generation. The real app source collector and mesh writer
+    // are exercised; these are not real evaluator or physical viewport tests.
+    fn fixture(with_output: bool) -> (NodesApp, [NodeId; 3]) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-export-fixture.png")));
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Vase, [0., 0.]).unwrap();
+        let b = graph.add(NodeKind::Vase, [100., 0.]).unwrap();
+        let kind = if with_output {
+            NodeKind::Output
+        } else {
+            NodeKind::Vase
+        };
+        let c = graph.add(kind, [200., 0.]).unwrap();
+        graph.node_mut(a).unwrap().preview = true;
+        graph.node_mut(b).unwrap().preview = false;
+        graph.node_mut(c).unwrap().preview = false;
+        app.project = Project::new("export scope", graph);
+        app.edits = EditTracker::new(&app.project);
+        app.canvas.selected.clear();
+        app.evaluation = Some(Evaluation {
+            outputs: [
+                (a, Ok(triangle(10.))),
+                (b, Ok(triangle(30.))),
+                (c, Ok(triangle(90.))),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        app.revision = 1;
+        app.result_revision = 1;
+        app.pending_compute = false;
+        app.worker_failed = false;
+        (app, [a, b, c])
+    }
+
+    // The independent oracle reads the STL facet count and x coordinates
+    // directly, not through the application's import codec.
+    fn assert_exported_facets(trees: &[Tree], path: &Path, expected: &[i32]) {
+        let (meshes, skipped) = gather_meshes(trees).unwrap();
+        assert_eq!(skipped, 0);
+        let options = ExportOptions {
+            place_on_bed: false,
+            center_xy: false,
+            ..Default::default()
+        };
+        let bodies = prepare_bodies(&meshes, &options).unwrap();
+        let report = write_bodies(OutputFormat::StlBinary, path, &bodies, false).unwrap();
+        assert_eq!(report.files, vec![path.to_path_buf()]);
+        let bytes = std::fs::read(path).unwrap();
+        assert!(bytes.len() >= 84);
+        let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
+        assert_eq!(count, expected.len());
+        assert_eq!(bytes.len(), 84 + 50 * count);
+        let mut actual = Vec::new();
+        for facet in bytes[84..].chunks_exact(50) {
+            let x = |offset: usize| {
+                f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap())
+            };
+            let left = x(12).min(x(24)).min(x(36));
+            let right = x(12).max(x(24)).max(x(36));
+            assert_eq!(right, left + 1.);
+            assert_eq!(left.fract(), 0.);
+            actual.push(left as i32);
+        }
+        actual.sort_unstable();
+        assert_eq!(actual.as_slice(), expected);
+    }
+
+    #[test]
+    fn single_multiple_and_hidden_selected_nodes_do_not_leak_output_nodes() {
+        let (mut app, [a, b, c]) = fixture(true);
+        let dir = Scratch::new();
+        let before = app.project.clone();
+
+        app.canvas.selected = BTreeSet::from([a]);
+        let sources = app.stl_sources();
+        assert_eq!(sources.selection, vec![a]);
+        assert!(!sources.output_follows_selection);
+        assert_exported_facets(&sources.selected.unwrap(), &dir.0.join("one.stl"), &[10]);
+        assert_exported_facets(&sources.output.unwrap(), &dir.0.join("output.stl"), &[90]);
+
+        // Existing semantics: preview=false is presentation only; a hidden
+        // explicitly selected node is included, a hidden unselected node is not.
+        app.canvas.selected = BTreeSet::from([b, a]);
+        let sources = app.stl_sources();
+        assert_eq!(sources.selection, vec![a, b]);
+        assert_exported_facets(
+            &sources.selected.unwrap(),
+            &dir.0.join("two.stl"),
+            &[10, 30],
+        );
+        assert_exported_facets(&sources.output.unwrap(), &dir.0.join("output2.stl"), &[90]);
+
+        app.canvas.selected = BTreeSet::from([b]);
+        let sources = app.stl_sources();
+        assert_exported_facets(&sources.selected.unwrap(), &dir.0.join("hidden.stl"), &[30]);
+        assert!(!app.canvas.selected.contains(&c));
+        assert_eq!(app.project, before);
+    }
+
+    #[test]
+    fn empty_selection_is_an_error_even_with_explicit_outputs() {
+        let (app, _) = fixture(true);
+        let sources = app.stl_sources();
+        assert!(sources.selection.is_empty());
+        assert!(sources.selected.is_err());
+        assert!(sources.output.is_ok());
+        assert!(!sources.output_follows_selection);
+
+        let (app, _) = fixture(false);
+        let sources = app.stl_sources();
+        assert!(sources.selected.is_err());
+        assert!(sources.output.is_err());
+        assert!(sources.output_follows_selection);
+    }
+
+    #[test]
+    fn without_output_nodes_normal_output_follows_selection() {
+        let (mut app, [a, b, _]) = fixture(false);
+        let dir = Scratch::new();
+        app.canvas.selected = BTreeSet::from([b, a]);
+        let sources = app.stl_sources();
+        assert!(sources.output_follows_selection);
+        assert_exported_facets(&sources.selected.unwrap(), &dir.0.join("selected.stl"), &[10, 30]);
+        assert_exported_facets(&sources.output.unwrap(), &dir.0.join("fallback.stl"), &[10, 30]);
+    }
+
+    #[test]
+    fn selected_errors_missing_results_and_pending_revisions_are_not_partial_exports() {
+        let (mut app, [a, b, _]) = fixture(true);
+        app.canvas.selected = BTreeSet::from([a, b]);
+        app.evaluation
+            .as_mut()
+            .unwrap()
+            .outputs
+            .insert(b, Err("fixture error".into()));
+        let sources = app.stl_sources();
+        assert!(sources.selected.unwrap_err().contains("fixture error"));
+        assert!(sources.output.is_ok());
+
+        app.evaluation.as_mut().unwrap().outputs.remove(&b);
+        assert!(app.stl_sources().selected.is_err());
+
+        app.canvas.selected = BTreeSet::from([a]);
+        app.pending_compute = true;
+        let sources = app.stl_sources();
+        assert!(sources.selected.is_err());
+        assert!(sources.output.is_err());
+    }
+}
