@@ -279,7 +279,9 @@ fn measure(
     new.sort_by(f64::total_cmp);
     println!(
         "{label}: old={:.3} ms new={:.3} ms speedup={:.3}x (median of 7; exact Value equality)",
-        old[3], new[3], old[3] / new[3]
+        old[3],
+        new[3],
+        old[3] / new[3]
     );
 }
 
