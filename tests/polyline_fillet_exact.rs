@@ -110,7 +110,12 @@ fn oblique_corners_in_xz_plane_and_reversed_direction() {
 fn closed_short_edges_meet_at_midpoints_without_zero_length_lines() {
     let side = 2e-6;
     let input = poly(
-        &[[0., 0., 0.], [side, 0., 0.], [side, side, 0.], [0., side, 0.]],
+        &[
+            [0., 0., 0.],
+            [side, 0., 0.],
+            [side, side, 0.],
+            [0., side, 0.],
+        ],
         true,
     );
     let result = round(&input, 10., 8.).unwrap();
@@ -119,7 +124,11 @@ fn closed_short_edges_meet_at_midpoints_without_zero_length_lines() {
     assert_eq!(g.breaks().len(), 5);
     assert_eq!(result.points.len(), 32);
     assert_g1(g, 1e-9);
-    near(tangent(g, 0., KnotSide::Right), tangent(g, 1., KnotSide::Left), 1e-9);
+    near(
+        tangent(g, 0., KnotSide::Right),
+        tangent(g, 1., KnotSide::Left),
+        1e-9,
+    );
     for j in 0..=100 {
         let p = g.point(j as f64 / 100.).unwrap();
         assert!((distance(p, [side / 2., side / 2., 0.]) - side / 2.).abs() < 1e-13);
@@ -169,8 +178,12 @@ fn invalid_radius_steps_cusps_and_non_polyline_fail_explicitly() {
     // The node has one curve input, not two independently positioned curves.
     let disjoint = poly(&[[50., 0., 0.], [60., 0., 0.]], false);
     assert!(
-        run_item(NodeKind::PolylineFillet, &[&input, &disjoint, &Value::Number(8.)], &|| false)
-            .is_err()
+        run_item(
+            NodeKind::PolylineFillet,
+            &[&input, &disjoint, &Value::Number(8.)],
+            &|| false
+        )
+        .is_err()
     );
 }
 

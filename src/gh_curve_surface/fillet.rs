@@ -192,7 +192,13 @@ pub(super) fn run(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
         let corner = if !c.closed && (i == 0 || i + 1 == count) {
             Corner::plain(p)
         } else {
-            rounded(v[(i + count - 1) % count], p, v[(i + 1) % count], radius, steps)?
+            rounded(
+                v[(i + count - 1) % count],
+                p,
+                v[(i + 1) % count],
+                radius,
+                steps,
+            )?
         };
         corners.push(corner);
     }
@@ -216,9 +222,7 @@ pub(super) fn run(a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
     }
     let span_count = spans.len();
     let point_count = 1 + spans.iter().map(|span| span.samples).sum::<usize>();
-    if span_count > (MAX_CONTROLS - 1) / 2
-        || point_count - usize::from(c.closed) > MAX_POINTS * 2
-    {
+    if span_count > (MAX_CONTROLS - 1) / 2 || point_count - usize::from(c.closed) > MAX_POINTS * 2 {
         return Err("フィレットの制御点または表示点が多すぎます。".into());
     }
 
