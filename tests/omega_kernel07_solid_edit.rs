@@ -330,7 +330,11 @@ mod single_open_surface_offset {
         // own acceptance samples. Portable rows are U-major; the evaluator
         // takes U-fastest controls.
         let (brep, _) = body.inspection_topology().unwrap();
-        let Surface::Spline { u_knots, v_knots, points } = &brep.shells[0].faces[0].surface
+        let Surface::Spline {
+            u_knots,
+            v_knots,
+            points,
+        } = &brep.shells[0].faces[0].surface
         else {
             panic!("a nonanalytic saddle offset must use the fitted spline path");
         };
