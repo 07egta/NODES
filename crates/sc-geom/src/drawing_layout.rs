@@ -109,10 +109,7 @@ impl Detail {
     /// Clip the centreline of an already projected straight model-plane segment to the detail.
     /// This is not curve tessellation or a stroke-outline clip; a writer still clips the ink.
     pub fn clip_line(&self, a: Vec2, b: Vec2) -> Result<Option<[Vec2; 2]>> {
-        require(
-            [a, b].into_iter().all(|p| p.is_finite() && p.x.abs() <= MAX_NUMBER && p.y.abs() <= MAX_NUMBER),
-            "invalid model line",
-        )?;
+        require([a, b].into_iter().all(|p| p.is_finite() && p.x.abs() <= MAX_NUMBER && p.y.abs() <= MAX_NUMBER), "invalid model line")?;
         let map = self.frame.paper_map();
         let (a, b) = (map.apply(a), map.apply(b));
         require(
@@ -122,10 +119,9 @@ impl Detail {
         let delta = b - a;
         let mut enter: f64 = 0.0;
         let mut leave: f64 = 1.0;
-        for (start, direction, min, max) in [
-            (a.x, delta.x, self.clip_mm.min.x, self.clip_mm.max.x),
-            (a.y, delta.y, self.clip_mm.min.y, self.clip_mm.max.y),
-        ] {
+        for (start, direction, min, max) in
+            [(a.x, delta.x, self.clip_mm.min.x, self.clip_mm.max.x), (a.y, delta.y, self.clip_mm.min.y, self.clip_mm.max.y)]
+        {
             if direction == 0.0 {
                 if start < min || start > max {
                     return Ok(None);
