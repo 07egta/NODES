@@ -72,7 +72,13 @@ static SHIFT_LIST: NodeSpec = NodeSpec {
     keywords: "shift list offset rotate ずらす シフト 回す 隣",
     inputs: &[
         LIST,
-        i("offset", "ずらす数", 1., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
+        i(
+            "offset",
+            "ずらす数",
+            1.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,
@@ -95,7 +101,13 @@ static SUB_LIST: NodeSpec = NodeSpec {
     keywords: "sub list slice range part 部分 切り出し 一部 スライス",
     inputs: &[
         LIST,
-        i("start", "開始番号", 0., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
+        i(
+            "start",
+            "開始番号",
+            0.,
+            -(MAX_ITEMS as f64),
+            MAX_ITEMS as f64,
+        ),
         i("count", "個数", 3., 0., MAX_ITEMS as f64),
         i("wrap", "折り返す", 0., 0., 1.),
     ],

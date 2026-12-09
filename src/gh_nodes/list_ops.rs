@@ -102,7 +102,10 @@ pub(crate) fn cull_pattern(
         return copy_items(list.iter(), list.len(), cancel);
     }
     let count = list.len() / mask.len() * kept
-        + mask[..list.len() % mask.len()].iter().filter(|&&b| b).count();
+        + mask[..list.len() % mask.len()]
+            .iter()
+            .filter(|&&b| b)
+            .count();
     let mut out = Vec::with_capacity(count);
     for (i, (item, &keep)) in list.iter().zip(mask.iter().cycle()).enumerate() {
         tick(i, cancel)?;
@@ -198,10 +201,7 @@ pub(crate) fn insert_items(
         .len()
         .checked_add(indices.len())
         .ok_or("挿入件数が多すぎます。")?;
-    let gaps = list
-        .len()
-        .checked_add(1)
-        .ok_or("挿入位置が多すぎます。")?;
+    let gaps = list.len().checked_add(1).ok_or("挿入位置が多すぎます。")?;
     // An insertion index is a gap in the original list, including its end.
     // Keep the original ordinal in the key, so an unstable sort still preserves
     // input order for duplicate positions. Already ordered edits skip sorting.
@@ -271,7 +271,11 @@ pub(crate) fn sub_list(
     if wrap {
         let start = normalize(start, list.len(), true)?;
         copy_items(
-            list[start..].iter().chain(&list[..start]).cycle().take(count),
+            list[start..]
+                .iter()
+                .chain(&list[..start])
+                .cycle()
+                .take(count),
             count,
             cancel,
         )
@@ -289,7 +293,10 @@ fn compare(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
 }
 
-pub(crate) fn sort_numbers(list: &[Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn sort_numbers(
+    list: &[Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     cancelled(cancel)?;
     let mut values = Vec::with_capacity(list.len());
     for (i, value) in list.iter().enumerate() {
@@ -394,8 +401,14 @@ mod tests {
         assert!(replace_items(&data, &nums(&[1.]), &[], false, &stop).is_err());
         assert_eq!(replace_items(&data, &[], &[], false, &stop).unwrap(), data);
         assert_eq!(insert_items(&data, &[], &[], false, &stop).unwrap(), data);
-        assert_eq!(shift(&data, -1, true, &stop).unwrap(), nums(&[40., 10., 20., 30.]));
-        assert_eq!(shift(&data, -1, false, &stop).unwrap(), nums(&[10., 20., 30.]));
+        assert_eq!(
+            shift(&data, -1, true, &stop).unwrap(),
+            nums(&[40., 10., 20., 30.])
+        );
+        assert_eq!(
+            shift(&data, -1, false, &stop).unwrap(),
+            nums(&[10., 20., 30.])
+        );
         assert!(shift(&data, i64::MIN, false, &stop).unwrap().is_empty());
         assert_eq!(
             sub_list(&data, -1, 6, true, &stop).unwrap(),
@@ -461,7 +474,10 @@ mod tests {
                         .filter(|(i, _)| !removed.contains(i))
                         .map(|(_, v)| v.clone())
                         .collect();
-                    assert_eq!(cull_indices(&list, &indices, true, &stop).unwrap(), expected);
+                    assert_eq!(
+                        cull_indices(&list, &indices, true, &stop).unwrap(),
+                        expected
+                    );
                     let mut old = BTreeMap::<usize, Vec<Value>>::new();
                     for (i, raw) in [a, b, a].into_iter().enumerate() {
                         old.entry(raw.rem_euclid(n + 1) as usize)
@@ -518,11 +534,7 @@ mod tests {
             .unwrap()
             .params
             .insert("wrap".into(), 1.);
-        graph
-            .node_mut(legacy_insert)
-            .unwrap()
-            .params
-            .remove("wrap");
+        graph.node_mut(legacy_insert).unwrap().params.remove("wrap");
 
         let sub = graph.add(NodeKind::SubList, [0.; 2]).unwrap();
         let legacy_sub = graph.add(NodeKind::SubList, [0.; 2]).unwrap();
@@ -577,7 +589,10 @@ mod tests {
         let baseline = now.elapsed();
         let now = Instant::now();
         let new = cull_indices(&list, &indices, false, &stop).unwrap();
-        eprintln!("cull index: BTreeSet {baseline:?}, mask {:?}", now.elapsed());
+        eprintln!(
+            "cull index: BTreeSet {baseline:?}, mask {:?}",
+            now.elapsed()
+        );
         assert_eq!(old, new);
         drop((old, new, removed));
 
@@ -599,7 +614,10 @@ mod tests {
         let baseline = now.elapsed();
         let now = Instant::now();
         let new = insert_items(&list, &indices, &payload, false, &stop).unwrap();
-        eprintln!("insert: BTreeMap {baseline:?}, flat edits {:?}", now.elapsed());
+        eprintln!(
+            "insert: BTreeMap {baseline:?}, flat edits {:?}",
+            now.elapsed()
+        );
         assert_eq!(old, new);
         drop((old, new, buckets));
 
