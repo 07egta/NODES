@@ -335,11 +335,7 @@ impl Job {
         }
     }
 
-    fn check_paths(
-        &self,
-        paths: &[Vec<Vec2>],
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<(), CamError> {
+    fn check_paths(&self, paths: &[Vec<Vec2>], cancel: &dyn Fn() -> bool) -> Result<(), CamError> {
         let radius = self.tool_radius + TOL;
         for (path, points) in paths.iter().enumerate() {
             check_cancel(cancel)?;

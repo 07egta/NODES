@@ -121,8 +121,8 @@ fn one_layer_contour_stock_interval_contains_analytic_sweep() {
     let side = 10.0 - 2e-6;
     let r = 1.0;
     // Minkowski sum of square and disk, minus its inset square.
-    let area = side * side + 4.0 * side * r + std::f64::consts::PI * r * r
-        - (side - 2.0 * r).powi(2);
+    let area =
+        side * side + 4.0 * side * r + std::f64::consts::PI * r * r - (side - 2.0 * r).powi(2);
     let expected = 2000.0 - area;
     assert!(p.stock.remaining_min_mm3 <= expected);
     assert!(expected <= p.stock.remaining_max_mm3);
