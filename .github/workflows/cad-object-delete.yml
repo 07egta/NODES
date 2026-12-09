@@ -1,0 +1,32 @@
+name: CAD selected deletion exact-head fixtures
+on:
+  pull_request:
+    paths:
+      - 'src/app/cad_selection_properties.rs'
+      - '.github/workflows/cad-object-delete.yml'
+  workflow_dispatch:
+jobs:
+  cad-object-delete:
+    name: CAD delete (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify checked source SHA
+        shell: bash
+        run: |
+          echo "HEAD=$(git rev-parse HEAD)"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.88.0'
+          components: rustfmt
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Selected CAD deletion fixtures
+        run: cargo test --locked --bin NODES cad_selection_properties::tests -- --nocapture

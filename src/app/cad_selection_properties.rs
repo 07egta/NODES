@@ -73,20 +73,56 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
     Properties { rows, missing }
 }
 
-pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSet<ObjectId>) {
-    let known: BTreeSet<_> = project.cad_scene.objects().iter().map(|o| o.id()).collect();
-    ui.heading("CAD オブジェクト情報（閲覧専用）");
-    if known.is_empty() {
-        ui.label("独立CADオブジェクトがありません。");
-        selection.clear();
-        return;
+/// Remove the current independent-object selection as a single document edit.
+/// Existing cad_remove provides lock/reference validation and immutable snapshots.
+/// Do not mutate selection until every deletion succeeds.
+fn delete_selected(
+    project: &mut Project,
+    selection: &mut BTreeSet<ObjectId>,
+) -> Result<usize, String> {
+    if selection.is_empty() {
+        return Ok(0);
     }
+    let mut candidate = project.clone();
+    for &id in selection.iter() {
+        candidate.cad_remove(id)?;
+    }
+    let removed = selection.len();
+    *project = candidate;
+    selection.clear();
+    Ok(removed)
+}
+
+pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, selection: &mut BTreeSet<ObjectId>) {
+    ui.heading("CAD オブジェクト情報（閲覧専用）");
+    let mut delete_error = None;
     ui.horizontal(|ui| {
         ui.label(format!("選択: {} 件", selection.len()));
         if ui.button("選択解除").clicked() {
             selection.clear();
         }
+        if ui
+            .add_enabled(
+                !selection.is_empty(),
+                egui::Button::new("選択オブジェクトを削除"),
+            )
+            .clicked()
+        {
+            if let Err(message) = delete_selected(project, selection) {
+                delete_error = Some(message);
+            }
+        }
     });
+    if let Some(error) = delete_error {
+        ui.label(format!("削除できません: {error}"));
+    }
+    // Inspect after mutation, so an all-object delete shows the empty state now.
+    let known: BTreeSet<_> = project.cad_scene.objects().iter().map(|o| o.id()).collect();
+    if known.is_empty() {
+        ui.label("独立CADオブジェクトがありません。");
+        selection.clear();
+        return;
+    }
     // The existing object list is the selection source until viewport picking
     // for independent CAD geometry is integrated.
     egui::ScrollArea::vertical()
@@ -200,16 +236,120 @@ mod tests {
 
     #[test]
     fn widget_shows_empty_and_multi_selection_without_editing_project() {
-        let (project, a, b) = fixture();
+        let (mut project, a, b) = fixture();
         let original = project.clone();
         let ctx = egui::Context::default();
         let mut selection = BTreeSet::from([a, b]);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                show(ui, &project, &mut selection);
+                show(ui, &mut project, &mut selection);
             });
         });
         assert_eq!(selection, BTreeSet::from([a, b]));
         assert_eq!(project, original);
     }
+    #[test]
+    fn delete_one_object_updates_selection_and_read_only_properties() {
+        let (mut project, a, b) = fixture();
+        let other = project.cad_scene.get(b).unwrap().clone();
+        let mut selection = BTreeSet::from([a]);
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 1);
+        assert!(selection.is_empty());
+        assert!(project.cad_scene.get(a).is_none());
+        assert_eq!(project.cad_scene.get(b), Some(&other));
+        assert_eq!(project.cad_scene.objects().len(), 1);
+        assert_eq!(
+            inspect(&project, &selection).rows[0].1,
+            "取得不可"
+        );
+        assert_eq!(project.graph, Graph::default());
+    }
+
+    #[test]
+    fn delete_multiple_objects_and_empty_selection_are_deterministic() {
+        let (mut project, a, b) = fixture();
+        let c = project
+            .cad_insert(
+                &Value::Point([7.0, 8.0, 9.0]),
+                CadMetadata::default(),
+                &|| false,
+            )
+            .unwrap();
+        let survivor = project.cad_scene.get(c).unwrap().clone();
+        let mut selection = BTreeSet::from([b, a]);
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 2);
+        assert!(selection.is_empty());
+        assert_eq!(project.cad_scene.objects(), &[survivor]);
+        let after = project.clone();
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 0);
+        assert_eq!(project, after);
+        assert!(selection.is_empty());
+    }
+
+    #[test]
+    fn deletion_is_atomic_for_stale_and_referenced_ids() {
+        let (mut project, a, b) = fixture();
+        let mut selection = BTreeSet::from([a, ObjectId(u64::MAX)]);
+        let original = project.clone();
+        assert!(delete_selected(&mut project, &mut selection).is_err());
+        assert_eq!(project, original);
+        assert_eq!(selection, BTreeSet::from([a, ObjectId(u64::MAX)]));
+
+        let reference = project.cad_reference(b, [20.0, 0.0], &|| false).unwrap();
+        selection = BTreeSet::from([a, b]);
+        let original = project.clone();
+        assert!(delete_selected(&mut project, &mut selection).is_err());
+        assert_eq!(project, original);
+        assert_eq!(selection, BTreeSet::from([a, b]));
+        project.cad_detach_reference(reference).unwrap();
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 2);
+        assert!(project.cad_scene.objects().is_empty());
+    }
+
+    #[test]
+    fn deleting_selected_properties_repaints_empty_state() {
+        let (mut project, a, b) = fixture();
+        let ctx = egui::Context::default();
+        let mut selection = BTreeSet::from([a, b]);
+        let snapshot = project.clone();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut project, &mut selection);
+            });
+        });
+        assert_eq!(project, snapshot);
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 2);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show(ui, &mut project, &mut selection);
+            });
+        });
+        assert!(selection.is_empty());
+        assert!(project.cad_scene.objects().is_empty());
+    }
+
+    #[test]
+    fn inherited_lock_refuses_the_entire_selection_without_partial_delete() {
+        use nodes::cad_scene::CadLayerStyle;
+
+        let (mut project, a, b) = fixture();
+        project
+            .cad_set_layer_style(
+                "設計/別",
+                CadLayerStyle {
+                    locked: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let original = project.clone();
+        let mut selection = BTreeSet::from([a, b]);
+        assert!(delete_selected(&mut project, &mut selection).is_err());
+        assert_eq!(project, original);
+        assert_eq!(selection, BTreeSet::from([a, b]));
+        project.cad_clear_layer_style("設計/別").unwrap();
+        assert_eq!(delete_selected(&mut project, &mut selection).unwrap(), 2);
+        assert!(selection.is_empty());
+    }
+
 }
