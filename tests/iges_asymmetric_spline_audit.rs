@@ -26,10 +26,16 @@ fn numbers(text: &str) -> Vec<f64> {
 fn records(text: &str) -> BTreeMap<usize, String> {
     let mut result = BTreeMap::<usize, String>::new();
     for line in text.lines() {
-        assert!(line.is_ascii() && line.len() == 80, "bad IGES record: {line}");
+        assert!(
+            line.is_ascii() && line.len() == 80,
+            "bad IGES record: {line}"
+        );
         if line.as_bytes()[72] == b'P' {
             let de = line[64..72].trim().parse().unwrap();
-            result.entry(de).or_default().push_str(line[..64].trim_end());
+            result
+                .entry(de)
+                .or_default()
+                .push_str(line[..64].trim_end());
         }
     }
     result
@@ -242,5 +248,9 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         assert!(indices == [0, 1, 2, 3] || indices == [3, 2, 1, 0]);
         arches[j] = true;
     }
-    assert_eq!(arches, [true, true], "both exact Type 126 arches must survive");
+    assert_eq!(
+        arches,
+        [true, true],
+        "both exact Type 126 arches must survive"
+    );
 }
