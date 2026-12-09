@@ -6630,6 +6630,9 @@ mod tests {
             click(&mut app, "グリッド");
             assert!(app.viewport.show_grid);
             assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "床XY軸");
             click(&mut app, "XYZ方向軸");
             click(&mut app, "XYZ方向軸");
             assert_eq!(app.canvas.snap, snap);
