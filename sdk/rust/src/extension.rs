@@ -132,7 +132,9 @@ impl ExtensionManifest {
             needed.insert(command.effect.permission());
         }
         if needed != permissions {
-            return Err(invalid("declared permissions do not match the capabilities"));
+            return Err(invalid(
+                "declared permissions do not match the capabilities",
+            ));
         }
         let mut deps = BTreeSet::new();
         for dep in &self.dependencies {
