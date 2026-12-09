@@ -713,3 +713,53 @@ mod iges_surface_pointer {
         assert!(iges_import(&text).is_err());
     }
 }
+
+/// The natural surfaces share real geometry, but their directory numbers are not
+/// referenced by unrelated integer fields. The wrapper is a genuine typed reference.
+fn natural_spline_box(reserve_first_de: bool, wrap: bool) -> String {
+    let point = |i: usize| [(i & 1) as f64 * 10.0, ((i >> 1) & 1) as f64 * 20.0, ((i >> 2) & 1) as f64 * 30.0];
+    let mut entities = Vec::new();
+    if reserve_first_de {
+        entities.push((116, 0, "0.0,0.0,0.0,0".into()));
+    }
+    for [a, b, d, e] in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+        entities.push(bilinear_patch(point(a), point(b), point(d), point(e)));
+    }
+    if wrap {
+        let start = if reserve_first_de { 3 } else { 1 };
+        for seq in (start..start + 12).step_by(2) {
+            entities.push((144, 0, format!("{seq},0,0,0")));
+        }
+    }
+    iges_file(&entities)
+}
+
+fn expect_complete_natural_spline_box(text: &str) {
+    let imported = iges_import(text).unwrap();
+    assert_eq!(imported.bodies.len(), 1, "{:?}", imported.warnings);
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let item = &imported.bodies[0];
+    let measured = measure(&item.body).unwrap();
+    assert!(item.closed);
+    assert_eq!(item.file_faces, 6);
+    assert!((measured.volume - 6000.0).abs() < 1e-7);
+    assert!((measured.area - 2200.0).abs() < 1e-7);
+}
+
+#[test]
+fn spline_directory_numbers_do_not_alias_other_entities_degrees() {
+    expect_complete_natural_spline_box(&natural_spline_box(true, false));
+    expect_complete_natural_spline_box(&natural_spline_box(false, false));
+}
+
+#[test]
+fn a_typed_trim_carrier_is_not_imported_as_an_additional_face() {
+    expect_complete_natural_spline_box(&natural_spline_box(false, true));
+}
+
+#[test]
+fn offset_never_imports_its_unsupported_reference_as_a_natural_surface() {
+    let carrier = bilinear_patch([0., 0., 0.], [10., 0., 0.], [10., 20., 0.], [0., 20., 0.]);
+    let offset = (140, 0, "0.0,0.0,1.0,2.0,1".into());
+    assert!(iges_import(&iges_file(&[carrier, offset])).is_err());
+}
