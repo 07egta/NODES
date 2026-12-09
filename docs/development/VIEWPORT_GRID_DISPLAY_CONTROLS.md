@@ -1,17 +1,16 @@
-# 3D viewport grid display controls
+# 3D viewport grid header controls
 
-Pinned main: `7d44a8f736e82c39f534561ed6067e5a94395474`. Draft only. No main merge.
+Starting main: `7d44a8f736e82c39f534561ed6067e5a94395474`. Earlier #1937 pinned at `5cce65a612cb46a146dec18f985f62912380e1d1` is the owner of independent grid/XYZ visibility and detailed controls. The initial independent implementation in this PR was withdrawn after the concurrent PR was found; this increment is stacked on #1937. Draft only; do not merge either branch.
 
 ## Scope
 
-- The preview header (including when details are closed) and existing view settings expose the same existing `show_grid` flag and a session-only orientation indicator flag. The existing command action still changes the same grid flag.
-- The existing world floor spacing is automatic with zoom; the printer bed spacing is the existing fixed `BED_GRID_MM`. The UI reports the mode, not a new editable setting. No manual viewport interval exists on pinned main. Canvas grid spacing/snap are separate.
-- XYZ means the existing lower-right orientation indicator. The colored X/Y floor lines remain part of the legacy world grid. Hiding the grid preserves the printer outline and build volume.
-- Defaults preserve legacy display. No project schema, graph, evaluation, camera, grid mathematics, CPlane, or snapping changes. The orientation indicator is painted after projection; changing it does not invalidate projection/scene data.
-- #1171 already owns CPlane/fixed interval/snap integration; #1935 owns its read-only cursor/snap status. Do not reimplement those on main. When reconciling #1171, retain its controls and distinguish visibility from snap eligibility (its current patch uses show_grid to gate candidate generation). #1671 owns axis indicator layout, not its visibility; keep its layout changes. #1880 owns the independent wireframe header toggle; reconcile adjacent header additions. #1090/#1170 own display styles. #1630/#1632/#1633 concern the node canvas.
+- Quick checkboxes in the preview header (including when details are closed) use #1937's existing `show_grid` and `show_orientation_axes` directly, not a second flag or painter. The detailed UI and command keep the same state.
+- Existing world floor spacing is automatic with zoom; printer bed spacing is fixed `BED_GRID_MM`. The header reports the mode, not an editable setting. Manual interval is absent on pinned main and owned by #1171.
+- XYZ means the lower-right orientation indicator. Colored X/Y floor lines remain part of the world grid. Printer outline and volume remain visible.
+- Relative to the parent, no rendering functions, detailed controls, graph, evaluator, camera, CPlane, persistence or snapping changes. #1671 owns axis layout, #1880 the wireframe header; reconcile adjacent header additions. #1090/#1170 own display styles. #1935 owns CPlane cursor/snap status. #1171 uses show_grid for snap eligibility in its current patch: separate these at integration and reverify. Do not duplicate those implementations.
 
 ## Fixtures and handoff
 
-`cargo test --locked --bin NODES viewport_grid_` (new actual egui click and painter fixture, plus app header/command fixture). Also run the existing `grid_toggle_` tests for bed outline and ruling. The new fixtures check axis label presence, independent floor visibility, world point projection, camera/scene cache, serialized project, adopted mesh identity, selection, revision, undo/redo, and canvas snap enabled/disabled. They do not substitute for native Windows visuals.
+`cargo test --locked --bin NODES viewport_grid_header_preserves_geometry_and_canvas_snap` exercises actual app header pointer events, rendered XYZ labels, both spacing modes, existing command, adopted mesh identity, serialized project, selection, camera, scene-cache work, revision/Undo/Redo and canvas snap on/off. Parent's `viewport_grid_and_orientation_controls_are_independent`, `viewport_display_controls_preserve_canvas_snap_and_project` and existing `grid_toggle_` fixtures cover detailed UI and floor/bed geometry. All require native CI execution.
 
-Manual Windows: open a nonempty project, close details, toggle 3D grid and XYZ axis independently; open details and verify the same states; use the existing grid command; choose a printer and verify 10 mm fixed label and unchanged bed outline/build volume. Repeat with canvas snap off/on, light/dark and narrow panel; confirm that model, selection, saved project and canvas snap state do not change. Physical Windows not executed in this environment. CI must be checked on the exact candidate SHA.
+Manual Windows: open a nonempty project, close details, toggle 3D grid and XYZ independently; open details and verify the same flags; invoke grid command; choose a printer and verify fixed 10 mm label and preserved outline/volume. Repeat snap on/off, light/dark and narrow panel. Physical Windows not executed. Check exact head CI and actual merge candidate after integrating parent; never infer success from the old independent candidate.

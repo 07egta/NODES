@@ -574,6 +574,18 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
             _ => None,
         }
     }
+    fn has_label(output: &egui::FullOutput, caption: &str) -> bool {
+        output
+            .shapes
+            .iter()
+            .any(|s| find_label(&s.shape, caption).is_some())
+    }
+    fn axes(output: &egui::FullOutput) -> usize {
+        ["X", "Y", "Z"]
+            .into_iter()
+            .filter(|caption| has_label(output, caption))
+            .count()
+    }
     fn click(test: &mut PreviewTest, caption: &str) {
         test.frame(vec![]);
         let output = test.frame(vec![]);
@@ -597,16 +609,12 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
     let mut test = PreviewTest::new(16);
     test.app.show_inspector = false;
     test.app.viewport.show_grid = true;
-    test.app.viewport.show_axes = true;
+    test.app.viewport.printer = nodes::print_info::Printer::Off;
     test.app.canvas.select_only(test.output);
     test.frame(vec![]);
     let output = test.frame(vec![]);
-    assert!(
-        output
-            .shapes
-            .iter()
-            .any(|s| find_label(&s.shape, "間隔: 自動").is_some())
-    );
+    assert!(has_label(&output, "間隔: 自動"));
+    assert_eq!(axes(&output), 3);
     let original = test.mesh();
     let saved = serde_json::to_vec(&test.app.project).unwrap();
     let selected = test.app.canvas.selected.clone();
@@ -625,17 +633,17 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
         test.app.canvas.hide_grid = !snap;
         click(&mut test, "3D グリッド");
         assert!(!test.app.viewport.show_grid);
-        assert!(test.app.viewport.show_axes);
+        assert_eq!(axes(&test.frame(vec![])), 3);
         click(&mut test, "XYZ軸");
-        assert!(!test.app.viewport.show_axes);
+        assert_eq!(axes(&test.frame(vec![])), 0);
         assert!(!test.app.viewport.show_grid);
         test.app
             .execute_command(CommandAction::ToggleViewportGrid, &test.context);
         test.frame(vec![]);
         assert!(test.app.viewport.show_grid);
-        assert!(!test.app.viewport.show_axes);
+        assert_eq!(axes(&test.frame(vec![])), 0);
         click(&mut test, "XYZ軸");
-        assert!(test.app.viewport.show_axes);
+        assert_eq!(axes(&test.frame(vec![])), 3);
 
         assert_eq!(test.app.canvas.snap, snap);
         assert_eq!(test.app.canvas.hide_grid, !snap);
@@ -659,6 +667,13 @@ fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
         assert_eq!(after.selected_triangles, before.selected_triangles);
         assert_eq!(after.camera, before.camera);
     }
+
+    test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
+    assert!(has_label(&test.frame(vec![]), "間隔: 10 mm 固定"));
+    assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), saved);
+    assert!(Arc::ptr_eq(&test.mesh(), &original));
+    assert!(test.app.canvas.snap);
+    assert!(!test.app.canvas.hide_grid);
 }
 
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
