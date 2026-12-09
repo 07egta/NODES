@@ -1,6 +1,6 @@
 use nodes::data_tree::MAX_DEPTH;
 use nodes::gh_tree_outputs::{create_set_outputs, explode_tree_outputs, tree_statistics_outputs};
-use nodes::model::{Tree, Value, MAX_ITEMS};
+use nodes::model::{MAX_ITEMS, Tree, Value};
 use std::cell::Cell;
 
 fn input() -> Tree {

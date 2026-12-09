@@ -130,7 +130,9 @@ fn validate_port_contract(registry: &Value, contract: &Value) -> Result<(), Stri
             let ports = row[direction].as_array().ok_or("invalid port array")?;
             for (index, port) in ports.iter().enumerate() {
                 if port["index"] != index || port["gh_type"].as_str().is_none() {
-                    return Err(format!("wrong port order or type: {name}/{direction}/{index}"));
+                    return Err(format!(
+                        "wrong port order or type: {name}/{direction}/{index}"
+                    ));
                 }
                 if direction != "outputs" {
                     continue;
@@ -151,7 +153,9 @@ fn validate_port_contract(registry: &Value, contract: &Value) -> Result<(), Stri
                         let declared = node["experimental_outputs"]
                             .as_array()
                             .ok_or("missing experimental declaration")?;
-                        let id = port["port_id"].as_u64().ok_or("missing prototype port ID")?;
+                        let id = port["port_id"]
+                            .as_u64()
+                            .ok_or("missing prototype port ID")?;
                         if !declared
                             .iter()
                             .any(|p| p["id"] == id && p["kind"] == expected_type)
@@ -161,18 +165,19 @@ fn validate_port_contract(registry: &Value, contract: &Value) -> Result<(), Stri
                         // This focused overlay currently declares only Dispatch A/B.
                         // Compare actual prototype label as well as stable ID/type.
                         let nick = port["nickname"].as_str().ok_or("missing prototype label")?;
-                        if !declared
-                            .iter()
-                            .any(|p| p["id"] == id && p["label"] == nick)
-                        {
-                            return Err(format!("experimental endpoint order/name changed: {name}/{index}"));
+                        if !declared.iter().any(|p| p["id"] == id && p["label"] == nick) {
+                            return Err(format!(
+                                "experimental endpoint order/name changed: {name}/{index}"
+                            ));
                         }
                     }
                 } else if !matches!(route, "node_local" | "draft_only" | "blocked" | "missing")
                     || !port["port_id"].is_null()
                     || !port["nodes_id"].is_null()
                 {
-                    return Err(format!("non-native output claims a registered route: {name}/{index}"));
+                    return Err(format!(
+                        "non-native output claims a registered route: {name}/{index}"
+                    ));
                 }
             }
         }
@@ -182,10 +187,9 @@ fn validate_port_contract(registry: &Value, contract: &Value) -> Result<(), Stri
 
 fn standard_port_report(registry: Value) -> Result<Value, String> {
     use std::collections::BTreeMap;
-    let curated: Value = serde_json::from_str(include_str!(
-        "../docs/compatibility/gh_catalog.json"
-    ))
-    .map_err(|e| e.to_string())?;
+    let curated: Value =
+        serde_json::from_str(include_str!("../docs/compatibility/gh_catalog.json"))
+            .map_err(|e| e.to_string())?;
     let official: Value = serde_json::from_str(include_str!(
         "../docs/compatibility/gh2_official_inventory.json"
     ))
@@ -198,12 +202,21 @@ fn standard_port_report(registry: Value) -> Result<Value, String> {
 
     // Match exact category and name only within GH1, never GH2.
     let mut gh1 = BTreeMap::new();
-    for row in curated["components"].as_array().ok_or("missing GH1 candidates")? {
+    for row in curated["components"]
+        .as_array()
+        .ok_or("missing GH1 candidates")?
+    {
         let key = (
             row["category"].as_str().ok_or("missing GH1 category")?,
             row["name"].as_str().ok_or("missing GH1 name")?,
         );
-        if gh1.insert(key, json!({"curated_baseline": row, "reviewed_ports": null})).is_some() {
+        if gh1
+            .insert(
+                key,
+                json!({"curated_baseline": row, "reviewed_ports": null}),
+            )
+            .is_some()
+        {
             return Err("duplicate GH1 curated candidate".into());
         }
     }
@@ -221,7 +234,10 @@ fn standard_port_report(registry: Value) -> Result<Value, String> {
     // GH2 joins only by exact public identifier, not by a similar GH1 name.
     let mut gh2_by_id = BTreeMap::new();
     let mut gh2_without_id = Vec::new();
-    for row in curated["gh2"]["components"].as_array().ok_or("missing GH2 candidates")? {
+    for row in curated["gh2"]["components"]
+        .as_array()
+        .ok_or("missing GH2 candidates")?
+    {
         if let Some(guid) = row["component_guid"].as_str() {
             let id = guid.replace('-', "").to_ascii_lowercase();
             if gh2_by_id.insert(id, row).is_some() {
@@ -231,7 +247,9 @@ fn standard_port_report(registry: Value) -> Result<Value, String> {
             gh2_without_id.push(row);
         }
     }
-    let entries = official["entries"].as_array().ok_or("missing GH2 official entries")?;
+    let entries = official["entries"]
+        .as_array()
+        .ok_or("missing GH2 official entries")?;
     if official["inventory_count"] != entries.len() {
         return Err("GH2 official inventory count mismatch".into());
     }
