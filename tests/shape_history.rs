@@ -37,10 +37,17 @@ fn live_source_and_edited_snapshot_survive_regeneration_and_native_roundtrip() {
     assert_eq!(lineage(&graph, edited).chain, vec![edited, fixed, source]);
     assert_eq!(lineage(&graph, edited).end, LineageEnd::Live(source));
 
-    graph.node_mut(source).unwrap().params.insert("x".into(), 11.);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("x".into(), 11.);
     let before_refresh = graph.clone();
     let refreshed = regenerate(&mut graph, edited, [400., 0.], &|| false).unwrap();
-    assert_eq!(&graph.nodes[..before_refresh.nodes.len()], &before_refresh.nodes);
+    assert_eq!(
+        &graph.nodes[..before_refresh.nodes.len()],
+        &before_refresh.nodes
+    );
     assert_eq!(lineage(&graph, refreshed).chain, vec![refreshed, source]);
     assert_eq!(value(&graph, source), point(11.));
     assert_eq!(value(&graph, downstream), point(11.));
@@ -51,7 +58,10 @@ fn live_source_and_edited_snapshot_survive_regeneration_and_native_roundtrip() {
 
     let bytes = encode_normal_copy(&Project::new("shape history", graph)).unwrap();
     let reopened = decode_project(&bytes).unwrap().graph;
-    assert_eq!(lineage(&reopened, edited).chain, vec![edited, fixed, source]);
+    assert_eq!(
+        lineage(&reopened, edited).chain,
+        vec![edited, fixed, source]
+    );
     assert_eq!(value(&reopened, fixed), point(0.));
     assert_eq!(value(&reopened, edited), point(7.));
     assert_eq!(value(&reopened, refreshed), point(11.));
@@ -63,10 +73,23 @@ fn detach_preserves_payload_and_existing_downstream_connections() {
     let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
     let child = graph.add(NodeKind::Reroute, [300., 0.]).unwrap();
     graph.connect(fixed, child, "value").unwrap();
-    let before_data = graph.node(fixed).unwrap().baked.as_ref().unwrap().data.clone();
+    let before_data = graph
+        .node(fixed)
+        .unwrap()
+        .baked
+        .as_ref()
+        .unwrap()
+        .data
+        .clone();
     detach(&mut graph, fixed).unwrap();
-    assert_eq!(lineage(&graph, fixed).end, LineageEnd::FixedWithoutSource(fixed));
-    assert_eq!(graph.node(fixed).unwrap().baked.as_ref().unwrap().data, before_data);
+    assert_eq!(
+        lineage(&graph, fixed).end,
+        LineageEnd::FixedWithoutSource(fixed)
+    );
+    assert_eq!(
+        graph.node(fixed).unwrap().baked.as_ref().unwrap().data,
+        before_data
+    );
     assert_eq!(graph.node(child).unwrap().inputs["value"], fixed);
     let before = graph.clone();
     assert!(regenerate(&mut graph, fixed, [400., 0.], &|| false).is_err());
@@ -80,17 +103,18 @@ fn detach_preserves_payload_and_existing_downstream_connections() {
 fn deleted_source_never_destroys_the_fixed_result() {
     let (mut graph, source) = point_graph();
     let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
-    let edit = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| Ok(point(5.)))
-        .unwrap();
+    let edit = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| Ok(point(5.))).unwrap();
     graph.remove(source);
-    assert_eq!(lineage(&graph, edit).end, LineageEnd::FixedWithoutSource(fixed));
+    assert_eq!(
+        lineage(&graph, edit).end,
+        LineageEnd::FixedWithoutSource(fixed)
+    );
     let before = graph.clone();
     assert!(regenerate(&mut graph, edit, [400., 0.], &|| false).is_err());
     assert_eq!(graph, before);
     assert_eq!(value(&graph, fixed), point(0.));
     assert_eq!(value(&graph, edit), point(5.));
-    let later = fork_edit(&mut graph, edit, [500., 0.], &|| false, |_| Ok(point(9.)))
-        .unwrap();
+    let later = fork_edit(&mut graph, edit, [500., 0.], &|| false, |_| Ok(point(9.))).unwrap();
     assert_eq!(value(&graph, later), point(9.));
 }
 
@@ -103,18 +127,24 @@ fn failed_edit_and_cancelled_capture_are_atomic_even_for_id_allocation() {
     assert_eq!(graph, before);
     let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
     let before = graph.clone();
-    assert!(fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
-        Err("edit failed".into())
-    })
-    .is_err());
-    assert!(fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
-        Ok(point(f64::NAN))
-    })
-    .is_err());
-    assert!(fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
-        Ok(Tree::default())
-    })
-    .is_err());
+    assert!(
+        fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
+            Err("edit failed".into())
+        })
+        .is_err()
+    );
+    assert!(
+        fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
+            Ok(point(f64::NAN))
+        })
+        .is_err()
+    );
+    assert!(
+        fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| {
+            Ok(Tree::default())
+        })
+        .is_err()
+    );
     assert_eq!(graph, before);
     assert_eq!(value(&graph, fixed), point(0.));
 }
@@ -135,15 +165,28 @@ fn missing_or_disabled_or_non_geometry_source_is_rejected() {
 fn malformed_or_cyclic_dormant_references_are_never_followed_for_refresh() {
     let (mut graph, source) = point_graph();
     let a = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
-    let b = fork_edit(&mut graph, a, [300., 0.], &|| false, |_| Ok(point(8.)))
-        .unwrap();
-    graph.node_mut(a).unwrap().baked.as_mut().unwrap().inputs.insert("value".into(), b);
+    let b = fork_edit(&mut graph, a, [300., 0.], &|| false, |_| Ok(point(8.))).unwrap();
+    graph
+        .node_mut(a)
+        .unwrap()
+        .baked
+        .as_mut()
+        .unwrap()
+        .inputs
+        .insert("value".into(), b);
     assert_eq!(lineage(&graph, b).end, LineageEnd::Cycle(b));
     let before = graph.clone();
     assert!(regenerate(&mut graph, b, [400., 0.], &|| false).is_err());
     assert!(fork_edit(&mut graph, b, [400., 0.], &|| false, |_| Ok(point(9.))).is_err());
     assert_eq!(graph, before);
-    graph.node_mut(a).unwrap().baked.as_mut().unwrap().inputs.insert("value".into(), 999);
+    graph
+        .node_mut(a)
+        .unwrap()
+        .baked
+        .as_mut()
+        .unwrap()
+        .inputs
+        .insert("value".into(), 999);
     assert_eq!(lineage(&graph, b).end, LineageEnd::Missing(999));
     let before = graph.clone();
     assert!(regenerate(&mut graph, b, [400., 0.], &|| false).is_err());
@@ -175,7 +218,11 @@ fn mesh_edit_retains_tree_paths_and_does_not_change_original_mesh() {
         Ok(result)
     })
     .unwrap();
-    graph.node_mut(source).unwrap().params.insert("height".into(), 80.);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("height".into(), 80.);
     let refreshed = regenerate(&mut graph, edited, [400., 0.], &|| false).unwrap();
     let output = value(&graph, edited);
     assert_eq!(value(&graph, fixed), baseline);
@@ -201,8 +248,7 @@ fn mesh_edit_retains_tree_paths_and_does_not_change_original_mesh() {
 fn refresh_refuses_unavailable_live_source_without_losing_edits() {
     let (mut graph, source) = point_graph();
     let fixed = capture(&mut graph, source, [200., 0.], &|| false).unwrap();
-    let edited = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| Ok(point(3.)))
-        .unwrap();
+    let edited = fork_edit(&mut graph, fixed, [300., 0.], &|| false, |_| Ok(point(3.))).unwrap();
     graph.node_mut(source).unwrap().off = true;
     let before = graph.clone();
     assert!(regenerate(&mut graph, edited, [400., 0.], &|| false).is_err());

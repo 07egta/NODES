@@ -93,11 +93,7 @@ fn geometry(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     Ok(tree)
 }
 
-fn fixed_geometry(
-    graph: &Graph,
-    id: NodeId,
-    cancel: &dyn Fn() -> bool,
-) -> Result<Tree, String> {
+fn fixed_geometry(graph: &Graph, id: NodeId, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
     let node = graph.node(id).ok_or("固定形状が見つかりません。")?;
     if node.kind != NodeKind::Reroute || node.off || !node.inputs.is_empty() {
         return Err("有効な固定形状を指定してください。".into());
