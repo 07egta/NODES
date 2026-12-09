@@ -3353,6 +3353,10 @@ mod perf;
 mod numeric_tests;
 
 #[cfg(test)]
+#[path = "canvas_extents_margin_tests.rs"]
+mod extents_margin_tests;
+
+#[cfg(test)]
 mod keyboard_zoom_tests {
     use super::*;
 
