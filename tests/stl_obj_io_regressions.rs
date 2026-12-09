@@ -33,12 +33,7 @@ impl Drop for TempDir {
 
 fn tetra(x: f64) -> Mesh {
     Mesh {
-        vertices: vec![
-            [x, 0., 0.],
-            [x + 1., 0., 0.],
-            [x, 1., 0.],
-            [x, 0., 1.],
-        ],
+        vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]],
         triangles: vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
     }
 }
