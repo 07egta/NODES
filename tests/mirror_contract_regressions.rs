@@ -36,7 +36,10 @@ fn mirror(g: &mut Graph, from: NodeId, axis: u32, keep: bool) -> NodeId {
         g,
         from,
         K::Mirror,
-        &[("axis", f64::from(axis)), ("keep", if keep { 1. } else { 0. })],
+        &[
+            ("axis", f64::from(axis)),
+            ("keep", if keep { 1. } else { 0. }),
+        ],
     )
 }
 
@@ -282,7 +285,10 @@ fn check_mesh(original: &Mesh, reflected: &Mesh, o: P, n: P) {
     }
     for (&t, &r) in original.triangles.iter().zip(&reflected.triangles) {
         assert_eq!(r, [t[0], t[2], t[1]]);
-        near_point(normal(reflected, r), oracle(normal(original, t), [0.; 3], n));
+        near_point(
+            normal(reflected, r),
+            oracle(normal(original, t), [0.; 3], n),
+        );
     }
     near(signed_volume(reflected), signed_volume(original));
 }
