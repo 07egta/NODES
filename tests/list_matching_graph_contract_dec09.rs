@@ -8,12 +8,9 @@ use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{Project, decode_project};
 
 fn list(items: &[f64]) -> Tree {
+    let values = items.iter().copied().map(Value::Number).collect();
     Tree {
-        branches: [(
-            vec![0],
-            items.iter().copied().map(Value::Number).collect(),
-        )]
-        .into(),
+        branches: [(vec![0], values)].into(),
     }
 }
 
