@@ -155,10 +155,7 @@ fn large_tree_keeps_all_items_and_shared_geometry() {
         geometry: None,
     });
     let tree = Tree {
-        branches: BTreeMap::from([(
-            vec![4, 7],
-            vec![Value::Curve(Arc::clone(&payload)); 10_000],
-        )]),
+        branches: BTreeMap::from([(vec![4, 7], vec![Value::Curve(Arc::clone(&payload)); 10_000])]),
     };
     let grafted = graft(&tree).unwrap();
     assert_eq!(grafted.branches.len(), 10_000);

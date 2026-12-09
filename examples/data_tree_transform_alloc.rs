@@ -243,10 +243,9 @@ fn paired<T: PartialEq + Debug>(
     new.sort_unstable();
     let old_stats = allocation_stats(&before);
     let new_stats = allocation_stats(&after);
-    for (variant, samples, (allocs, reallocs, bytes)) in [
-        ("baseline", old, old_stats),
-        ("current", new, new_stats),
-    ] {
+    for (variant, samples, (allocs, reallocs, bytes)) in
+        [("baseline", old, old_stats), ("current", new, new_stats)]
+    {
         // Direct stdout keeps comparison rows visible under cargo test's
         // output capture. The standalone release run is the primary measure.
         writeln!(
