@@ -3,6 +3,7 @@
 use eframe::egui;
 use nodes::cad_scene::{CadLayerStyle, CadLineType};
 use nodes::persistence::Project;
+use super::cad_creation_layer::{CreationLayer, DEFAULT_CREATION_LAYER};
 
 fn line_type(ui: &mut egui::Ui, value: &mut Option<CadLineType>) {
     let label = |value| match value {
@@ -120,11 +121,39 @@ fn attributes(ui: &mut egui::Ui, values: &mut std::collections::BTreeMap<String,
     });
 }
 
-pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
+pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, creation: &mut CreationLayer) -> Option<String> {
     let mut error = None;
     ui.menu_button("CAD レイヤー・属性（作品保存）", |ui| {
         ui.label("独立CAD用。ビューポートの描画連携は未実装。");
         ui.label("ロックは独立CADの形状変更・移動・削除を拒否します。");
+        ui.label("新規CADオブジェクトの作成先（セッション内）");
+        let selected = creation.current(project).to_owned();
+        let paths = project.cad_scene.cad_layer_paths();
+        egui::ComboBox::from_id_salt("cad_creation_destination")
+            .selected_text(&selected)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(selected == DEFAULT_CREATION_LAYER, DEFAULT_CREATION_LAYER).clicked() {
+                    creation.reset();
+                }
+                for path in &paths {
+                    if path == DEFAULT_CREATION_LAYER {
+                        continue;
+                    }
+                    let style = project.cad_scene.cad_effective_layer_style(path);
+                    if ui.add_enabled(style.visible && !style.locked, egui::Button::new(path)).clicked() {
+                        if let Err(message) = creation.set(project, path) {
+                            error = Some(message);
+                        }
+                    }
+                }
+            });
+        if ui.button("作成先を既定レイヤーへ戻す").clicked() {
+            creation.reset();
+        }
+        if let Err(message) = creation.set(project, creation.current(project).to_owned().as_str()) {
+            ui.label(format!("作成先を確認してください: {message}"));
+        }
+
         let id = ui.make_persistent_id("new_cad_layer");
         let mut draft = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
         ui.text_edit_singleline(&mut draft);
