@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "name": "スーパー楕円体",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "implicit_formula",
+        "name": "スーパー楕円体",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "extent": 32,
+          "w": 20,
+          "resolution": 28
+        },
+        "inputs": {},
+        "preview": false,
+        "script": "(x/w)^4+(y/w)^4+(z/w)^4-1"
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          290,
+          30
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.86
+}

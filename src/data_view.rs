@@ -1,0 +1,891 @@
+//! Data shape (item / list / tree) and the 値を見る viewer.
+//!
+//! Everything here reads the latest evaluation the app already holds; nothing evaluates.
+use crate::theme;
+use eframe::egui::{self, RichText};
+use nodes::model::{Tree, Value};
+
+#[path = "brep_inspector_ui.rs"]
+mod brep_inspector_ui;
+
+/// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
+pub const MAX_ROWS: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataShape {
+    /// No values at all (also the output of a disabled node).
+    Empty,
+    /// Exactly one value in one branch.
+    Item,
+    /// One branch holding several values.
+    List(usize),
+    /// More than one branch.
+    Tree { branches: usize, items: usize },
+}
+
+pub fn shape_of(tree: &Tree) -> DataShape {
+    let items = tree.item_count();
+    let branches = tree.branches.len();
+    if branches > 1 {
+        DataShape::Tree { branches, items }
+    } else if items == 0 {
+        DataShape::Empty
+    } else if items == 1 {
+        DataShape::Item
+    } else {
+        DataShape::List(items)
+    }
+}
+
+impl DataShape {
+    /// Short text for the badge next to an output port: "1", "12", "{3}×12".
+    #[cfg(test)]
+    pub fn badge(self) -> String {
+        match self {
+            Self::Empty => "0".into(),
+            Self::Item => "1".into(),
+            Self::List(n) => n.to_string(),
+            Self::Tree { branches, items } => format!("{{{branches}}}×{items}"),
+        }
+    }
+    /// Plain Japanese explanation used in tooltips and the viewer.
+    pub fn describe(self) -> String {
+        match self {
+            Self::Empty => "空（値なし）".into(),
+            Self::Item => "1 個の値".into(),
+            Self::List(n) => format!("リスト（{n} 個）"),
+            Self::Tree { branches, items } => {
+                format!("ツリー（{branches} 本の枝 · 合計 {items} 個）")
+            }
+        }
+    }
+}
+
+pub fn path_text(path: &[u32]) -> String {
+    let inner: Vec<String> = path.iter().map(|x| x.to_string()).collect();
+    format!("{{{}}}", inner.join(";"))
+}
+
+/// A compact preview; full-precision text is available separately for copying.
+fn compact_number(value: f64) -> String {
+    let magnitude = value.abs();
+    if value.is_finite() && value != 0.0 && !(1e-4..1e6).contains(&magnitude) {
+        let preview = format!("{value:.4e}");
+        if preview
+            .parse::<f64>()
+            .is_ok_and(|rounded| rounded.is_finite() && rounded != 0.0)
+        {
+            preview
+        } else {
+            // Rounding f64::MAX upward to five significant digits would describe
+            // an infinite parsed value. Shortest scientific text stays bounded
+            // and retains a finite, nonzero value even at the range endpoints.
+            format!("{value:e}")
+        }
+    } else {
+        // Keep ordinary four-place values and the existing sign of zero.
+        format!("{value:.4}")
+    }
+}
+
+/// Shortest scientific text recovers each finite component when parsed again.
+/// Unlike default decimal display, very small values do not expand to long rows.
+fn full_value_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Number(value) => Some(format!("{value:e}")),
+        Value::Point(p) => Some(format!("({:e}, {:e}, {:e})", p[0], p[1], p[2])),
+        _ => None,
+    }
+}
+
+pub fn value_text(value: &Value) -> String {
+    match value {
+        Value::Number(v) => compact_number(*v),
+        Value::Point(p) => format!(
+            "({}, {}, {})",
+            compact_number(p[0]),
+            compact_number(p[1]),
+            compact_number(p[2])
+        ),
+        Value::Curve(c) => format!(
+            "{} · 表示 {} 点 · {}",
+            match c.geometry.as_ref() {
+                Some(g) if g.as_nurbs().is_some() => "NURBS",
+                Some(_) => "解析曲線",
+                None => "折れ線（近似を含む）",
+            },
+            c.points.len(),
+            if c.closed { "閉じた" } else { "開いた" }
+        ),
+        Value::Mesh(m) => format!(
+            "メッシュ · {} 頂点 / {} 三角形",
+            m.vertices.len(),
+            m.triangles.len()
+        ),
+        Value::Surface(s) => format!("数学曲面 · {} · UV 0–1", s.geometry().name()),
+        Value::Brep(b) => {
+            // This formatter runs in live rows and hover on every paint.
+            // Keep volume measurement on the explicit volume node.
+            if b.body().is_mesh() {
+                let mesh = b.preview();
+                let status = if b.is_closed() {
+                    "閉じたメッシュ"
+                } else {
+                    "開いたメッシュ"
+                };
+                return format!(
+                    "メッシュ由来 · {} 頂点 / {} 三角形 · {status}",
+                    mesh.vertices.len(),
+                    mesh.triangles.len()
+                );
+            }
+            let status = if b.is_closed() {
+                "位相が閉じた形状"
+            } else if b.native_is_closed() {
+                "位相は閉じています・表示メッシュは水密ではありません"
+            } else {
+                "開いた面"
+            };
+            format!(
+                "厳密 B-rep · {} 面 / {} 稜線 · {status}",
+                b.face_count(),
+                b.edge_count()
+            )
+        }
+        Value::Cage(c) => format!(
+            "SubD ケージ · {} 点 / {} 面{}",
+            c.vertices().len(),
+            c.faces().len(),
+            if c.grid().is_some() {
+                " · 格子（NURBS 変換可）"
+            } else {
+                ""
+            }
+        ),
+        Value::Gcode(j) => j.summary(),
+        Value::Solid(s) => format!(
+            "閉じた B-rep · {} 面 / {} 稜線 · 体積 {}",
+            s.brep().shell().faces().len(),
+            s.brep().edges().len(),
+            compact_number(s.volume())
+        ),
+    }
+}
+
+fn probe_value_text(value: &Value) -> String {
+    let Value::Gcode(job) = value else {
+        return value_text(value);
+    };
+    // Hover only needs counts. Keep multiline messages and the point/path
+    // traversal in the full Values viewer.
+    let mut summary = format!("Gコード · 経路 {} 本", job.paths.len());
+    if job.paths.is_empty() && !job.slices.is_empty() {
+        summary.push_str(&format!(" · 輪切り {} 層", job.slices.len()));
+    }
+    if !job.notes.is_empty() {
+        summary.push_str(&format!(" · 診断 {} 件", job.notes.len()));
+    }
+    summary
+}
+
+/// Compact, bounded probe shared by wire and output-port tooltips.
+fn probe_lines(tree: &Tree) -> Vec<String> {
+    const BRANCH_LIMIT: usize = 4;
+    const ITEM_LIMIT: usize = 3;
+    let mut lines = vec![format!(
+        "{} 枝 / {} 個",
+        tree.branches.len(),
+        tree.item_count()
+    )];
+    for (path, items) in tree.branches.iter().take(BRANCH_LIMIT) {
+        lines.push(format!("{} · {} 個", path_text(path), items.len()));
+        for value in items.iter().take(ITEM_LIMIT) {
+            // Keep the tooltip narrow even for a long textual geometry summary.
+            let preview: String = probe_value_text(value).chars().take(96).collect();
+            lines.push(format!("  {preview}"));
+        }
+        if items.len() > ITEM_LIMIT {
+            lines.push(format!("  … 残り {} 個", items.len() - ITEM_LIMIT));
+        }
+    }
+    if tree.branches.len() > BRANCH_LIMIT {
+        lines.push(format!("… 残り {} 枝", tree.branches.len() - BRANCH_LIMIT));
+    }
+    lines
+}
+
+pub fn show_probe(ui: &mut egui::Ui, tree: &Tree) {
+    for line in probe_lines(tree) {
+        ui.label(theme::small(line));
+    }
+}
+
+fn show_value(ui: &mut egui::Ui, value: &Value) {
+    let label = RichText::new(value_text(value)).size(11.).monospace();
+    if !matches!(value, Value::Number(_) | Value::Point(_)) {
+        ui.label(label);
+        return;
+    }
+    // Detail formatting is lazy: a large viewer does not allocate full text for
+    // every value each frame. The click sense is required for a context menu.
+    ui.add(egui::Label::new(label).sense(egui::Sense::click()))
+        .on_hover_ui(|ui| {
+            ui.label("詳しい値");
+            if let Some(text) = full_value_text(value) {
+                ui.monospace(text);
+            }
+            ui.label(theme::small("右クリックで、この精度の値をコピー"));
+        })
+        .context_menu(|ui| {
+            if ui.button("詳しい値をコピー").clicked() {
+                if let Some(text) = full_value_text(value) {
+                    ui.ctx().copy_text(text);
+                }
+                ui.close();
+            }
+        });
+}
+
+/// One row of the viewer: branch path, item index (None for an empty branch), text.
+#[cfg(test)]
+pub struct Row {
+    pub path: String,
+    pub index: Option<usize>,
+    pub text: String,
+}
+
+/// The first `limit` rows and the number of rows left out.
+#[cfg(test)]
+pub fn rows(tree: &Tree, limit: usize) -> (Vec<Row>, usize) {
+    let mut out = Vec::new();
+    let mut hidden = 0usize;
+    for (path, values) in &tree.branches {
+        if values.is_empty() {
+            if out.len() < limit {
+                out.push(Row {
+                    path: path_text(path),
+                    index: None,
+                    text: "（空の枝）".into(),
+                });
+            } else {
+                hidden = hidden.saturating_add(1);
+            }
+            continue;
+        }
+        for (index, value) in values.iter().enumerate() {
+            if out.len() < limit {
+                out.push(Row {
+                    path: path_text(path),
+                    index: Some(index),
+                    text: value_text(value),
+                });
+            } else {
+                hidden = hidden.saturating_add(1);
+            }
+        }
+    }
+    (out, hidden)
+}
+
+const BRANCH_PAGE: usize = 32;
+const ITEM_PAGE: usize = 100;
+
+fn page_bounds(count: usize, requested: usize, size: usize) -> (usize, usize, usize) {
+    let last = count.saturating_sub(1) / size;
+    let page = requested.min(last);
+    let start = page * size;
+    (page, start, start.saturating_add(size).min(count))
+}
+
+fn page_control(ui: &mut egui::Ui, id: egui::Id, count: usize, size: usize) -> (usize, usize) {
+    let requested = ui.data_mut(|d| d.get_temp::<usize>(id).unwrap_or_default());
+    let (mut page, _, _) = page_bounds(count, requested, size);
+    let last = count.saturating_sub(1) / size;
+    if last > 0 {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(page > 0, egui::Button::new("前へ"))
+                .clicked()
+            {
+                page -= 1;
+            }
+            ui.label(format!("{} / {}", page + 1, last + 1));
+            if ui
+                .add_enabled(page < last, egui::Button::new("次へ"))
+                .clicked()
+            {
+                page += 1;
+            }
+            ui.add(
+                egui::DragValue::new(&mut page)
+                    .range(0..=last)
+                    .prefix("頁 (0始まり) "),
+            );
+        });
+    }
+    let (page, start, end) = page_bounds(count, page, size);
+    ui.data_mut(|d| d.insert_temp(id, page));
+    (start, end)
+}
+
+/// Scrollable, paginated view of a node's output tree. No values are truncated
+/// permanently: branch and item pages can reach every entry, including empty paths.
+pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
+    let shape = shape_of(tree);
+    ui.label(
+        RichText::new(format!("形: {}", shape.describe()))
+            .size(12.)
+            .color(theme::teal()),
+    );
+    if tree.branches.is_empty() {
+        ui.label(theme::small("値はありません。"));
+        return;
+    }
+    ui.label(theme::small(format!(
+        "{} 枝 · {} 要素",
+        tree.branches.len(),
+        tree.item_count()
+    )));
+    ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
+    let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
+    let mut inspection =
+        ui.data_mut(|data| data.get_temp::<brep_inspector_ui::Inspection>(inspection_id));
+    if inspection
+        .as_ref()
+        .is_some_and(|item| !item.matches_tree(tree))
+    {
+        inspection = None;
+        ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
+    }
+    let branch_page_id = ui.make_persistent_id((salt, "branches"));
+    let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
+    let (start, end) = page_control(ui, branch_page_id, tree.branches.len(), BRANCH_PAGE);
+    let scroll = egui::ScrollArea::vertical();
+    // The branch controls sit outside the scroll area. Opening another page
+    // must show that page's first branch without moving the scroll on idle frames.
+    let scroll = if start / BRANCH_PAGE != previous_page {
+        scroll.vertical_scroll_offset(0.)
+    } else {
+        scroll
+    };
+    scroll
+        .id_salt(("data_view_scroll", salt))
+        .max_height(max_height)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (path, values) in tree.branches.iter().skip(start).take(end - start) {
+                egui::CollapsingHeader::new(format!("{} · {} 件", path_text(path), values.len()))
+                    .id_salt((salt, path))
+                    .default_open(tree.branches.len() == 1)
+                    .show(ui, |ui| {
+                        if values.is_empty() {
+                            ui.label(theme::small("（空の枝）"));
+                            return;
+                        }
+                        let (first, last) = page_control(
+                            ui,
+                            ui.make_persistent_id((salt, path, "items")),
+                            values.len(),
+                            ITEM_PAGE,
+                        );
+                        for (i, value) in values.iter().enumerate().skip(first).take(last - first) {
+                            ui.push_id((salt, path, i), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!("[{i}]"))
+                                            .size(11.)
+                                            .color(theme::muted()),
+                                    );
+                                    if let Value::Brep(body) = value
+                                        && ui
+                                            .add_enabled(
+                                                !brep_inspector_ui::busy(),
+                                                egui::Button::new("形状検査").small(),
+                                            )
+                                            .on_hover_text("面・稜線と表示メッシュを確認します。")
+                                            .clicked()
+                                        && let Some(next) = brep_inspector_ui::Inspection::start(
+                                            body,
+                                            path,
+                                            i,
+                                            ui.ctx(),
+                                        )
+                                    {
+                                        inspection = Some(next);
+                                    }
+                                    show_value(ui, value);
+                                });
+                                if let Some(item) = &inspection
+                                    && item.is_at(path, i)
+                                {
+                                    item.show(ui);
+                                }
+                            });
+                        }
+                    });
+            }
+        });
+    if let Some(inspection) = inspection {
+        ui.data_mut(|data| data.insert_temp(inspection_id, inspection));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn numbers(branches: &[(&[u32], usize)]) -> Tree {
+        Tree {
+            branches: branches
+                .iter()
+                .map(|(p, n)| {
+                    (
+                        p.to_vec(),
+                        (0..*n).map(|i| Value::Number(i as f64)).collect(),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    // Exercise the actual Japanese Values UI, including scrolling and pointer hit-testing.
+    fn viewer_frame(
+        ctx: &egui::Context,
+        tree: &Tree,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460., 360.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_tree(ui, tree, "test", 140.);
+                });
+            },
+        )
+    }
+
+    fn visible_label(frame: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        frame.shapes.iter().find_map(|clipped| {
+            let egui::Shape::Text(shape) = &clipped.shape else {
+                return None;
+            };
+            let pos = shape.visual_bounding_rect().center();
+            (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
+        })
+    }
+
+    #[test]
+    fn values_distinguish_closed_native_shells_from_open_surfaces() {
+        use nodes::kernel_bridge::BrepValue;
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+        use solidcraft_kernel::{box_solid, join_apart, patch_region};
+        use std::sync::Arc;
+
+        let stop = || false;
+        let a = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        let gap = 2_f64.powi(-22);
+        let b = box_solid(
+            Vec3::new(2. + gap, 2. + gap, 0.),
+            Vec3::new(3. + gap, 3. + gap, 2.),
+        )
+        .unwrap();
+        let closed = Value::Brep(Arc::new(BrepValue::new(a.clone(), &stop).unwrap()));
+        let closed_summary = value_text(&closed);
+        assert!(closed_summary.ends_with("位相が閉じた形状"));
+        assert!(!closed_summary.contains("体積"));
+        let native = join_apart(&[a, b]).unwrap().unwrap();
+        let brep = BrepValue::new(native, &stop).unwrap();
+        assert!(brep.native_is_closed() && !brep.is_closed());
+        let value = Value::Brep(Arc::new(brep));
+        let expected = value_text(&value);
+        let status = "位相は閉じています・表示メッシュは水密ではありません";
+        assert!(expected.ends_with(status));
+        assert!(!expected.contains("開いた面"));
+
+        let ctx = egui::Context::default();
+        let tree = Tree::single(value);
+        viewer_frame(&ctx, &tree, vec![]);
+        let frame = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&frame, &expected).is_some());
+
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = BrepValue::new(patch_region(&Plane::XY, &region).unwrap(), &stop).unwrap();
+        assert!(!sheet.native_is_closed());
+        assert!(value_text(&Value::Brep(Arc::new(sheet))).ends_with("開いた面"));
+    }
+
+    #[test]
+    fn mesh_source_reports_open_and_closed_without_passive_measurement() {
+        use nodes::kernel_bridge::BrepValue;
+        use solidcraft_geom::Vec3;
+        use solidcraft_kernel::mesh_body;
+        use std::sync::Arc;
+
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+        let triangles = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        for (faces, closed, status) in [
+            (&triangles[..], true, "閉じたメッシュ"),
+            (&triangles[..3], false, "開いたメッシュ"),
+        ] {
+            let body = mesh_body(&positions, faces).unwrap();
+            let brep = BrepValue::new(body, &|| false).unwrap();
+            assert!(brep.body().is_mesh());
+            assert!(!brep.native_is_closed());
+            assert_eq!(brep.is_closed(), closed);
+            let value = Value::Brep(Arc::new(brep));
+            let expected = format!("メッシュ由来 · 4 頂点 / {} 三角形 · {status}", faces.len());
+            assert_eq!(value_text(&value), expected);
+            let tree = Tree::single(value);
+            assert!(probe_lines(&tree).contains(&format!("  {expected}")));
+            let ctx = egui::Context::default();
+            viewer_frame(&ctx, &tree, vec![]);
+            let frame = viewer_frame(&ctx, &tree, vec![]);
+            assert!(visible_label(&frame, &expected).is_some());
+        }
+    }
+
+    fn click_label(
+        ctx: &egui::Context,
+        tree: &Tree,
+        frame: &egui::FullOutput,
+        label: &str,
+    ) -> egui::FullOutput {
+        let pos = visible_label(frame, label).expect("pagination button must be visible");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            viewer_frame(
+                ctx,
+                tree,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        viewer_frame(ctx, tree, vec![])
+    }
+
+    fn many_branches() -> Tree {
+        Tree {
+            branches: (0..64)
+                .map(|i| (vec![i], vec![Value::Number(i as f64)]))
+                .collect(),
+        }
+    }
+
+    fn scroll_page_down(ctx: &egui::Context, tree: &Tree, first: &str) -> egui::FullOutput {
+        let frame = viewer_frame(ctx, tree, vec![]);
+        let row =
+            visible_label(&frame, first).expect("a new page should start at its first branch");
+        viewer_frame(ctx, tree, vec![egui::Event::PointerMoved(row)]);
+        viewer_frame(
+            ctx,
+            tree,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -600.),
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let frame = (0..30).fold(frame, |_, _| viewer_frame(ctx, tree, vec![]));
+        assert!(
+            visible_label(&frame, first).is_none(),
+            "wheel did not scroll the branch list"
+        );
+        frame
+    }
+
+    #[test]
+    fn next_branch_page_starts_at_its_first_row_after_wheel_scrolling() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let scrolled = scroll_page_down(&ctx, &tree, "{0} · 1 件");
+        let next = click_label(&ctx, &tree, &scrolled, "次へ");
+        assert!(
+            visible_label(&next, "2 / 2").is_some(),
+            "Next must change the selected page"
+        );
+        assert!(
+            visible_label(&next, "{32} · 1 件").is_some(),
+            "Next hid the first branch on the new page"
+        );
+    }
+
+    #[test]
+    fn previous_branch_page_resets_scroll_but_an_ordinary_repaint_does_not() {
+        let ctx = egui::Context::default();
+        let tree = many_branches();
+        let first = viewer_frame(&ctx, &tree, vec![]);
+        click_label(&ctx, &tree, &first, "次へ");
+        let scrolled = scroll_page_down(&ctx, &tree, "{32} · 1 件");
+        let idle = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&scrolled, "{63} · 1 件").is_some());
+        assert_eq!(
+            visible_label(&scrolled, "{63} · 1 件"),
+            visible_label(&idle, "{63} · 1 件"),
+        );
+        assert!(visible_label(&idle, "{32} · 1 件").is_none());
+        let previous = click_label(&ctx, &tree, &idle, "前へ");
+        assert!(
+            visible_label(&previous, "1 / 2").is_some(),
+            "Previous must change the selected page"
+        );
+        assert!(
+            visible_label(&previous, "{0} · 1 件").is_some(),
+            "Previous hid the first branch on the new page"
+        );
+    }
+
+    #[test]
+    fn pages_cover_every_entry_and_clamp_after_tree_shrinks() {
+        for (count, size) in [(0usize, 32usize), (1, 32), (32, 32), (33, 32), (1001, 100)] {
+            let mut covered = Vec::new();
+            for page in 0..=count.saturating_sub(1) / size {
+                let (_, start, end) = page_bounds(count, page, size);
+                covered.extend(start..end);
+            }
+            assert_eq!(covered, (0..count).collect::<Vec<_>>());
+        }
+        assert_eq!(page_bounds(3, usize::MAX, 32), (0, 0, 3));
+        assert_eq!(page_bounds(101, 99, 100), (1, 100, 101));
+    }
+
+    #[test]
+    fn gcode_hover_keeps_a_single_bounded_row_during_unrelated_ime() {
+        use nodes::gcode_job::{GcodeJob, Issue, PathKind, PathSeg, Preset, Printer};
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCenter));
+        job.paths.push(PathSeg {
+            pts: vec![[0., 0., 0.2], [10., 10., 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        });
+        job.notes = (0..10)
+            .map(|i| Issue {
+                error: i < 3,
+                text: format!("詳細診断 {i}\n後続行{}", "あ".repeat(16_384)),
+            })
+            .collect();
+        let value = Value::Gcode(std::sync::Arc::new(job));
+        let tree = Tree::single(value.clone());
+        assert!(value_text(&value).contains("詳細診断 0\n後続行"));
+        assert_eq!(probe_lines(&tree)[2], "  Gコード · 経路 1 本 · 診断 10 件");
+
+        fn labels(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().into(), t.visual_bounding_rect()))
+                }
+                egui::Shape::Vec(list) => {
+                    for shape in list {
+                        labels(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for native in [2., 3.] {
+            let bounds =
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(780., 660.) / native);
+            let ptr = bounds.right_bottom() - egui::vec2(18., 16.);
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            ctx.style_mut(|s| s.interaction.tooltip_delay = 0.);
+            let editor = egui::Id::new("gcode_hover_separate_ime_editor");
+            let mut draft = String::new();
+            let mut text = Vec::new();
+            for n in 0..8 {
+                if n == 1 {
+                    ctx.memory_mut(|m| m.request_focus(editor));
+                }
+                let mut events = vec![egui::Event::PointerMoved(ptr)];
+                if n == 2 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Enabled));
+                    events.push(egui::Event::Ime(egui::ImeEvent::Preedit("仮".into())));
+                }
+                if n == 7 {
+                    events.push(egui::Event::Ime(egui::ImeEvent::Commit("確定".into())));
+                }
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(bounds),
+                    time: Some(f64::from(n) * 0.15),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(native);
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut draft).id(editor));
+                        ui.interact(
+                            egui::Rect::from_center_size(ptr, egui::vec2(8., 8.)),
+                            egui::Id::new("gcode_during_ime_hover"),
+                            egui::Sense::hover(),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label("配線の値");
+                            show_probe(ui, &tree);
+                        });
+                    });
+                });
+                assert!(
+                    !out.platform_output
+                        .commands
+                        .iter()
+                        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                );
+                text.clear();
+                for sc in out.shapes {
+                    labels(&sc.shape, &mut text);
+                }
+                if n >= 3 {
+                    assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+                }
+            }
+            assert_eq!(draft, "確定");
+            assert!(
+                text.iter()
+                    .any(|(s, _)| s.contains("経路 1 本 · 診断 10 件"))
+            );
+            assert!(!text.iter().any(|(s, _)| s.contains("詳細診断")));
+            assert!(
+                text.iter()
+                    .all(|(_, ink)| bounds.expand(1.).contains_rect(*ink)),
+                "{native}× viewport overflow: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn probe_preserves_empty_branches_and_limits_preview_rows() {
+        let tree = numbers(&[(&[0], 5), (&[1], 0), (&[2], 1), (&[3], 1), (&[4], 1)]);
+        let lines = probe_lines(&tree);
+        assert_eq!(lines[0], "5 枝 / 8 個");
+        assert!(lines.iter().any(|line| line == "{1} · 0 個"));
+        assert!(lines.iter().any(|line| line == "  … 残り 2 個"));
+        assert_eq!(lines.last().map(String::as_str), Some("… 残り 1 枝"));
+        assert!(!lines.iter().any(|line| line.starts_with("{4}")));
+        assert_eq!(probe_lines(&Tree::default()), vec!["0 枝 / 0 個"]);
+    }
+
+    #[test]
+    fn shapes_and_badges() {
+        assert_eq!(shape_of(&Tree::default()), DataShape::Empty);
+        assert_eq!(shape_of(&numbers(&[(&[0], 1)])).badge(), "1");
+        assert_eq!(shape_of(&numbers(&[(&[0], 12)])).badge(), "12");
+        assert_eq!(
+            shape_of(&numbers(&[(&[0], 4), (&[1], 4), (&[2], 4)])).badge(),
+            "{3}×12"
+        );
+    }
+
+    #[test]
+    fn rows_are_capped_and_counted() {
+        let t = numbers(&[(&[0], 600), (&[1], 0)]);
+        let (rows, hidden) = rows(&t, MAX_ROWS);
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(hidden, 101);
+        assert_eq!(rows[0].text, "0.0000");
+        assert_eq!(rows[0].path, "{0}");
+        assert_eq!(rows[0].index, Some(0));
+        assert_eq!(rows[MAX_ROWS - 1].index, Some(MAX_ROWS - 1));
+    }
+
+    #[test]
+    fn numeric_previews_keep_extremes_nonzero_and_ordinary_values_readable() {
+        for value in [
+            5.00000001e-19,
+            -5.00000001e-19,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            1e6,
+            -1e6,
+            -1.2345678901234567e-200,
+        ] {
+            let preview = value_text(&Value::Number(value));
+            assert!(preview.len() <= 24, "{preview}");
+            assert!(preview.contains('e'), "{preview}");
+            let parsed: f64 = preview.parse().unwrap();
+            assert!(parsed.is_finite() && parsed != 0.0, "{preview}");
+            assert_eq!(parsed.is_sign_negative(), value.is_sign_negative());
+        }
+        for (value, expected) in [
+            (0.0, "0.0000"),
+            (-0.0, "-0.0000"),
+            (12.34567, "12.3457"),
+            (-2.5, "-2.5000"),
+            (1e-4, "0.0001"),
+            (99_999.125, "99999.1250"),
+        ] {
+            assert_eq!(value_text(&Value::Number(value)), expected);
+        }
+        assert_eq!(
+            value_text(&Value::Point([1., -0., -2.5])),
+            "(1.0000, -0.0000, -2.5000)"
+        );
+        let point = value_text(&Value::Point([f64::MAX, f64::from_bits(1), -0.]));
+        assert!(point.len() <= 3 * 24 + 6);
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(value_text(&Value::Number(value)).len() <= 24);
+        }
+    }
+
+    #[test]
+    fn full_number_and_coordinate_text_preserves_finite_values_exactly() {
+        for value in [
+            0.0,
+            -0.0,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            5.00000001e-19,
+            1.2345678901234567,
+            std::f64::consts::PI,
+        ] {
+            let full = full_value_text(&Value::Number(value)).unwrap();
+            assert!(full.len() <= 24, "{full}");
+            assert_eq!(full.parse::<f64>().unwrap().to_bits(), value.to_bits());
+        }
+        let coordinates = [1.2345678901234567, f64::from_bits(1), -0.0];
+        let full = full_value_text(&Value::Point(coordinates)).unwrap();
+        assert!(full.len() <= 3 * 24 + 6);
+        let components: Vec<_> = full
+            .strip_prefix('(')
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split(", ")
+            .collect();
+        assert_eq!(components.len(), 3);
+        for (text, value) in components.into_iter().zip(coordinates) {
+            assert_eq!(text.parse::<f64>().unwrap().to_bits(), value.to_bits());
+        }
+    }
+}

@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "name": "有界最適化と反復",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "opt_gradient_descent",
+        "name": "勾配降下法",
+        "position": [
+          30,
+          30
+        ],
+        "params": {
+          "lower": -10,
+          "upper": 10,
+          "start": 0,
+          "rate": 0.1,
+          "tolerance": 1e-7,
+          "steps": 128,
+          "time_ms": 2000
+        },
+        "inputs": {},
+        "preview": true,
+        "script": "(x - 3)^2"
+      },
+      {
+        "id": 1,
+        "kind": "iteration_until",
+        "name": "収束反復",
+        "position": [
+          320,
+          30
+        ],
+        "params": {
+          "start": 0,
+          "tolerance": 1e-7,
+          "steps": 128,
+          "time_ms": 2000
+        },
+        "inputs": {},
+        "preview": true,
+        "script": "(x + 2) / 2"
+      },
+      {
+        "id": 2,
+        "kind": "opt_grid_search",
+        "name": "区間探索",
+        "position": [
+          30,
+          360
+        ],
+        "params": {
+          "lower": -10,
+          "upper": 10,
+          "steps": 21,
+          "time_ms": 2000
+        },
+        "inputs": {},
+        "preview": true,
+        "script": "(x - 3)^2"
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

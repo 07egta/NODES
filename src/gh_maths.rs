@@ -1,0 +1,1316 @@
+//! Maths components that were still missing: more comparisons and logic, powers and
+//! reciprocals, extra trigonometry, constants, triangle solvers, list statistics,
+//! domain helpers (one- and two-dimensional) and matrix row / column swaps.
+//! SPDX-License-Identifier: MIT OR Apache-2.0
+//! Every node uses only the existing value types. A domain is two numbers, a two-
+//! dimensional domain is four numbers (u0, u1, v0, v1), and a matrix is a row-major
+//! list of numbers, as in `math_nodes`. Angles are in degrees unless a label says rad.
+use crate::engine::{cancelled, num};
+use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n};
+use crate::number_interpolation::lerp;
+use std::f64::consts::{E, PI};
+
+const BIG: f64 = 1e12;
+/// Poles of secant / cosecant / cotangent are rejected within this distance of zero.
+const POLE: f64 = 4.0 * f64::EPSILON;
+
+const ITEM_KINDS: &[K] = &[
+    K::MathGateMajority,
+    K::MathLargerOrEqual,
+    K::MathSmallerOrEqual,
+    K::MathNotEqual,
+    K::MathPow2,
+    K::MathPow10,
+    K::MathReciprocal,
+    K::MathSinc,
+    K::MathSecant,
+    K::MathCosecant,
+    K::MathCotangent,
+    K::MathGoldenRatio,
+    K::MathEpsilon,
+    K::MathNaturalE,
+    K::MathRightTriangle,
+    K::MathTriangle,
+    K::MathDivideDomain2,
+    K::MathIncludes2d,
+];
+
+const LIST_KINDS: &[K] = &[
+    K::MathMassAddition,
+    K::MathMassMultiplication,
+    K::MathRelativeDifferences,
+    K::MathBounds,
+    K::MathTruncate,
+    K::MathWeightedAverage,
+    K::MathBlur,
+    K::MathInterpolateData,
+    K::MathConsecutiveDomains,
+    K::MathFindDomain,
+    K::MathBounds2d,
+    K::MatrixSwapRows,
+    K::MatrixSwapColumns,
+];
+
+/// Nodes evaluated one matched item at a time.
+pub fn is_item_kind(kind: K) -> bool {
+    ITEM_KINDS.contains(&kind)
+}
+
+/// Nodes that read a whole list per branch.
+pub fn is_list_kind(kind: K) -> bool {
+    LIST_KINDS.contains(&kind)
+}
+
+pub fn is_kind(kind: K) -> bool {
+    is_item_kind(kind) || is_list_kind(kind)
+}
+
+macro_rules! node_spec {
+    ($label:literal, $category:literal, $description:literal, $keywords:literal, $out:expr, [$($input:expr),* $(,)?]) => {{
+        static SPEC: NodeSpec = NodeSpec {
+            label: $label,
+            category: $category,
+            description: $description,
+            keywords: $keywords,
+            inputs: &[$($input),*],
+            output: $out,
+        };
+        Some(&SPEC)
+    }};
+}
+
+pub fn spec(kind: K) -> Option<&'static NodeSpec> {
+    match kind {
+        K::MathGateMajority => node_spec!(
+            "論理 多数決",
+            "数値",
+            "A・B・C のうち 2 つ以上が 1 なら 1、そうでなければ 0。",
+            "gate majority vote logic 論理 多数決",
+            DataType::Number,
+            [
+                i("a", "A (0/1)", 1., 0., 1.),
+                i("b", "B (0/1)", 1., 0., 1.),
+                i("c", "C (0/1)", 0., 0., 1.)
+            ]
+        ),
+        K::MathLargerOrEqual => node_spec!(
+            "以上",
+            "数値",
+            "A が B 以上（A ≥ B）なら 1、そうでなければ 0。",
+            "larger than or equal greater ge compare 以上 比較 大きいか等しい",
+            DataType::Number,
+            [
+                n("a", "A", 1., -BIG, BIG, 0.01),
+                n("b", "B", 1., -BIG, BIG, 0.01)
+            ]
+        ),
+        K::MathSmallerOrEqual => node_spec!(
+            "以下",
+            "数値",
+            "A が B 以下（A ≤ B）なら 1、そうでなければ 0。",
+            "smaller than or equal less le compare 以下 比較 小さいか等しい",
+            DataType::Number,
+            [
+                n("a", "A", 1., -BIG, BIG, 0.01),
+                n("b", "B", 1., -BIG, BIG, 0.01)
+            ]
+        ),
+        K::MathNotEqual => node_spec!(
+            "等しくない",
+            "数値",
+            "A と B が違う数なら 1、同じなら 0。小数の誤差を許したいときは「ほぼ等しい」を使います。",
+            "not equal inequality difference ne 等しくない 不一致 比較",
+            DataType::Number,
+            [
+                n("a", "A", 0., -BIG, BIG, 0.01),
+                n("b", "B", 1., -BIG, BIG, 0.01)
+            ]
+        ),
+        K::MathPow2 => node_spec!(
+            "2のべき乗",
+            "数値",
+            "2 の x 乗（2^x）。",
+            "power of 2 two exponent pow2 べき乗 2のx乗",
+            DataType::Number,
+            [n("x", "指数", 3., -BIG, BIG, 0.1)]
+        ),
+        K::MathPow10 => node_spec!(
+            "10のべき乗",
+            "数値",
+            "10 の x 乗（10^x）。",
+            "power of 10 ten exponent pow10 べき乗 10のx乗",
+            DataType::Number,
+            [n("x", "指数", 2., -BIG, BIG, 0.1)]
+        ),
+        K::MathReciprocal => node_spec!(
+            "逆数",
+            "数値",
+            "1 ÷ x。x が 0 のときはエラーです。",
+            "one over x reciprocal inverse 逆数 1/x",
+            DataType::Number,
+            [n("x", "値", 2., -BIG, BIG, 0.01)]
+        ),
+        K::MathSinc => node_spec!(
+            "シンク関数 (rad)",
+            "数値",
+            "sin(x) ÷ x（x はラジアン）。x = 0 のときは 1 です。",
+            "sinc cardinal sine sinus cardinalis シンク 三角",
+            DataType::Number,
+            [n("x", "角度 (rad)", 1., -BIG, BIG, 0.01)]
+        ),
+        K::MathSecant => node_spec!(
+            "正割 (rad)",
+            "数値",
+            "1 ÷ cos(x)（x はラジアン）。cos が 0 になる角ではエラーです。",
+            "secant sec trig 正割 三角",
+            DataType::Number,
+            [n("x", "角度 (rad)", 0.5, -BIG, BIG, 0.01)]
+        ),
+        K::MathCosecant => node_spec!(
+            "余割 (rad)",
+            "数値",
+            "1 ÷ sin(x)（x はラジアン）。sin が 0 になる角ではエラーです。",
+            "cosecant csc cosec trig 余割 三角",
+            DataType::Number,
+            [n("x", "角度 (rad)", 0.5, -BIG, BIG, 0.01)]
+        ),
+        K::MathCotangent => node_spec!(
+            "余接 (rad)",
+            "数値",
+            "cos(x) ÷ sin(x)（x はラジアン）。sin が 0 になる角ではエラーです。",
+            "cotangent cot trig 余接 三角",
+            DataType::Number,
+            [n("x", "角度 (rad)", 0.5, -BIG, BIG, 0.01)]
+        ),
+        K::MathGoldenRatio => node_spec!(
+            "黄金比の倍数",
+            "数値",
+            "黄金比 φ（約 1.618）に倍率をかけた値。",
+            "golden ratio phi constant 黄金比 定数",
+            DataType::Number,
+            [n("factor", "倍率", 1., -BIG, BIG, 0.01)]
+        ),
+        K::MathEpsilon => node_spec!(
+            "イプシロン (倍数)",
+            "数値",
+            "倍精度の機械イプシロン（1 と、その次に大きい数の差。約 2.2e-16）に倍率をかけた値。",
+            "epsilon machine epsilon tolerance float イプシロン 微小 定数",
+            DataType::Number,
+            [n("factor", "倍率", 1., -BIG, BIG, 0.01)]
+        ),
+        K::MathNaturalE => node_spec!(
+            "ネイピア数 e の倍数",
+            "数値",
+            "ネイピア数 e（約 2.718）に倍率をかけた値。",
+            "natural constant euler e napier constant ネイピア数 自然対数の底 定数",
+            DataType::Number,
+            [n("factor", "倍率", 1., -BIG, BIG, 0.01)]
+        ),
+        K::MathRightTriangle => node_spec!(
+            "直角三角形の計算",
+            "数値",
+            "直角三角形の 5 つの値のうち 2 つを入れると、残りを求めます。0 は未指定です。直角は C。α の向かいが a、β の向かいが b、斜辺が c。結果は [α, β, a, b, c]（角は度）。",
+            "right triangle trigonometry pythagoras 直角三角形 三角比 三平方",
+            DataType::Number,
+            [
+                n("alpha", "角 α (度)", 0., 0., 90., 1.),
+                n("beta", "角 β (度)", 0., 0., 90., 1.),
+                n("a", "辺 a", 0., 0., BIG, 0.1),
+                n("b", "辺 b", 3., 0., BIG, 0.1),
+                n("c", "辺 c (斜辺)", 5., 0., BIG, 0.1)
+            ]
+        ),
+        K::MathTriangle => node_spec!(
+            "三角形の計算",
+            "数値",
+            "三角形の 3 つの角と 3 つの辺のうち、3 つ（辺を 1 つ以上）を入れると残りを求めます。0 は未指定です。角 A の向かいが辺 a。結果は [A, B, C, a, b, c]（角は度）。2 辺と、その向かいの角（SSA）は 2 通りありうるので、短いほうの辺の向かいが鋭角の場合だけ解きます。",
+            "triangle trigonometry law of sines cosines sss sas asa 三角形 正弦定理 余弦定理",
+            DataType::Number,
+            [
+                n("angle_a", "角 A (度)", 0., 0., 180., 1.),
+                n("angle_b", "角 B (度)", 0., 0., 180., 1.),
+                n("angle_c", "角 C (度)", 0., 0., 180., 1.),
+                n("side_a", "辺 a", 3., 0., BIG, 0.1),
+                n("side_b", "辺 b", 4., 0., BIG, 0.1),
+                n("side_c", "辺 c", 5., 0., BIG, 0.1)
+            ]
+        ),
+        K::MathDivideDomain2 => node_spec!(
+            "2次元区間を等分割",
+            "数値",
+            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。",
+            "divide domain2 grid cells 2d domain 2次元区間 格子 等分割",
+            DataType::Number,
+            [
+                n("u0", "U 始点", 0., -BIG, BIG, 0.1),
+                n("u1", "U 終点", 1., -BIG, BIG, 0.1),
+                n("v0", "V 始点", 0., -BIG, BIG, 0.1),
+                n("v1", "V 終点", 1., -BIG, BIG, 0.1),
+                i("count_u", "U 方向の分割数", 2., 1., 64.),
+                i("count_v", "V 方向の分割数", 2., 1., 64.)
+            ]
+        ),
+        K::MathIncludes2d => node_spec!(
+            "2次元区間に含まれるか",
+            "数値",
+            "点 (u, v) が 2 次元区間の中（境界を含む）なら 1、外なら 0。始点と終点が逆でも使えます。",
+            "includes domain2 inside rectangle 2d domain point 2次元区間 含む 内側",
+            DataType::Number,
+            [
+                n("u", "U", 0.5, -BIG, BIG, 0.01),
+                n("v", "V", 0.5, -BIG, BIG, 0.01),
+                n("u0", "U 始点", 0., -BIG, BIG, 0.1),
+                n("u1", "U 終点", 1., -BIG, BIG, 0.1),
+                n("v0", "V 始点", 0., -BIG, BIG, 0.1),
+                n("v1", "V 終点", 1., -BIG, BIG, 0.1)
+            ]
+        ),
+        K::MathMassAddition => node_spec!(
+            "累積和",
+            "数値",
+            "リストを先頭から足していった途中経過のリスト。最後の値が全体の合計です。",
+            "mass addition running total cumulative sum partial 累積和 合計 途中経過",
+            DataType::Number,
+            [g("values", "数値のリスト", DataType::Number)]
+        ),
+        K::MathMassMultiplication => node_spec!(
+            "累積積",
+            "数値",
+            "リストを先頭からかけていった途中経過のリスト。最後の値が全体の積です。",
+            "mass multiplication running product cumulative partial 累積積 積 途中経過",
+            DataType::Number,
+            [g("values", "数値のリスト", DataType::Number)]
+        ),
+        K::MathRelativeDifferences => node_spec!(
+            "隣どうしの差",
+            "数値",
+            "リストの隣り合う値の差（次の値 − 前の値）。個数は元より 1 つ少なくなります。",
+            "relative differences delta consecutive difference 差分 隣 差",
+            DataType::Number,
+            [g("values", "数値のリスト", DataType::Number)]
+        ),
+        K::MathBounds => node_spec!(
+            "数値の範囲",
+            "数値",
+            "リストの最小値と最大値を [最小, 最大] の区間にして返します。",
+            "bounds extremes min max domain range lowest highest 範囲 最小 最大 極値",
+            DataType::Number,
+            [g("values", "数値のリスト", DataType::Number)]
+        ),
+        K::MathTruncate => node_spec!(
+            "極端な値を除く",
+            "数値",
+            "小さい順に並べ、両端の極端な値を同じ数ずつ取り除きます。割合は両端の合計で、0.2 なら全体の 10% ずつです。残りを小さい順で返します。",
+            "truncate trim extremes outliers trimmed 外れ値 除く 切り詰め",
+            DataType::Number,
+            [
+                g("values", "数値のリスト", DataType::Number),
+                n("factor", "取り除く割合 (0〜1)", 0.2, 0., 1., 0.05)
+            ]
+        ),
+        K::MathWeightedAverage => node_spec!(
+            "加重平均",
+            "数値",
+            "各値に重みをかけて足し、重みの合計で割ります。値と重みの個数は同じにします。重みの合計が 0 のときはエラーです。",
+            "weighted average mean weights 加重平均 重み 平均",
+            DataType::Number,
+            [
+                g("values", "値のリスト", DataType::Number),
+                g("weights", "重みのリスト", DataType::Number)
+            ]
+        ),
+        K::MathBlur => node_spec!(
+            "数値をぼかす",
+            "数値",
+            "各値を、両隣の平均に近づけてなだらかにします。強さ 1 で完全に隣の平均、0 で変化なし。回数だけくり返します。",
+            "blur numbers smooth average neighbours moving average ぼかし 平滑化 なめらか",
+            DataType::Number,
+            [
+                g("values", "数値のリスト", DataType::Number),
+                n("strength", "強さ (0〜1)", 0.5, 0., 1., 0.05),
+                i("iterations", "回数", 1., 1., 64.),
+                i("lock_ends", "両端を固定 (0/1)", 1., 0., 1.)
+            ]
+        ),
+        K::MathInterpolateData => node_spec!(
+            "リストの補間",
+            "数値",
+            "リストの先頭を 0、末尾を 1 として、パラメータの位置の値を隣り合う 2 つから直線で求めます。「つなげる」が 1 なら末尾から先頭へも補間します。",
+            "interpolate data list parameter lerp wrap 補間 リスト 内挿",
+            DataType::Number,
+            [
+                g("values", "数値のリスト", DataType::Number),
+                n("t", "パラメータ (0〜1)", 0.5, 0., 1., 0.01),
+                i("wrap", "つなげる (0/1)", 0., 0., 1.)
+            ]
+        ),
+        K::MathConsecutiveDomains => node_spec!(
+            "連続する区間",
+            "数値",
+            "数値のリストから、隣り合う 2 つを端にした区間 [前, 次] を順に作ります。「長さとして足す」が 1 なら、各数値を区間の長さとし、0 から順につなげます。区間は 2 数値ずつ並べて返します。",
+            "consecutive domains additive intervals pairs 連続 区間 隣",
+            DataType::Number,
+            [
+                g("values", "数値のリスト", DataType::Number),
+                i("additive", "長さとして足す (0/1)", 0., 0., 1.)
+            ]
+        ),
+        K::MathFindDomain => node_spec!(
+            "値を含む区間を探す",
+            "数値",
+            "区間のリスト（2 数値ずつ）から、値を含む最初の区間の番号（0 始まり）を返します。どれにも含まれなければ -1。",
+            "find domain index contains first interval 区間 探す 番号",
+            DataType::Number,
+            [
+                g("domains", "区間のリスト (2 数値ずつ)", DataType::Number),
+                n("x", "値", 0.5, -BIG, BIG, 0.01)
+            ]
+        ),
+        K::MathBounds2d => node_spec!(
+            "点の2次元範囲",
+            "数値",
+            "点のリストを X・Y で囲む長方形を、4 数値 [u0, u1, v0, v1]（X の最小・最大、Y の最小・最大）で返します。",
+            "bounds 2d bounding rectangle domain2 points 点 範囲 2次元区間",
+            DataType::Number,
+            [g("points", "点のリスト", DataType::Point)]
+        ),
+        K::MatrixSwapRows => node_spec!(
+            "行列の行を入れ替え",
+            "数値",
+            "行優先の数値列で表した行列の、2 つの行を入れ替えた行列を返します。行は 0 から数えます。",
+            "matrix swap rows exchange 行列 行 入れ替え",
+            DataType::Number,
+            [
+                g("matrix", "行優先の数値列", DataType::Number),
+                i("rows", "行数", 2., 1., 64.),
+                i("cols", "列数", 2., 1., 64.),
+                i("first", "入れ替える行 1 (0 始まり)", 0., 0., 63.),
+                i("second", "入れ替える行 2 (0 始まり)", 1., 0., 63.)
+            ]
+        ),
+        K::MatrixSwapColumns => node_spec!(
+            "行列の列を入れ替え",
+            "数値",
+            "行優先の数値列で表した行列の、2 つの列を入れ替えた行列を返します。列は 0 から数えます。",
+            "matrix swap columns exchange 行列 列 入れ替え",
+            DataType::Number,
+            [
+                g("matrix", "行優先の数値列", DataType::Number),
+                i("rows", "行数", 2., 1., 64.),
+                i("cols", "列数", 2., 1., 64.),
+                i("first", "入れ替える列 1 (0 始まり)", 0., 0., 63.),
+                i("second", "入れ替える列 2 (0 始まり)", 1., 0., 63.)
+            ]
+        ),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn number(v: f64) -> Result<Vec<Value>, String> {
+    if v.is_finite() {
+        Ok(vec![Value::Number(v)])
+    } else {
+        Err("計算結果が大きすぎます。".into())
+    }
+}
+
+fn flag(v: bool) -> Result<Vec<Value>, String> {
+    number(if v { 1. } else { 0. })
+}
+
+fn bit(v: f64) -> Result<bool, String> {
+    if v == 0. {
+        Ok(false)
+    } else if v == 1. {
+        Ok(true)
+    } else {
+        Err("論理値は 0 または 1 です。".into())
+    }
+}
+
+fn many(values: Vec<f64>) -> Result<Vec<Value>, String> {
+    if values.len() > MAX_ITEMS {
+        return Err("結果の個数が上限を超えました。".into());
+    }
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("計算結果が大きすぎます。".into());
+    }
+    Ok(values.into_iter().map(Value::Number).collect())
+}
+
+fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
+    list.iter().map(Value::number).collect()
+}
+
+/// First value of list input `index` (a scalar setting next to a list input).
+fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
+    lists
+        .get(index)
+        .and_then(|l| l.first())
+        .ok_or_else(|| "設定の値がありません。".to_string())?
+        .number()
+}
+
+/// A whole-number setting in `0..=max`.
+fn index_setting(lists: &[&[Value]], index: usize, max: usize) -> Result<usize, String> {
+    let v = setting(lists, index)?;
+    if v.fract() != 0. || !(0. ..=max as f64).contains(&v) {
+        return Err("番号または個数が範囲外です。".into());
+    }
+    Ok(v as usize)
+}
+
+fn reciprocal_of(denominator: f64, message: &str) -> Result<f64, String> {
+    if denominator.abs() <= POLE {
+        Err(message.into())
+    } else {
+        Ok(1. / denominator)
+    }
+}
+
+/// Inclusive membership in the range between `p` and `q`, in either order.
+fn between(x: f64, p: f64, q: f64) -> bool {
+    (p.min(q)..=p.max(q)).contains(&x)
+}
+
+// ---------------------------------------------------------------- triangles
+
+/// Right triangle from two of (alpha, beta, a, b, c); 0 means "not given".
+/// The right angle is at C, `a` is opposite alpha, `b` opposite beta, `c` the hypotenuse.
+fn right_triangle(v: [f64; 5]) -> Result<Vec<f64>, String> {
+    if v.iter().any(|x| *x < 0.) {
+        return Err("負の値は指定できません。".into());
+    }
+    let given = v.map(|x| x != 0.);
+    if given.iter().filter(|g| **g).count() != 2 {
+        return Err("5 つのうちちょうど 2 つを指定してください（0 は未指定）。".into());
+    }
+    let [al, be, sa, sb, sc] = given;
+    let angle = |degrees: f64| -> Result<f64, String> {
+        if degrees >= 90. {
+            Err("直角三角形の鋭角は 90 度未満です。".into())
+        } else {
+            Ok(degrees.to_radians())
+        }
+    };
+    let (a, b, c) = if al && be {
+        return Err("角度 2 つだけでは大きさが決まりません。辺を 1 つ指定してください。".into());
+    } else if al || be {
+        let alpha = if al {
+            angle(v[0])?
+        } else {
+            (PI / 2.) - angle(v[1])?
+        };
+        if sa {
+            (v[2], v[2] / alpha.tan(), v[2] / alpha.sin())
+        } else if sb {
+            (v[3] * alpha.tan(), v[3], v[3] / alpha.cos())
+        } else {
+            (v[4] * alpha.sin(), v[4] * alpha.cos(), v[4])
+        }
+    } else if sa && sb {
+        (v[2], v[3], v[2].hypot(v[3]))
+    } else if sa {
+        if v[2] >= v[4] {
+            return Err("斜辺 c は辺 a より長くしてください。".into());
+        }
+        (v[2], (v[4] * v[4] - v[2] * v[2]).sqrt(), v[4])
+    } else if sb && sc {
+        if v[3] >= v[4] {
+            return Err("斜辺 c は辺 b より長くしてください。".into());
+        }
+        ((v[4] * v[4] - v[3] * v[3]).sqrt(), v[3], v[4])
+    } else {
+        return Err("指定の組み合わせから求められません。".into());
+    };
+    let alpha = a.atan2(b).to_degrees();
+    Ok(vec![alpha, 90. - alpha, a, b, c])
+}
+
+/// Angle opposite side `opposite` given the two other sides (law of cosines).
+fn angle_from_sides(opposite: f64, s1: f64, s2: f64) -> f64 {
+    ((s1 * s1 + s2 * s2 - opposite * opposite) / (2. * s1 * s2))
+        .clamp(-1., 1.)
+        .acos()
+}
+
+/// General triangle from three of (A, B, C, a, b, c); 0 means "not given".
+/// Side `a` is opposite angle `A`, and so on. Returns [A, B, C, a, b, c] in degrees.
+fn triangle(v: [f64; 6]) -> Result<Vec<f64>, String> {
+    if v.iter().any(|x| *x < 0.) {
+        return Err("負の値は指定できません。".into());
+    }
+    if v.iter().filter(|x| **x != 0.).count() != 3 {
+        return Err("6 つのうちちょうど 3 つを指定してください（0 は未指定）。".into());
+    }
+    let mut ang: [Option<f64>; 3] =
+        std::array::from_fn(|k| (v[k] != 0.).then(|| v[k].to_radians()));
+    let mut side: [Option<f64>; 3] = std::array::from_fn(|k| (v[k + 3] != 0.).then_some(v[k + 3]));
+    if ang.iter().flatten().any(|a| *a >= PI) {
+        return Err("三角形の角は 180 度未満です。".into());
+    }
+    let sides_given = side.iter().flatten().count();
+    match sides_given {
+        0 => return Err("少なくとも辺を 1 つ指定してください。".into()),
+        1 => {
+            // Two angles and one side: the third angle, then the law of sines.
+            let missing = ang
+                .iter()
+                .position(Option::is_none)
+                .ok_or("角が足りません。")?;
+            let known: f64 = ang.iter().flatten().sum();
+            let third = PI - known;
+            if third <= 0. {
+                return Err("角の合計が 180 度以上です。".into());
+            }
+            ang[missing] = Some(third);
+            let angles = [
+                ang[0].ok_or("角が足りません。")?,
+                ang[1].ok_or("角が足りません。")?,
+                ang[2].ok_or("角が足りません。")?,
+            ];
+            let known_side = side
+                .iter()
+                .position(Option::is_some)
+                .ok_or("辺が足りません。")?;
+            let ratio = side[known_side].ok_or("辺が足りません。")? / angles[known_side].sin();
+            let sides = angles.map(|a| ratio * a.sin());
+            return Ok(triangle_output(angles, sides));
+        }
+        2 => {
+            let k = ang
+                .iter()
+                .position(Option::is_some)
+                .ok_or("角が足りません。")?;
+            let x = ang[k].ok_or("角が足りません。")?;
+            if let Some(opposite) = side[k] {
+                // Two sides and an angle opposite one of them (SSA).
+                let j = (0..3)
+                    .find(|j| *j != k && side[*j].is_some())
+                    .ok_or("辺が足りません。")?;
+                let y = side[j].ok_or("辺が足りません。")?;
+                if opposite < y {
+                    return Err("2 通りの三角形ができるため解けません。角の向かいの辺を、もう一方の辺より長くしてください。".into());
+                }
+                let other = (y * x.sin() / opposite).clamp(-1., 1.).asin();
+                let rest = PI - x - other;
+                if rest <= 0. {
+                    return Err("三角形ができません。".into());
+                }
+                let m = 3 - k - j;
+                let mut angles = [0.; 3];
+                angles[k] = x;
+                angles[j] = other;
+                angles[m] = rest;
+                let mut sides = [0.; 3];
+                sides[k] = opposite;
+                sides[j] = y;
+                sides[m] = opposite * rest.sin() / x.sin();
+                return Ok(triangle_output(angles, sides));
+            }
+            // Two sides and the angle between them (SAS): the opposite side by the law of cosines.
+            let (y, z) = (
+                side[(k + 1) % 3].ok_or("辺が足りません。")?,
+                side[(k + 2) % 3].ok_or("辺が足りません。")?,
+            );
+            side[k] = Some((y * y + z * z - 2. * y * z * x.cos()).sqrt());
+        }
+        _ => {}
+    }
+    let sides = [
+        side[0].ok_or("辺が足りません。")?,
+        side[1].ok_or("辺が足りません。")?,
+        side[2].ok_or("辺が足りません。")?,
+    ];
+    let [p, q, r] = sides;
+    if p >= q + r || q >= p + r || r >= p + q {
+        return Err("この辺の長さでは三角形ができません。".into());
+    }
+    let angles = [
+        angle_from_sides(p, q, r),
+        angle_from_sides(q, p, r),
+        angle_from_sides(r, p, q),
+    ];
+    Ok(triangle_output(angles, sides))
+}
+
+fn triangle_output(angles: [f64; 3], sides: [f64; 3]) -> Vec<f64> {
+    let mut out: Vec<f64> = angles.iter().map(|a| a.to_degrees()).collect();
+    out.extend(sides);
+    out
+}
+
+// ---------------------------------------------------------------- item nodes
+
+pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    cancelled(stop)?;
+    let x = || num(a, 0);
+    let y = || num(a, 1);
+    match kind {
+        K::MathGateMajority => {
+            let votes = [bit(x()?)?, bit(y()?)?, bit(num(a, 2)?)?];
+            flag(votes.iter().filter(|v| **v).count() >= 2)
+        }
+        K::MathLargerOrEqual => flag(x()? >= y()?),
+        K::MathSmallerOrEqual => flag(x()? <= y()?),
+        K::MathNotEqual => flag(x()? != y()?),
+        K::MathPow2 => number(x()?.exp2()),
+        K::MathPow10 => number(10f64.powf(x()?)),
+        K::MathReciprocal => {
+            let v = x()?;
+            if v == 0. {
+                return Err("0 の逆数は求められません。".into());
+            }
+            number(1. / v)
+        }
+        K::MathSinc => {
+            let v = x()?;
+            number(if v == 0. { 1. } else { v.sin() / v })
+        }
+        K::MathSecant => number(reciprocal_of(
+            x()?.cos(),
+            "正割は cos が 0 になる角では未定義です。",
+        )?),
+        K::MathCosecant => number(reciprocal_of(
+            x()?.sin(),
+            "余割は sin が 0 になる角では未定義です。",
+        )?),
+        K::MathCotangent => {
+            let v = x()?;
+            let s = v.sin();
+            reciprocal_of(s, "余接は sin が 0 になる角では未定義です。")?;
+            number(v.cos() / s)
+        }
+        K::MathGoldenRatio => number(x()? * (1. + 5f64.sqrt()) / 2.),
+        K::MathEpsilon => number(x()? * f64::EPSILON),
+        K::MathNaturalE => number(x()? * E),
+        K::MathRightTriangle => {
+            let v = [x()?, y()?, num(a, 2)?, num(a, 3)?, num(a, 4)?];
+            many(right_triangle(v)?)
+        }
+        K::MathTriangle => {
+            let v = [x()?, y()?, num(a, 2)?, num(a, 3)?, num(a, 4)?, num(a, 5)?];
+            many(triangle(v)?)
+        }
+        K::MathDivideDomain2 => {
+            let (u0, u1, v0, v1) = (x()?, y()?, num(a, 2)?, num(a, 3)?);
+            let (cu, cv) = (num(a, 4)?, num(a, 5)?);
+            if cu.fract() != 0.
+                || cv.fract() != 0.
+                || !(1. ..=64.).contains(&cu)
+                || !(1. ..=64.).contains(&cv)
+            {
+                return Err("分割数は 1〜64 の整数です。".into());
+            }
+            let (cu, cv) = (cu as usize, cv as usize);
+            let at = |from: f64, to: f64, step: usize, count: usize| {
+                lerp(from, to, step as f64 / count as f64)
+            };
+            let mut out = Vec::with_capacity(cu * cv * 4);
+            for row in 0..cv {
+                cancelled(stop)?;
+                for col in 0..cu {
+                    out.extend([
+                        at(u0, u1, col, cu),
+                        at(u0, u1, col + 1, cu),
+                        at(v0, v1, row, cv),
+                        at(v0, v1, row + 1, cv),
+                    ]);
+                }
+            }
+            many(out)
+        }
+        K::MathIncludes2d => {
+            let (u, v) = (x()?, y()?);
+            flag(between(u, num(a, 2)?, num(a, 3)?) && between(v, num(a, 4)?, num(a, 5)?))
+        }
+        _ => Err("このノードは未対応です。".into()),
+    }
+}
+
+// ---------------------------------------------------------------- list nodes
+
+pub fn run_list(
+    kind: K,
+    lists: &[&[Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    cancelled(stop)?;
+    let list: &[Value] = lists.first().copied().unwrap_or(&[]);
+    match kind {
+        K::MathMassAddition | K::MathMassMultiplication => {
+            let mut total = if kind == K::MathMassAddition { 0. } else { 1. };
+            let mut out = Vec::with_capacity(list.len());
+            for v in numbers(list)? {
+                total = if kind == K::MathMassAddition {
+                    total + v
+                } else {
+                    total * v
+                };
+                out.push(total);
+            }
+            many(out)
+        }
+        K::MathRelativeDifferences => {
+            let v = numbers(list)?;
+            many(v.windows(2).map(|w| w[1] - w[0]).collect())
+        }
+        K::MathBounds => {
+            let v = numbers(list)?;
+            if v.is_empty() {
+                return Ok(Vec::new());
+            }
+            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            many(vec![lo, hi])
+        }
+        K::MathTruncate => {
+            let mut v = numbers(list)?;
+            let factor = setting(lists, 1)?;
+            if !(0. ..=1.).contains(&factor) {
+                return Err("割合は 0〜1 にしてください。".into());
+            }
+            v.sort_by(f64::total_cmp);
+            let cut = (v.len() as f64 * factor / 2.).round() as usize;
+            if v.is_empty() {
+                return Ok(Vec::new());
+            }
+            if cut.saturating_mul(2) >= v.len() {
+                return Err("取り除く割合が大きすぎて、値が残りません。".into());
+            }
+            many(v[cut..v.len() - cut].to_vec())
+        }
+        K::MathWeightedAverage => {
+            let values = numbers(list)?;
+            let weights = numbers(lists.get(1).copied().unwrap_or(&[]))?;
+            if values.len() != weights.len() {
+                return Err("値と重みの個数が同じではありません。".into());
+            }
+            if values.is_empty() {
+                return Ok(Vec::new());
+            }
+            let total: f64 = weights.iter().sum();
+            if !total.is_finite() {
+                return Err("重みの合計が浮動小数点数の範囲を超えました。".into());
+            }
+            if total == 0. {
+                return Err("重みの合計が 0 です。".into());
+            }
+            // Equal nonzero weights cancel algebraically. Avoid forming products
+            // that can underflow or overflow even when the mean is representable.
+            if weights
+                .first()
+                .is_some_and(|first| weights.iter().all(|weight| weight == first))
+            {
+                return number(crate::number_aggregates::sum_divided(
+                    &values,
+                    values.len(),
+                    stop,
+                )?);
+            }
+            let weighted: f64 = values.iter().zip(&weights).map(|(v, w)| v * w).sum();
+            many(vec![weighted / total])
+        }
+        K::MathBlur => {
+            let mut v = numbers(list)?;
+            let strength = setting(lists, 1)?;
+            let rounds = index_setting(lists, 2, 64)?;
+            let lock = bit(setting(lists, 3)?)?;
+            if !(0. ..=1.).contains(&strength) {
+                return Err("強さは 0〜1 にしてください。".into());
+            }
+            let count = v.len();
+            for _ in 0..rounds {
+                cancelled(stop)?;
+                let old = v.clone();
+                for (k, slot) in v.iter_mut().enumerate() {
+                    if lock && (k == 0 || k + 1 == count) {
+                        continue;
+                    }
+                    let mut sum = 0.;
+                    let mut neighbours = 0.;
+                    if k > 0 {
+                        sum += old[k - 1];
+                        neighbours += 1.;
+                    }
+                    if k + 1 < count {
+                        sum += old[k + 1];
+                        neighbours += 1.;
+                    }
+                    if neighbours > 0. {
+                        *slot = old[k] * (1. - strength) + strength * sum / neighbours;
+                    }
+                }
+            }
+            many(v)
+        }
+        K::MathInterpolateData => {
+            let v = numbers(list)?;
+            let t = setting(lists, 1)?;
+            let wrap = bit(setting(lists, 2)?)?;
+            if v.is_empty() {
+                return Ok(Vec::new());
+            }
+            if !(0. ..=1.).contains(&t) {
+                return Err("パラメータは 0〜1 にしてください。".into());
+            }
+            let count = v.len();
+            let position = if wrap {
+                t * count as f64
+            } else {
+                t * (count - 1) as f64
+            };
+            let base = (position.floor() as usize).min(count - 1);
+            let frac = position - base as f64;
+            let next = if wrap {
+                (base + 1) % count
+            } else {
+                (base + 1).min(count - 1)
+            };
+            many(vec![lerp(v[base], v[next], frac)])
+        }
+        K::MathConsecutiveDomains => {
+            let v = numbers(list)?;
+            let additive = bit(setting(lists, 1)?)?;
+            let mut out = Vec::new();
+            if additive {
+                let mut start = 0.;
+                for length in &v {
+                    out.extend([start, start + length]);
+                    start += length;
+                }
+            } else {
+                for w in v.windows(2) {
+                    out.extend([w[0], w[1]]);
+                }
+            }
+            many(out)
+        }
+        K::MathFindDomain => {
+            let v = numbers(list)?;
+            let x = setting(lists, 1)?;
+            if v.len() % 2 != 0 {
+                return Err("区間は 2 数値ずつ並べてください。".into());
+            }
+            let found = (0..v.len() / 2)
+                .find(|k| between(x, v[2 * k], v[2 * k + 1]))
+                .map_or(-1., |k| k as f64);
+            many(vec![found])
+        }
+        K::MathBounds2d => {
+            if list.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut range = [
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            for value in list {
+                let Value::Point(p) = value else {
+                    return Err("点を接続してください。".into());
+                };
+                range[0] = range[0].min(p[0]);
+                range[1] = range[1].max(p[0]);
+                range[2] = range[2].min(p[1]);
+                range[3] = range[3].max(p[1]);
+            }
+            many(range.to_vec())
+        }
+        K::MatrixSwapRows | K::MatrixSwapColumns => {
+            let data = numbers(list)?;
+            let rows = index_setting(lists, 1, 64)?;
+            let cols = index_setting(lists, 2, 64)?;
+            let (first, second) = (index_setting(lists, 3, 63)?, index_setting(lists, 4, 63)?);
+            if rows == 0 || cols == 0 || data.len() != rows * cols {
+                return Err("行列の要素数と行数・列数が一致しません。".into());
+            }
+            let limit = if kind == K::MatrixSwapRows {
+                rows
+            } else {
+                cols
+            };
+            if first >= limit || second >= limit {
+                return Err("入れ替える番号が範囲外です。".into());
+            }
+            let mut out = data;
+            if kind == K::MatrixSwapRows {
+                for col in 0..cols {
+                    out.swap(first * cols + col, second * cols + col);
+                }
+            } else {
+                for row in 0..rows {
+                    out.swap(row * cols + first, row * cols + second);
+                }
+            }
+            many(out)
+        }
+        _ => Err("このノードは未対応です。".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nums(values: &[f64]) -> Vec<Value> {
+        values.iter().map(|v| Value::Number(*v)).collect()
+    }
+    fn item(kind: K, values: &[f64]) -> Result<Vec<f64>, String> {
+        let owned = nums(values);
+        let refs: Vec<&Value> = owned.iter().collect();
+        run_item(kind, &refs, &|| false)?
+            .iter()
+            .map(Value::number)
+            .collect()
+    }
+    fn list(kind: K, lists: &[&[f64]]) -> Result<Vec<f64>, String> {
+        let owned: Vec<Vec<Value>> = lists.iter().map(|l| nums(l)).collect();
+        let refs: Vec<&[Value]> = owned.iter().map(Vec::as_slice).collect();
+        run_list(kind, &refs, &|| false)?
+            .iter()
+            .map(Value::number)
+            .collect()
+    }
+    fn close(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_has_a_spec_and_nothing_else_does() {
+        for kind in K::all() {
+            assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
+        }
+        for kind in ITEM_KINDS {
+            assert!(!is_list_kind(*kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn comparisons_and_majority() {
+        assert_eq!(item(K::MathLargerOrEqual, &[2., 2.]), Ok(vec![1.]));
+        assert_eq!(item(K::MathLargerOrEqual, &[1., 2.]), Ok(vec![0.]));
+        assert_eq!(item(K::MathSmallerOrEqual, &[2., 2.]), Ok(vec![1.]));
+        assert_eq!(item(K::MathSmallerOrEqual, &[3., 2.]), Ok(vec![0.]));
+        assert_eq!(item(K::MathNotEqual, &[1., 2.]), Ok(vec![1.]));
+        assert_eq!(item(K::MathNotEqual, &[2., 2.]), Ok(vec![0.]));
+        assert_eq!(item(K::MathGateMajority, &[1., 1., 0.]), Ok(vec![1.]));
+        assert_eq!(item(K::MathGateMajority, &[1., 0., 0.]), Ok(vec![0.]));
+        assert_eq!(item(K::MathGateMajority, &[0., 0., 0.]), Ok(vec![0.]));
+        assert!(item(K::MathGateMajority, &[2., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn powers_reciprocal_and_trig() {
+        close(&item(K::MathPow2, &[10.]).unwrap_or_default(), &[1024.]);
+        close(&item(K::MathPow2, &[-1.]).unwrap_or_default(), &[0.5]);
+        close(&item(K::MathPow10, &[3.]).unwrap_or_default(), &[1000.]);
+        close(&item(K::MathReciprocal, &[4.]).unwrap_or_default(), &[0.25]);
+        assert!(item(K::MathReciprocal, &[0.]).is_err());
+        close(&item(K::MathSinc, &[0.]).unwrap_or_default(), &[1.]);
+        close(
+            &item(K::MathSinc, &[PI / 2.]).unwrap_or_default(),
+            &[2. / PI],
+        );
+        close(&item(K::MathSecant, &[0.]).unwrap_or_default(), &[1.]);
+        close(&item(K::MathSecant, &[PI / 3.]).unwrap_or_default(), &[2.]);
+        close(
+            &item(K::MathCosecant, &[PI / 6.]).unwrap_or_default(),
+            &[2.],
+        );
+        close(
+            &item(K::MathCotangent, &[PI / 4.]).unwrap_or_default(),
+            &[1.],
+        );
+        assert!(item(K::MathSecant, &[PI / 2.]).is_err());
+        assert!(item(K::MathCosecant, &[0.]).is_err());
+        assert!(item(K::MathCotangent, &[0.]).is_err());
+    }
+
+    #[test]
+    fn constants_scale_by_the_factor() {
+        close(
+            &item(K::MathGoldenRatio, &[1.]).unwrap_or_default(),
+            &[1.618_033_988_749_895],
+        );
+        close(
+            &item(K::MathGoldenRatio, &[2.]).unwrap_or_default(),
+            &[3.236_067_977_499_79],
+        );
+        close(&item(K::MathNaturalE, &[1.]).unwrap_or_default(), &[E]);
+        assert_eq!(item(K::MathEpsilon, &[1.]), Ok(vec![f64::EPSILON]));
+    }
+
+    #[test]
+    fn right_triangle_from_any_two_values() {
+        let want = [36.869_897_645_844_02, 53.130_102_354_155_98, 3., 4., 5.];
+        close(
+            &item(K::MathRightTriangle, &[0., 0., 3., 4., 0.]).unwrap_or_default(),
+            &want,
+        );
+        close(
+            &item(K::MathRightTriangle, &[0., 0., 3., 0., 5.]).unwrap_or_default(),
+            &want,
+        );
+        close(
+            &item(K::MathRightTriangle, &[0., 0., 0., 4., 5.]).unwrap_or_default(),
+            &want,
+        );
+        assert!(item(K::MathRightTriangle, &[0., 0., 0., 0., 0.]).is_err());
+        close(
+            &item(K::MathRightTriangle, &[30., 0., 0., 0., 10.]).unwrap_or_default(),
+            &[30., 60., 5., 75f64.sqrt(), 10.],
+        );
+        close(
+            &item(K::MathRightTriangle, &[0., 60., 0., 0., 10.]).unwrap_or_default(),
+            &[30., 60., 5., 75f64.sqrt(), 10.],
+        );
+        close(
+            &item(K::MathRightTriangle, &[45., 0., 0., 2., 0.]).unwrap_or_default(),
+            &[45., 45., 2., 2., 8f64.sqrt()],
+        );
+        assert!(item(K::MathRightTriangle, &[30., 60., 0., 0., 0.]).is_err());
+        assert!(item(K::MathRightTriangle, &[0., 0., 5., 0., 3.]).is_err());
+        assert!(item(K::MathRightTriangle, &[0., 0., 5., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn general_triangle_by_each_case() {
+        let want = [
+            36.869_897_645_844_02,
+            53.130_102_354_155_98,
+            90.,
+            3.,
+            4.,
+            5.,
+        ];
+        // Three sides.
+        close(
+            &item(K::MathTriangle, &[0., 0., 0., 3., 4., 5.]).unwrap_or_default(),
+            &[want[0], want[1], want[2], 3., 4., 5.],
+        );
+        // Two sides and the angle between them.
+        close(
+            &item(K::MathTriangle, &[0., 0., 90., 3., 4., 0.]).unwrap_or_default(),
+            &want,
+        );
+        // Two angles and a side.
+        close(
+            &item(
+                K::MathTriangle,
+                &[0., 53.130_102_354_155_98, 90., 3., 0., 0.],
+            )
+            .unwrap_or_default(),
+            &want,
+        );
+        close(
+            &item(
+                K::MathTriangle,
+                &[36.869_897_645_844_02, 0., 90., 0., 0., 5.],
+            )
+            .unwrap_or_default(),
+            &want,
+        );
+        // Two sides and an angle opposite the longer one.
+        close(
+            &item(K::MathTriangle, &[0., 0., 90., 0., 4., 5.]).unwrap_or_default(),
+            &want,
+        );
+        // Equilateral.
+        close(
+            &item(K::MathTriangle, &[60., 60., 0., 2., 0., 0.]).unwrap_or_default(),
+            &[60., 60., 60., 2., 2., 2.],
+        );
+        // Too short, ambiguous, too many or too few values, no side.
+        assert!(item(K::MathTriangle, &[0., 0., 0., 1., 2., 5.]).is_err());
+        assert!(item(K::MathTriangle, &[30., 0., 0., 3., 5., 0.]).is_err());
+        assert!(item(K::MathTriangle, &[0., 0., 0., 3., 4., 0.]).is_err());
+        assert!(item(K::MathTriangle, &[60., 60., 60., 0., 0., 0.]).is_err());
+        assert!(item(K::MathTriangle, &[100., 90., 0., 5., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn domain_helpers_in_two_dimensions() {
+        close(
+            &item(K::MathDivideDomain2, &[0., 2., 0., 1., 2., 2.]).unwrap_or_default(),
+            &[
+                0., 1., 0., 0.5, 1., 2., 0., 0.5, 0., 1., 0.5, 1., 1., 2., 0.5, 1.,
+            ],
+        );
+        assert!(item(K::MathDivideDomain2, &[0., 1., 0., 1., 0., 2.]).is_err());
+        assert_eq!(
+            item(K::MathIncludes2d, &[1., 1., 0., 1., 0., 1.]),
+            Ok(vec![1.])
+        );
+        assert_eq!(
+            item(K::MathIncludes2d, &[0.5, 2., 0., 1., 0., 1.]),
+            Ok(vec![0.])
+        );
+        assert_eq!(
+            item(K::MathIncludes2d, &[0.5, 0.5, 1., 0., 1., 0.]),
+            Ok(vec![1.])
+        );
+        let points = [
+            Value::Point([1., 5., 0.]),
+            Value::Point([-2., 3., 9.]),
+            Value::Point([4., -1., 0.]),
+        ];
+        let got = run_list(K::MathBounds2d, &[&points], &|| false)
+            .map(|v| v.iter().filter_map(|x| x.number().ok()).collect::<Vec<_>>());
+        assert_eq!(got, Ok(vec![-2., 4., -1., 5.]));
+        assert!(run_list(K::MathBounds2d, &[&nums(&[1.])], &|| false).is_err());
+    }
+
+    #[test]
+    fn running_totals_differences_and_bounds() {
+        close(
+            &list(K::MathMassAddition, &[&[1., 2., 3., 4.]]).unwrap_or_default(),
+            &[1., 3., 6., 10.],
+        );
+        close(
+            &list(K::MathMassMultiplication, &[&[1., 2., 3., 4.]]).unwrap_or_default(),
+            &[1., 2., 6., 24.],
+        );
+        close(
+            &list(K::MathRelativeDifferences, &[&[1., 4., 2., 2.]]).unwrap_or_default(),
+            &[3., -2., 0.],
+        );
+        assert_eq!(list(K::MathRelativeDifferences, &[&[5.]]), Ok(vec![]));
+        close(
+            &list(K::MathBounds, &[&[3., -1., 7., 2.]]).unwrap_or_default(),
+            &[-1., 7.],
+        );
+        assert_eq!(list(K::MathBounds, &[&[]]), Ok(vec![]));
+    }
+
+    #[test]
+    fn truncate_weighted_average_blur_and_interpolation() {
+        let ten: Vec<f64> = (1..=10).map(f64::from).collect();
+        // 0.2 of ten values: one from each end.
+        close(
+            &list(K::MathTruncate, &[&ten, &[0.2]]).unwrap_or_default(),
+            &[2., 3., 4., 5., 6., 7., 8., 9.],
+        );
+        close(
+            &list(K::MathTruncate, &[&[5., 1., 9.], &[0.]]).unwrap_or_default(),
+            &[1., 5., 9.],
+        );
+        assert!(list(K::MathTruncate, &[&[5., 1.], &[1.]]).is_err());
+        assert!(list(K::MathTruncate, &[&[5., 1.], &[2.]]).is_err());
+        close(
+            &list(K::MathWeightedAverage, &[&[1., 2., 3.], &[1., 1., 2.]]).unwrap_or_default(),
+            &[2.25],
+        );
+        assert!(list(K::MathWeightedAverage, &[&[1., 2.], &[1.]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[1., 2.], &[1., -1.]]).is_err());
+        // Full strength with fixed ends: the spike is replaced by its neighbours' mean.
+        close(
+            &list(K::MathBlur, &[&[0., 10., 0.], &[1.], &[1.], &[1.]]).unwrap_or_default(),
+            &[0., 0., 0.],
+        );
+        close(
+            &list(K::MathBlur, &[&[0., 10., 0.], &[0.5], &[1.], &[1.]]).unwrap_or_default(),
+            &[0., 5., 0.],
+        );
+        // Ends free: the first value moves toward its single neighbour.
+        close(
+            &list(K::MathBlur, &[&[0., 10.], &[1.], &[1.], &[0.]]).unwrap_or_default(),
+            &[10., 0.],
+        );
+        close(
+            &list(K::MathInterpolateData, &[&[0., 10., 20.], &[0.25], &[0.]]).unwrap_or_default(),
+            &[5.],
+        );
+        close(
+            &list(K::MathInterpolateData, &[&[0., 10., 20.], &[1.], &[0.]]).unwrap_or_default(),
+            &[20.],
+        );
+        close(
+            &list(K::MathInterpolateData, &[&[0., 10., 20.], &[0.5], &[1.]]).unwrap_or_default(),
+            &[15.],
+        );
+        close(
+            &list(K::MathInterpolateData, &[&[0., 10., 20.], &[1.], &[1.]]).unwrap_or_default(),
+            &[0.],
+        );
+        assert!(list(K::MathInterpolateData, &[&[0., 1.], &[2.], &[0.]]).is_err());
+    }
+
+    #[test]
+    fn interpolation_and_domain_division_handle_extreme_finite_endpoints() {
+        let max = f64::MAX;
+        assert_eq!(
+            item(K::MathDivideDomain2, &[-max, max, 0., 1., 2., 1.]),
+            Ok(vec![-max, 0., 0., 1., 0., max, 0., 1.])
+        );
+        assert_eq!(
+            item(K::MathDivideDomain2, &[max, -max, 0., 1., 2., 1.]),
+            Ok(vec![max, 0., 0., 1., 0., -max, 0., 1.])
+        );
+        for (t, want) in [(0., -max), (0.5, 0.), (1., max)] {
+            assert_eq!(
+                list(K::MathInterpolateData, &[&[-max, max], &[t], &[0.]]),
+                Ok(vec![want])
+            );
+        }
+        assert_eq!(
+            list(K::MathInterpolateData, &[&[-max, max], &[1.], &[1.]]),
+            Ok(vec![-max])
+        );
+        assert_eq!(
+            list(K::MathInterpolateData, &[&[max], &[0.75], &[1.]]),
+            Ok(vec![max])
+        );
+    }
+
+    #[test]
+    fn weighted_average_rejects_overflow_and_mismatched_empty_values() {
+        assert!(list(K::MathWeightedAverage, &[&[0., 1.], &[f64::MAX, f64::MAX]]).is_err());
+        assert!(list(K::MathWeightedAverage, &[&[], &[1.]]).is_err());
+        assert_eq!(list(K::MathWeightedAverage, &[&[], &[]]), Ok(vec![]));
+    }
+
+    #[test]
+    fn consecutive_domains_find_and_matrix_swaps() {
+        close(
+            &list(K::MathConsecutiveDomains, &[&[0., 2., 5.], &[0.]]).unwrap_or_default(),
+            &[0., 2., 2., 5.],
+        );
+        close(
+            &list(K::MathConsecutiveDomains, &[&[1., 2., 3.], &[1.]]).unwrap_or_default(),
+            &[0., 1., 1., 3., 3., 6.],
+        );
+        assert_eq!(list(K::MathConsecutiveDomains, &[&[4.], &[0.]]), Ok(vec![]));
+        let domains = [0., 1., 1., 3., 5., 4.];
+        assert_eq!(list(K::MathFindDomain, &[&domains, &[1.]]), Ok(vec![0.]));
+        assert_eq!(list(K::MathFindDomain, &[&domains, &[2.]]), Ok(vec![1.]));
+        assert_eq!(list(K::MathFindDomain, &[&domains, &[4.5]]), Ok(vec![2.]));
+        assert_eq!(list(K::MathFindDomain, &[&domains, &[9.]]), Ok(vec![-1.]));
+        assert!(list(K::MathFindDomain, &[&[0., 1., 2.], &[0.]]).is_err());
+        let m = [1., 2., 3., 4., 5., 6.];
+        close(
+            &list(K::MatrixSwapRows, &[&m, &[2.], &[3.], &[0.], &[1.]]).unwrap_or_default(),
+            &[4., 5., 6., 1., 2., 3.],
+        );
+        close(
+            &list(K::MatrixSwapColumns, &[&m, &[2.], &[3.], &[0.], &[2.]]).unwrap_or_default(),
+            &[3., 2., 1., 6., 5., 4.],
+        );
+        assert!(list(K::MatrixSwapRows, &[&m, &[2.], &[3.], &[0.], &[2.]]).is_err());
+        assert!(list(K::MatrixSwapRows, &[&m, &[3.], &[3.], &[0.], &[1.]]).is_err());
+    }
+
+    #[test]
+    fn stop_request_cancels() {
+        let owned = nums(&[1., 2.]);
+        let refs: Vec<&Value> = owned.iter().collect();
+        assert!(run_item(K::MathPow2, &refs, &|| true).is_err());
+        assert!(run_list(K::MathBounds, &[&owned], &|| true).is_err());
+    }
+}

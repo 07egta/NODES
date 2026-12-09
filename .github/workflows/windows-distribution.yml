@@ -1,0 +1,134 @@
+name: Windows distribution candidate
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/windows/**'
+      - 'scripts/windows_distribution.py'
+      - 'scripts/test-windows-installer.ps1'
+      - '.github/workflows/windows-distribution.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-distribution-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  windows-distribution:
+    runs-on: windows-2022
+    timeout-minutes: 65
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          targets: x86_64-pc-windows-msvc
+      - name: Verify build-only packaging helper
+        run: python scripts/windows_distribution.py --self-test
+      - name: Restore separate static CRT build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: windows-x64-static-crt-rust-1.100.0-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Build static CRT Windows x64 applications
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          cargo build --release --locked --bins --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Static CRT build failed" }
+      - name: Build ZIP and three installer candidates
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $source = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $source -cnotmatch '^[0-9a-f]{40}$') { throw 'Unknown source' }
+          $id = $source.Substring(0,12)
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) { throw 'Preinstalled NSIS is unavailable; no unverified download' }
+          & $nsis /VERSION
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS version check failed' }
+          $binaries = (Resolve-Path 'target/x86_64-pc-windows-msvc/release').Path
+          $publish = Join-Path $env:RUNNER_TEMP 'nodes-windows-candidates'
+          New-Item -ItemType Directory -Path $publish | Out-Null
+          foreach ($build in @($id, "$id-test1", "$id-test2")) {
+            $package = Join-Path $env:RUNNER_TEMP "nodes-package-$build"
+            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source
+            if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+            $setup = Join-Path $package "NODES-$build-Setup-x64.exe"
+            & $nsis /INPUTCHARSET UTF8 "/DBUILD_ID=$build" "/DPAYLOAD=$package\payload" "/DOUTPUT=$setup" "/DPAYLOAD_INCLUDE=$package\payload.nsh" packaging/windows/NODES-candidate.nsi
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'NSIS build failed' }
+            if ($build -eq $id) {
+              Copy-Item -LiteralPath $setup -Destination $publish
+              Copy-Item -LiteralPath (Join-Path $package "NODES-$build-Windows-x64.zip") -Destination $publish
+              Copy-Item -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Destination $publish
+              $signatureFiles = @($setup, (Join-Path $package 'payload\NODES.exe'), (Join-Path $package 'payload\nodes-cli.exe'))
+              $signatureRecords = @($signatureFiles | ForEach-Object {
+                $sig = Get-AuthenticodeSignature -LiteralPath $_
+                [pscustomobject]@{
+                  name = Split-Path -Leaf $_
+                  status = $sig.Status.ToString()
+                  sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+                }
+              })
+              if ($signatureRecords.Count -ne 3 -or @($signatureRecords | Where-Object {
+                [string]::IsNullOrWhiteSpace($_.status) -or $_.sha256 -cnotmatch '^[0-9a-f]{64}$'
+              }).Count -ne 0) { throw 'Missing signature or digest evidence' }
+              ConvertTo-Json -InputObject $signatureRecords | Set-Content -LiteralPath (Join-Path $publish 'signature-status.json') -Encoding UTF8
+              @(
+                "Source: $source"
+                "Target: x86_64-pc-windows-msvc; CRT: static requested"
+                "Rust: $(rustc --version)"
+                "NSIS: $(& $nsis /VERSION)"
+                "Development candidate; unsigned unless signature evidence says otherwise."
+              ) | Set-Content -LiteralPath (Join-Path $publish 'build-provenance.txt') -Encoding UTF8
+              $portable = Join-Path $env:RUNNER_TEMP 'nodes-portable-extracted'
+              Expand-Archive -LiteralPath (Join-Path $publish "NODES-$build-Windows-x64.zip") -DestinationPath $portable
+              # Validate the actual Windows extraction, including Japanese paths, not just the ZIP reader.
+              $manifestPath = Join-Path $portable 'MANIFEST.json'
+              if ((Get-FileHash -LiteralPath $manifestPath).Hash -cne (Get-FileHash -LiteralPath (Join-Path $publish 'MANIFEST.json')).Hash) {
+                throw 'Extracted manifest mismatch'
+              }
+              $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+              if ($manifest.source -cne $source -or $manifest.build_id -cne $build) { throw 'Wrong extracted source or build' }
+              $actualFiles = @(Get-ChildItem -LiteralPath $portable -File -Recurse -Force)
+              if ($actualFiles.Count -ne ($manifest.files.Count + 1)) { throw 'Extracted file count mismatch' }
+              foreach ($entry in $manifest.files) {
+                $file = Join-Path $portable $entry.path
+                if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing extracted file: $file" }
+                if ((Get-Item -LiteralPath $file).Length -ne $entry.bytes -or
+                    (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) {
+                  throw "Extracted size/hash mismatch: $file"
+                }
+              }
+              python scripts/validate_cli_vase.py --cli "$portable\nodes-cli.exe" --request "$portable\examples\interop\ai-vase.json" --output-dir (Join-Path $publish 'portable-cli-evidence') --source-revision $source --source-context 'extracted static CRT ZIP'
+              if ($LASTEXITCODE -ne 0) { throw 'Portable CLI validation failed' }
+            }
+          }
+          $first = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test1\NODES-$id-test1-Setup-x64.exe"
+          $second = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test2\NODES-$id-test2-Setup-x64.exe"
+          & scripts/test-windows-installer.ps1 -FirstSetup $first -SecondSetup $second -FirstId "$id-test1" -SecondId "$id-test2" -Source $source -Evidence (Join-Path $publish 'installer-evidence')
+          if ($LASTEXITCODE -ne 0) { throw 'Installer test failed' }
+          # These are development artifacts only; no release or signing credentials.
+          Get-ChildItem -LiteralPath $publish -File | ForEach-Object {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant(), $_.Name
+          } | Set-Content -LiteralPath (Join-Path $publish 'SHA256SUMS.txt') -Encoding ASCII
+      - name: Upload tested candidate and evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: NODES-windows-distribution-${{ github.sha }}
+          path: ${{ runner.temp }}/nodes-windows-candidates
+          if-no-files-found: error
+          retention-days: 14
