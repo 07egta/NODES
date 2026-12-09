@@ -29,7 +29,9 @@ fn advice(action: &str, evidence: &Value) -> Value {
 fn operation_kind(failure: &NodeFailure) -> &'static str {
     let message = failure.message.as_str();
     let detail = if message.starts_with("枝 ") {
-        message.split_once(": ").map_or(message, |(_, detail)| detail)
+        message
+            .split_once(": ")
+            .map_or(message, |(_, detail)| detail)
     } else {
         message
     };
@@ -354,7 +356,9 @@ fn run(path: &Path) -> Value {
         }
     };
     let start = Instant::now();
-    match graph_api::evaluate(&project.graph, &|| start.elapsed() >= Duration::from_secs(30)) {
+    match graph_api::evaluate(&project.graph, &|| {
+        start.elapsed() >= Duration::from_secs(30)
+    }) {
         Ok(evaluation) => evaluation_report(&project.graph, &evaluation),
         Err(message) => structural_report(&message, None),
     }

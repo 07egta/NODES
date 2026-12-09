@@ -44,9 +44,8 @@ impl Fixture {
             before,
             "adapter wrote the project"
         );
-        let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-            panic!("invalid report: {error}; stderr={:?}", output.stderr)
-        });
+        let report = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("invalid report: {error}; stderr={:?}", output.stderr));
         (output, report)
     }
 }
@@ -96,7 +95,11 @@ fn actual_failures_show_node_port_source_and_operation_evidence() {
         graph.connect(point, degenerate, port).unwrap();
     }
     let divide = add(&mut graph, NodeKind::Divide);
-    graph.node_mut(divide).unwrap().params.insert("b".into(), 0.);
+    graph
+        .node_mut(divide)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
     let blocked = add(&mut graph, NodeKind::Add);
     graph.connect(divide, blocked, "a").unwrap();
 
