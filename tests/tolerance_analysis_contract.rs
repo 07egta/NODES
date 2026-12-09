@@ -20,10 +20,7 @@ fn term(dimension: Dimension, direction: Direction) -> Term {
 }
 
 fn close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() < 1e-10,
-        "{actual} != {expected}"
-    );
+    assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
 }
 
 #[test]
@@ -39,10 +36,7 @@ fn asymmetric_chain_with_subtraction_and_mixed_units() {
     close(stack.worst_case.min_mm, 3.392);
     close(stack.worst_case.max_mm, 5.654);
     let rss = stack.rss.unwrap();
-    close(
-        rss.lower_deviation_mm,
-        -(0.09_f64 + 0.16 + 0.258064).sqrt(),
-    );
+    close(rss.lower_deviation_mm, -(0.09_f64 + 0.16 + 0.258064).sqrt());
     close(rss.upper_deviation_mm, (0.04_f64 + 0.36 + 0.064516).sqrt());
     for mode in [Dependence::Unspecified, Dependence::Correlated] {
         let result = analyze(&chain, mode).unwrap();
@@ -70,7 +64,14 @@ fn hole_shaft_limits_and_boundary() {
         fit(exact, exact, Dependence::Independent).unwrap().kind,
         FitKind::TransitionOrLine
     );
-    assert!(fit(dim(1.0, -1.0, 0.0, Unit::Mm), shaft, Dependence::Independent).is_err());
+    assert!(
+        fit(
+            dim(1.0, -1.0, 0.0, Unit::Mm),
+            shaft,
+            Dependence::Independent
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -101,7 +102,11 @@ fn invalid_inputs_limits_cancellation_and_unspecified_distribution() {
     let mut d = dim(1.0, -0.1, 0.1, Unit::Mm);
     d.distribution = Distribution::Unspecified;
     let chain = [term(d, Direction::Add)];
-    assert!(!analyze(&chain, Dependence::Independent).unwrap().all_distributions_specified);
+    assert!(
+        !analyze(&chain, Dependence::Independent)
+            .unwrap()
+            .all_distributions_specified
+    );
     assert!(monte_carlo(&chain, Dependence::Independent, 10, 0, &|| false).is_err());
     let zero = [term(dim(2.0, 0.0, 0.0, Unit::Mm), Direction::Add)];
     let run = monte_carlo(&zero, Dependence::Independent, 10, 0, &|| false).unwrap();

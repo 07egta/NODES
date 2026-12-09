@@ -191,11 +191,7 @@ pub fn analyze(terms: &[Term], dependence: Dependence) -> Result<Stack, &'static
 }
 
 /// Hole minus shaft, using explicit dimensional limits, not an ISO fit table.
-pub fn fit(
-    hole: Dimension,
-    shaft: Dimension,
-    dependence: Dependence,
-) -> Result<Fit, &'static str> {
+pub fn fit(hole: Dimension, shaft: Dimension, dependence: Dependence) -> Result<Fit, &'static str> {
     for d in [hole, shaft] {
         let (n, lo, _) = normalize(&Term {
             dimension: d,
