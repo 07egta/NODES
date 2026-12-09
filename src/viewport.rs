@@ -33,6 +33,7 @@ type V3 = [f64; 3];
 
 mod precision_measure;
 mod snap_adapter;
+mod coordinate_status;
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
@@ -1107,6 +1108,8 @@ impl Viewport {
         // Snap hints are a separate opt-in query, never a replacement for
         // element_at/pick, or a source of graph edits. Do not advertise stale
         // geometry while an evaluation, a drag or camera motion is in flight.
+        // Status is freshly projected each frame; no stale hover/cache values.
+        let mut coordinate_hit = None;
         let mut measurement_hit = None;
         let measuring = self.precision_measure.capturing();
         let snap_cursor = if measuring && response.clicked() {
@@ -1158,6 +1161,7 @@ impl Viewport {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
                     measurement_hit = Some((hit.position, hit.approximate));
+                    coordinate_hit = Some((hit.position, hit.kind.label(), hit.approximate));
                     let color = ui.visuals().selection.stroke.color;
                     painter.circle_stroke(pos, 5.0, Stroke::new(1.5, color));
                     theme::paint_hover_label(
@@ -1199,6 +1203,57 @@ impl Viewport {
                 ink,
             );
         }
+
+        // Derive W XYZ and CPlane U,V,H from the existing snap winner or
+        // the existing CPlane ray probe. Never imply that a screen location
+        // is an exact 3D position when the ray does not meet a CPlane.
+        use coordinate_status::{CoordinateStatus, SnapDisplay};
+        let status_eligible = items.is_some()
+            && focused
+            && response.hovered()
+            && !blocked
+            && !response.dragged()
+            && !self.auto_rotate
+            && self.cage_overlay.is_none();
+        let snap_state = if !self.snap.enabled_for(false) {
+            SnapDisplay::Disabled
+        } else if ctrl {
+            SnapDisplay::Bypassed
+        } else if let Some((_, kind, approximate)) = coordinate_hit {
+            SnapDisplay::Hit { label: kind, approximate }
+        } else {
+            SnapDisplay::EnabledNoHit
+        };
+        let on_plane = if status_eligible && let Some(cursor) = pointer {
+            self.grid.probe(camera, cursor, self.span, ctrl)
+        } else {
+            None
+        };
+        let world = if status_eligible {
+            coordinate_hit.map(|(point, _, _)| point).or_else(|| {
+                on_plane.map(|probe| {
+                    let point = probe.snapped.unwrap_or(probe.raw);
+                    [point.x, point.y, point.z]
+                })
+            })
+        } else {
+            None
+        };
+        let local = world.and_then(|point| {
+            let plane = self.grid.plane()?;
+            let point = solidcraft_geom::Vec3::from(point);
+            let uv = plane.to_local(point);
+            Some([uv.x, uv.y, plane.height(point)])
+        });
+        let coordinates = CoordinateStatus::new(world, local, snap_state);
+        let coordinate_label = coordinates.label();
+        painter.text(
+            Pos2::new(rect.min.x + 14.0, rect.max.y - 53.0),
+            Align2::LEFT_BOTTOM,
+            coordinate_label,
+            FontId::proportional(10.0),
+            muted,
+        );
 
         if let Some(message) = self.scene.preview_warning() {
             painter.text(
