@@ -193,7 +193,10 @@ fn mesh_geometry(output: &Tree, c: &Case, oracle: Option<&Oracle>) -> Json {
                 c.id
             );
             for &index in triangle {
-                let p = mesh.vertices.get(index as usize).expect("valid triangle index");
+                let p = mesh
+                    .vertices
+                    .get(index as usize)
+                    .expect("valid triangle index");
                 for (axis, &coord) in p.iter().enumerate() {
                     bounds[0][axis] = bounds[0][axis].min(coord);
                     bounds[1][axis] = bounds[1][axis].max(coord);
@@ -243,7 +246,11 @@ fn mesh_geometry(output: &Tree, c: &Case, oracle: Option<&Oracle>) -> Json {
 // Process high-water mark, not just geometry allocations. Opt in only when
 // running one exact test per process. A missing OS metric stays null.
 fn peak_resident_bytes() -> Option<u64> {
-    if std::env::var("NODES_PRACTICAL_MEASURE_PEAK").ok().as_deref() != Some("1") {
+    if std::env::var("NODES_PRACTICAL_MEASURE_PEAK")
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
         return None;
     }
     #[cfg(target_os = "linux")]
@@ -268,7 +275,11 @@ fn peak_resident_bytes() -> Option<u64> {
         if !output.status.success() {
             return None;
         }
-        std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()
+        std::str::from_utf8(&output.stdout)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
