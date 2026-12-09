@@ -1786,46 +1786,45 @@ impl Viewport {
         ));
         let specular_direction = normalize(add(light, camera.eye));
         let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
-        let mut projected: Vec<_> = self
-            .scene
-            .triangles
-            .chunks(TRIANGLE_BLOCK_SIZE)
-            .enumerate()
-            .filter(|(block, chunk)| {
-                chunk.len() < 16
-                    || self
-                        .scene
-                        .triangle_blocks
-                        .get(*block)
-                        .is_none_or(|bounds| !bounds.offscreen(camera, rect))
-            })
-            .flat_map(|(block, chunk)| {
-                chunk
-                    .iter()
-                    .enumerate()
-                    .map(move |(offset, triangle)| (block * TRIANGLE_BLOCK_SIZE + offset, triangle))
-            })
-            .filter_map(|(index, triangle)| {
-                let p = triangle.p.map(|v| camera.project(v));
-                if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
-                    return None;
-                }
-                let bbox = Rect::from_points(&p);
-                if !bbox.intersects(rect) {
-                    return None;
-                }
-                if skip_tiny(lod, index, bbox.width(), bbox.height()) {
-                    return None;
-                }
-                // Only the fallback painter needs a mean depth for sorting.
-                let depth = if raster_on {
-                    0.0
-                } else {
-                    triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0
-                };
-                Some((triangle, p, depth))
-            })
-            .collect();
+        let mut projected: Vec<_> =
+            self.scene
+                .triangles
+                .chunks(TRIANGLE_BLOCK_SIZE)
+                .enumerate()
+                .filter(|(block, chunk)| {
+                    chunk.len() < 16
+                        || self
+                            .scene
+                            .triangle_blocks
+                            .get(*block)
+                            .is_none_or(|bounds| !bounds.offscreen(camera, rect))
+                })
+                .flat_map(|(block, chunk)| {
+                    chunk.iter().enumerate().map(move |(offset, triangle)| {
+                        (block * TRIANGLE_BLOCK_SIZE + offset, triangle)
+                    })
+                })
+                .filter_map(|(index, triangle)| {
+                    let p = triangle.p.map(|v| camera.project(v));
+                    if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
+                        return None;
+                    }
+                    let bbox = Rect::from_points(&p);
+                    if !bbox.intersects(rect) {
+                        return None;
+                    }
+                    if skip_tiny(lod, index, bbox.width(), bbox.height()) {
+                        return None;
+                    }
+                    // Only the fallback painter needs a mean depth for sorting.
+                    let depth = if raster_on {
+                        0.0
+                    } else {
+                        triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0
+                    };
+                    Some((triangle, p, depth))
+                })
+                .collect();
         if !raster_on {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
