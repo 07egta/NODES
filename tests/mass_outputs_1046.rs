@@ -93,13 +93,7 @@ fn open_triangle_area_and_reversed_winding_are_identical() {
 #[test]
 fn volume_and_centroid_of_tetrahedron_and_its_reversal() {
     let mut m = tetra();
-    check(
-        K::MeshVolume,
-        mesh(m.clone()),
-        6.,
-        [1.5, 0.75, 0.5],
-        1e-12,
-    );
+    check(K::MeshVolume, mesh(m.clone()), 6., [1.5, 0.75, 0.5], 1e-12);
     for face in &mut m.triangles {
         face.swap(1, 2);
     }
@@ -147,8 +141,7 @@ fn sparse_tree_keeps_both_lanes_aligned_and_rejects_errors_atomically() {
         result[0].1.branches[&vec![2, 7]],
         vec![Value::Number(9.), Value::Number(9.)]
     );
-    let [Value::Point(first), Value::Point(second)] =
-        result[1].1.branches[&vec![2, 7]].as_slice()
+    let [Value::Point(first), Value::Point(second)] = result[1].1.branches[&vec![2, 7]].as_slice()
     else {
         panic!("two points in original order required");
     };

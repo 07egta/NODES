@@ -92,7 +92,9 @@ fn native_volume(b: &kb::BrepValue, stop: kb::Stop<'_>) -> Result<Pair, String> 
     if b.body().is_mesh() || !b.is_closed() || !b.native_is_closed() {
         return Err("体積には閉じた厳密 B-rep が必要です。".into());
     }
-    let mass = kb::kernel("体積と重心", stop, || solidcraft_kernel::measure_mass(b.body()))?;
+    let mass = kb::kernel("体積と重心", stop, || {
+        solidcraft_kernel::measure_mass(b.body())
+    })?;
     // The underlying kernel substitutes the bounding-box center when the
     // signed first-moment divisor is too small. Do not publish that fallback.
     if mass.volume.abs() <= 1e-12 {
@@ -157,11 +159,7 @@ fn measure(kind: K, value: &Value, stop: kb::Stop<'_>) -> Result<Pair, String> {
 /// every valid input item. Preserve sparse/empty paths and item order.
 /// Errors are atomic because the present grouped contract cannot express a
 /// per-item null. No fabricated zero centroid or partially shifted lane.
-pub fn solve(
-    kind: K,
-    input: &Tree,
-    stop: kb::Stop<'_>,
-) -> Result<Vec<(OutputPort, Tree)>, String> {
+pub fn solve(kind: K, input: &Tree, stop: kb::Stop<'_>) -> Result<Vec<(OutputPort, Tree)>, String> {
     cancelled(stop)?;
     let descriptors = ports(kind);
     if descriptors.is_empty() {
