@@ -93,8 +93,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if path.is_empty() {
         return Err(NO_FILE.into());
     }
-    let format = format_of(Path::new(path))
-        .ok_or("STL・OBJ・3MF・3DM・PLY 以外のファイルは読み込めません。拡張子を確認してください。")?;
+    let format = format_of(Path::new(path)).ok_or(
+        "STL・OBJ・3MF・3DM・PLY 以外のファイルは読み込めません。拡張子を確認してください。",
+    )?;
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;

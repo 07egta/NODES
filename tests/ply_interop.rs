@@ -86,7 +86,11 @@ fn multiple_bodies_and_colors_remain_explicit() {
 #[test]
 fn big_endian_and_reordered_properties() {
     let mut bytes = b"ply\r\nformat binary_big_endian 1.0\r\nelement vertex 3\r\nproperty double z\r\nproperty float y\r\nproperty double x\r\nelement face 1\r\nproperty list uchar int vertex_index\r\nend_header\r\n".to_vec();
-    for [x, y, z] in [[0.25_f64, 0.5_f64, 1.25_f64], [3., 0.5, 1.25], [0.25, 2., 1.25]] {
+    for [x, y, z] in [
+        [0.25_f64, 0.5_f64, 1.25_f64],
+        [3., 0.5, 1.25],
+        [0.25, 2., 1.25],
+    ] {
         bytes.extend_from_slice(&z.to_be_bytes());
         bytes.extend_from_slice(&(y as f32).to_be_bytes());
         bytes.extend_from_slice(&x.to_be_bytes());
