@@ -57,7 +57,9 @@ fn topology(mesh: &Mesh, expected_euler: isize) {
         links[c].push((a, b));
     }
     assert!(
-        edges.values().all(|&(count, winding)| count == 2 && winding == 0),
+        edges
+            .values()
+            .all(|&(count, winding)| count == 2 && winding == 0),
         "open, non-manifold or inconsistently oriented edge"
     );
     assert_eq!(
