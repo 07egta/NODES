@@ -89,7 +89,10 @@ fn exact_rational_circle_becomes_ellipse_and_round_trips() {
     let exact = after.geometry.as_ref().unwrap();
     for t in [0., 0.137, 0.25, 0.5, 0.91, 1.] {
         let original = geometry.point(t).unwrap();
-        near(exact.point(t).unwrap(), point(transform(p(original), false)));
+        near(
+            exact.point(t).unwrap(),
+            point(transform(p(original), false)),
+        );
     }
     let Value::Curve(roundtrip) = transform(mapped, true) else {
         panic!("curve expected");

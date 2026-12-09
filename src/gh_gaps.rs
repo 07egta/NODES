@@ -449,8 +449,7 @@ fn inverse_linear(rows: Matrix3) -> Result<(Matrix3, bool), String> {
     if scales.iter().any(|s| !s.is_finite() || *s == 0.) {
         return Err("変換行列の行がゼロまたは無効です。".into());
     }
-    let normalized: Matrix3 =
-        std::array::from_fn(|j| rows[j].map(|x| x / scales[j]));
+    let normalized: Matrix3 = std::array::from_fn(|j| rows[j].map(|x| x / scales[j]));
     let cofactors = [
         cross(normalized[1], normalized[2]),
         cross(normalized[2], normalized[0]),
@@ -460,9 +459,8 @@ fn inverse_linear(rows: Matrix3) -> Result<(Matrix3, bool), String> {
     if !det.is_finite() || det.abs() <= EPS {
         return Err("変換行列が特異またはほぼ特異です。".into());
     }
-    let inverse: Matrix3 = std::array::from_fn(|j| {
-        std::array::from_fn(|k| (cofactors[k][j] / det) / scales[k])
-    });
+    let inverse: Matrix3 =
+        std::array::from_fn(|j| std::array::from_fn(|k| (cofactors[k][j] / det) / scales[k]));
     if inverse.iter().flatten().any(|x| !x.is_finite()) {
         return Err("逆変換行列を有限値で表せません。".into());
     }
@@ -479,15 +477,9 @@ fn orient_point(
 ) -> [f64; 3] {
     let mut q = source.map(|axis| dot(sub(p, from), axis));
     if let Some(m) = fit {
-        q = [
-            m[0][0] * q[0] + m[0][1] * q[1],
-            m[1][1] * q[1],
-            q[2],
-        ];
+        q = [m[0][0] * q[0] + m[0][1] * q[1], m[1][1] * q[1], q[2]];
     }
-    std::array::from_fn(|j| {
-        to[j] + q[0] * target[0][j] + q[1] * target[1][j] + q[2] * target[2][j]
-    })
+    std::array::from_fn(|j| to[j] + q[0] * target[0][j] + q[1] * target[1][j] + q[2] * target[2][j])
 }
 
 /// Correct triangle orientation after reflection. Mesh normals are derived
@@ -640,12 +632,7 @@ pub fn run_item(
                 let xx = tx / sx;
                 let xy = (dot(by, target[0]) - xx * dot(ay, source[0])) / sy;
                 let yy = ty / sy;
-                if !xx.is_finite()
-                    || !xy.is_finite()
-                    || !yy.is_finite()
-                    || xx <= 0.
-                    || yy <= 0.
-                {
+                if !xx.is_finite() || !xy.is_finite() || !yy.is_finite() || xx <= 0. || yy <= 0. {
                     return Err("三角形写像の倍率を有限の正値で表せません。".into());
                 }
                 Some([[xx, xy], [0., yy]])
