@@ -17,7 +17,13 @@ fn circumcentre(a: P3, b: P3, c: P3) -> Option<P3> {
     if cy.abs() <= 1e-8 * norm(v) {
         return None;
     }
-    let centre = add(a, add(scale(x, bx / 2.), scale(y, (dot(v, v) - bx * cx) / (2. * cy))));
+    let centre = add(
+        a,
+        add(
+            scale(x, bx / 2.),
+            scale(y, (dot(v, v) - bx * cx) / (2. * cy)),
+        ),
+    );
     centre.iter().all(|q| q.is_finite()).then_some(centre)
 }
 
@@ -26,12 +32,7 @@ fn circumcentre(a: P3, b: P3, c: P3) -> Option<P3> {
 /// coefficients of |H_xyz - centre H_w|^2 - r^2 H_w^2, and the plane identity.
 /// Positive weights turn the coefficient residual into a relative bound on
 /// the squared radial residual. The test is conservative under roundoff.
-fn circular(
-    c: &Curve,
-    g: &CurveGeometry,
-    normal: P3,
-    stop: Stop,
-) -> R<Option<(P3, f64, f64)>> {
+fn circular(c: &Curve, g: &CurveGeometry, normal: P3, stop: Stop) -> R<Option<(P3, f64, f64)>> {
     if !g.as_nurbs().is_some_and(|n| n.degree() == 2) {
         return Ok(None);
     }
@@ -45,7 +46,8 @@ fn circular(
     }) else {
         return Ok(None);
     };
-    let Some(centre) = circumcentre(piece.point_at(0.), piece.point_at(0.5), piece.point_at(1.)) else {
+    let Some(centre) = circumcentre(piece.point_at(0.), piece.point_at(0.5), piece.point_at(1.))
+    else {
         return Ok(None);
     };
     let r = norm(sub(piece.point_at(0.), centre));
@@ -67,8 +69,13 @@ fn circular(
                 return Ok(None);
             }
             w[i] = h[3] / max_w;
-            q[i] = scale(sub([h[0] / h[3], h[1] / h[3], h[2] / h[3]], centre), w[i] / r);
-            if !w[i].is_finite() || w[i] <= 0. || !q[i].iter().all(|v| v.is_finite())
+            q[i] = scale(
+                sub([h[0] / h[3], h[1] / h[3], h[2] / h[3]], centre),
+                w[i] / r,
+            );
+            if !w[i].is_finite()
+                || w[i] <= 0.
+                || !q[i].iter().all(|v| v.is_finite())
                 || dot(q[i], normal).abs() > relative * w[i]
             {
                 return Ok(None);
@@ -120,27 +127,24 @@ fn circular(
     Ok(Some((centre, r, direction)))
 }
 
-fn target(
-    g: &CurveGeometry,
-    t: f64,
-    origin: P3,
-    normal: P3,
-    d: f64,
-) -> R<P3> {
+fn target(g: &CurveGeometry, t: f64, origin: P3, normal: P3, d: f64) -> R<P3> {
     let (p, tangent, curvature) = frame(g, t)?;
-    if dot(sub(p, origin), normal).abs() > tol::PLANAR
-        || dot(tangent, normal).abs() > 1e-6
-    {
+    if dot(sub(p, origin), normal).abs() > tol::PLANAR || dot(tangent, normal).abs() > 1e-6 {
         return Err("曲線が同じ平面上にありません。".into());
     }
     let side = unit(cross(tangent, normal)).ok_or("オフセット方向が決まりません。")?;
     // The derivative in the oriented tangent direction is 1 - d k_side.
     let stretch = 1. - d * dot(curvature, side);
     if !stretch.is_finite() || stretch <= 1e-6 {
-        return Err(format!("曲率半径に達するオフセットです（t={t:.6}）。折り返しが発生します。"));
+        return Err(format!(
+            "曲率半径に達するオフセットです（t={t:.6}）。折り返しが発生します。"
+        ));
     }
     let q = add(p, scale(side, d));
-    if !q.iter().all(|v| v.is_finite() && v.abs() <= kb::limits::MAX_COORDINATE) {
+    if !q
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= kb::limits::MAX_COORDINATE)
+    {
         return Err("オフセット座標が範囲外です。".into());
     }
     Ok(q)
@@ -159,7 +163,12 @@ fn reject_crossings(points: &[P3], normal: P3, closed: bool, stop: Stop) -> R<()
                 continue;
             }
             let (c, d) = (points[j], points[j + 1]);
-            let (p, q, r, s) = (orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b));
+            let (p, q, r, s) = (
+                orient(a, b, c),
+                orient(a, b, d),
+                orient(c, d, a),
+                orient(c, d, b),
+            );
             if ((p > 0. && q < 0.) || (p < 0. && q > 0.))
                 && ((r > 0. && s < 0.) || (r < 0. && s > 0.))
             {
@@ -174,12 +183,7 @@ fn reject_crossings(points: &[P3], normal: P3, closed: bool, stop: Stop) -> R<()
 /// existing smooth NURBS output, but refine and check independent quarter
 /// points against the fitted curve using its chord-length parameterisation.
 /// No fallback to an unchecked fit. This is a sampled bound, not an exact one.
-fn fitted(
-    g: &CurveGeometry,
-    normal: P3,
-    distance: f64,
-    stop: Stop,
-) -> R<Curve> {
+fn fitted(g: &CurveGeometry, normal: P3, distance: f64, stop: Stop) -> R<Curve> {
     let origin = g.point(0.)?;
     let closed = g.closed()?;
     let breaks = g.breaks();
@@ -204,10 +208,13 @@ fn fitted(
         if ts.len() > MAX_FIT_CONTROLS {
             continue;
         }
-        let points = ts.iter().map(|&t| {
-            stopped(stop)?;
-            target(g, t, origin, normal, distance)
-        }).collect::<R<Vec<_>>>()?;
+        let points = ts
+            .iter()
+            .map(|&t| {
+                stopped(stop)?;
+                target(g, t, origin, normal, distance)
+            })
+            .collect::<R<Vec<_>>>()?;
         let mut chord = vec![0.];
         for w in points.windows(2) {
             let length = norm(sub(w[1], w[0]));
@@ -229,7 +236,13 @@ fn fitted(
             stopped(stop)?;
             let mut check = [points[i]; 5];
             for (j, q) in check.iter_mut().enumerate().skip(1) {
-                *q = target(g, w[0] + (w[1] - w[0]) * j as f64 / 4., origin, normal, distance)?;
+                *q = target(
+                    g,
+                    w[0] + (w[1] - w[0]) * j as f64 / 4.,
+                    origin,
+                    normal,
+                    distance,
+                )?;
             }
             let mut arc = [0.; 5];
             for j in 1..5 {
@@ -239,7 +252,8 @@ fn fitted(
                 return Err("オフセット区間が退化しています。".into());
             }
             for j in 1..5 {
-                let u = ((chord[i] + (chord[i + 1] - chord[i]) * arc[j] / arc[4]) / length).clamp(0., 1.);
+                let u = ((chord[i] + (chord[i + 1] - chord[i]) * arc[j] / arc[4]) / length)
+                    .clamp(0., 1.);
                 let q = fit.point(u)?;
                 let error = norm(sub(q, check[j]));
                 if !error.is_finite() {
@@ -259,7 +273,9 @@ fn fitted(
             return kb::curve_value(fit, stop);
         }
     }
-    Err(format!("オフセットの標本誤差 {FIT_TOLERANCE} mm を 128 制御点以内で確認できません。"))
+    Err(format!(
+        "オフセットの標本誤差 {FIT_TOLERANCE} mm を 128 制御点以内で確認できません。"
+    ))
 }
 
 pub(super) fn run(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
@@ -277,7 +293,10 @@ pub(super) fn run(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
         if norm(side) <= 1e-12 {
             side = cross(tangent, [0., 1., 0.]);
         }
-        let shift = scale(unit(side).ok_or("直線のオフセット方向が無効です。")?, distance);
+        let shift = scale(
+            unit(side).ok_or("直線のオフセット方向が無効です。")?,
+            distance,
+        );
         return kb::curve_value(g.affine(|p| add(p, shift))?, stop);
     }
     let samples = kb::sample_curve(c, 8, stop)?;
@@ -288,7 +307,10 @@ pub(super) fn run(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
         if !new_r.is_finite() || new_r <= tol::ABS {
             return Err(format!("オフセットが円の曲率半径 {r:.6} mm に達します。"));
         }
-        return kb::curve_value(g.affine(|p| add(centre, scale(sub(p, centre), new_r / r)))?, stop);
+        return kb::curve_value(
+            g.affine(|p| add(centre, scale(sub(p, centre), new_r / r)))?,
+            stop,
+        );
     }
     fitted(&g, normal, distance, stop)
 }
@@ -299,8 +321,15 @@ mod tests {
 
     #[test]
     fn exact_line_and_vertical_line_keep_degree_and_signed_distance() {
-        for (end, expected) in [([10., 0., 0.], [0., -2., 0.]), ([0., 0., 10.], [-2., 0., 0.])] {
-            let input = Curve { points: vec![[0.; 3], end], closed: false, geometry: None };
+        for (end, expected) in [
+            ([10., 0., 0.], [0., -2., 0.]),
+            ([0., 0., 10.], [-2., 0., 0.]),
+        ] {
+            let input = Curve {
+                points: vec![[0.; 3], end],
+                closed: false,
+                geometry: None,
+            };
             let result = run(&input, 2., &|| false).unwrap();
             let g = result.geometry.unwrap();
             assert_eq!(g.as_nurbs().unwrap().degree(), 1);
@@ -321,12 +350,18 @@ mod tests {
                 assert!(out.closed);
                 let result = out.geometry.unwrap();
                 assert_eq!(result.as_nurbs().unwrap().degree(), 2);
-                assert_eq!(result.as_nurbs().unwrap().knots(), g.as_nurbs().unwrap().knots());
+                assert_eq!(
+                    result.as_nurbs().unwrap().knots(),
+                    g.as_nurbs().unwrap().knots()
+                );
                 for i in 0..=256 {
                     let t = i as f64 / 256.;
                     let r = if reversed { 10. - d } else { 10. + d };
                     assert!((norm(sub(result.point(t).unwrap(), centre)) - r).abs() < 1e-9);
-                    assert!((norm(sub(result.point(t).unwrap(), g.point(t).unwrap())) - d.abs()).abs() < 1e-9);
+                    assert!(
+                        (norm(sub(result.point(t).unwrap(), g.point(t).unwrap())) - d.abs()).abs()
+                            < 1e-9
+                    );
                 }
             }
             let collapse = if reversed { 10. } else { -10. };
@@ -346,14 +381,22 @@ mod tests {
         assert!((norm(h.point(0.37).unwrap()) - 12.).abs() < 1e-9);
         let ellipse = CurveGeometry::arc([0.; 3], [10., 0., 0.], [0., 8., 0.], 0., 1.2).unwrap();
         let c = kb::curve_value(ellipse.clone(), &|| false).unwrap();
-        assert!(circular(&c, &ellipse, [0., 0., 1.], &|| false).unwrap().is_none());
+        assert!(
+            circular(&c, &ellipse, [0., 0., 1.], &|| false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn sampled_crossing_is_reported_and_cancellation_is_respected() {
         let bow = [[0., 0., 0.], [2., 2., 0.], [0., 2., 0.], [2., 0., 0.]];
         assert!(reject_crossings(&bow, [0., 0., 1.], false, &|| false).is_err());
-        let c = Curve { points: vec![[0.; 3], [1., 0., 0.]], closed: false, geometry: None };
+        let c = Curve {
+            points: vec![[0.; 3], [1., 0., 0.]],
+            closed: false,
+            geometry: None,
+        };
         assert!(run(&c, 1., &|| true).is_err());
         assert!(run(&c, f64::NAN, &|| false).is_err());
     }
