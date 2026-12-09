@@ -105,11 +105,7 @@ fn reload(body: &TrackedBody) -> Result<TrackedBody> {
     TrackedBody::load(&body.save()?)
 }
 
-fn assert_roles(
-    body: &TrackedBody,
-    size: [f64; 3],
-    picks: &[([f64; 3], Reference)],
-) -> Result<()> {
+fn assert_roles(body: &TrackedBody, size: [f64; 3], picks: &[([f64; 3], Reference)]) -> Result<()> {
     let mut targets = BTreeSet::new();
     for &(role, name) in picks {
         let expected = entity_at(body.body(), size, role)?;
@@ -162,7 +158,11 @@ fn coincident_unproven_replacement_does_not_retarget_any_subentity() -> Result<(
     );
     for &(role, name) in &picks {
         assert_eq!(evaluated.resolve(name), Resolution::Unverified);
-        assert!(evaluated.resolve_for_edit(evaluated.snapshot(), name).is_err());
+        assert!(
+            evaluated
+                .resolve_for_edit(evaluated.snapshot(), name)
+                .is_err()
+        );
         let expected = entity_at(evaluated.body(), SIZE, role)?;
         let selected = evaluated.capture(evaluated.snapshot(), expected)?;
         assert_ne!(selected, name);
@@ -210,12 +210,22 @@ fn split_face_stays_ambiguous_across_reload_and_identity_evaluation() -> Result<
     ];
     expected.sort_unstable();
     assert_ne!(expected[0], expected[1]);
-    assert_eq!(evaluated.resolve(name), Resolution::Ambiguous(expected.clone()));
-    assert!(evaluated.resolve_for_edit(evaluated.snapshot(), name).is_err());
+    assert_eq!(
+        evaluated.resolve(name),
+        Resolution::Ambiguous(expected.clone())
+    );
+    assert!(
+        evaluated
+            .resolve_for_edit(evaluated.snapshot(), name)
+            .is_err()
+    );
     let new_pick = evaluated.capture(evaluated.snapshot(), expected[1])?;
     assert_ne!(new_pick, name);
     let evaluated = reload(&evaluated)?;
-    assert_eq!(evaluated.resolve(new_pick), Resolution::Resolved(expected[1]));
+    assert_eq!(
+        evaluated.resolve(new_pick),
+        Resolution::Resolved(expected[1])
+    );
     assert_eq!(evaluated.resolve(name), Resolution::Ambiguous(expected));
     Ok(())
 }
@@ -239,7 +249,11 @@ fn split_edge_stays_ambiguous_after_reload_without_nearest_fallback() -> Result<
     expected.sort_unstable();
     assert_ne!(expected[0], expected[1]);
     assert_eq!(evaluated.resolve(name), Resolution::Ambiguous(expected));
-    assert!(evaluated.resolve_for_edit(evaluated.snapshot(), name).is_err());
+    assert!(
+        evaluated
+            .resolve_for_edit(evaluated.snapshot(), name)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -254,6 +268,10 @@ fn removed_fillet_edge_never_becomes_a_blend_face_after_reload() -> Result<()> {
     let evaluated = restored.edit(3, &[], |body, _| Ok(body.clone()))?;
     let evaluated = reload(&evaluated)?;
     assert_eq!(evaluated.resolve(name), Resolution::Deleted);
-    assert!(evaluated.resolve_for_edit(evaluated.snapshot(), name).is_err());
+    assert!(
+        evaluated
+            .resolve_for_edit(evaluated.snapshot(), name)
+            .is_err()
+    );
     Ok(())
 }
