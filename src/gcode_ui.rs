@@ -69,14 +69,12 @@ impl GcodeDialog {
                                     } else {
                                         preset.label().to_owned()
                                     };
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.settings.preset,
-                                            preset,
-                                            label,
-                                        )
-                                        .clicked()
-                                    {
+                                    let choice = ui.selectable_value(
+                                        &mut self.settings.preset,
+                                        preset,
+                                        label,
+                                    );
+                                    if choice.clicked() {
                                         self.settings.bed_mm = preset.bed_mm();
                                     }
                                 }
