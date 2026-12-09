@@ -1,13 +1,13 @@
-//! Cold, two-level legacy evaluator fan-out benchmark. No product instrumentation.
+//! Cold, two-level legacy evaluator fan-out threshold/default-cap supplement to #2008.
 use nodes::engine::{Evaluation, Evaluator};
 use nodes::model::{Graph, MAX_TOTAL_WEIGHT, NodeId, NodeKind, Value};
 use serde::Serialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-const WIDTHS: [usize; 7] = [1, 6, 7, 8, 64, 256, 1024];
+const WIDTHS: [usize; 7] = [6, 7, 8, 9, 15, 16, 17];
 const ITEMS: [usize; 3] = [1, 128, 512];
-const CAPS: [Option<usize>; 5] = [Some(1), Some(2), Some(4), Some(8), None];
+const CAPS: [Option<usize>; 2] = [Some(1), None];
 const TRIALS: usize = 7;
 
 // Process CPU time (all threads, user + kernel), not thread wall time.
@@ -119,7 +119,7 @@ fn fixture(width: usize, items: usize) -> (Graph, NodeId, Vec<NodeId>) {
 fn verify_tree(evaluation: &Evaluation, id: NodeId, items: usize, offset: usize) {
     let tree = evaluation.outputs[&id].as_ref().unwrap();
     assert_eq!(tree.branches.len(), 1);
-    let values = &tree.branches[&vec![0]];
+    let values = &tree.branches[&[0_u32][..]];
     assert_eq!(values.len(), items);
     for (index, value) in values.iter().enumerate() {
         let expected = (3 + 2 * index + offset) as f64;
@@ -190,16 +190,14 @@ fn median_wall(samples: &[Sample]) -> f64 {
 }
 
 fn run() -> serde_json::Value {
-    let available = std::thread::available_parallelism()
-        .ok()
-        .map(|n| n.get());
+    let available = std::thread::available_parallelism().ok().map(|n| n.get());
     let mut rows = Vec::new();
     for items in ITEMS {
         for width in WIDTHS {
             let (graph, root, sinks) = fixture(width, items);
             let mut samples: [Vec<Sample>; CAPS.len()] = std::array::from_fn(|_| Vec::new());
             // One unrecorded cold evaluation per cap to warm code/allocator,
-            // not the evaluator cache. Rotate and reverse cap order by trial.
+            // not the evaluator cache. Alternate AB/BA cap order by trial.
             for cap in CAPS {
                 let _ = measure(&graph, root, &sinks, items, cap, 0);
             }
@@ -210,7 +208,7 @@ fn run() -> serde_json::Value {
                     } else {
                         CAPS.len() - 1 - index
                     };
-                    let slot = (step + trial) % CAPS.len();
+                    let slot = step;
                     samples[slot].push(measure(&graph, root, &sinks, items, CAPS[slot], trial));
                 }
             }
