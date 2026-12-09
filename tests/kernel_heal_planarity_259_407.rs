@@ -33,7 +33,10 @@ fn shallow_revolution_is_not_promoted_to_exact_plane() {
                 .filter_map(|i| body.planar_face(i))
                 .any(|plane| plane.origin.z > 25.0 * scale)
         };
-        assert!(has_top_plane(&flat), "truly planar annulus at scale {scale}");
+        assert!(
+            has_top_plane(&flat),
+            "truly planar annulus at scale {scale}"
+        );
         assert!(
             !has_top_plane(&curved),
             "nonzero conical rise at scale {scale} was flattened"

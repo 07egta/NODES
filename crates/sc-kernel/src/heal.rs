@@ -442,12 +442,16 @@ fn profile_at_constant_height(curve: &mt::Curve, axis: Vec3) -> bool {
             let a = from_p3(line.0);
             a.is_finite() && point_on_plane(from_p3(line.1), a, axis)
         }
-        mt::Curve::BSplineCurve(c) => c.control_points().first().is_some_and(|p| {
-            controls_on_plane(c.control_points().iter().copied().map(from_p3).map(Some), from_p3(*p), axis)
-        }),
-        mt::Curve::NurbsCurve(c) => c.control_points().first().copied().and_then(rational_point).is_some_and(|p| {
-            controls_on_plane(c.control_points().iter().copied().map(rational_point), p, axis)
-        }),
+        mt::Curve::BSplineCurve(c) => c
+            .control_points()
+            .first()
+            .is_some_and(|p| controls_on_plane(c.control_points().iter().copied().map(from_p3).map(Some), from_p3(*p), axis)),
+        mt::Curve::NurbsCurve(c) => c
+            .control_points()
+            .first()
+            .copied()
+            .and_then(rational_point)
+            .is_some_and(|p| controls_on_plane(c.control_points().iter().copied().map(rational_point), p, axis)),
         mt::Curve::IntersectionCurve(_) => false,
     }
 }
@@ -458,9 +462,7 @@ fn profile_at_constant_height(curve: &mt::Curve, axis: Vec3) -> bool {
 fn planar_support(surface: &mt::Surface, origin: Vec3, normal: Vec3) -> bool {
     match surface {
         mt::Surface::Plane(_) => true,
-        mt::Surface::BSplineSurface(s) => {
-            controls_on_plane(s.control_points().iter().flatten().copied().map(from_p3).map(Some), origin, normal)
-        }
+        mt::Surface::BSplineSurface(s) => controls_on_plane(s.control_points().iter().flatten().copied().map(from_p3).map(Some), origin, normal),
         mt::Surface::NurbsSurface(s) => controls_on_plane(s.control_points().iter().flatten().copied().map(rational_point), origin, normal),
         mt::Surface::RevolutedCurve(s) => {
             let m = s.transform();
