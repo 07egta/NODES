@@ -178,8 +178,7 @@ fn large_lists_preserve_limits_order_and_cancellation() {
             count >= stop_after
         };
         assert!(
-            gh_maths::run_list(K::MathBlur, &[&input, &strength, &rounds, &lock], &stop)
-                .is_err()
+            gh_maths::run_list(K::MathBlur, &[&input, &strength, &rounds, &lock], &stop).is_err()
         );
         assert_eq!(calls.get(), stop_after + 1);
     }
