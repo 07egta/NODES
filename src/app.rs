@@ -5552,7 +5552,10 @@ mod node_selection_tests {
                     }],
                 );
             }
-            assert_eq!(app.canvas.selected, BTreeSet::from([first, second, distant]));
+            assert_eq!(
+                app.canvas.selected,
+                BTreeSet::from([first, second, distant])
+            );
         }
     }
 }
