@@ -1,4 +1,5 @@
-//! Read-only independent CAD object properties. Never edits geometry or layer state.
+//! Independent CAD object selection, read-only details and safe deletion.
+//! Deletion uses the existing Project CAD API; no geometry or history implementation.
 use eframe::egui;
 use nodes::cad_scene::ObjectId;
 use nodes::model::Value;
@@ -93,25 +94,34 @@ fn delete_selected(
     Ok(removed)
 }
 
+/// Expose the actual GUI button response for pointer-driven regressions.
+fn delete_button(
+    ui: &mut egui::Ui,
+    project: &mut Project,
+    selection: &mut BTreeSet<ObjectId>,
+) -> (egui::Response, Option<String>) {
+    let response = ui.add_enabled(
+        !selection.is_empty(),
+        egui::Button::new("選択オブジェクトを削除"),
+    );
+    let error = if response.clicked() {
+        delete_selected(project, selection).err()
+    } else {
+        None
+    };
+    (response, error)
+}
+
 pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, selection: &mut BTreeSet<ObjectId>) {
-    ui.heading("CAD オブジェクト情報（閲覧専用）");
+    ui.heading("CAD オブジェクト情報・削除");
     let mut delete_error = None;
     ui.horizontal(|ui| {
         ui.label(format!("選択: {} 件", selection.len()));
         if ui.button("選択解除").clicked() {
             selection.clear();
         }
-        if ui
-            .add_enabled(
-                !selection.is_empty(),
-                egui::Button::new("選択オブジェクトを削除"),
-            )
-            .clicked()
-        {
-            if let Err(message) = delete_selected(project, selection) {
-                delete_error = Some(message);
-            }
-        }
+        let (_, error) = delete_button(ui, project, selection);
+        delete_error = error;
     });
     if let Some(error) = delete_error {
         ui.label(format!("削除できません: {error}"));
@@ -258,10 +268,7 @@ mod tests {
         assert!(project.cad_scene.get(a).is_none());
         assert_eq!(project.cad_scene.get(b), Some(&other));
         assert_eq!(project.cad_scene.objects().len(), 1);
-        assert_eq!(
-            inspect(&project, &selection).rows[0].1,
-            "取得不可"
-        );
+        assert_eq!(inspect(&project, &selection).rows[0].1, "取得不可");
         assert_eq!(project.graph, Graph::default());
     }
 
@@ -352,4 +359,42 @@ mod tests {
         assert!(selection.is_empty());
     }
 
+    #[test]
+    fn gui_delete_button_pointer_click_commits_and_clears_properties_selection() {
+        let (mut project, a, b) = fixture();
+        let survivor = project.cad_scene.get(b).unwrap().clone();
+        let ctx = egui::Context::default();
+        let mut selection = BTreeSet::from([a]);
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut center = egui::Pos2::ZERO;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        center = delete_button(ui, &mut project, &mut selection).0.rect.center();
+                    });
+                },
+            );
+            center
+        };
+        let center = frame(Vec::new());
+        let event = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(center), event(true)]);
+        frame(vec![event(false)]);
+        assert!(selection.is_empty());
+        assert_eq!(project.cad_scene.objects(), &[survivor]);
+        assert_eq!(inspect(&project, &selection).rows[0].1, "取得不可");
+    }
 }
