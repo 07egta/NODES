@@ -618,3 +618,177 @@ fn benchmark_pending_preview() {
         );
     }
 }
+
+
+/// The actual 3D preview header must drive the same display-only Ctrl+Q action.
+/// Run with: cargo test --locked --bin NODES node_preview_toggle
+fn click_node_preview_header(test: &mut PreviewTest, label: &str) {
+    fn label_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == label => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| label_center(shape, label)),
+            _ => None,
+        }
+    }
+    let output = test.frame(vec![]);
+    let point = output
+        .shapes
+        .iter()
+        .find_map(|shape| label_center(&shape.shape, label))
+        .unwrap_or_else(|| panic!("preview header button {label:?} was not painted"));
+    test.frame(vec![egui::Event::PointerMoved(point)]);
+    for pressed in [true, false] {
+        test.frame(vec![egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+}
+
+#[test]
+fn node_preview_toggle_mixed_selection_reuses_completed_evaluation() {
+    let mut test = PreviewTest::new(16);
+    let sphere = test
+        .app
+        .project
+        .graph
+        .nodes
+        .iter()
+        .find(|node| node.kind == NodeKind::Sphere)
+        .unwrap()
+        .id;
+    let output = test.output;
+    for node in &mut test.app.project.graph.nodes {
+        node.preview = false;
+    }
+    test.app.project.graph.node_mut(output).unwrap().preview = true;
+    test.app.canvas.selected = BTreeSet::from([sphere, output]);
+    test.app.preview_mode = 2;
+    let selection = test.app.canvas.selected.clone();
+    let revision = test.app.revision;
+    let result_revision = test.app.result_revision;
+    let serial = test.app.evaluation_serial;
+    let original_mesh = test.mesh();
+    let output_count = test.app.evaluation.as_ref().unwrap().outputs.len();
+
+    let initial = test.app.previews().unwrap();
+    assert_eq!(
+        initial.iter().map(|item| item.node_id).collect::<Vec<_>>(),
+        vec![output],
+    );
+    click_node_preview_header(&mut test, "選択を表示");
+    assert!(test.app.project.graph.node(sphere).unwrap().preview);
+    assert!(test.app.project.graph.node(output).unwrap().preview);
+    let showing = test.app.previews().unwrap();
+    assert_eq!(
+        showing.iter().map(|item| item.node_id).collect::<BTreeSet<_>>(),
+        selection,
+    );
+    assert!(showing.iter().all(|item| item.selected));
+    test.frame(vec![]);
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+
+    click_node_preview_header(&mut test, "選択を隠す");
+    assert!(!test.app.project.graph.node(sphere).unwrap().preview);
+    assert!(!test.app.project.graph.node(output).unwrap().preview);
+    assert!(test.app.previews().unwrap().is_empty());
+    test.frame(vec![]);
+    assert_eq!(test.app.viewport.test_cache_state().triangles, 0);
+
+    // A third toggle of a single member must not change its unselected peer.
+    test.app.canvas.select_only(sphere);
+    test.app.toggle_preview_selected();
+    assert!(test.app.project.graph.node(sphere).unwrap().preview);
+    assert!(!test.app.project.graph.node(output).unwrap().preview);
+    assert_eq!(test.app.previews().unwrap().len(), 1);
+
+    assert_eq!(test.app.revision, revision);
+    assert_eq!(test.app.result_revision, result_revision);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert_eq!(test.app.evaluation.as_ref().unwrap().outputs.len(), output_count);
+    assert!(Arc::ptr_eq(&original_mesh, &test.mesh()));
+    assert!(!test.app.pending_compute);
+    assert!(!test.app.dirty);
+    assert!(!test.app.history.can_undo());
+    assert!(test.app.result_trees().is_ok());
+}
+
+#[test]
+fn node_preview_toggle_multiple_output_nodes_keep_results_and_mode_contracts() {
+    let mut test = PreviewTest::new(16);
+    let other_output = test
+        .app
+        .project
+        .graph
+        .add(NodeKind::Output, [560., 230.])
+        .unwrap();
+    test.app
+        .project
+        .graph
+        .connect(test.subdivide, other_output, "geometry")
+        .unwrap();
+    // Adopt a real evaluator result for the changed graph, rather than
+    // fabricating a per-node output or changing the evaluation implementation.
+    test.begin_unrelated_edit();
+    let evaluation = test.evaluate();
+    assert!(evaluation.outputs[&other_output].is_ok());
+    test.complete(evaluation);
+
+    for node in &mut test.app.project.graph.nodes {
+        node.preview = false;
+    }
+    test.app.project.graph.node_mut(test.output).unwrap().preview = true;
+    test.app.project.graph.node_mut(other_output).unwrap().preview = true;
+    test.app.canvas.select_only(test.output);
+    test.app.preview_mode = 2;
+    let output_a = test.output;
+    let serial = test.app.evaluation_serial;
+    let revision = test.app.revision;
+    let first_mesh = test.mesh();
+    let second_mesh = mesh_from(test.app.evaluation.as_ref().unwrap(), other_output);
+    assert!(Arc::ptr_eq(&first_mesh, &second_mesh));
+    assert_eq!(test.app.previews().unwrap().len(), 2);
+
+    test.app.toggle_preview_selected();
+    assert!(!test.app.project.graph.node(output_a).unwrap().preview);
+    assert!(test.app.project.graph.node(other_output).unwrap().preview);
+    let visible = test.app.previews().unwrap();
+    assert_eq!(
+        visible.iter().map(|item| item.node_id).collect::<Vec<_>>(),
+        vec![other_output],
+    );
+    test.frame(vec![]);
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+
+    // These are explicit inspection modes: selected ignores the eye flag,
+    // and completed output shows all Output nodes irrespective of it.
+    test.app.preview_mode = 1;
+    assert_eq!(test.app.previews().unwrap()[0].node_id, output_a);
+    test.app.preview_mode = 0;
+    let complete = test.app.previews().unwrap();
+    assert_eq!(
+        complete.iter().map(|item| item.node_id).collect::<BTreeSet<_>>(),
+        BTreeSet::from([output_a, other_output]),
+    );
+
+    test.app.preview_mode = 2;
+    test.app.canvas.select_only(other_output);
+    test.app.toggle_preview_selected();
+    assert!(test.app.previews().unwrap().is_empty());
+    test.frame(vec![]);
+    assert_eq!(test.app.viewport.test_cache_state().triangles, 0);
+
+    assert_eq!(test.app.revision, revision);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert!(Arc::ptr_eq(&first_mesh, &test.mesh()));
+    assert!(Arc::ptr_eq(
+        &second_mesh,
+        &mesh_from(test.app.evaluation.as_ref().unwrap(), other_output),
+    ));
+    assert!(!test.app.stale());
+    assert!(test.app.result_trees().is_ok());
+}
