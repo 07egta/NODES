@@ -7143,7 +7143,8 @@ mod checked_canvas_delete_tests {
     }
 
     #[test]
-    fn repeated_delete_recreate_clears_edges_groups_selection_and_evaluation() -> Result<(), String> {
+    fn repeated_delete_recreate_clears_edges_groups_selection_and_evaluation() -> Result<(), String>
+    {
         let mut graph = Graph::default();
         let keep = graph.add(NodeKind::Number, [0., 0.])?;
         let sink = graph.add(NodeKind::Add, [300., 0.])?;
@@ -7160,7 +7161,11 @@ mod checked_canvas_delete_tests {
             let old = evaluator.evaluate(&graph, &|| false);
             assert!(old.outputs[&source].is_ok());
             assert!(old.outputs[&sink].is_ok());
-            assert!(NodesApp::apply_canvas_delete(&mut graph, &mut canvas, None)?);
+            assert!(NodesApp::apply_canvas_delete(
+                &mut graph,
+                &mut canvas,
+                None
+            )?);
             assert!(canvas.selected.is_empty());
             assert!(canvas.connecting.is_none());
             assert_eq!(graph.groups.len(), 1);
@@ -7176,7 +7181,11 @@ mod checked_canvas_delete_tests {
             assert!(!after.node_timings.contains_key(&source));
             assert_eq!(after.outputs, reference.outputs);
             assert!(after.node_timings[&keep].cached);
-            assert!(!NodesApp::apply_canvas_delete(&mut graph, &mut canvas, Some(source))?);
+            assert!(!NodesApp::apply_canvas_delete(
+                &mut graph,
+                &mut canvas,
+                Some(source)
+            )?);
             graph.groups.clear();
         }
         Ok(())
