@@ -49,7 +49,13 @@ fn expected(a: BoxOracle, b: BoxOracle, op: BoolOp) -> f64 {
     }
 }
 
-fn check_candidate(result: Option<Body>, a: BoxOracle, b: BoxOracle, op: BoolOp, label: &str) -> Result<()> {
+fn check_candidate(
+    result: Option<Body>,
+    a: BoxOracle,
+    b: BoxOracle,
+    op: BoolOp,
+    label: &str,
+) -> Result<()> {
     let want = expected(a, b, op);
     if want == 0. {
         assert!(result.is_none(), "{label}, {op:?}: expected no solid");
@@ -63,7 +69,10 @@ fn check_candidate(result: Option<Body>, a: BoxOracle, b: BoxOracle, op: BoolOp,
         body.validity()
     );
     let volume = measure_mass(&body)?.volume;
-    assert!((volume - want).abs() < 1e-6, "{label}, {op:?}: {volume} vs {want}");
+    assert!(
+        (volume - want).abs() < 1e-6,
+        "{label}, {op:?}: {volume} vs {want}"
+    );
 
     // Independent signed tetrahedron sum about a local origin, plus inward/outward
     // material probes at every nondegenerate triangle. The latter catches reversed
@@ -91,7 +100,10 @@ fn check_candidate(result: Option<Body>, a: BoxOracle, b: BoxOracle, op: BoolOp,
         checked += 1;
     }
     assert!(checked > 0, "{label}, {op:?}: no usable boundary");
-    assert!((signed - want).abs() < 1e-6, "{label}, {op:?}: signed {signed} vs {want}");
+    assert!(
+        (signed - want).abs() < 1e-6,
+        "{label}, {op:?}: signed {signed} vs {want}"
+    );
     Ok(())
 }
 
