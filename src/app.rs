@@ -7281,7 +7281,9 @@ mod coordinates_product_ui_tests;
 mod selected_export_scope_fixtures {
     use super::*;
     use nodes::model::{Mesh, Value};
-    use nodes::stl_export::{ExportOptions, OutputFormat, gather_meshes, prepare_bodies, write_bodies};
+    use nodes::stl_export::{
+        ExportOptions, OutputFormat, gather_meshes, prepare_bodies, write_bodies,
+    };
 
     struct Scratch(PathBuf);
 
