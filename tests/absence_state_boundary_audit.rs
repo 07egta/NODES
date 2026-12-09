@@ -75,7 +75,11 @@ fn missing_wire_and_upstream_failure_are_not_successful_empty_outputs() {
     let mut graph = Graph::default();
     let missing = add(&mut graph, K::Reroute);
     let divide = add(&mut graph, K::Divide);
-    graph.node_mut(divide).unwrap().params.insert("b".into(), 0.);
+    graph
+        .node_mut(divide)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
     let failed = add(&mut graph, K::Reroute);
     graph.connect(divide, failed, "value").unwrap();
     let downstream = add(&mut graph, K::TreeClean);
@@ -137,7 +141,10 @@ fn invalid_snapshot_is_rejected_without_replacing_live_zero_with_absence() {
     }
 
     let evaluated = Evaluator::default().evaluate(&graph, &|| false);
-    assert_eq!(evaluated.outputs[&relay], Ok(Tree::single(Value::Number(0.))));
+    assert_eq!(
+        evaluated.outputs[&relay],
+        Ok(Tree::single(Value::Number(0.)))
+    );
 }
 
 /// Reproduction of the native component gap, not a passing compatibility test.
@@ -154,7 +161,10 @@ fn native_clean_tree_should_remove_invalid_items_and_empty_branches_independentl
         branches: [
             (vec![1], vec![Value::Number(f64::INFINITY)]),
             (vec![2], vec![]),
-            (vec![5, 1], vec![Value::Number(0.), Value::Number(f64::INFINITY)]),
+            (
+                vec![5, 1],
+                vec![Value::Number(0.), Value::Number(f64::INFINITY)],
+            ),
         ]
         .into(),
     };
@@ -168,4 +178,79 @@ fn native_clean_tree_should_remove_invalid_items_and_empty_branches_independentl
         &|| false,
     );
     assert_eq!(actual, Ok(expected));
+}
+
+/// Reuse the same evaluator through connection changes; a cached error or empty
+/// result must never become the value of a later, different input state.
+#[test]
+fn rewiring_absence_and_invalid_inputs_recovers_without_stale_values() {
+    let mut graph = Graph::default();
+    let zero = add(&mut graph, K::Number);
+    graph
+        .node_mut(zero)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.);
+    let empty = add(&mut graph, K::Reroute);
+    graph.bake_node(empty, &root_empty()).unwrap();
+    let branchless = add(&mut graph, K::Reroute);
+    graph.bake_node(branchless, &Tree::default()).unwrap();
+    let invalid = add(&mut graph, K::Divide);
+    graph
+        .node_mut(invalid)
+        .unwrap()
+        .params
+        .insert("b".into(), 0.);
+    let relay = add(&mut graph, K::Reroute);
+    let clean = add(&mut graph, K::TreeClean);
+    graph.connect(relay, clean, "tree").unwrap();
+    graph
+        .node_mut(clean)
+        .unwrap()
+        .params
+        .insert("empty".into(), 0.);
+
+    let zero_tree = Tree::single(Value::Number(0.));
+    let cases = [
+        (None, Err("接続してください")),
+        (Some(zero), Ok(zero_tree.clone())),
+        (Some(empty), Ok(root_empty())),
+        (Some(branchless), Ok(Tree::default())),
+        (Some(invalid), Err("入力元にエラー")),
+        (None, Err("接続してください")),
+        (Some(zero), Ok(zero_tree)),
+        (Some(empty), Ok(root_empty())),
+    ];
+    let mut warm = Evaluator::default();
+    for (source, expected) in cases {
+        graph.disconnect(relay, "value");
+        if let Some(source) = source {
+            graph.connect(source, relay, "value").unwrap();
+        }
+        graph.validate().unwrap();
+        let actual = warm.evaluate(&graph, &|| false);
+        let cold = Evaluator::default().evaluate(&graph, &|| false);
+        assert!(!actual.cancelled && !cold.cancelled);
+        assert_eq!(actual.outputs, cold.outputs, "source: {source:?}");
+        match expected {
+            Ok(tree) => {
+                assert_eq!(actual.outputs[&relay].as_ref().unwrap(), &tree);
+                assert_eq!(actual.outputs[&clean].as_ref().unwrap(), &tree);
+            }
+            Err(message) => {
+                assert!(
+                    actual.outputs[&relay]
+                        .as_ref()
+                        .unwrap_err()
+                        .contains(message)
+                );
+                assert!(
+                    actual.outputs[&clean]
+                        .as_ref()
+                        .unwrap_err()
+                        .contains("入力元にエラー")
+                );
+            }
+        }
+    }
 }
