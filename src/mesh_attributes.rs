@@ -52,12 +52,19 @@ pub enum AttributeError {
 impl std::fmt::Display for AttributeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Length { column, expected, actual } =>
-                write!(f, "{column}: expected {expected} elements, got {actual}"),
-            Self::InvalidValue { column, index } =>
-                write!(f, "{column}: invalid value at index {index}"),
-            Self::Index { domain, index, count } =>
-                write!(f, "{domain}: index {index} outside 0..{count}"),
+            Self::Length {
+                column,
+                expected,
+                actual,
+            } => write!(f, "{column}: expected {expected} elements, got {actual}"),
+            Self::InvalidValue { column, index } => {
+                write!(f, "{column}: invalid value at index {index}")
+            }
+            Self::Index {
+                domain,
+                index,
+                count,
+            } => write!(f, "{domain}: index {index} outside 0..{count}"),
             Self::Missing(column) => write!(f, "{column}: attribute is absent"),
             Self::MissingFaceScalar(name) => write!(f, "face scalar {name:?} is absent"),
             Self::InvalidName => write!(f, "invalid face scalar name"),
@@ -87,14 +94,22 @@ fn tick(index: usize, stop: &dyn Fn() -> bool) -> Result<()> {
 
 fn check_length(column: &'static str, expected: usize, actual: usize) -> Result<()> {
     if expected != actual {
-        return Err(AttributeError::Length { column, expected, actual });
+        return Err(AttributeError::Length {
+            column,
+            expected,
+            actual,
+        });
     }
     Ok(())
 }
 
 fn check_index(domain: &'static str, index: usize, count: usize) -> Result<()> {
     if index >= count {
-        return Err(AttributeError::Index { domain, index, count });
+        return Err(AttributeError::Index {
+            domain,
+            index,
+            count,
+        });
     }
     Ok(())
 }
@@ -161,7 +176,8 @@ fn build<T>(
 ) -> Result<Vec<T>> {
     tick(0, stop)?;
     let mut out = Vec::new();
-    out.try_reserve_exact(count).map_err(|_| AttributeError::Allocation)?;
+    out.try_reserve_exact(count)
+        .map_err(|_| AttributeError::Allocation)?;
     for i in 0..count {
         tick(i, stop)?;
         out.push(f(i)?);
@@ -250,7 +266,10 @@ impl AttributedMesh {
         for (index, point) in mesh.vertices.iter().enumerate() {
             tick(index, stop)?;
             if !finite(*point) {
-                return Err(AttributeError::InvalidValue { column: "vertices", index });
+                return Err(AttributeError::InvalidValue {
+                    column: "vertices",
+                    index,
+                });
             }
         }
         for (i, triangle) in mesh.triangles.iter().enumerate() {
@@ -310,15 +329,7 @@ impl AttributedMesh {
         vertex_count,
         valid_tangent,
     );
-    column_methods!(
-        uvs,
-        set_uvs,
-        clear_uvs,
-        uvs,
-        Uv,
-        vertex_count,
-        valid_uv,
-    );
+    column_methods!(uvs, set_uvs, clear_uvs, uvs, Uv, vertex_count, valid_uv,);
     column_methods!(
         colors,
         set_colors,
@@ -374,7 +385,9 @@ impl AttributedMesh {
 
     pub fn face_normal_at(&self, face: usize) -> Result<Normal> {
         check_index("face", face, self.face_count())?;
-        Ok(self.face_normals().ok_or(AttributeError::Missing("face_normals"))?[face])
+        Ok(self
+            .face_normals()
+            .ok_or(AttributeError::Missing("face_normals"))?[face])
     }
 
     /// Piecewise constant triangle attribute, not a vertex interpolation.
@@ -392,10 +405,22 @@ impl AttributedMesh {
         check_index("face", face, self.face_count())?;
         let source = VertexSource::Triangle { face, weights };
         Ok(VertexSample {
-            normal: self.vertex_normals().map(|x| self.sample(x, source, blend_normal)).transpose()?,
-            tangent: self.tangents().map(|x| self.sample(x, source, blend_tangent)).transpose()?,
-            uv: self.uvs().map(|x| self.sample(x, source, blend_array)).transpose()?,
-            color: self.colors().map(|x| self.sample(x, source, blend_color)).transpose()?,
+            normal: self
+                .vertex_normals()
+                .map(|x| self.sample(x, source, blend_normal))
+                .transpose()?,
+            tangent: self
+                .tangents()
+                .map(|x| self.sample(x, source, blend_tangent))
+                .transpose()?,
+            uv: self
+                .uvs()
+                .map(|x| self.sample(x, source, blend_array))
+                .transpose()?,
+            color: self
+                .colors()
+                .map(|x| self.sample(x, source, blend_color))
+                .transpose()?,
         })
     }
 
@@ -451,9 +476,9 @@ impl AttributedMesh {
                 let corners = self.mesh.triangles[face].map(|v| column[v as usize]);
                 let w = weights.weights();
                 // Preserve exact authored values at corners, including signed zero.
-                if let Some(i) = (0..3).find(|&i| {
-                    w[i] == 1.0 && w[(i + 1) % 3] == 0.0 && w[(i + 2) % 3] == 0.0
-                }) {
+                if let Some(i) =
+                    (0..3).find(|&i| w[i] == 1.0 && w[(i + 1) % 3] == 0.0 && w[(i + 2) % 3] == 0.0)
+                {
                     return Ok(corners[i]);
                 }
                 blend(corners, w)
@@ -470,7 +495,10 @@ impl AttributedMesh {
     ) -> Result<Column<T>> {
         column
             .map(|values| {
-                build(sources.len(), stop, |i| self.sample(values, sources[i], blend)).map(Arc::new)
+                build(sources.len(), stop, |i| {
+                    self.sample(values, sources[i], blend)
+                })
+                .map(Arc::new)
             })
             .transpose()
     }
@@ -489,30 +517,33 @@ impl AttributedMesh {
         stop: &dyn Fn() -> bool,
     ) -> Result<Self> {
         tick(0, stop)?;
-        check_length("vertex_sources", target.vertices.len(), vertex_sources.len())?;
+        check_length(
+            "vertex_sources",
+            target.vertices.len(),
+            vertex_sources.len(),
+        )?;
         check_length("face_sources", target.triangles.len(), face_sources.len())?;
         let mut out = Self::new(target, stop)?;
         for (i, source) in vertex_sources.iter().enumerate() {
             tick(i, stop)?;
             match *source {
                 VertexSource::Vertex(v) => check_index("source vertex", v, self.vertex_count())?,
-                VertexSource::Triangle { face, .. } => check_index("source face", face, self.face_count())?,
+                VertexSource::Triangle { face, .. } => {
+                    check_index("source face", face, self.face_count())?
+                }
             }
         }
         for (i, &face) in face_sources.iter().enumerate() {
             tick(i, stop)?;
             check_index("source face", face, self.face_count())?;
         }
-        out.vertex_normals = self.transfer_vertex_column(
-            self.vertex_normals(),
-            vertex_sources,
-            blend_normal,
-            stop,
-        )?;
+        out.vertex_normals =
+            self.transfer_vertex_column(self.vertex_normals(), vertex_sources, blend_normal, stop)?;
         out.tangents =
             self.transfer_vertex_column(self.tangents(), vertex_sources, blend_tangent, stop)?;
         out.uvs = self.transfer_vertex_column(self.uvs(), vertex_sources, blend_array, stop)?;
-        out.colors = self.transfer_vertex_column(self.colors(), vertex_sources, blend_color, stop)?;
+        out.colors =
+            self.transfer_vertex_column(self.colors(), vertex_sources, blend_color, stop)?;
         if let Some(normals) = self.face_normals() {
             out.face_normals = Some(Arc::new(build(face_sources.len(), stop, |i| {
                 Ok(normals[face_sources[i]])
@@ -550,7 +581,10 @@ impl AttributedMesh {
                     means[v] * ((n - 1.0) / n) + values[face] / n
                 };
                 if !means[v].is_finite() {
-                    return Err(AttributeError::InvalidValue { column: "face_scalar_mean", index: v });
+                    return Err(AttributeError::InvalidValue {
+                        column: "face_scalar_mean",
+                        index: v,
+                    });
                 }
             }
         }
@@ -572,7 +606,10 @@ impl AttributedMesh {
             let [a, b, c] = self.mesh.triangles[i].map(|v| self.mesh.vertices[v as usize]);
             let u = unit(std::array::from_fn(|j| b[j] - a[j]));
             let v = unit(std::array::from_fn(|j| c[j] - a[j]));
-            let error = AttributeError::InvalidValue { column: "face_normal_geometry", index: i };
+            let error = AttributeError::InvalidValue {
+                column: "face_normal_geometry",
+                index: i,
+            };
             let [x, y, z] = u.ok_or_else(|| error.clone())?;
             let [p, q, r] = v.ok_or_else(|| error.clone())?;
             unit([y * r - z * q, z * p - x * r, x * q - y * p]).ok_or(error)
@@ -585,7 +622,10 @@ impl AttributedMesh {
 fn blend_array<const N: usize>(v: [[f64; N]; 3], w: [f64; 3]) -> Result<[f64; N]> {
     let out = std::array::from_fn(|j| v[0][j] * w[0] + v[1][j] * w[1] + v[2][j] * w[2]);
     if !finite(out) {
-        return Err(AttributeError::InvalidValue { column: "interpolation", index: 0 });
+        return Err(AttributeError::InvalidValue {
+            column: "interpolation",
+            index: 0,
+        });
     }
     Ok(out)
 }
@@ -600,7 +640,10 @@ fn blend_color(v: [Color; 3], w: [f64; 3]) -> Result<Color> {
 }
 
 fn blend_tangent(v: [Tangent; 3], w: [f64; 3]) -> Result<Tangent> {
-    let sign = v[w.iter().position(|x| *x > 0.0).ok_or(AttributeError::InvalidWeights)?][3];
+    let sign = v[w
+        .iter()
+        .position(|x| *x > 0.0)
+        .ok_or(AttributeError::InvalidWeights)?][3];
     if (0..3).any(|i| w[i] > 0.0 && v[i][3] != sign) {
         return Err(AttributeError::IncompatibleTangents);
     }
@@ -623,13 +666,27 @@ mod tests {
 
     fn populated() -> AttributedMesh {
         let mut m = AttributedMesh::new(square(), &|| false).unwrap();
-        m.set_vertex_normals(vec![[0., 0., 2.]; 4], &|| false).unwrap();
+        m.set_vertex_normals(vec![[0., 0., 2.]; 4], &|| false)
+            .unwrap();
         m.compute_face_normals(&|| false).unwrap();
-        m.set_tangents(vec![[2., 0., 0., 1.]; 4], &|| false).unwrap();
-        m.set_uvs(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]], &|| false).unwrap();
-        m.set_colors(vec![[1., 0., 0., 1.], [0., 1., 0., 1.], [0., 0., 1., 1.], [1., 1., 1., 1.]], &|| false).unwrap();
-        m.set_face_scalar("thickness", vec![2., 6.], &|| false).unwrap();
-        m.set_face_scalar("temperature", vec![10., 20.], &|| false).unwrap();
+        m.set_tangents(vec![[2., 0., 0., 1.]; 4], &|| false)
+            .unwrap();
+        m.set_uvs(vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]], &|| false)
+            .unwrap();
+        m.set_colors(
+            vec![
+                [1., 0., 0., 1.],
+                [0., 1., 0., 1.],
+                [0., 0., 1., 1.],
+                [1., 1., 1., 1.],
+            ],
+            &|| false,
+        )
+        .unwrap();
+        m.set_face_scalar("thickness", vec![2., 6.], &|| false)
+            .unwrap();
+        m.set_face_scalar("temperature", vec![10., 20.], &|| false)
+            .unwrap();
         m
     }
 
@@ -637,13 +694,31 @@ mod tests {
     fn missing_columns_and_invalid_geometry() {
         let m = AttributedMesh::new(square(), &|| false).unwrap();
         assert_eq!(m.vertex_at(0).unwrap(), VertexSample::default());
-        assert_eq!(m.face_normal_at(0), Err(AttributeError::Missing("face_normals")));
-        assert!(matches!(m.face_scalar_at("unknown", 0), Err(AttributeError::MissingFaceScalar(_))));
+        assert_eq!(
+            m.face_normal_at(0),
+            Err(AttributeError::Missing("face_normals"))
+        );
+        assert!(matches!(
+            m.face_scalar_at("unknown", 0),
+            Err(AttributeError::MissingFaceScalar(_))
+        ));
         assert!(matches!(m.vertex_at(4), Err(AttributeError::Index { .. })));
-        let broken = Arc::new(Mesh { vertices: vec![[0.; 3]], triangles: vec![[0, 0, 1]] });
-        assert!(matches!(AttributedMesh::new(broken, &|| false), Err(AttributeError::Index { .. })));
-        let invalid = Arc::new(Mesh { vertices: vec![[f64::NAN, 0., 0.]], triangles: vec![] });
-        assert!(matches!(AttributedMesh::new(invalid, &|| false), Err(AttributeError::InvalidValue { .. })));
+        let broken = Arc::new(Mesh {
+            vertices: vec![[0.; 3]],
+            triangles: vec![[0, 0, 1]],
+        });
+        assert!(matches!(
+            AttributedMesh::new(broken, &|| false),
+            Err(AttributeError::Index { .. })
+        ));
+        let invalid = Arc::new(Mesh {
+            vertices: vec![[f64::NAN, 0., 0.]],
+            triangles: vec![],
+        });
+        assert!(matches!(
+            AttributedMesh::new(invalid, &|| false),
+            Err(AttributeError::InvalidValue { .. })
+        ));
         let mut empty = AttributedMesh::new(Arc::new(Mesh::default()), &|| false).unwrap();
         assert!(empty.uvs().is_none());
         empty.set_uvs(vec![], &|| false).unwrap();
@@ -656,15 +731,30 @@ mod tests {
         let old = m.clone();
         assert!(Arc::ptr_eq(m.mesh(), old.mesh()));
         assert!(std::ptr::eq(m.uvs().unwrap(), old.uvs().unwrap()));
-        assert!(matches!(m.set_uvs(vec![[0.; 2]; 3], &|| false), Err(AttributeError::Length { .. })));
+        assert!(matches!(
+            m.set_uvs(vec![[0.; 2]; 3], &|| false),
+            Err(AttributeError::Length { .. })
+        ));
         assert!(m.set_uvs(vec![[f64::INFINITY, 0.]; 4], &|| false).is_err());
         assert!(m.set_colors(vec![[0., 0., 2., 1.]; 4], &|| false).is_err());
         assert!(m.set_vertex_normals(vec![[0.; 3]; 4], &|| false).is_err());
-        assert!(m.set_tangents(vec![[1., 0., 0., 0.]; 4], &|| false).is_err());
-        assert!(m.set_face_normals(vec![[0., 0., 1.]; 4], &|| false).is_err());
-        assert!(m.set_face_scalar("thickness", vec![1., f64::NAN], &|| false).is_err());
+        assert!(
+            m.set_tangents(vec![[1., 0., 0., 0.]; 4], &|| false)
+                .is_err()
+        );
+        assert!(
+            m.set_face_normals(vec![[0., 0., 1.]; 4], &|| false)
+                .is_err()
+        );
+        assert!(
+            m.set_face_scalar("thickness", vec![1., f64::NAN], &|| false)
+                .is_err()
+        );
         assert!(m.set_face_scalar("", vec![1., 2.], &|| false).is_err());
-        assert_eq!(m.set_uvs(vec![[2.; 2]; 4], &|| true), Err(AttributeError::Cancelled));
+        assert_eq!(
+            m.set_uvs(vec![[2.; 2]; 4], &|| true),
+            Err(AttributeError::Cancelled)
+        );
         assert_eq!(m.uvs(), old.uvs());
         assert_eq!(m.colors(), old.colors());
         assert_eq!(m.face_scalar("thickness"), old.face_scalar("thickness"));
@@ -679,35 +769,77 @@ mod tests {
     #[test]
     fn weighted_samples_and_face_values() {
         let m = populated();
-        let s = m.interpolate_vertex(0, Barycentric::new([0.25, 0.25, 0.5]).unwrap()).unwrap();
+        let s = m
+            .interpolate_vertex(0, Barycentric::new([0.25, 0.25, 0.5]).unwrap())
+            .unwrap();
         assert_eq!(s.normal, Some([0., 0., 1.]));
         assert_eq!(s.tangent, Some([1., 0., 0., 1.]));
         assert_eq!(s.uv, Some([0.75, 0.5]));
         assert_eq!(s.color, Some([0.25, 0.25, 0.5, 1.]));
         assert_eq!(m.face_normal_at(1).unwrap(), [0., 0., 1.]);
         assert_eq!(m.face_scalar_at("thickness", 1).unwrap(), 6.);
-        assert_eq!(m.face_scalar_to_vertices("thickness", &|| false).unwrap(), vec![4., 2., 4., 6.]);
-        for bad in [[-0.1, 0.5, 0.6], [0.1, 0.2, 0.3], [f64::NAN, 0., 1.], [0.; 3]] {
+        assert_eq!(
+            m.face_scalar_to_vertices("thickness", &|| false).unwrap(),
+            vec![4., 2., 4., 6.]
+        );
+        for bad in [
+            [-0.1, 0.5, 0.6],
+            [0.1, 0.2, 0.3],
+            [f64::NAN, 0., 1.],
+            [0.; 3],
+        ] {
             assert_eq!(Barycentric::new(bad), Err(AttributeError::InvalidWeights));
         }
-        assert!(m.interpolate_vertex(2, Barycentric::new([1., 0., 0.]).unwrap()).is_err());
+        assert!(
+            m.interpolate_vertex(2, Barycentric::new([1., 0., 0.]).unwrap())
+                .is_err()
+        );
     }
 
     #[test]
     fn opposite_directions_and_tangent_seams_are_not_invented() {
         let mut m = populated();
-        m.set_vertex_normals(vec![[1e300, 0., 0.], [-1e-300, 0., 0.], [0., 0., 1.], [0., 0., 1.]], &|| false).unwrap();
+        m.set_vertex_normals(
+            vec![
+                [1e300, 0., 0.],
+                [-1e-300, 0., 0.],
+                [0., 0., 1.],
+                [0., 0., 1.],
+            ],
+            &|| false,
+        )
+        .unwrap();
         let w = Barycentric::new([0.5, 0.5, 0.]).unwrap();
-        assert_eq!(m.interpolate_vertex(0, w), Err(AttributeError::UndefinedDirection));
+        assert_eq!(
+            m.interpolate_vertex(0, w),
+            Err(AttributeError::UndefinedDirection)
+        );
         m.clear_vertex_normals();
-        m.set_tangents(vec![[1., 0., 0., 1.], [1., 0., 0., -1.], [1., 0., 0., 1.], [1., 0., 0., 1.]], &|| false).unwrap();
+        m.set_tangents(
+            vec![
+                [1., 0., 0., 1.],
+                [1., 0., 0., -1.],
+                [1., 0., 0., 1.],
+                [1., 0., 0., 1.],
+            ],
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(
             m.interpolate_vertex(0, w),
             Err(AttributeError::IncompatibleTangents)
         );
         assert_eq!(m.interpolate_uv(0, w).unwrap(), [0.5, 0.]);
-        assert_eq!(m.interpolate_normal(0, w), Err(AttributeError::Missing("vertex_normals")));
-        assert_eq!(m.interpolate_vertex(0, Barycentric::new([0., 1., 0.]).unwrap()).unwrap().tangent, Some([1., 0., 0., -1.]));
+        assert_eq!(
+            m.interpolate_normal(0, w),
+            Err(AttributeError::Missing("vertex_normals"))
+        );
+        assert_eq!(
+            m.interpolate_vertex(0, Barycentric::new([0., 1., 0.]).unwrap())
+                .unwrap()
+                .tangent,
+            Some([1., 0., 0., -1.])
+        );
     }
 
     #[test]
@@ -719,7 +851,10 @@ mod tests {
         });
         let map = [
             VertexSource::Vertex(2),
-            VertexSource::Triangle { face: 1, weights: Barycentric::new([0.5, 0.5, 0.]).unwrap() },
+            VertexSource::Triangle {
+                face: 1,
+                weights: Barycentric::new([0.5, 0.5, 0.]).unwrap(),
+            },
             VertexSource::Vertex(0),
         ];
         let out = m.transfer(target.clone(), &map, &[1], &|| false).unwrap();
@@ -730,12 +865,21 @@ mod tests {
         assert_eq!(out.face_normals().unwrap(), &[[0., 0., 1.]]);
         assert_eq!(out.face_scalar("thickness").unwrap(), &[6.]);
         assert_eq!(out.face_scalar("temperature").unwrap(), &[20.]);
-        assert!(m.transfer(target.clone(), &map[..2], &[1], &|| false).is_err());
+        assert!(
+            m.transfer(target.clone(), &map[..2], &[1], &|| false)
+                .is_err()
+        );
         assert!(m.transfer(target.clone(), &map, &[2], &|| false).is_err());
         let mut invalid = map;
         invalid[0] = VertexSource::Vertex(99);
-        assert!(m.transfer(target.clone(), &invalid, &[1], &|| false).is_err());
-        assert!(matches!(m.transfer(target, &map, &[1], &|| true), Err(AttributeError::Cancelled)));
+        assert!(
+            m.transfer(target.clone(), &invalid, &[1], &|| false)
+                .is_err()
+        );
+        assert!(matches!(
+            m.transfer(target, &map, &[1], &|| true),
+            Err(AttributeError::Cancelled)
+        ));
         assert_eq!(m.face_count(), 2);
     }
 
@@ -750,7 +894,10 @@ mod tests {
         assert!(m.compute_face_normals(&|| false).is_err());
         assert_eq!(m.face_normal_at(0).unwrap(), [0., 0., 1.]);
         m.set_face_scalar("x", vec![7.], &|| false).unwrap();
-        assert_eq!(m.face_scalar_to_vertices("x", &|| false), Err(AttributeError::IsolatedVertex(3)));
+        assert_eq!(
+            m.face_scalar_to_vertices("x", &|| false),
+            Err(AttributeError::IsolatedVertex(3))
+        );
         for size in [1e-200, 1e200] {
             let mesh = Arc::new(Mesh {
                 vertices: vec![[0.; 3], [size, 0., 0.], [0., size, 0.]],
@@ -770,10 +917,15 @@ mod tests {
         assert!(empty.uvs().is_none());
         assert_eq!(empty.face_scalar_names().count(), 0);
         for i in 0..MAX_FACE_SCALARS {
-            m.set_face_scalar(&format!("channel_{i}"), vec![0., 1.], &|| false).unwrap();
+            m.set_face_scalar(&format!("channel_{i}"), vec![0., 1.], &|| false)
+                .unwrap();
         }
-        assert_eq!(m.set_face_scalar("overflow", vec![0., 1.], &|| false), Err(AttributeError::TooManyFaceScalars));
-        m.set_face_scalar("channel_0", vec![2., 3.], &|| false).unwrap();
+        assert_eq!(
+            m.set_face_scalar("overflow", vec![0., 1.], &|| false),
+            Err(AttributeError::TooManyFaceScalars)
+        );
+        m.set_face_scalar("channel_0", vec![2., 3.], &|| false)
+            .unwrap();
         assert_eq!(m.face_scalar_at("channel_0", 1).unwrap(), 3.);
     }
 
@@ -783,7 +935,9 @@ mod tests {
     #[ignore = "large explicit release benchmark"]
     fn million_vertex_transfer() {
         const W: usize = 1000;
-        let vertices: Vec<_> = (0..W * W).map(|i| [(i % W) as f64, (i / W) as f64, 0.]).collect();
+        let vertices: Vec<_> = (0..W * W)
+            .map(|i| [(i % W) as f64, (i / W) as f64, 0.])
+            .collect();
         let mut triangles = Vec::with_capacity(2 * (W - 1) * (W - 1));
         for y in 0..W - 1 {
             for x in 0..W - 1 {
@@ -792,7 +946,10 @@ mod tests {
                 triangles.push([p, p + W as u32 + 1, p + W as u32]);
             }
         }
-        let mesh = Arc::new(Mesh { vertices, triangles });
+        let mesh = Arc::new(Mesh {
+            vertices,
+            triangles,
+        });
         let mut m = AttributedMesh::new(mesh.clone(), &|| false).unwrap();
         let normals = vec![[0., 0., 1.]; W * W];
         let tangents = vec![[1., 0., 0., 1.]; W * W];
@@ -832,11 +989,16 @@ mod tests {
             })
             .collect();
         let start = Instant::now();
-        let sampled = m.transfer(center_mesh, &center_map, &[], &|| false).unwrap();
+        let sampled = m
+            .transfer(center_mesh, &center_map, &[], &|| false)
+            .unwrap();
         let sample_time = start.elapsed();
         assert_eq!(sampled.uvs().unwrap()[0], [0.5, 0.5]);
         assert_eq!(sampled.uvs().unwrap().last(), Some(&[998.5, 998.5]));
-        assert_eq!(sampled.vertex_normals().unwrap().last(), Some(&[0., 0., 1.]));
+        assert_eq!(
+            sampled.vertex_normals().unwrap().last(),
+            Some(&[0., 0., 1.])
+        );
         eprintln!(
             "vertices={} triangles={} set+derive={set_time:?} direct_transfer={transfer_time:?} barycentric_transfer={sample_time:?}",
             m.vertex_count(),
