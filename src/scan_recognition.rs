@@ -126,9 +126,19 @@ impl RecognitionOptions {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Primitive {
-    Plane { origin: Point, normal: Point },
-    Cylinder { origin: Point, axis: Point, radius: f64 },
-    Sphere { center: Point, radius: f64 },
+    Plane {
+        origin: Point,
+        normal: Point,
+    },
+    Cylinder {
+        origin: Point,
+        axis: Point,
+        radius: f64,
+    },
+    Sphere {
+        center: Point,
+        radius: f64,
+    },
 }
 impl Primitive {
     /// Unsigned distance to the unbounded support, not to an inferred trim.
@@ -139,7 +149,11 @@ impl Primitive {
     fn signed(self, p: Point) -> f64 {
         match self {
             Self::Plane { origin, normal } => dot(sub(p, origin), normal),
-            Self::Cylinder { origin, axis, radius } => norm(radial(p, origin, axis)) - radius,
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => norm(radial(p, origin, axis)) - radius,
             Self::Sphere { center, radius } => norm(sub(p, center)) - radius,
         }
     }
@@ -155,10 +169,12 @@ impl Primitive {
     }
     fn allowed(self, tolerance: f64, max_radius: f64) -> bool {
         match self {
-            Self::Plane { origin, normal } => {
-                origin.iter().chain(&normal).all(|x| x.is_finite())
-            }
-            Self::Cylinder { origin, axis, radius } => {
+            Self::Plane { origin, normal } => origin.iter().chain(&normal).all(|x| x.is_finite()),
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => {
                 origin.iter().chain(&axis).all(|x| x.is_finite())
                     && (3. * tolerance..=max_radius).contains(&radius)
             }
@@ -171,12 +187,22 @@ impl Primitive {
     fn world(self, origin: Point, scale: f64) -> Self {
         let point = |p| add(origin, mul(p, scale));
         match self {
-            Self::Plane { origin, normal } => Self::Plane { origin: point(origin), normal },
-            Self::Cylinder { origin, axis, radius } => Self::Cylinder {
-                origin: point(origin), axis, radius: radius * scale,
+            Self::Plane { origin, normal } => Self::Plane {
+                origin: point(origin),
+                normal,
+            },
+            Self::Cylinder {
+                origin,
+                axis,
+                radius,
+            } => Self::Cylinder {
+                origin: point(origin),
+                axis,
+                radius: radius * scale,
             },
             Self::Sphere { center, radius } => Self::Sphere {
-                center: point(center), radius: radius * scale,
+                center: point(center),
+                radius: radius * scale,
             },
         }
     }
@@ -227,7 +253,11 @@ fn features(
         return Err("局所特徴の近傍数または点番号が不正です。".into());
     }
     // Charge the worst-case number of visited points per query, not just k.
-    work.charge(points.len().saturating_mul(indices.len().saturating_add(32)))?;
+    work.charge(
+        points
+            .len()
+            .saturating_mul(indices.len().saturating_add(32)),
+    )?;
     let tree = KdTree::new(points, stop)?;
     let mut result = Vec::with_capacity(indices.len());
     let mut patch = Vec::with_capacity(k + 1);
@@ -358,7 +388,11 @@ fn cylinder_hypothesis(p: [Point; 4], normals: [Option<Point>; 2]) -> Option<Pri
             return None;
         }
     }
-    Some(Primitive::Cylinder { origin, axis, radius })
+    Some(Primitive::Cylinder {
+        origin,
+        axis,
+        radius,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -366,7 +400,13 @@ struct Score {
     count: usize,
     loss: f64,
 }
-fn score(model: Primitive, points: &[Point], tolerance: f64, work: &mut Work, stop: Stop<'_>) -> R<Score> {
+fn score(
+    model: Primitive,
+    points: &[Point],
+    tolerance: f64,
+    work: &mut Work,
+    stop: Stop<'_>,
+) -> R<Score> {
     work.charge(points.len())?;
     let mut result = Score { count: 0, loss: 0. };
     for (i, &p) in points.iter().enumerate() {
@@ -415,29 +455,46 @@ fn fit_step(
             work.charge(points.len().saturating_mul(3))?;
             let fitted = point_cloud::fit_plane(points, stop).ok();
             tick(0, stop)?;
-            Ok(fitted.map(|p| Primitive::Plane { origin: p.origin, normal: p.normal }))
+            Ok(fitted.map(|p| Primitive::Plane {
+                origin: p.origin,
+                normal: p.normal,
+            }))
         }
         Primitive::Sphere { center, radius } => {
-            let step = normal_step(points, |p| {
-                let d = sub(p, center);
-                let u = unit(d)?;
-                Some(([-u[0], -u[1], -u[2], -1.], norm(d) - radius))
-            }, work, stop)?;
+            let step = normal_step(
+                points,
+                |p| {
+                    let d = sub(p, center);
+                    let u = unit(d)?;
+                    Some(([-u[0], -u[1], -u[2], -1.], norm(d) - radius))
+                },
+                work,
+                stop,
+            )?;
             Ok(step.map(|s| Primitive::Sphere {
                 center: add(center, [s[0], s[1], s[2]]),
                 radius: radius + s[3],
             }))
         }
-        Primitive::Cylinder { origin, axis, radius } => {
+        Primitive::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
             let (u, v) = frame(axis);
-            let step = normal_step(points, |p| {
-                let d = sub(p, origin);
-                let t = dot(d, axis);
-                let r = sub(d, mul(axis, t));
-                let n = unit(r)?;
-                let (a, b) = (dot(n, u), dot(n, v));
-                Some(([-a, -b, -t * a, -t * b, -1.], norm(r) - radius))
-            }, work, stop)?;
+            let step = normal_step(
+                points,
+                |p| {
+                    let d = sub(p, origin);
+                    let t = dot(d, axis);
+                    let r = sub(d, mul(axis, t));
+                    let n = unit(r)?;
+                    let (a, b) = (dot(n, u), dot(n, v));
+                    Some(([-a, -b, -t * a, -t * b, -1.], norm(r) - radius))
+                },
+                work,
+                stop,
+            )?;
             Ok(step.and_then(|s| {
                 let new_axis = canonical(unit(add(axis, add(mul(u, s[2]), mul(v, s[3]))))?);
                 let center = add(origin, add(mul(u, s[0]), mul(v, s[1])));
@@ -493,9 +550,25 @@ fn refine(
 
 #[derive(Clone, Debug, PartialEq)]
 enum Support {
-    Plane { u: Point, v: Point, x: [f64; 2], y: [f64; 2] },
-    Cylinder { u: Point, v: Point, azimuth: [f64; 2], height: [f64; 2] },
-    Sphere { u: Point, v: Point, axis: Point, azimuth: [f64; 2], latitude: [f64; 2] },
+    Plane {
+        u: Point,
+        v: Point,
+        x: [f64; 2],
+        y: [f64; 2],
+    },
+    Cylinder {
+        u: Point,
+        v: Point,
+        azimuth: [f64; 2],
+        height: [f64; 2],
+    },
+    Sphere {
+        u: Point,
+        v: Point,
+        axis: Point,
+        azimuth: [f64; 2],
+        latitude: [f64; 2],
+    },
 }
 fn bounds(values: impl Iterator<Item = f64>) -> [f64; 2] {
     values.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], v| {
@@ -510,7 +583,11 @@ fn arc_bounds(mut angles: Vec<f64>, stop: Stop<'_>) -> R<[f64; 2]> {
     let mut first = 0.;
     for (i, &a) in angles.iter().enumerate() {
         tick(i, stop)?;
-        let b = if i + 1 == n { angles[0] + TAU } else { angles[i + 1] };
+        let b = if i + 1 == n {
+            angles[0] + TAU
+        } else {
+            angles[i + 1]
+        };
         if b - a > gap {
             gap = b - a;
             first = b.rem_euclid(TAU);
@@ -548,7 +625,15 @@ fn observed_bounds(
                 tick(0, stop)?;
                 return Ok(None);
             }
-            Ok(Some((Support::Plane { u, v, x: x.map(|x| x * scale), y: y.map(|y| y * scale) }, 1.)))
+            Ok(Some((
+                Support::Plane {
+                    u,
+                    v,
+                    x: x.map(|x| x * scale),
+                    y: y.map(|y| y * scale),
+                },
+                1.,
+            )))
         }
         Primitive::Cylinder { origin, axis, .. } => {
             let (u, v) = frame(axis);
@@ -566,7 +651,15 @@ fn observed_bounds(
                 return Ok(None);
             }
             let azimuth = arc_bounds(directions.iter().map(|&d| angle(d, u, v)).collect(), stop)?;
-            Ok(Some((Support::Cylinder { u, v, azimuth, height: height.map(|x| x * scale) }, coverage)))
+            Ok(Some((
+                Support::Cylinder {
+                    u,
+                    v,
+                    azimuth,
+                    height: height.map(|x| x * scale),
+                },
+                coverage,
+            )))
         }
         Primitive::Sphere { center, .. } => {
             let mut directions = Vec::with_capacity(points.len());
@@ -584,7 +677,10 @@ fn observed_bounds(
             // Reject ring-like directional support: it cannot constrain a sphere
             // center along the ring axis. Covariance determinant / trace^3 is
             // rotation invariant and dimensionless.
-            let mean = mul(directions.iter().copied().fold([0.; 3], add), 1. / directions.len() as f64);
+            let mean = mul(
+                directions.iter().copied().fold([0.; 3], add),
+                1. / directions.len() as f64,
+            );
             let mut cov = [[0.; 3]; 3];
             for (i, &d) in directions.iter().enumerate() {
                 tick(i, stop)?;
@@ -600,21 +696,42 @@ fn observed_bounds(
                 return Ok(None);
             }
             // Prefer a chart whose poles are farthest from observed samples.
-            let axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.],
-                [0.5773502691896258; 3], [0.7071067811865476, -0.7071067811865476, 0.]];
+            let axes = [
+                [1., 0., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [0.5773502691896258; 3],
+                [0.7071067811865476, -0.7071067811865476, 0.],
+            ];
             let mut best = (axes[0], f64::INFINITY);
             for axis in axes {
                 tick(0, stop)?;
-                let max = directions.iter().map(|&d| dot(d, axis).abs()).fold(0., f64::max);
+                let max = directions
+                    .iter()
+                    .map(|&d| dot(d, axis).abs())
+                    .fold(0., f64::max);
                 if max < best.1 {
                     best = (axis, max);
                 }
             }
             let axis = best.0;
             let (u, v) = frame(axis);
-            let latitude = bounds(directions.iter().map(|&d| dot(d, axis).clamp(-1., 1.).asin()));
+            let latitude = bounds(
+                directions
+                    .iter()
+                    .map(|&d| dot(d, axis).clamp(-1., 1.).asin()),
+            );
             let azimuth = arc_bounds(directions.iter().map(|&d| angle(d, u, v)).collect(), stop)?;
-            Ok(Some((Support::Sphere { u, v, axis, azimuth, latitude }, coverage)))
+            Ok(Some((
+                Support::Sphere {
+                    u,
+                    v,
+                    axis,
+                    azimuth,
+                    latitude,
+                },
+                coverage,
+            )))
         }
     }
 }
@@ -643,8 +760,13 @@ impl FaceCandidate {
         let kind = ["plane", "cylinder", "sphere"][self.primitive.kind()];
         format!(
             "{kind}: {} points; support {:.1}%; RMS {:.6}; max {:.6}; tolerance {:.6}; coverage {:.3}; heuristic confidence {:.3}",
-            self.inliers.len(), 100. * self.support_fraction, self.deviation.rms,
-            self.deviation.max, self.tolerance, self.angular_coverage, self.confidence
+            self.inliers.len(),
+            100. * self.support_fraction,
+            self.deviation.rms,
+            self.deviation.max,
+            self.tolerance,
+            self.angular_coverage,
+            self.confidence
         )
     }
 
@@ -658,25 +780,57 @@ impl FaceCandidate {
             (Primitive::Plane { origin, .. }, Support::Plane { u, v, x, y }) => {
                 let start = add(origin, add(mul(*u, x[0]), mul(*v, y[0])));
                 Surface::from_plane(PlaneSurface::new(
-                    start, mul(*u, x[1] - x[0]), mul(*v, y[1] - y[0]),
+                    start,
+                    mul(*u, x[1] - x[0]),
+                    mul(*v, y[1] - y[0]),
                 )?)
             }
-            (Primitive::Cylinder { origin, axis, radius }, Support::Cylinder { u, v, azimuth, height }) => {
+            (
+                Primitive::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                },
+                Support::Cylinder {
+                    u,
+                    v,
+                    azimuth,
+                    height,
+                },
+            ) => {
                 let (arc, ku) = rational_arc(*azimuth)?;
                 let mut controls = Vec::new();
                 let mut weights = Vec::new();
                 for [x, y, w] in &arc {
                     for h in height {
-                        controls.push(add(origin, add(mul(axis, *h),
-                            mul(add(mul(*u, *x), mul(*v, *y)), radius))));
+                        controls.push(add(
+                            origin,
+                            add(mul(axis, *h), mul(add(mul(*u, *x), mul(*v, *y)), radius)),
+                        ));
                         weights.push(*w);
                     }
                 }
                 Surface::nurbs(NurbsSurface::new(
-                    arc.len(), 2, 2, 1, ku, vec![0., 0., 1., 1.], controls, weights,
+                    arc.len(),
+                    2,
+                    2,
+                    1,
+                    ku,
+                    vec![0., 0., 1., 1.],
+                    controls,
+                    weights,
                 )?)
             }
-            (Primitive::Sphere { center, radius }, Support::Sphere { u, v, axis, azimuth, latitude }) => {
+            (
+                Primitive::Sphere { center, radius },
+                Support::Sphere {
+                    u,
+                    v,
+                    axis,
+                    azimuth,
+                    latitude,
+                },
+            ) => {
                 if latitude.iter().any(|a| a.cos() < 1e-6) {
                     return Err("観測球面のパラメータ範囲が極点に接しています。".into());
                 }
@@ -691,7 +845,16 @@ impl FaceCandidate {
                         weights.push(wu * wv);
                     }
                 }
-                Surface::nurbs(NurbsSurface::new(a.len(), b.len(), 2, 2, ku, kv, controls, weights)?)
+                Surface::nurbs(NurbsSurface::new(
+                    a.len(),
+                    b.len(),
+                    2,
+                    2,
+                    ku,
+                    kv,
+                    controls,
+                    weights,
+                )?)
             }
             _ => return Err("認識形状と支持領域が一致しません。".into()),
         };
@@ -703,12 +866,23 @@ impl FaceCandidate {
     /// verified observation. Plane candidates cannot imply a closed solid.
     pub fn completed_curved_solid(&self, stop: Stop<'_>) -> R<BrepValue> {
         match (self.primitive, &self.support) {
-            (Primitive::Cylinder { origin, axis, radius }, Support::Cylinder { height, .. }) => {
-                kernel_bridge::cylinder(
-                    add(origin, mul(axis, height[0])), axis, radius, height[1] - height[0], stop,
-                )
+            (
+                Primitive::Cylinder {
+                    origin,
+                    axis,
+                    radius,
+                },
+                Support::Cylinder { height, .. },
+            ) => kernel_bridge::cylinder(
+                add(origin, mul(axis, height[0])),
+                axis,
+                radius,
+                height[1] - height[0],
+                stop,
+            ),
+            (Primitive::Sphere { center, radius }, _) => {
+                kernel_bridge::sphere(center, radius, stop)
             }
-            (Primitive::Sphere { center, radius }, _) => kernel_bridge::sphere(center, radius, stop),
             _ => Err("平面候補から閉じたソリッドは推定できません。".into()),
         }
     }
@@ -787,9 +961,13 @@ fn round(
     let indices = sample_indices(n, count, &mut rng, stop)?;
     let sample: Vec<_> = indices.iter().map(|&i| local[i]).collect();
     let local_info = features(&local, &indices, opts.neighbors.min(n - 1), work, stop)?;
-    let normals: Vec<_> = local_info.iter().map(|f| {
-        f.normal.filter(|_| f.relative_plane_error().is_some_and(|e| e <= 0.2))
-    }).collect();
+    let normals: Vec<_> = local_info
+        .iter()
+        .map(|f| {
+            f.normal
+                .filter(|_| f.relative_plane_error().is_some_and(|e| e <= 0.2))
+        })
+        .collect();
 
     let mut best: [Option<(Primitive, Score)>; 3] = [None; 3];
     let gate = 2.5 * tolerance;
@@ -797,9 +975,12 @@ fn round(
         tick(trial, stop)?;
         let ids = draw_four(count, &mut rng);
         let p = ids.map(|i| sample[i]);
-        let plane = point_cloud::fit_plane(&p[..3], stop).ok().map(|f| Primitive::Plane {
-            origin: f.origin, normal: f.normal,
-        });
+        let plane = point_cloud::fit_plane(&p[..3], stop)
+            .ok()
+            .map(|f| Primitive::Plane {
+                origin: f.origin,
+                normal: f.normal,
+            });
         tick(0, stop)?;
         let candidates = [
             plane,
@@ -846,11 +1027,13 @@ fn round(
         }
         // Bounds, directional support and statistics each make bounded passes.
         work.charge(inliers.len().saturating_mul(20))?;
-        let Some((support, coverage)) = observed_bounds(model, &inliers, tolerance, size, stop)? else {
+        let Some((support, coverage)) = observed_bounds(model, &inliers, tolerance, size, stop)?
+        else {
             continue;
         };
         let deviation = point_cloud::deviation_stats(&residuals)?;
-        let confidence = fraction * (1. - deviation.rms / opts.tolerance).clamp(0., 1.)
+        let confidence = fraction
+            * (1. - deviation.rms / opts.tolerance).clamp(0., 1.)
             * (coverage / 0.2).min(1.);
         // Truncated squared residual objective with a complexity penalty.
         // Avoid selecting a curved model simply because it has more parameters.
@@ -871,20 +1054,29 @@ fn round(
             loss,
         });
     }
-    ranked.sort_by(|a, b| a.loss.total_cmp(&b.loss)
-        .then_with(|| a.face.primitive.kind().cmp(&b.face.primitive.kind())));
+    ranked.sort_by(|a, b| {
+        a.loss
+            .total_cmp(&b.loss)
+            .then_with(|| a.face.primitive.kind().cmp(&b.face.primitive.kind()))
+    });
     tick(0, stop)?;
     Ok(ranked)
 }
 
 /// Classify a supplied region with competing analytic models. Returns at most
 /// one candidate per family, ranked by penalized robust loss; empty is unknown.
-pub fn classify_patch(points: &[Point], opts: RecognitionOptions, stop: Stop<'_>) -> R<Vec<FaceCandidate>> {
+pub fn classify_patch(
+    points: &[Point],
+    opts: RecognitionOptions,
+    stop: Stop<'_>,
+) -> R<Vec<FaceCandidate>> {
     opts.validate()?;
     validate_points(points, stop)?;
     let active: Vec<_> = (0..points.len()).collect();
     Ok(round(points, &active, opts, &mut Work::default(), stop)?
-        .into_iter().map(|r| r.face).collect())
+        .into_iter()
+        .map(|r| r.face)
+        .collect())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -898,7 +1090,11 @@ pub struct Segmentation {
 /// Greedy multi-family extraction. No ICP, cloud mutation, or spatial clustering.
 /// Disconnected pieces of the same analytic support may share a label; callers
 /// can pass connected regions separately. Failure/cancellation is atomic.
-pub fn segment_primitives(points: &[Point], opts: RecognitionOptions, stop: Stop<'_>) -> R<Segmentation> {
+pub fn segment_primitives(
+    points: &[Point],
+    opts: RecognitionOptions,
+    stop: Stop<'_>,
+) -> R<Segmentation> {
     opts.validate()?;
     validate_points(points, stop)?;
     let mut active: Vec<_> = (0..points.len()).collect();
@@ -907,7 +1103,10 @@ pub fn segment_primitives(points: &[Point], opts: RecognitionOptions, stop: Stop
     let mut work = Work::default();
     for _ in 0..opts.max_faces {
         tick(0, stop)?;
-        let Some(best) = round(points, &active, opts, &mut work, stop)?.into_iter().next() else {
+        let Some(best) = round(points, &active, opts, &mut work, stop)?
+            .into_iter()
+            .next()
+        else {
             break;
         };
         for (i, &index) in best.face.inliers.iter().enumerate() {
@@ -924,7 +1123,11 @@ pub fn segment_primitives(points: &[Point], opts: RecognitionOptions, stop: Stop
         active = remaining;
         faces.push(best.face);
     }
-    Ok(Segmentation { faces, labels, unassigned: active })
+    Ok(Segmentation {
+        faces,
+        labels,
+        unassigned: active,
+    })
 }
 
 #[cfg(test)]

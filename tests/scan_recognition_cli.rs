@@ -10,12 +10,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("nodes-scan-{}-{stamp}.xyz", std::process::id()));
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("nodes-scan-{}-{stamp}.xyz", std::process::id()));
         let mut xyz = String::new();
         for i in 0..10 {
             for j in 0..10 {
-                writeln!(&mut xyz, "{} {} {}", i, j, ((i * 10 + j) as f64).sin() * 0.001).unwrap();
+                writeln!(
+                    &mut xyz,
+                    "{} {} {}",
+                    i,
+                    j,
+                    ((i * 10 + j) as f64).sin() * 0.001
+                )
+                .unwrap();
             }
         }
         xyz.push_str("60 70 80\n");
@@ -32,8 +43,11 @@ impl Drop for Fixture {
 fn console_recognizes_scan_and_returns_reconstructible_surface() {
     let fixture = Fixture::new();
     let output = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("recognize-scan").arg(&fixture.0).arg("0.02")
-        .output().unwrap();
+        .arg("recognize-scan")
+        .arg(&fixture.0)
+        .arg("0.02")
+        .output()
+        .unwrap();
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{response}");
     let result = &response["result"];
@@ -51,12 +65,19 @@ fn console_recognizes_scan_and_returns_reconstructible_surface() {
     assert!(surface.evaluate(0.5, 0.5).unwrap().point[2].abs() < 0.002);
 
     let invalid = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("recognize-scan").arg(&fixture.0).arg("NaN")
-        .output().unwrap();
+        .arg("recognize-scan")
+        .arg(&fixture.0)
+        .arg("NaN")
+        .output()
+        .unwrap();
     assert_eq!(invalid.status.code(), Some(2));
     let cancelled = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
-        .arg("recognize-scan").arg(&fixture.0).arg("0.02").args(["--timeout-ms", "0"])
-        .output().unwrap();
+        .arg("recognize-scan")
+        .arg(&fixture.0)
+        .arg("0.02")
+        .args(["--timeout-ms", "0"])
+        .output()
+        .unwrap();
     assert_eq!(cancelled.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&cancelled.stdout).unwrap();
     assert_eq!(report["error"]["code"], "scan_timeout");

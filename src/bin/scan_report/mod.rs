@@ -17,7 +17,11 @@ fn primitive_json(primitive: Primitive) -> Json {
         Primitive::Plane { origin, normal } => {
             json!({"kind": "plane", "origin": origin, "normal": normal})
         }
-        Primitive::Cylinder { origin, axis, radius } => {
+        Primitive::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => {
             json!({"kind": "cylinder", "axis_origin": origin, "axis": axis, "radius": radius})
         }
         Primitive::Sphere { center, radius } => {
@@ -35,7 +39,12 @@ pub(super) fn run(
         .to_str()
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|t| (1e-9..=1e6).contains(t))
-        .ok_or_else(|| problem("usage", "Tolerance must be a finite distance between 1e-9 and 1e6."))?;
+        .ok_or_else(|| {
+            problem(
+                "usage",
+                "Tolerance must be a finite distance between 1e-9 and 1e6.",
+            )
+        })?;
     let metadata = std::fs::metadata(path).map_err(|e| problem("scan_io", e.to_string()))?;
     if !metadata.is_file() {
         return Err(problem("scan_io", "Scan must be a regular XYZ file."));
@@ -44,7 +53,11 @@ pub(super) fn run(
         return Err(problem("scan_size", "Scan exceeds the 128 MiB limit."));
     }
     let file = File::open(path).map_err(|e| problem("scan_io", e.to_string()))?;
-    if !file.metadata().map_err(|e| problem("scan_io", e.to_string()))?.is_file() {
+    if !file
+        .metadata()
+        .map_err(|e| problem("scan_io", e.to_string()))?
+        .is_file()
+    {
         return Err(problem("scan_io", "Scan must be a regular XYZ file."));
     }
     let mut bytes = Vec::new();
@@ -58,7 +71,14 @@ pub(super) fn run(
     let start = Instant::now();
     let stop = || budget.is_some_and(|limit| start.elapsed() >= limit);
     let error = |message: String| {
-        problem(if stop() { "scan_timeout" } else { "scan_failed" }, message)
+        problem(
+            if stop() {
+                "scan_timeout"
+            } else {
+                "scan_failed"
+            },
+            message,
+        )
     };
     let points = point_cloud::parse_xyz(&bytes, &stop).map_err(error)?;
     drop(bytes);
@@ -73,11 +93,15 @@ pub(super) fn run(
         if stop() {
             return Err(problem("scan_timeout", "Scan report timed out."));
         }
-        let preview: Vec<_> = candidate.inliers.iter().zip(&candidate.residuals)
+        let preview: Vec<_> = candidate
+            .inliers
+            .iter()
+            .zip(&candidate.residuals)
             .take(PREVIEW_ITEMS)
             .map(|(index, distance)| json!({"index": index, "distance": distance}))
             .collect();
-        let (surface, surface_error) = match candidate.observed_surface(&stop)
+        let (surface, surface_error) = match candidate
+            .observed_surface(&stop)
             .and_then(|value| value.geometry().exact_form())
         {
             Ok(form) => (json!(form), None),
