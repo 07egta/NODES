@@ -213,6 +213,44 @@ impl PortSession {
         Ok(true)
     }
 
+    /// Relocate one existing wire to an empty input as a single history edit.
+    ///
+    /// The whole candidate is validated and encoded before publication.
+    /// Rejections preserve the document, lease, Undo, and Redo state.
+    pub fn move_input_wire(
+        &mut self,
+        lease: &PortEditLease,
+        source: PortRef,
+        old_to: NodeId,
+        old_input: &str,
+        new_to: NodeId,
+        new_input: &str,
+    ) -> Result<bool, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        let (old_key, old_index) = self.document.input_wire_slot(old_to, old_input)?;
+        if !old_index.is_some_and(|i| self.document.wires[i].from == source) {
+            return Err("source wire changed".into());
+        }
+        let (new_key, new_index) = self.document.input_wire_slot(new_to, new_input)?;
+        if old_to == new_to && old_key == new_key {
+            return Ok(false);
+        }
+        if new_index.is_some() {
+            return Err("destination input already connected".into());
+        }
+        let mut candidate = self.document.clone();
+        candidate.replace_input_wire(Some(source), None, old_to, &old_key)?;
+        candidate.replace_input_wire(None, Some(source), new_to, &new_key)?;
+        let bytes = candidate.encode()?;
+        self.undo.push(std::mem::replace(&mut self.encoded, bytes));
+        self.redo = Snapshots::default();
+        self.document = candidate;
+        self.epoch = Arc::new(Epoch);
+        Ok(true)
+    }
+
     pub fn undo(&mut self) -> Result<bool, String> {
         Self::restore(
             &mut self.document,
