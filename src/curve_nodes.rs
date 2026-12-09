@@ -728,6 +728,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
         )?,
         CurveArc => {
             let r = num(a, 1)?;
+            if r <= 0. {
+                return Err("半径は正の値にしてください。".into());
+            }
             preview(
                 CurveGeometry::arc(
                     arg(a, 0)?,
