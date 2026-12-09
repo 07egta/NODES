@@ -34,6 +34,17 @@ fn main() -> eframe::Result<()> {
     let process_entry = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
+    if command == Some("--version") {
+        if args.len() != 1 {
+            eprintln!("Usage: NODES --version");
+            std::process::exit(2);
+        }
+        println!(
+            "NODES {} (release status unverified)",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
     if command == Some("--node-catalog") {
         match serde_json::to_string_pretty(&nodes::graph_api::catalog()) {
             Ok(json) => println!("{json}"),
