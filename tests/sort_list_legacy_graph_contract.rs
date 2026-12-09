@@ -59,8 +59,7 @@ fn independent_legacy_lanes_preserve_correspondence_across_long_ties_and_branche
         (
             p,
             &[
-                0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14., 15., 16.,
-                17.,
+                0., 1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12., 13., 14., 15., 16., 17.,
             ],
         ),
         (empty, &[]),
@@ -70,8 +69,8 @@ fn independent_legacy_lanes_preserve_correspondence_across_long_ties_and_branche
         (
             p,
             &[
-                90., 89., 88., 87., 86., 85., 84., 83., 82., 81., 80., 79., 78., 77., 76.,
-                75., 74., 73.,
+                90., 89., 88., 87., 86., 85., 84., 83., 82., 81., 80., 79., 78., 77., 76., 75.,
+                74., 73.,
             ],
         ),
         (empty, &[]),
@@ -104,8 +103,7 @@ fn independent_legacy_lanes_preserve_correspondence_across_long_ties_and_branche
         (
             p,
             &[
-                3., 6., 9., 12., 15., 1., 4., 7., 10., 13., 16., 0., 2., 5., 8., 11., 14.,
-                17.,
+                3., 6., 9., 12., 15., 1., 4., 7., 10., 13., 16., 0., 2., 5., 8., 11., 14., 17.,
             ],
         ),
         (empty, &[]),
@@ -115,8 +113,8 @@ fn independent_legacy_lanes_preserve_correspondence_across_long_ties_and_branche
         (
             p,
             &[
-                87., 84., 81., 78., 75., 89., 86., 83., 80., 77., 74., 90., 88., 85., 82.,
-                79., 76., 73.,
+                87., 84., 81., 78., 75., 89., 86., 83., 80., 77., 74., 90., 88., 85., 82., 79.,
+                76., 73.,
             ],
         ),
         (empty, &[]),
