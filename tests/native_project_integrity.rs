@@ -110,8 +110,7 @@ fn cluster_primary_and_additional_targets_migrate_together() {
     let (expected, _, _) = cluster_project();
     let mut old = serde_json::to_value(&expected).unwrap();
     old["graph"]["clusters"][0]["inputs"][0]["key"] = json!("points");
-    old["graph"]["clusters"][0]["inputs"][0]["additional_targets"][0]["key"] =
-        json!("points");
+    old["graph"]["clusters"][0]["inputs"][0]["additional_targets"][0]["key"] = json!("points");
     let loaded = decode(&old).unwrap();
     assert_eq!(loaded, expected);
     let bytes = persistence::encode_normal_copy(&loaded).unwrap();
@@ -186,7 +185,11 @@ fn broken_nested_payload_is_rejected_on_read_and_before_save() {
     let bad_bytes = serde_json::to_vec(&old).unwrap();
     let source = temp.0.join("broken.morph");
     fs::write(&source, &bad_bytes).unwrap();
-    assert!(persistence::load(&source).unwrap_err().contains("内部データ"));
+    assert!(
+        persistence::load(&source)
+            .unwrap_err()
+            .contains("内部データ")
+    );
     assert_eq!(fs::read(&source).unwrap(), bad_bytes);
 
     project.graph.clusters[0]
@@ -206,8 +209,7 @@ fn broken_nested_payload_is_rejected_on_read_and_before_save() {
 fn invalid_nested_annotation_cannot_be_serialized_or_opened() {
     let (mut project, _) = nested_fixed_project();
     let mut old = serde_json::to_value(&project).unwrap();
-    old["graph"]["clusters"][0]["graph"]["notes"][0]["position"] =
-        json!([1_000_001.0, 0.0]);
+    old["graph"]["clusters"][0]["graph"]["notes"][0]["position"] = json!([1_000_001.0, 0.0]);
     assert!(decode(&old).unwrap_err().contains("メモの位置"));
     project.graph.clusters[0].graph.notes[0].position[0] = f32::NAN;
     assert!(persistence::encode_normal_copy(&project).is_err());
