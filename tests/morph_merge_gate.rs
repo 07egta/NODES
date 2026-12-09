@@ -61,7 +61,10 @@ fn ordinary_file_and_primary_only_migration_preserve_independent_oracles() {
             .unwrap();
         let returned_bytes = persistence::encode_normal_copy(&returned).unwrap();
         assert_eq!(parse(&returned_bytes), parse(fixture));
-        assert!(persistence::same_parameter_bits(&doc.graph, &returned.graph));
+        assert!(persistence::same_parameter_bits(
+            &doc.graph,
+            &returned.graph
+        ));
         assert_eq!(fs::read(source).unwrap(), fixture);
     }
     let doc = persistence::decode_project(OLD).unwrap();
