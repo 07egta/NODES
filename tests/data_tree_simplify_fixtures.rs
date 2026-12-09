@@ -43,7 +43,12 @@ fn assert_simplify(input: Tree, expected: Tree) {
     let mut graph = Graph::default();
     let id = graph.add(NodeKind::SimplifyTree, [0., 0.]).unwrap();
     assert_eq!(
-        run_tree(graph.node(id).unwrap(), &[input.clone()], &|| false).unwrap(),
+        run_tree(
+            graph.node(id).unwrap(),
+            std::slice::from_ref(&input),
+            &|| false,
+        )
+        .unwrap(),
         expected
     );
     assert_eq!(input, before);
