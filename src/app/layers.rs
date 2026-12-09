@@ -101,11 +101,7 @@ impl LayerBook {
     }
 
     fn rename(&mut self, id: LayerId, name: &str) -> Result<(), &'static str> {
-        let parent = self
-            .layers
-            .get(&id)
-            .ok_or("レイヤーがありません。")?
-            .parent;
+        let parent = self.layers.get(&id).ok_or("レイヤーがありません。")?.parent;
         let name = self.valid_name(name, parent, Some(id))?;
         self.layers.get_mut(&id).expect("validated id").name = name;
         Ok(())
@@ -122,11 +118,7 @@ impl LayerBook {
         false
     }
 
-    fn move_to(
-        &mut self,
-        id: LayerId,
-        parent: Option<LayerId>,
-    ) -> Result<bool, &'static str> {
+    fn move_to(&mut self, id: LayerId, parent: Option<LayerId>) -> Result<bool, &'static str> {
         let layer = self.layers.get(&id).ok_or("レイヤーがありません。")?;
         if id == DEFAULT_LAYER {
             return Err("既定レイヤーは移動できません。");
@@ -344,7 +336,9 @@ impl Layers {
             .default_width(460.)
             .show(ctx, |ui| {
                 ui.label("この作品を開いている間のみ有効 · 保存・出力・ノード接続は変更しません。");
-                ui.label("分類単位：生成元ノードの全出力。色は一覧用、ロックは3D選択・ケージ編集用。");
+                ui.label(
+                    "分類単位：生成元ノードの全出力。色は一覧用、ロックは3D選択・ケージ編集用。",
+                );
                 ui.horizontal(|ui| {
                     ui.label("検索");
                     ui.text_edit_singleline(&mut self.query);
@@ -410,7 +404,11 @@ impl Layers {
                                         "非表示"
                                     });
                                     if flags.locked {
-                                        ui.label(if layer.locked { "ロック" } else { "ロック (親)" });
+                                        ui.label(if layer.locked {
+                                            "ロック"
+                                        } else {
+                                            "ロック (親)"
+                                        });
                                     }
                                 });
                             });
@@ -486,7 +484,10 @@ impl Layers {
                             .clicked();
                         let to_root = ui.button("最上位へ").clicked();
                         if to_parent || to_root {
-                            match self.book.move_to(source, if to_root { None } else { target }) {
+                            match self
+                                .book
+                                .move_to(source, if to_root { None } else { target })
+                            {
                                 Ok(did_change) => {
                                     changed |= did_change;
                                     self.move_source = None;
@@ -625,10 +626,16 @@ mod tests {
         let original = graph.clone();
         let mut layers = Layers::default();
         let layer = layers.book.add("部品", None).unwrap();
-        assert!(layers.book.assign(&graph, &BTreeSet::from([a, b, u64::MAX]), layer));
+        assert!(
+            layers
+                .book
+                .assign(&graph, &BTreeSet::from([a, b, u64::MAX]), layer)
+        );
         assert_eq!(layers.book.membership.len(), 2);
         assert!(!layers.book.assign(&graph, &BTreeSet::from([a]), layer));
-        layers.book.set_flags(&BTreeSet::from([layer]), None, Some(true));
+        layers
+            .book
+            .set_flags(&BTreeSet::from([layer]), None, Some(true));
         assert!(layers.visible(a));
         assert!(!layers.selectable(a));
         assert_eq!(graph, original);
