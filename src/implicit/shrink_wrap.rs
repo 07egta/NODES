@@ -125,7 +125,10 @@ impl Work<'_> {
     fn check(&self) -> Result<(), String> {
         cancelled(self.stop)?;
         if self.stopped.get() {
-            return Err("ShrinkWrap の距離評価上限を超えました。入力を減らすか分解能を下げてください。".into());
+            return Err(
+                "ShrinkWrap の距離評価上限を超えました。入力を減らすか分解能を下げてください。"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -186,7 +189,11 @@ impl Grid {
     }
 
     fn coord(&self, i: usize) -> [usize; 3] {
-        [i % self.side, i / self.side % self.side, i / self.side.pow(2)]
+        [
+            i % self.side,
+            i / self.side % self.side,
+            i / self.side.pow(2),
+        ]
     }
 
     fn index(&self, [x, y, z]: [usize; 3]) -> usize {
@@ -198,7 +205,9 @@ impl Grid {
     }
 
     fn boundary(&self, i: usize) -> bool {
-        self.coord(i).into_iter().any(|v| v == 0 || v + 1 == self.side)
+        self.coord(i)
+            .into_iter()
+            .any(|v| v == 0 || v + 1 == self.side)
     }
 
     fn neighbours(&self, i: usize) -> [Option<usize>; 6] {
@@ -270,8 +279,7 @@ impl Grid {
                     while count > 0 {
                         let v = sites[count - 1];
                         let delta = (q - v) as f64;
-                        s = (f - values[base + v * stride]) / (2. * delta)
-                            + (q + v) as f64 * 0.5;
+                        s = (f - values[base + v * stride]) / (2. * delta) + (q + v) as f64 * 0.5;
                         if s > breaks[count - 1] {
                             break;
                         }
@@ -308,18 +316,17 @@ fn check_options(o: WrapOptions) -> Result<(), String> {
         || o.closing_radius < 0.
         || !o.point_radius.is_finite()
         || o.point_radius < 0.
-        || o.max_sample_deviation.is_some_and(|v| !v.is_finite() || v < 0.)
+        || o.max_sample_deviation
+            .is_some_and(|v| !v.is_finite() || v < 0.)
     {
-        return Err("ShrinkWrap の分解能（16〜64）、半径、オフセットまたは偏差上限が無効です。".into());
+        return Err(
+            "ShrinkWrap の分解能（16〜64）、半径、オフセットまたは偏差上限が無効です。".into(),
+        );
     }
     Ok(())
 }
 
-fn inside_closed(
-    p: P,
-    meshes: &[solidcraft_geom::Mesh],
-    work: &Work<'_>,
-) -> Result<bool, String> {
+fn inside_closed(p: P, meshes: &[solidcraft_geom::Mesh], work: &Work<'_>) -> Result<bool, String> {
     let p = Vec3::from(p);
     for mesh in meshes {
         // Existing three-skew-ray majority parity, used only for closed shells.
@@ -341,7 +348,10 @@ fn deviations(
 ) -> Result<SampleDeviation, String> {
     let mut result = SampleDeviation::default();
     let mut sum2 = 0.;
-    for primitive in samples.iter().step_by(samples.len().div_ceil(SAMPLE_LIMIT).max(1)) {
+    for primitive in samples
+        .iter()
+        .step_by(samples.len().div_ceil(SAMPLE_LIMIT).max(1))
+    {
         let (points, count) = primitive.samples();
         for p in points.into_iter().take(count) {
             let mut best = f64::INFINITY;
@@ -371,7 +381,8 @@ fn combine(a: SampleDeviation, b: SampleDeviation) -> SampleDeviation {
         rms: if count == 0 {
             0.
         } else {
-            ((a.rms * a.rms * a.count as f64 + b.rms * b.rms * b.count as f64) / count as f64).sqrt()
+            ((a.rms * a.rms * a.count as f64 + b.rms * b.rms * b.count as f64) / count as f64)
+                .sqrt()
         },
     }
 }
@@ -392,7 +403,11 @@ pub fn shrink_wrap(
     if options.cavities == Cavities::Preserve && !points.is_empty() {
         return Err("空洞保持には閉じたメッシュが必要です。点群から空洞を推定できません。".into());
     }
-    let work = Work { used: Cell::new(0), stopped: Cell::new(false), stop };
+    let work = Work {
+        used: Cell::new(0),
+        stopped: Cell::new(false),
+        stop,
+    };
     let mut input_count = points.len();
     let mut vertex_count = points.len();
     if input_count > MAX_INPUT || meshes.len() > 1024 {
@@ -431,7 +446,11 @@ pub fn shrink_wrap(
     let centre = [centre.x, centre.y, centre.z];
     let size = bounds.size();
     let half = size.x.max(size.y).max(size.z) * 0.5;
-    let point_radius = if points.is_empty() { 0. } else { options.point_radius };
+    let point_radius = if points.is_empty() {
+        0.
+    } else {
+        options.point_radius
+    };
     // At least four cells of margin on every side, including the support band.
     let extent = (half + options.closing_radius + point_radius + options.offset.abs())
         / (1. - 8. / options.resolution as f64);
@@ -440,7 +459,10 @@ pub fn shrink_wrap(
     }
     let local = |p: P| std::array::from_fn(|i| (p[i] - centre[i]) / extent);
     let world = |p: P| std::array::from_fn(|i| centre[i] + p[i] * extent);
-    let grid = Grid { side: options.resolution + 2, pitch: 2. / options.resolution as f64 };
+    let grid = Grid {
+        side: options.resolution + 2,
+        pitch: 2. / options.resolution as f64,
+    };
     let closing = options.closing_radius / extent;
     let offset = options.offset / extent;
     let coverage = 0.875 * grid.pitch;
@@ -453,7 +475,10 @@ pub fn shrink_wrap(
     for input in meshes {
         let vertices: Vec<P> = input.vertices.iter().copied().map(local).collect();
         if options.cavities == Cavities::Preserve {
-            let mesh = Mesh { vertices: vertices.clone(), triangles: input.triangles.clone() };
+            let mesh = Mesh {
+                vertices: vertices.clone(),
+                triangles: input.triangles.clone(),
+            };
             let report = audit(&mesh, stop)?;
             if !report.closed_oriented() || report.duplicate_vertices > 0 {
                 return Err("空洞保持には重複のない閉じた多様体メッシュが必要です。".into());
@@ -480,7 +505,15 @@ pub fn shrink_wrap(
         }
     }
     let triangles = Source::new(triangles, &work)?;
-    let cloud = Source::new(points.iter().copied().map(local).map(Primitive::Point).collect(), &work)?;
+    let cloud = Source::new(
+        points
+            .iter()
+            .copied()
+            .map(local)
+            .map(Primitive::Point)
+            .collect(),
+        &work,
+    )?;
     if triangles.primitives.is_empty() && cloud.primitives.is_empty() {
         return Err("ShrinkWrap に有効な面または点がありません。".into());
     }
@@ -580,7 +613,10 @@ pub fn shrink_wrap(
         return Err("ShrinkWrap の結果がメッシュ上限を超えました。".into());
     }
     let output = Source::new(
-        mesh.triangles.iter().map(|t| Primitive::Triangle(t.map(|id| mesh.vertices[id as usize]))).collect(),
+        mesh.triangles
+            .iter()
+            .map(|t| Primitive::Triangle(t.map(|id| mesh.vertices[id as usize])))
+            .collect(),
         &work,
     )?;
     let source_to_wrap = combine(
@@ -588,9 +624,10 @@ pub fn shrink_wrap(
         deviations(&cloud.primitives, &[&output], extent, &work)?,
     );
     let wrap_to_source = deviations(&output.primitives, &[&triangles, &cloud], extent, &work)?;
-    if options.max_sample_deviation.is_some_and(|limit| {
-        source_to_wrap.max.max(wrap_to_source.max) > limit
-    }) {
+    if options
+        .max_sample_deviation
+        .is_some_and(|limit| source_to_wrap.max.max(wrap_to_source.max) > limit)
+    {
         return Err(format!(
             "ShrinkWrap の標本偏差が上限を超えました（入力→外殻 {:.6}、外殻→入力 {:.6}）。",
             source_to_wrap.max, wrap_to_source.max
@@ -621,15 +658,32 @@ mod tests {
 
     fn cube(half: f64, center: P) -> Mesh {
         let vertices = [
-            [-1., -1., -1.], [1., -1., -1.], [1., 1., -1.], [-1., 1., -1.],
-            [-1., -1., 1.], [1., -1., 1.], [1., 1., 1.], [-1., 1., 1.],
-        ].map(|p| std::array::from_fn(|i| center[i] + half * p[i])).to_vec();
+            [-1., -1., -1.],
+            [1., -1., -1.],
+            [1., 1., -1.],
+            [-1., 1., -1.],
+            [-1., -1., 1.],
+            [1., -1., 1.],
+            [1., 1., 1.],
+            [-1., 1., 1.],
+        ]
+        .map(|p| std::array::from_fn(|i| center[i] + half * p[i]))
+        .to_vec();
         Mesh {
             vertices,
             triangles: vec![
-                [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
-                [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
-                [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
             ],
         }
     }
@@ -639,25 +693,44 @@ mod tests {
     }
 
     fn options() -> WrapOptions {
-        WrapOptions { resolution: 32, ..Default::default() }
+        WrapOptions {
+            resolution: 32,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn distance_transform_matches_brute_force() {
-        let grid = Grid { side: 5, pitch: 0.4 };
-        let work = Work { used: Cell::new(0), stopped: Cell::new(false), stop: &|| false };
+        let grid = Grid {
+            side: 5,
+            pitch: 0.4,
+        };
+        let work = Work {
+            used: Cell::new(0),
+            stopped: Cell::new(false),
+            stop: &|| false,
+        };
         let mut occupied = vec![false; grid.len()];
-        let seeds = [grid.index([0, 1, 2]), grid.index([3, 2, 4]), grid.index([4, 4, 0])];
+        let seeds = [
+            grid.index([0, 1, 2]),
+            grid.index([3, 2, 4]),
+            grid.index([4, 4, 0]),
+        ];
         for &s in &seeds {
             occupied[s] = true;
         }
         let result = grid.squared_distances(&occupied, true, &work).unwrap();
         for (i, &actual) in result.iter().enumerate() {
             let p = grid.coord(i);
-            let expected = seeds.iter().map(|&j| {
-                let q = grid.coord(j);
-                (0..3).map(|k| (p[k] as f64 - q[k] as f64).powi(2)).sum::<f64>()
-            }).fold(f64::INFINITY, f64::min);
+            let expected = seeds
+                .iter()
+                .map(|&j| {
+                    let q = grid.coord(j);
+                    (0..3)
+                        .map(|k| (p[k] as f64 - q[k] as f64).powi(2))
+                        .sum::<f64>()
+                })
+                .fold(f64::INFINITY, f64::min);
             assert_eq!(actual, expected);
         }
     }
@@ -667,18 +740,41 @@ mod tests {
         let input = cube(1., [20., -10., 5.]);
         let base = shrink_wrap(&[&input], &[], options(), &|| false).unwrap();
         let expanded = shrink_wrap(
-            &[&input], &[], WrapOptions { offset: 0.2, ..options() }, &|| false,
-        ).unwrap();
+            &[&input],
+            &[],
+            WrapOptions {
+                offset: 0.2,
+                ..options()
+            },
+            &|| false,
+        )
+        .unwrap();
         let inset = shrink_wrap(
-            &[&input], &[], WrapOptions { offset: -0.2, ..options() }, &|| false,
-        ).unwrap();
+            &[&input],
+            &[],
+            WrapOptions {
+                offset: -0.2,
+                ..options()
+            },
+            &|| false,
+        )
+        .unwrap();
         assert!(audit(&base.mesh, &|| false).unwrap().closed_oriented());
         assert!(base.source_to_wrap.max < 2.5 * base.voxel_size);
         assert!(base.wrap_to_source.max < 2.5 * base.voxel_size);
         assert!(volume(&inset) < volume(&base) && volume(&base) < volume(&expanded));
-        assert!(shrink_wrap(
-            &[&input], &[], WrapOptions { max_sample_deviation: Some(0.), ..options() }, &|| false,
-        ).is_err());
+        assert!(
+            shrink_wrap(
+                &[&input],
+                &[],
+                WrapOptions {
+                    max_sample_deviation: Some(0.),
+                    ..options()
+                },
+                &|| false,
+            )
+            .is_err()
+        );
     }
 
     // Separate each face by a margin, so no original edge topology is shared.
@@ -690,16 +786,21 @@ mod tests {
             ids.sort_unstable();
             ids.dedup();
             let center: P = std::array::from_fn(|axis| {
-                ids.iter().map(|&i| original.vertices[i as usize][axis]).sum::<f64>() / 4.
+                ids.iter()
+                    .map(|&i| original.vertices[i as usize][axis])
+                    .sum::<f64>()
+                    / 4.
             });
             let start = damaged.vertices.len() as u32;
             damaged.vertices.extend(ids.iter().map(|&i| {
                 let p = original.vertices[i as usize];
                 std::array::from_fn(|axis| center[axis] + (1. - gap) * (p[axis] - center[axis]))
             }));
-            damaged.triangles.extend(pair.iter().map(|t| t.map(|id| {
-                start + ids.iter().position(|&v| v == id).unwrap() as u32
-            })));
+            damaged
+                .triangles
+                .extend(pair.iter().map(|t| {
+                    t.map(|id| start + ids.iter().position(|&v| v == id).unwrap() as u32)
+                }));
         }
         damaged
     }
@@ -722,7 +823,10 @@ mod tests {
         let closed = shrink_wrap(
             &[&input],
             &[],
-            WrapOptions { closing_radius: 0.1, ..options() },
+            WrapOptions {
+                closing_radius: 0.1,
+                ..options()
+            },
             &|| false,
         )
         .unwrap();
@@ -738,7 +842,10 @@ mod tests {
         let r = shrink_wrap(
             &[],
             &[p],
-            WrapOptions { point_radius: 1., ..options() },
+            WrapOptions {
+                point_radius: 1.,
+                ..options()
+            },
             &|| false,
         )
         .unwrap();
@@ -755,10 +862,22 @@ mod tests {
         let inner = cube(0.9, [0.; 3]);
         let start = outer.vertices.len() as u32;
         outer.vertices.extend(inner.vertices);
-        outer.triangles.extend(inner.triangles.into_iter().map(|[a, b, c]| [a + start, c + start, b + start]));
+        outer.triangles.extend(
+            inner
+                .triangles
+                .into_iter()
+                .map(|[a, b, c]| [a + start, c + start, b + start]),
+        );
         let keep = shrink_wrap(
-            &[&outer], &[], WrapOptions { cavities: Cavities::Preserve, ..options() }, &|| false,
-        ).unwrap();
+            &[&outer],
+            &[],
+            WrapOptions {
+                cavities: Cavities::Preserve,
+                ..options()
+            },
+            &|| false,
+        )
+        .unwrap();
         let fill = shrink_wrap(&[&outer], &[], options(), &|| false).unwrap();
         assert!(keep.preserved_air_regions > 0);
         assert!(volume(&fill) > volume(&keep) + 1.);
@@ -769,7 +888,10 @@ mod tests {
         let a = cube(0.7, [-1.5, 0., 0.]);
         let b = cube(0.7, [1.5, 0., 0.]);
         let points = [[0., 2., 0.], [0., 2.1, 0.], [0.1, 2., 0.]];
-        let o = WrapOptions { point_radius: 0.25, ..options() };
+        let o = WrapOptions {
+            point_radius: 0.25,
+            ..options()
+        };
         let r = shrink_wrap(&[&a, &b], &points, o, &|| false).unwrap();
         let again = shrink_wrap(&[&a, &b], &points, o, &|| false).unwrap();
         assert_eq!(r.mesh, again.mesh);
@@ -790,6 +912,18 @@ mod tests {
         assert!(shrink_wrap(&[&m], &[], options(), &|| false).is_err());
         assert!(shrink_wrap(&[], &[[f64::NAN, 0., 0.]], options(), &|| false).is_err());
         assert!(shrink_wrap(&[], &[], options(), &|| false).is_err());
-        assert!(shrink_wrap(&[], &[[0.; 3]], WrapOptions { point_radius: 1., cavities: Cavities::Preserve, ..options() }, &|| false).is_err());
+        assert!(
+            shrink_wrap(
+                &[],
+                &[[0.; 3]],
+                WrapOptions {
+                    point_radius: 1.,
+                    cavities: Cavities::Preserve,
+                    ..options()
+                },
+                &|| false
+            )
+            .is_err()
+        );
     }
 }
