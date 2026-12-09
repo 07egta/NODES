@@ -5810,6 +5810,100 @@ mod save_shortcut_ui_tests {
     }
 
     #[test]
+    fn viewport_grid_display_controls_leave_canvas_snap_and_project_unchanged() {
+        fn label(shape: &egui::Shape, clip: egui::Rect, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == caption => {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| label(s, clip, caption)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-grid-display-test.png")),
+        );
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.viewport.controls(ui));
+                },
+            )
+        };
+        let saved = serde_json::to_vec(&app.project).unwrap();
+        let selection = app.canvas.selected.clone();
+        let dirty = app.dirty;
+        let revision = app.revision;
+        let undo = app.history.can_undo();
+
+        for snap in [false, true] {
+            app.canvas.snap = snap;
+            app.canvas.hide_grid = !snap;
+            app.viewport.show_grid = true;
+            app.viewport.show_axes = true;
+            for grid in [false, true] {
+                app.execute_command(CommandAction::ToggleViewportGrid, &ctx);
+                assert_eq!(app.viewport.show_grid, grid);
+                assert!(app.viewport.show_axes);
+                assert_eq!(app.canvas.snap, snap);
+                assert_eq!(app.canvas.hide_grid, !snap);
+            }
+
+            for (caption, grid, axes) in [
+                ("XYZ方向表示", true, false),
+                ("グリッド", false, false),
+                ("XYZ方向表示", false, true),
+                ("グリッド", true, true),
+            ] {
+                let _ = frame(&mut app, vec![]);
+                let output = frame(&mut app, vec![]);
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| label(&s.shape, s.clip_rect, caption))
+                    .expect("visible viewport checkbox");
+                let _ = frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    let _ = frame(
+                        &mut app,
+                        vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+                assert_eq!(
+                    (app.viewport.show_grid, app.viewport.show_axes),
+                    (grid, axes)
+                );
+                assert_eq!(app.canvas.snap, snap);
+                assert_eq!(app.canvas.hide_grid, !snap);
+                assert_eq!(app.canvas.selected, selection);
+                assert_eq!(serde_json::to_vec(&app.project).unwrap(), saved);
+                assert_eq!(app.dirty, dirty);
+                assert_eq!(app.revision, revision);
+                assert_eq!(app.history.can_undo(), undo);
+            }
+        }
+    }
+
+    #[test]
     fn native_close_confirmation_takes_keys_away_from_open_command_palette() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
