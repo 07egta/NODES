@@ -378,7 +378,8 @@ mod tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        center = delete_button(ui, &mut project, &mut selection).0.rect.center();
+                        let (response, _) = delete_button(ui, &mut project, &mut selection);
+                        center = response.rect.center();
                     });
                 },
             );
