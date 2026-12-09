@@ -292,10 +292,23 @@ fn ctrl_d_connected_selection_keeps_only_original_inbound_external_routes() {
     assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
 
     // Rewire only the copied Add input; the original wiring is independent.
-    let copied = graph.node_mut(b2).unwrap();
-    copied.inputs.insert("a".into(), outside);
+    graph.connect(outside, b2, "a").unwrap();
     assert_eq!(evaluated_number(graph, b2), 22.);
     assert_eq!(evaluated_number(graph, b), 18.25);
     assert_eq!(&graph.nodes[..before.nodes.len()], before.nodes.as_slice());
+
+    // Reverse isolation: editing the original source does not change
+    // the copied calculation. Shared external input is still intentional.
+    graph.node_mut(a).unwrap().params.insert("value".into(), -2.);
+    assert_eq!(evaluated_number(graph, b), 9.);
+    assert_eq!(evaluated_number(graph, b2), 22.);
+    graph.node_mut(outside).unwrap().params.insert("value".into(), 12.);
+    assert_eq!(evaluated_number(graph, b), 10.);
+    assert_eq!(evaluated_number(graph, b2), 24.);
+    assert_eq!(graph.node(a2).unwrap().params["value"], 20.);
+    assert_eq!(graph.node(b).unwrap().inputs["a"], a);
+    assert_eq!(graph.node(b2).unwrap().inputs["a"], outside);
+    assert_eq!(graph.node(sink).unwrap().inputs["a"], b);
+    assert_eq!(app.canvas.selected, BTreeSet::from([a2, b2]));
     graph.validate().unwrap();
 }

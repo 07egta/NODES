@@ -34,6 +34,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod release_info;
 
 struct ComputeRequest {
     revision: u64,
@@ -2275,6 +2276,8 @@ impl NodesApp {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
+                            ui.separator();
+                            release_info::show(ui);
                         });
                         ui.separator();
                         if melt::tool_button(
@@ -3324,6 +3327,22 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button("表示切替")
+                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
+                                .clicked()
+                            {
+                                self.viewport.wireframe = !self.viewport.wireframe;
+                            }
+                            let current = if self.viewport.wireframe {
+                                "現在: ワイヤー（面＋辺）"
+                            } else {
+                                "現在: シェーディング"
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses
@@ -6662,6 +6681,84 @@ mod tests {
     }
 
     #[test]
+    fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
+        let mut graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        for i in 0..50 {
+            let id = graph.add(NodeKind::Number, [i as f32 * 10.0, 0.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("value".into(), i as f64);
+            selected.insert(id);
+        }
+        let mut project = Project::new("batch", graph.clone());
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+        let mut recalc_count = 0usize;
+
+        // Press: begin gesture.
+        edits.begin(&project, true);
+        // First changed frame: apply batch edit to all 50 nodes at once.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.0,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate, "batch param change must trigger recalculation");
+        recalc_count += usize::from(recalculate);
+        assert!(
+            !history.can_undo(),
+            "drag in progress must not commit undo yet"
+        );
+
+        // Second changed frame: drag moves to a different value.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            12.5,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate);
+        recalc_count += usize::from(recalculate);
+        assert!(!history.can_undo(), "still dragging: no undo commit yet");
+
+        // Release frame: no value change, pointer up.
+        let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+        assert!(!edited);
+        assert!(!recalculate);
+        assert_eq!(
+            recalc_count, 2,
+            "one recalc per changed frame, not per node"
+        );
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+
+        // All 50 nodes got the final value.
+        for id in &selected {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], 12.5);
+        }
+
+        // Single undo restores the whole selection to original values.
+        assert!(history.undo(&mut project));
+        for (i, id) in selected.iter().enumerate() {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], i as f64);
+        }
+        assert!(
+            !history.can_undo(),
+            "only one undo entry for the whole batch drag"
+        );
+    }
+
+    #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
@@ -6920,6 +7017,70 @@ mod tests {
         let before = graph.clone();
         assert!(insert_nodes(&mut graph, &[node], [0., 0.], false).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
+        let mut project = Project::new("メモ編集", Graph::default());
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
+        let initial_nodes = project.graph.nodes.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        let index = annotations::add_note(&mut project.graph, "", [20., 40.]).unwrap();
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
+            tracker.begin(&project, false);
+            project.graph.notes[index].text = text;
+            assert_eq!(
+                tracker.finish(&project, false, false, &mut history),
+                (true, false)
+            );
+        }
+        tracker.begin(&project, true);
+        project.graph.notes[index].position = [100., -30.];
+        assert_eq!(
+            tracker.finish(&project, true, false, &mut history),
+            (true, false)
+        );
+        tracker.begin(&project, false);
+        project.graph.notes[index].position = [110., -35.];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph.nodes, initial_nodes);
+        assert!(project.graph.validate().is_ok());
+
+        // An unchanged annotation is neither a document edit nor a calculation.
+        tracker.begin(&project, false);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+        // Positive control: a real input change still schedules evaluation.
+        tracker.begin(&project, false);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, true)
+        );
     }
 
     #[test]
