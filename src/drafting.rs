@@ -111,8 +111,14 @@ pub enum Tolerance {
     #[default]
     None,
     Symmetric(f64),
-    Deviation { lower: f64, upper: f64 },
-    Limits { lower: f64, upper: f64 },
+    Deviation {
+        lower: f64,
+        upper: f64,
+    },
+    Limits {
+        lower: f64,
+        upper: f64,
+    },
 }
 
 /// Reusable annotation style. Sizes are in paper mm, not model mm.
@@ -294,9 +300,7 @@ fn check_projection(view: &ViewFrame, delta: Vec2, mapped: Vec2) -> Result<()> {
 }
 
 fn plain_text(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= MAX_TEXT_BYTES
-        && s.chars().all(|c| !c.is_control() || c == '\n')
+    !s.is_empty() && s.len() <= MAX_TEXT_BYTES && s.chars().all(|c| !c.is_control() || c == '\n')
 }
 
 fn affix(s: &str) -> bool {
@@ -367,10 +371,17 @@ impl Style {
         let body = match self.tolerance {
             Tolerance::None => format!("{symbol}{nominal}"),
             Tolerance::Symmetric(v) => {
-                format!("{symbol}{nominal} ±{}", self.decimal(v, self.tolerance_decimals))
+                format!(
+                    "{symbol}{nominal} ±{}",
+                    self.decimal(v, self.tolerance_decimals)
+                )
             }
             Tolerance::Deviation { lower, upper } => {
-                format!("{symbol}{nominal} {}/{}", self.signed(upper), self.signed(lower))
+                format!(
+                    "{symbol}{nominal} {}/{}",
+                    self.signed(upper),
+                    self.signed(lower)
+                )
             }
             Tolerance::Limits { lower, upper } => {
                 let hi = value + upper;
@@ -393,11 +404,7 @@ fn half_extent(half: Vec2, dir: Vec2) -> f64 {
     half.x * dir.x.abs() + half.y * dir.y.abs()
 }
 
-fn text_half(
-    label: &str,
-    style: &Style,
-    measure: &impl Fn(&str, f64) -> Vec2,
-) -> Result<Vec2> {
+fn text_half(label: &str, style: &Style, measure: &impl Fn(&str, f64) -> Vec2) -> Result<Vec2> {
     if !plain_text(label) {
         return Err(DraftError::InvalidText);
     }
@@ -475,8 +482,7 @@ impl Annotation {
                 let label = style.label(value, MeasureUnit::Millimetre, "")?;
                 let half = text_half(&label, style, measure)?;
                 let frame = DimFrame::Linear { p0, p1, dir };
-                let mut geometry =
-                    dim_layout(&frame, Some(Vec2::new(0.0, *offset_mm)), px, half);
+                let mut geometry = dim_layout(&frame, Some(Vec2::new(0.0, *offset_mm)), px, half);
                 // The short-span branch draws an unbroken dimension line. Move the
                 // label clear of it, rather than obscuring the dimension value.
                 if span <= 2.0 * style.arrow_mm + 2.0 * (half_extent(half, dir) + gap(style)) {
@@ -484,7 +490,12 @@ impl Annotation {
                     let side = if *offset_mm < 0.0 { -1.0 } else { 1.0 };
                     geometry.text += n * (side * (half_extent(half, n) + gap(style)));
                 }
-                (Some((value, MeasureUnit::Millimetre)), label, geometry, half)
+                (
+                    Some((value, MeasureUnit::Millimetre)),
+                    label,
+                    geometry,
+                    half,
+                )
             }
             Self::Angular {
                 vertex,
@@ -498,7 +509,10 @@ impl Annotation {
                 let b = resolve(*end, source)?;
                 let mut d0 = unit(a - v)?;
                 let d1 = unit(b - v)?;
-                let mut sweep = d0.cross(d1).atan2(d0.dot(d1)).rem_euclid(std::f64::consts::TAU);
+                let mut sweep = d0
+                    .cross(d1)
+                    .atan2(d0.dot(d1))
+                    .rem_euclid(std::f64::consts::TAU);
                 if *mode == AngleMode::Minor && sweep > std::f64::consts::PI {
                     d0 = d1;
                     sweep = std::f64::consts::TAU - sweep;
@@ -529,7 +543,11 @@ impl Annotation {
                 clearance_mm,
             } => {
                 let (center, radius, arc) = match source(*circle) {
-                    Some(Feature::Circle { center, radius, arc }) => (model(center)?, radius, arc),
+                    Some(Feature::Circle {
+                        center,
+                        radius,
+                        arc,
+                    }) => (model(center)?, radius, arc),
                     Some(_) => return Err(DraftError::WrongFeatureType(*circle)),
                     None => return Err(DraftError::MissingFeature(*circle)),
                 };
@@ -567,7 +585,12 @@ impl Annotation {
                 let offset =
                     dir * (paper_radius + *clearance_mm + half_extent(half, dir) + gap(style));
                 let geometry = dim_layout(&frame, Some(offset), px, half);
-                (Some((value, MeasureUnit::Millimetre)), label, geometry, half)
+                (
+                    Some((value, MeasureUnit::Millimetre)),
+                    label,
+                    geometry,
+                    half,
+                )
             }
             Self::Ordinate {
                 datum,
@@ -590,14 +613,14 @@ impl Annotation {
                     Axis::X => Vec2::new(0.0, leader_mm.y),
                     Axis::Y => Vec2::new(leader_mm.x, 0.0),
                 };
-                let geometry = leader_layout(
-                    anchor,
-                    anchor + elbow,
-                    anchor + *leader_mm,
+                let geometry =
+                    leader_layout(anchor, anchor + elbow, anchor + *leader_mm, half, style)?;
+                (
+                    Some((value, MeasureUnit::Millimetre)),
+                    label,
+                    geometry,
                     half,
-                    style,
-                )?;
-                (Some((value, MeasureUnit::Millimetre)), label, geometry, half)
+                )
             }
             Self::Leader {
                 anchor,
@@ -767,7 +790,9 @@ mod tests {
                 mode,
                 radius_mm: 20.0,
             };
-            let r = a.layout(&view(), &|_| None, &Style::default(), &metrics).unwrap();
+            let r = a
+                .layout(&view(), &|_| None, &Style::default(), &metrics)
+                .unwrap();
             near(r.measured.unwrap().0, expected);
             assert_eq!(r.geometry.arrows.len(), 2);
             for (tip, _) in r.geometry.arrows {
@@ -779,7 +804,10 @@ mod tests {
 
     #[test]
     fn radial_value_and_rim_arrow_follow_circle_edits() {
-        let id = FeatureId { object: 1, feature: 2 };
+        let id = FeatureId {
+            object: 1,
+            feature: 2,
+        };
         for (diameter, multiplier, symbol) in [(false, 1.0, "R"), (true, 2.0, "Ø")] {
             let a = Annotation::Radial {
                 circle: id,
@@ -822,7 +850,9 @@ mod tests {
                 axis,
                 leader_mm: Vec2::new(10.0, 10.0),
             };
-            let r = a.layout(&view(), &|_| None, &Style::default(), &metrics).unwrap();
+            let r = a
+                .layout(&view(), &|_| None, &Style::default(), &metrics)
+                .unwrap();
             near(r.measured.unwrap().0, expected);
             assert_eq!(r.geometry.lines[0][1], elbow);
         }
@@ -838,7 +868,9 @@ mod tests {
             let annotations =
                 linear_series(&points, LinearMode::Horizontal, series, 10.0, 8.0).unwrap();
             for (a, value) in annotations.iter().zip(expected) {
-                let r = a.layout(&view(), &|_| None, &Style::default(), &metrics).unwrap();
+                let r = a
+                    .layout(&view(), &|_| None, &Style::default(), &metrics)
+                    .unwrap();
                 near(r.measured.unwrap().0, value);
             }
             if series == LinearSeries::Baseline {
@@ -855,24 +887,45 @@ mod tests {
         for (tolerance, label) in [
             (Tolerance::None, "12.35 mm"),
             (Tolerance::Symmetric(0.1), "12.35 ±0.10 mm"),
-            (Tolerance::Deviation { lower: -0.05, upper: 0.12 }, "12.35 +0.12/-0.05 mm"),
-            (Tolerance::Limits { lower: -0.05, upper: 0.12 }, "12.47 / 12.30 mm"),
+            (
+                Tolerance::Deviation {
+                    lower: -0.05,
+                    upper: 0.12,
+                },
+                "12.35 +0.12/-0.05 mm",
+            ),
+            (
+                Tolerance::Limits {
+                    lower: -0.05,
+                    upper: 0.12,
+                },
+                "12.47 / 12.30 mm",
+            ),
         ] {
-            let style = Style { tolerance, ..Style::default() };
+            let style = Style {
+                tolerance,
+                ..Style::default()
+            };
             let r = linear(LinearMode::Horizontal, p(12.3451, 0.0))
                 .layout(&view(), &|_| None, &style, &metrics)
                 .unwrap();
             assert_eq!(r.label, label);
             near(r.measured.unwrap().0, 12.3451);
         }
-        let style = Style { suppress_trailing_zeros: true, ..Style::default() };
+        let style = Style {
+            suppress_trailing_zeros: true,
+            ..Style::default()
+        };
         assert_eq!(style.decimal(-0.00001, 2), "0");
         assert_eq!(style.decimal(10.50, 2), "10.5");
     }
 
     #[test]
     fn feature_changes_move_text_and_deleted_or_wrong_type_never_use_stale_values() {
-        let id = FeatureId { object: 2, feature: 1 };
+        let id = FeatureId {
+            object: 2,
+            feature: 1,
+        };
         let a = linear(LinearMode::Horizontal, PointRef::Feature(id));
         let style = Style::default();
         let run = |x| {
@@ -881,7 +934,8 @@ mod tests {
                 &|_| Some(Feature::Point(Vec2::new(x, 0.0))),
                 &style,
                 &metrics,
-            ).unwrap()
+            )
+            .unwrap()
         };
         let before = run(100.0);
         let after = run(120.0);
@@ -892,9 +946,16 @@ mod tests {
             Err(DraftError::MissingFeature(id))
         );
         assert_eq!(
-            a.layout(&view(), &|_| Some(Feature::Circle {
-                center: Vec2::ZERO, radius: 5.0, arc: None
-            }), &style, &metrics),
+            a.layout(
+                &view(),
+                &|_| Some(Feature::Circle {
+                    center: Vec2::ZERO,
+                    radius: 5.0,
+                    arc: None
+                }),
+                &style,
+                &metrics
+            ),
             Err(DraftError::WrongFeatureType(id))
         );
     }
@@ -907,7 +968,9 @@ mod tests {
             end_mm: Vec2::new(10.0, 10.0),
             text: "穴加工".into(),
         };
-        let r = a.layout(&view(), &|_| None, &Style::default(), &metrics).unwrap();
+        let r = a
+            .layout(&view(), &|_| None, &Style::default(), &metrics)
+            .unwrap();
         assert_eq!(r.label, "穴加工");
         assert_eq!(r.measured, None);
         assert_eq!(r.geometry.arrows[0], (Vec2::new(110.0, 100.0), -Vec2::Y));
@@ -917,7 +980,9 @@ mod tests {
             offset_mm: Vec2::new(3.0, 4.0),
             text: "仕上げ\n注意".into(),
         };
-        let r = a.layout(&view(), &|_| None, &Style::default(), &metrics).unwrap();
+        let r = a
+            .layout(&view(), &|_| None, &Style::default(), &metrics)
+            .unwrap();
         assert_eq!(r.geometry.text, Vec2::new(113.0, 104.0));
         assert!(r.geometry.lines.is_empty());
     }
@@ -947,12 +1012,24 @@ mod tests {
     fn invalid_inputs_fail_closed() {
         let a = linear(LinearMode::Horizontal, p(0.0, 10.0));
         let style = Style::default();
-        assert_eq!(a.layout(&view(), &|_| None, &style, &metrics), Err(DraftError::Degenerate));
+        assert_eq!(
+            a.layout(&view(), &|_| None, &style, &metrics),
+            Err(DraftError::Degenerate)
+        );
         let a = linear(LinearMode::Aligned, p(f64::NAN, 0.0));
-        assert_eq!(a.layout(&view(), &|_| None, &style, &metrics), Err(DraftError::InvalidGeometry));
+        assert_eq!(
+            a.layout(&view(), &|_| None, &style, &metrics),
+            Err(DraftError::InvalidGeometry)
+        );
         let a = linear(LinearMode::Aligned, p(10.0, 0.0));
-        let bad = Style { arrow_mm: f64::INFINITY, ..Style::default() };
-        assert_eq!(a.layout(&view(), &|_| None, &bad, &metrics), Err(DraftError::InvalidStyle));
+        let bad = Style {
+            arrow_mm: f64::INFINITY,
+            ..Style::default()
+        };
+        assert_eq!(
+            a.layout(&view(), &|_| None, &bad, &metrics),
+            Err(DraftError::InvalidStyle)
+        );
         assert_eq!(
             a.layout(&view(), &|_| None, &style, &|_, _| Vec2::ZERO),
             Err(DraftError::InvalidTextMetrics)
