@@ -333,8 +333,8 @@ mod tests {
                         let offset = index * 4;
                         for ch in 0..3 {
                             expected.rgba[offset + ch] =
-                                (wa * a.rgb[ch] + wb * b.rgb[ch] + wc * c.rgb[ch])
-                                    .clamp(0., 255.) as u8;
+                                (wa * a.rgb[ch] + wb * b.rgb[ch] + wc * c.rgb[ch]).clamp(0., 255.)
+                                    as u8;
                         }
                         expected.rgba[offset + 3] = 255;
                     }
@@ -356,17 +356,19 @@ mod tests {
                 .map(|i| {
                     let x = (i % 60) as f32 + if i % 10 < outside { 100. } else { 0. };
                     let y = (i / 60 % 60) as f32;
-                    tri([x, x + 3., x], [y, y, y + 3.], (i % 97) as f32, [8., 9., 10.])
+                    tri(
+                        [x, x + 3., x],
+                        [y, y, y + 3.],
+                        (i % 97) as f32,
+                        [8., 9., 10.],
+                    )
                 })
                 .collect();
             for count in [100_000, 1_000_000, 10_000_000] {
                 let mut frame = Frame::with_picking(64, 64);
                 let start = Instant::now();
                 for i in 0..count {
-                    frame.triangle_with_owner(
-                        black_box(faces[i % faces.len()]),
-                        (i + 1) as u32,
-                    );
+                    frame.triangle_with_owner(black_box(faces[i % faces.len()]), (i + 1) as u32);
                 }
                 let elapsed = start.elapsed();
                 black_box(frame.into_rgba_and_owners());
