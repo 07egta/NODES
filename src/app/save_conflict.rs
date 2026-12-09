@@ -310,7 +310,10 @@ mod tests {
         assert!(!f.app.dirty);
         assert_eq!(persistence::load(&f.path).unwrap().name, "edited");
         assert_eq!(fs::read(&f.backup).unwrap(), latest);
-        assert_eq!(f.app.file_source_bytes.as_ref(), Some(&fs::read(&f.path).unwrap()));
+        assert_eq!(
+            f.app.file_source_bytes.as_ref(),
+            Some(&fs::read(&f.path).unwrap())
+        );
         f.app.project.name = "next".into();
         f.app.dirty = true;
         assert!(f.app.save(false));
@@ -355,6 +358,85 @@ mod tests {
         assert_eq!(f.app.file_path.as_ref(), Some(&copy));
         assert_eq!(fs::read(&f.path).unwrap(), external);
         assert_eq!(fs::read(&f.backup).unwrap(), f.previous);
+    }
+
+    fn button_position(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(printed) if printed.galley.job.text == text => {
+                Some(printed.pos + printed.galley.size() / 2.0)
+            }
+            egui::Shape::Vec(shapes) => {
+                shapes.iter().find_map(|shape| button_position(shape, text))
+            }
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn modal_cancel_button_and_escape_keep_external_revision() {
+        for escape in [false, true] {
+            let mut f = Fixture::new();
+            persistence::save(&f.path, &project("external")).unwrap();
+            let external = fs::read(&f.path).unwrap();
+            f.pending();
+            f.app.after_save = Some(PendingAction::New);
+            let context = f.ctx.clone();
+            let frame = |app: &mut NodesApp, time, events| {
+                context.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 600.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| app.save_conflict_dialog(ctx),
+                )
+            };
+            frame(&mut f.app, 0.0, vec![]);
+            let output = frame(&mut f.app, 0.1, vec![]);
+            assert!(f.app.save_conflict.is_some());
+            if escape {
+                frame(
+                    &mut f.app,
+                    0.2,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Escape,
+                        physical_key: Some(egui::Key::Escape),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            } else {
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| button_position(&shape.shape, "取消"))
+                    .expect("visible Cancel button");
+                let click = |pressed| egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(
+                    &mut f.app,
+                    0.2,
+                    vec![egui::Event::PointerMoved(pos), click(true)],
+                );
+                assert!(f.app.save_conflict.is_some());
+                frame(&mut f.app, 0.3, vec![click(false)]);
+            }
+            assert!(f.app.save_conflict.is_none());
+            assert!(f.app.after_save.is_none());
+            assert!(f.app.dirty);
+            assert_eq!(f.app.project.name, "edited");
+            assert_eq!(fs::read(&f.path).unwrap(), external);
+            assert_eq!(fs::read(&f.backup).unwrap(), f.previous);
+        }
     }
 
     #[test]
