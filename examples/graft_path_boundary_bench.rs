@@ -21,7 +21,10 @@ impl ReferenceBuilder {
         if new && self.tree.branches.len() >= MAX_ITEMS {
             return Err("枝数の上限を超えました。".into());
         }
-        let count = self.items.checked_add(items.len()).ok_or("要素数のオーバーフロー")?;
+        let count = self
+            .items
+            .checked_add(items.len())
+            .ok_or("要素数のオーバーフロー")?;
         let mut weight = self.weight;
         if new {
             weight = weight.saturating_add(path.len() + 1);

@@ -1,7 +1,7 @@
 //! Independent Graft compatibility and stress fixtures.
 //! Kept separate from the scratch-path implementation in PR #1189.
 //! Native GH1 runtime comparison remains a manual compatibility gate.
-use nodes::data_tree::{graft, validate_path, MAX_DEPTH};
+use nodes::data_tree::{MAX_DEPTH, graft, validate_path};
 use nodes::model::{MAX_ITEMS, Tree, Value};
 use std::collections::BTreeMap;
 
@@ -12,7 +12,9 @@ fn tree(branches: impl IntoIterator<Item = (Vec<u32>, Vec<Value>)>) -> Tree {
 }
 
 fn numbers(count: usize) -> Vec<Value> {
-    (0..count).map(|index| Value::Number(index as f64)).collect()
+    (0..count)
+        .map(|index| Value::Number(index as f64))
+        .collect()
 }
 
 #[test]
@@ -84,7 +86,10 @@ fn maximal_item_list_is_bounded_and_retains_every_value() {
     assert_eq!(output.item_count(), MAX_ITEMS);
     assert_eq!(output.branches.len(), MAX_ITEMS);
     for i in [0, 1, MAX_ITEMS / 2, MAX_ITEMS - 1] {
-        assert_eq!(output.branches[&vec![7, i as u32]], vec![Value::Number(i as f64)]);
+        assert_eq!(
+            output.branches[&vec![7, i as u32]],
+            vec![Value::Number(i as f64)]
+        );
     }
     assert!(graft(&tree([(vec![7], numbers(MAX_ITEMS + 1))])).is_err());
 }
@@ -108,8 +113,5 @@ fn graft_keeps_negative_zero_and_heterogeneous_payloads() {
         out.branches[&vec![4, 1]][0].number().unwrap().to_bits(),
         0.0f64.to_bits()
     );
-    assert_eq!(
-        out.branches[&vec![4, 2]],
-        vec![Value::Point([1., 2., 3.])]
-    );
+    assert_eq!(out.branches[&vec![4, 2]], vec![Value::Point([1., 2., 3.])]);
 }
