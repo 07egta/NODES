@@ -59,7 +59,13 @@ impl GraphClipboard {
                 .iter()
                 .find(|definition| definition.id == id)
                 .ok_or("コピーする部品の定義が見つかりません。")?;
-            pending.extend(definition.graph.nodes.iter().filter_map(|node| node.cluster));
+            pending.extend(
+                definition
+                    .graph
+                    .nodes
+                    .iter()
+                    .filter_map(|node| node.cluster),
+            );
             definitions.push(definition.clone());
         }
         Ok(Self {
@@ -171,11 +177,13 @@ impl GraphClipboard {
         for group in &mut candidate.groups {
             group.nodes.retain(|id| !fresh.contains(id));
         }
-        candidate.groups.extend(self.groups.iter().map(|group| Group {
-            name: group.name.clone(),
-            color: group.color,
-            nodes: group.nodes.iter().map(|id| mapping[id]).collect(),
-        }));
+        candidate
+            .groups
+            .extend(self.groups.iter().map(|group| Group {
+                name: group.name.clone(),
+                color: group.color,
+                nodes: group.nodes.iter().map(|id| mapping[id]).collect(),
+            }));
         Ok(mapping)
     }
 }

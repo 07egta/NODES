@@ -159,9 +159,7 @@ fn tagged_cross_document_preserves_exact_xyz_ports_order_and_values() {
             .connect(PortRef { node: point, port }, id, "a")
             .unwrap();
     }
-    source
-        .connect(PortRef::primary(outside), x, "b")
-        .unwrap();
+    source.connect(PortRef::primary(outside), x, "b").unwrap();
     let original = source.encode().unwrap();
     let selection = BTreeSet::from([point, x, z]);
     let fragment = PortClipboard::capture(&source, &selection).unwrap();
