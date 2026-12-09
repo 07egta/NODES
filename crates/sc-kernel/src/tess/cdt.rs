@@ -621,9 +621,8 @@ mod tests {
         let boundary = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let loops = std::slice::from_ref(&(0..4));
         for side in [32, 96] {
-            let seeds: Vec<[f64; 2]> = (1..side)
-                .flat_map(|i| (1..side).map(move |j| [f64::from(i) / f64::from(side), f64::from(j) / f64::from(side)]))
-                .collect();
+            let seeds: Vec<[f64; 2]> =
+                (1..side).flat_map(|i| (1..side).map(move |j| [f64::from(i) / f64::from(side), f64::from(j) / f64::from(side)])).collect();
             for scale in [1e-6, 1.0, 1e6] {
                 let count = Cell::new(0usize);
                 let eval = |u: f64, v: f64| {
