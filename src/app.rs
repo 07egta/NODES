@@ -6658,6 +6658,84 @@ mod tests {
     }
 
     #[test]
+    fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
+        let mut graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        for i in 0..50 {
+            let id = graph.add(NodeKind::Number, [i as f32 * 10.0, 0.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("value".into(), i as f64);
+            selected.insert(id);
+        }
+        let mut project = Project::new("batch", graph.clone());
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+        let mut recalc_count = 0usize;
+
+        // Press: begin gesture.
+        edits.begin(&project, true);
+        // First changed frame: apply batch edit to all 50 nodes at once.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.0,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate, "batch param change must trigger recalculation");
+        recalc_count += usize::from(recalculate);
+        assert!(
+            !history.can_undo(),
+            "drag in progress must not commit undo yet"
+        );
+
+        // Second changed frame: drag moves to a different value.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            12.5,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate);
+        recalc_count += usize::from(recalculate);
+        assert!(!history.can_undo(), "still dragging: no undo commit yet");
+
+        // Release frame: no value change, pointer up.
+        let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+        assert!(!edited);
+        assert!(!recalculate);
+        assert_eq!(
+            recalc_count, 2,
+            "one recalc per changed frame, not per node"
+        );
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+
+        // All 50 nodes got the final value.
+        for id in &selected {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], 12.5);
+        }
+
+        // Single undo restores the whole selection to original values.
+        assert!(history.undo(&mut project));
+        for (i, id) in selected.iter().enumerate() {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], i as f64);
+        }
+        assert!(
+            !history.can_undo(),
+            "only one undo entry for the whole batch drag"
+        );
+    }
+
+    #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
