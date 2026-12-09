@@ -100,7 +100,14 @@ fn standard_guid_mapping_and_independent_scalar_chain_survive_cli_save() {
     let actual: Vec<_> = report
         .connections
         .iter()
-        .map(|w| (w.source_object, w.source_port, w.target_object, w.target_port))
+        .map(|w| {
+            (
+                w.source_object,
+                w.source_port,
+                w.target_object,
+                w.target_port,
+            )
+        })
         .collect();
     assert_eq!(
         actual,
@@ -143,7 +150,10 @@ fn standard_guid_mapping_and_independent_scalar_chain_survive_cli_save() {
         assert_eq!(node.kind, kinds[i]);
         let tree = evaluation.outputs[&node.id].as_ref().unwrap();
         assert_eq!(tree.branches.len(), 1);
-        assert_eq!(tree.branches.values().flatten().collect::<Vec<_>>(), [value]);
+        assert_eq!(
+            tree.branches.values().flatten().collect::<Vec<_>>(),
+            [value]
+        );
     }
     assert_eq!(fs::read(&input).unwrap(), CHAIN);
 }
@@ -160,7 +170,11 @@ fn source_indices_not_physical_xml_order_determine_fan_in() {
         .collect();
     assert_eq!(
         order,
-        [(Some(1), Some(0), 0), (Some(0), Some(0), 1), (Some(2), Some(1), 0)]
+        [
+            (Some(1), Some(0), 0),
+            (Some(0), Some(0), 1),
+            (Some(2), Some(1), 0)
+        ]
     );
     let project = ghx::convert(FANIN).unwrap();
     assert_eq!(project.graph.nodes.len(), 5);
@@ -177,7 +191,12 @@ fn source_indices_not_physical_xml_order_determine_fan_in() {
         .as_ref()
         .unwrap();
     assert_eq!(
-        result.branches.values().flatten().cloned().collect::<Vec<_>>(),
+        result
+            .branches
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>(),
         [Value::Number(15.0), Value::Number(12.0)]
     );
 }
@@ -235,8 +254,18 @@ fn unknown_guid_multiple_outputs_and_unresolved_source_remain_inspectable() {
         ]
     );
     assert_eq!(report.connections[3].source_guid, guid(999));
-    assert!(report.diagnostics.iter().any(|s| s.contains("unsupported object")));
-    assert!(report.diagnostics.iter().any(|s| s.contains("unresolved source")));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|s| s.contains("unsupported object"))
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|s| s.contains("unresolved source"))
+    );
     let json = serde_json::to_string(&report).unwrap();
     assert!(json.contains("audit-only & 未知情報"));
     assert!(ghx::convert(UNKNOWN).is_err());
@@ -271,7 +300,10 @@ fn missing_fields_are_not_invented_and_failed_import_is_atomic() {
         "<chunks count=\"2\"><chunk name=\"Attributes\"><items count=\"1\"><item name=\"Pivot\"><X>50</X><Y>50</Y></item></items></chunk><chunk name=\"Slider\">",
     );
     assert_ne!(repaired.as_bytes(), MISSING);
-    assert_eq!(ghx::inspect(repaired.as_bytes()).unwrap().objects[0].position, Some([50.0, 50.0]));
+    assert_eq!(
+        ghx::inspect(repaired.as_bytes()).unwrap().objects[0].position,
+        Some([50.0, 50.0])
+    );
     let Err(error) = ghx::convert(repaired.as_bytes()) else {
         panic!("missing default unexpectedly converted");
     };
@@ -294,8 +326,18 @@ fn licensed_binary_gh_is_explicitly_unsupported_without_writing() {
         let conversion = cli("convert-ghx", &input, &morph, false);
         assert_eq!(conversion["code"], "ghx_conversion_failed");
         if binary_extension {
-            assert!(inspection["message"].as_str().unwrap().contains("save .gh as GHX"));
-            assert!(conversion["message"].as_str().unwrap().contains("save .gh as GHX"));
+            assert!(
+                inspection["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("save .gh as GHX")
+            );
+            assert!(
+                conversion["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("save .gh as GHX")
+            );
         }
         assert_eq!(fs::read(&json).unwrap(), SENTINEL);
         assert_eq!(fs::read(&morph).unwrap(), SENTINEL);
@@ -332,7 +374,12 @@ fn known_codec_gap_foreign_input_type_is_accepted() {
         .as_ref()
         .unwrap();
     assert_eq!(
-        result.branches.values().flatten().cloned().collect::<Vec<_>>(),
+        result
+            .branches
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>(),
         [Value::Number(10.0)]
     );
     eprintln!("KNOWN GAP: unknown parameter type was silently treated as scalar");
