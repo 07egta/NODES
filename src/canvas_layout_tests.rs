@@ -262,3 +262,115 @@ fn benchmark_selection_layout() {
         }
     }
 }
+
+fn assert_exact_layout(before: &Project, actual: &Project, expected: &[(NodeId, [f32; 2])]) {
+    let mut oracle = before.clone();
+    for (id, position) in expected {
+        oracle.graph.node_mut(*id).unwrap().position = *position;
+    }
+    assert_eq!(*actual, oracle);
+    assert!(actual.graph.validate().is_ok());
+}
+
+#[test]
+fn six_menu_alignments_preserve_internal_and_external_wires() {
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [10., 20.]).unwrap();
+    let b = graph.add(NodeKind::Reroute, [300., 200.]).unwrap();
+    let outside = graph.add(NodeKind::Add, [700., 400.]).unwrap();
+    graph.connect(a, b, "value").unwrap();
+    graph.connect(a, outside, "a").unwrap();
+    let mut canvas = GraphCanvas::default();
+    canvas.selected.extend([a, b]);
+    let selection = canvas.selected.clone();
+    // Literal visible card sizes: Number 218 x 98, Reroute 34 x 26.
+    let cases = [
+        (0, 0, [10., 20.], [10., 200.]),
+        (0, 1, [109., 20.], [201., 200.]),
+        (0, 2, [116., 20.], [300., 200.]),
+        (1, 0, [10., 20.], [300., 20.]),
+        (1, 1, [10., 92.], [300., 128.]),
+        (1, 2, [10., 128.], [300., 200.]),
+    ];
+    for zoom in [0.25, 1., 2.] {
+        let mut before = Project::new("connected alignment", graph.clone());
+        before.zoom = zoom;
+        before.pan = [83., -47.];
+        for (axis, edge, pa, pb) in cases {
+            let mut actual = before.clone();
+            if edge == 0 {
+                canvas.align_selected(&mut actual, axis);
+            } else {
+                canvas.align_selected_edge(&mut actual, axis, edge);
+            }
+            assert_exact_layout(&before, &actual, &[(a, pa), (b, pb)]);
+            assert_eq!(canvas.selected, selection);
+        }
+    }
+}
+
+#[test]
+fn both_equal_gap_menu_commands_change_only_selected_positions() {
+    for axis in 0..=1 {
+        let point = |along, across| {
+            if axis == 0 {
+                [along, across]
+            } else {
+                [across, along]
+            }
+        };
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, point(-400., 10.)).unwrap();
+        let b = graph.add(NodeKind::Reroute, point(0., 20.)).unwrap();
+        let c = graph.add(NodeKind::Number, point(500., 30.)).unwrap();
+        let outside = graph.add(NodeKind::Add, point(700., 40.)).unwrap();
+        graph.connect(a, b, "value").unwrap();
+        graph.connect(a, outside, "a").unwrap();
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.extend([a, b, c]);
+        let selection = canvas.selected.clone();
+        // Equal visible-edge gaps: 324 (X), 388 (Y).
+        let middle = point(if axis == 0 { 142. } else { 86. }, 20.);
+        for zoom in [0.25, 1., 2.] {
+            let mut before = Project::new("connected equal gaps", graph.clone());
+            before.zoom = zoom;
+            before.pan = [83., -47.];
+            let mut actual = before.clone();
+            canvas.distribute_selected(&mut actual, axis);
+            assert_exact_layout(&before, &actual, &[(b, middle)]);
+            assert_eq!(canvas.selected, selection);
+        }
+    }
+}
+
+#[test]
+fn empty_single_and_stale_selections_preserve_entire_project() {
+    let mut graph = Graph::default();
+    let a = graph.add(NodeKind::Number, [10., 20.]).unwrap();
+    let b = graph.add(NodeKind::Reroute, [300., 200.]).unwrap();
+    graph.connect(a, b, "value").unwrap();
+    let before = Project::new("no selection edit", graph);
+    let mut canvas = GraphCanvas::default();
+    for ids in [vec![], vec![a], vec![NodeId::MAX], vec![a, NodeId::MAX]] {
+        canvas.selected = ids.into_iter().collect();
+        let selection = canvas.selected.clone();
+        for axis in 0..=1 {
+            let mut actual = before.clone();
+            canvas.align_selected(&mut actual, axis);
+            assert_eq!(actual, before);
+            for edge in 0..=2 {
+                canvas.align_selected_edge(&mut actual, axis, edge);
+                assert_eq!(actual, before);
+            }
+            canvas.distribute_selected(&mut actual, axis);
+            assert_eq!(actual, before);
+            assert_eq!(canvas.selected, selection);
+        }
+    }
+    canvas.selected = [a, b].into_iter().collect();
+    for axis in 0..=1 {
+        let mut actual = before.clone();
+        canvas.distribute_selected(&mut actual, axis);
+        assert_eq!(actual, before);
+    }
+}

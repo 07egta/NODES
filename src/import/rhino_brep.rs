@@ -2,9 +2,9 @@
 //!
 //! The Rhino codec decodes trim curves and exact surface carriers. This reader accepts only a
 //! single-shell body whose faces are planes and whose edges lie on straight lines; the exact
-//! topology is handed to the kernel's planar body builder. Curved or NURBS bodies, several
-//! shells and bodies made only of meshes are refused with Japanese messages. A curved body is
-//! never replaced by its display mesh.
+//! topology goes to the kernel's planar body builder. Provably planar degree-1 NURBS carriers
+//! are read as planes. Curved bodies, unsupported surface carriers, several shells and mesh-only
+//! files are refused with Japanese messages; the reader never substitutes a display mesh.
 
 use super::rhino::{decode_3dm_archive, reject_blocks};
 use super::{FileReadError, check_import_size, file_read_message, read_bounded_file};
@@ -13,6 +13,7 @@ use crate::kernel_bridge::BrepValue;
 use cadmpeg_ir::document::Model;
 use cadmpeg_ir::geometry::{
     CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, Surface, SurfaceGeometry,
+    nurbs::NurbsSurface,
 };
 use cadmpeg_ir::topology::{Body, BodyKind, Coedge, Edge, EdgeCarrier, Point, Sense, Vertex};
 use solidcraft_geom::Vec3;
@@ -75,7 +76,7 @@ pub fn parse_3dm_brep_scene(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<B
 
     if scene.breps.is_empty() {
         let mut error =
-            "3DM に読み込める平面 B-rep がありません。曲面・NURBS の B-rep と複数シェルは未対応です。"
+            "3DM に読み込める平面 B-rep がありません。曲面や曲線で囲まれた面、複数シェルは未対応です。"
                 .to_string();
         if !scene.warnings.is_empty() {
             error.push(' ');
@@ -158,15 +159,12 @@ fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
     for face_id in face_ids {
         let face = lookup.face(face_id)?;
         let surface = lookup.surface(&face.surface)?;
-        let plane = match &surface.geometry {
-            SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) => plane,
-            _ => return Err("平面でない面（曲面・NURBS）を含みます".into()),
-        };
-        let axis = *plane.frame().axis().as_raw();
+        let plane =
+            planar_plane(&surface.geometry).ok_or("平面でない面（曲面・NURBS）を含みます")?;
         let normal = if face.sense == Sense::Reversed {
-            cadmpeg_ir::math::Vector3::new(-axis.x, -axis.y, -axis.z)
+            -plane.normal
         } else {
-            axis
+            plane.normal
         };
         let mut loops = Vec::with_capacity(face.loops.iter().count());
         for loop_id in face.loops.iter() {
@@ -202,10 +200,10 @@ fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
             }
             loops.push(coedges);
         }
-        let origin = plane.origin().get();
+        let origin = plane.origin;
         faces.push(PlanarBodyFace {
-            origin: Vec3::new(origin.x, origin.y, origin.z),
-            normal: Vec3::new(normal.x, normal.y, normal.z),
+            origin,
+            normal,
             loops,
         });
     }
@@ -216,6 +214,112 @@ fn planar_input(model: &Model, body: &Body) -> Result<PlanarBodyInput, String> {
         faces,
         closed: body.kind == BodyKind::Solid,
     })
+}
+
+/// The exact plane of one face carrier: a point on it and its oriented normal.
+struct PlanarPlane {
+    origin: Vec3,
+    normal: Vec3,
+}
+
+/// Resolve a face carrier to its exact plane.
+///
+/// An explicit `Plane` is used as written. Rhino stores a planar face as a degree-1 NURBS sheet
+/// whose control net is coplanar; a degree-1, non-periodic, non-degenerate surface with a
+/// coplanar, positive-weight control net is exactly that same plane, because the whole surface
+/// stays inside its control net's convex hull. Anything else returns `None` and the caller
+/// refuses the body instead of approximating it.
+fn planar_plane(geometry: &SurfaceGeometry) -> Option<PlanarPlane> {
+    match geometry {
+        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Plane(plane)) => {
+            let origin = point3(plane.origin().get())?;
+            let axis = *plane.frame().axis().as_raw();
+            Some(PlanarPlane {
+                origin,
+                normal: Vec3::new(axis.x, axis.y, axis.z),
+            })
+        }
+        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) => planar_nurbs_plane(nurbs),
+        _ => None,
+    }
+}
+
+/// The exact plane of a genuinely planar degree-1 NURBS sheet, or `None`.
+fn planar_nurbs_plane(nurbs: &NurbsSurface) -> Option<PlanarPlane> {
+    if nurbs.u_degree() != 1 || nurbs.v_degree() != 1 {
+        return None;
+    }
+    if nurbs.u_periodic() || nurbs.v_periodic() {
+        return None;
+    }
+    let (u_count, v_count) = (nurbs.u_count(), nurbs.v_count());
+    if u_count < 2 || v_count < 2 {
+        return None;
+    }
+    // A positive weight keeps every rational surface point inside the control net's hull. A
+    // non-positive weight has no such bound, so that carrier is not proven planar here.
+    if nurbs
+        .weights()
+        .is_some_and(|weights| weights.iter().flatten().any(|weight| weight.get() <= 0.0))
+    {
+        return None;
+    }
+    let grid: Vec<Vec<Vec3>> = nurbs
+        .control_grid()
+        .into_iter()
+        .map(|row| -> Option<Vec<Vec3>> {
+            row.into_iter().map(|point| point3(point.get())).collect()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let origin = *grid.first()?.first()?;
+    let normal = parametric_normal(&grid, u_count, v_count)?;
+    let unit = normal.normalized()?;
+    // The control net is exact source data, so a genuinely planar sheet is coplanar to rounding
+    // noise. A relative threshold this tight still rejects a visibly bowed or warped near-plane.
+    let scale = grid
+        .iter()
+        .flatten()
+        .map(|point| origin.dist(*point))
+        .fold(1.0_f64, f64::max);
+    let tolerance = 1e-9 * scale;
+    if grid
+        .iter()
+        .flatten()
+        .any(|point| (origin - *point).dot(unit).abs() > tolerance)
+    {
+        return None;
+    }
+    let normal = if nurbs.normal_reversed() { -unit } else { unit };
+    Some(PlanarPlane { origin, normal })
+}
+
+/// The surface's natural normal `Pu x Pv`, taken at the first corner where the two tangents are
+/// independent. Returning the parametric direction (not an arbitrary plane normal) keeps the
+/// sign meaningful for open sheets.
+fn parametric_normal(grid: &[Vec<Vec3>], u_count: usize, v_count: usize) -> Option<Vec3> {
+    for (u, v) in [
+        (0, 0),
+        (0, v_count - 1),
+        (u_count - 1, 0),
+        (u_count - 1, v_count - 1),
+    ] {
+        let du = if u + 1 < u_count {
+            grid[u + 1][v] - grid[u][v]
+        } else {
+            grid[u][v] - grid[u - 1][v]
+        };
+        let dv = if v + 1 < v_count {
+            grid[u][v + 1] - grid[u][v]
+        } else {
+            grid[u][v] - grid[u][v - 1]
+        };
+        let normal = du.cross(dv);
+        let tangent = du.len().max(dv.len());
+        if normal.len() > 1e-12 * tangent * tangent {
+            return Some(normal);
+        }
+    }
+    None
 }
 
 /// Straight, non-degenerate edge carriers only. The builder makes each edge from its endpoints,
@@ -419,9 +523,12 @@ impl<'a> Lookup<'a> {
 mod tests {
     use super::*;
     use cadmpeg_ir::document::CadIr;
+    use cadmpeg_ir::features::FinitePoint3;
     use cadmpeg_ir::geometry::analytic::CylinderSurface;
+    use cadmpeg_ir::geometry::nurbs::{NurbsPoleGrid, NurbsSurfaceAxis, WeightedPole3};
     use cadmpeg_ir::ids::{BodyId, FaceId, RegionId, ShellId, SurfaceId};
     use cadmpeg_ir::math::{Point3, Vector3};
+    use cadmpeg_ir::scalar::NonZeroReal;
     use cadmpeg_ir::topology::{Body, Face, FaceLoops, Region, Shell};
 
     /// Rhino stores a cylinder lateral face as a NURBS or analytic carrier, never as a plane.
@@ -476,6 +583,180 @@ mod tests {
 
         let reason = planar_input(&ir.model, &ir.model.bodies[0])
             .expect_err("a cylinder face is not planar");
+        assert!(reason.contains("平面でない面"), "{reason}");
+    }
+
+    fn finite_point(point: [f64; 3]) -> FinitePoint3 {
+        FinitePoint3::new(Point3::new(point[0], point[1], point[2])).expect("finite point")
+    }
+
+    /// A 2x2 degree-1 patch in the given pole order (u-major rows).
+    fn degree_one_sheet(poles: [[f64; 3]; 4], normal_reversed: bool) -> NurbsSurface {
+        NurbsSurface::new(
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Polynomial {
+                rows: vec![
+                    vec![finite_point(poles[0]), finite_point(poles[1])],
+                    vec![finite_point(poles[2]), finite_point(poles[3])],
+                ],
+            },
+            normal_reversed,
+        )
+        .expect("degree-1 sheet")
+    }
+
+    fn flat_sheet() -> [[f64; 3]; 4] {
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 15.0, 0.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 15.0, 0.0],
+        ]
+    }
+
+    /// Rhino writes a planar face as a degree-1 NURBS sheet. A flat control net is that exact
+    /// plane and must be read, not refused.
+    #[test]
+    fn a_flat_degree_one_nurbs_sheet_is_recognized_as_its_plane() {
+        let nurbs = degree_one_sheet(flat_sheet(), false);
+        let plane = planar_nurbs_plane(&nurbs).expect("a flat degree-1 sheet is planar");
+        assert!((plane.normal - Vec3::Z).len() < 1e-12, "{:?}", plane.normal);
+        assert!(plane.origin.dist(Vec3::ZERO) < 1e-12);
+
+        let reversed = planar_nurbs_plane(&degree_one_sheet(flat_sheet(), true))
+            .expect("reversal keeps the plane");
+        assert!(
+            (reversed.normal + Vec3::Z).len() < 1e-12,
+            "{:?}",
+            reversed.normal
+        );
+    }
+
+    /// A control point lifted just off the plane bows the surface. It is near the plane but not
+    /// planar, so the reader must refuse it instead of flattening it.
+    #[test]
+    fn a_near_plane_bowed_degree_one_nurbs_sheet_is_refused() {
+        let mut bowed = flat_sheet();
+        bowed[3][2] = 0.01;
+        assert!(planar_nurbs_plane(&degree_one_sheet(bowed, false)).is_none());
+    }
+
+    /// Only degree-1 carriers are the Rhino planar form. A higher-degree sheet is left to the
+    /// surface reader even when its control net happens to be flat.
+    #[test]
+    fn a_higher_degree_flat_nurbs_sheet_is_refused() {
+        let rows = vec![
+            vec![
+                finite_point([0.0, 0.0, 0.0]),
+                finite_point([0.0, 15.0, 0.0]),
+            ],
+            vec![
+                finite_point([10.0, 0.0, 0.0]),
+                finite_point([10.0, 15.0, 0.0]),
+            ],
+            vec![
+                finite_point([20.0, 0.0, 0.0]),
+                finite_point([20.0, 15.0, 0.0]),
+            ],
+        ];
+        let quadratic = NurbsSurface::new(
+            NurbsSurfaceAxis::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Polynomial { rows },
+            false,
+        )
+        .expect("quadratic sheet");
+        assert!(planar_nurbs_plane(&quadratic).is_none());
+    }
+
+    #[test]
+    fn a_periodic_degree_one_nurbs_sheet_is_refused() {
+        let periodic = NurbsSurface::new(
+            NurbsSurfaceAxis::new(1, vec![0.0, 1.0, 2.0, 3.0], true),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Polynomial {
+                rows: vec![
+                    vec![finite_point(flat_sheet()[0]), finite_point(flat_sheet()[1])],
+                    vec![finite_point(flat_sheet()[2]), finite_point(flat_sheet()[3])],
+                ],
+            },
+            false,
+        )
+        .expect("periodic sheet");
+        assert!(planar_nurbs_plane(&periodic).is_none());
+    }
+
+    /// A negative rational weight has no convex-hull bound, so a flat control net no longer
+    /// proves the surface is flat.
+    #[test]
+    fn a_degree_one_nurbs_sheet_with_a_nonpositive_weight_is_refused() {
+        let point = |x: f64, y: f64| WeightedPole3 {
+            point: finite_point([x, y, 0.0]),
+            weight: NonZeroReal::new(-1.0).expect("nonzero weight"),
+        };
+        let rational = NurbsSurface::new(
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsSurfaceAxis::new(1, vec![0.0, 0.0, 1.0, 1.0], false),
+            NurbsPoleGrid::Rational {
+                rows: vec![
+                    vec![point(0.0, 0.0), point(0.0, 15.0)],
+                    vec![point(20.0, 0.0), point(20.0, 15.0)],
+                ],
+            },
+            false,
+        )
+        .expect("rational sheet");
+        assert!(planar_nurbs_plane(&rational).is_none());
+    }
+
+    /// End-to-end refusal: take the native Rhino box fixture, bow one pole of one NURBS face by
+    /// 0.01 mm along the face normal, and confirm the whole body is refused instead of flattened.
+    #[test]
+    fn a_rhino_box_with_one_bowed_nurbs_face_is_refused() {
+        let bytes = include_bytes!("../../tests/fixtures/rhino/box_rhino8_a80.3dm");
+        let ir = decode_3dm_archive(bytes).expect("native fixture decodes");
+        let mut model = ir.model;
+        let index = model
+            .surfaces
+            .iter()
+            .position(|surface| {
+                matches!(
+                    surface.geometry,
+                    SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(_))
+                )
+            })
+            .expect("Rhino stores the box faces as NURBS");
+        let normal = match &model.surfaces[index].geometry {
+            SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) => {
+                planar_nurbs_plane(nurbs)
+                    .expect("the source face is planar")
+                    .normal
+            }
+            _ => unreachable!("just selected a NURBS surface"),
+        };
+        let SurfaceGeometry::Solved(SolvedSurfaceGeometry::Nurbs(nurbs)) =
+            &mut model.surfaces[index].geometry
+        else {
+            unreachable!("just selected a NURBS surface");
+        };
+        let offset = normal * 0.01;
+        nurbs
+            .try_map_control_points(|index, point| {
+                if index != 3 {
+                    return Ok(point);
+                }
+                let raw = point.get();
+                Ok::<_, std::convert::Infallible>(finite_point([
+                    raw.x + offset.x,
+                    raw.y + offset.y,
+                    raw.z + offset.z,
+                ]))
+            })
+            .expect("perturb one pole");
+
+        let reason =
+            planar_input(&model, &model.bodies[0]).expect_err("a bowed face is not flattenable");
         assert!(reason.contains("平面でない面"), "{reason}");
     }
 }

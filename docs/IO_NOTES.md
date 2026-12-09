@@ -43,6 +43,7 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - メッシュと B-rep の識別子は `nodes:export:tessellation#0`、`nodes:brep:body#b0...` のように決定的で、時刻を埋め込まない。同じ入力からは同じバイト列になる。
 - 1 ファイルに書ける B-rep は 1 体まで。2 体目以降は日本語の警告つきで省略する。メッシュは同時に何個でも書ける。
 - **未対応:** 曲面・NURBS の面や曲線を含む B-rep、複数シェルの B-rep、複数 B-rep の同時書き出し。該当する B-rep は「曲面または直線でない稜線を含むため…」と表示して省略し、メッシュへは変換しない。
+- Rhino 9 互換の証拠と未対応範囲（Tier 別）は [development/RHINO9_COMPATIBILITY.md](development/RHINO9_COMPATIBILITY.md) を参照。
 - Rhino 実機での B-rep 表示・再保存の確認は未実施。cadmpeg の decode による往復と体積 6000 mm³ の一致までを自動テストで確認している。
 
 ### 平面 B-rep の読み込み（`3DM B-rep 読み込み`）

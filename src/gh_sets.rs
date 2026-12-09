@@ -198,7 +198,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SplitTree => node_spec!(
             "ツリーを分割",
-            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。マスクは番号か * だけで、パスの段数と同じ数が必要です。",
+            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。通常の {0;*} は段数が同じ枝だけ。GH1:{0;*;9} では * が0段以上、? が1段に一致します。",
             "split tree path mask divide filter パス マスク 分割 振り分け 枝",
             DataType::Any,
             [
@@ -725,7 +725,7 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         }
         K::SplitTree => {
             let side = whole_setting(inputs, 1, 1)?;
-            crate::gh_tree_mask::split_tree(tree, &node.script, side)?
+            crate::gh_tree_mask::split_tree_cancellable(tree, &node.script, side, cancel)?
         }
         K::TreeClean => {
             if whole_setting(inputs, 1, 1)? == 1 {

@@ -123,15 +123,35 @@ pub fn value_text(value: &Value) -> String {
             m.triangles.len()
         ),
         Value::Surface(s) => format!("数学曲面 · {} · UV 0–1", s.geometry().name()),
-        Value::Brep(b) => format!(
-            "厳密 B-rep · {} 面 / {} 稜線 · {}",
-            b.face_count(),
-            b.edge_count(),
-            match b.volume() {
-                Some(v) => format!("閉じた立体 · 体積 {}", compact_number(v)),
-                None => "開いた面".to_string(),
+        Value::Brep(b) => {
+            // This formatter runs in live rows and hover on every paint.
+            // Keep volume measurement on the explicit volume node.
+            if b.body().is_mesh() {
+                let mesh = b.preview();
+                let status = if b.is_closed() {
+                    "閉じたメッシュ"
+                } else {
+                    "開いたメッシュ"
+                };
+                return format!(
+                    "メッシュ由来 · {} 頂点 / {} 三角形 · {status}",
+                    mesh.vertices.len(),
+                    mesh.triangles.len()
+                );
             }
-        ),
+            let status = if b.is_closed() {
+                "位相が閉じた形状"
+            } else if b.native_is_closed() {
+                "位相は閉じています・表示メッシュは水密ではありません"
+            } else {
+                "開いた面"
+            };
+            format!(
+                "厳密 B-rep · {} 面 / {} 稜線 · {status}",
+                b.face_count(),
+                b.edge_count()
+            )
+        }
         Value::Cage(c) => format!(
             "SubD ケージ · {} 点 / {} 面{}",
             c.vertices().len(),
@@ -382,6 +402,7 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                                 !brep_inspector_ui::busy(),
                                                 egui::Button::new("形状検査").small(),
                                             )
+                                            .on_hover_text("面・稜線と表示メッシュを確認します。")
                                             .clicked()
                                         && let Some(next) = brep_inspector_ui::Inspection::start(
                                             body,
@@ -459,6 +480,84 @@ mod tests {
             let pos = shape.visual_bounding_rect().center();
             (shape.galley.job.text == label && clipped.clip_rect.contains(pos)).then_some(pos)
         })
+    }
+
+    #[test]
+    fn values_distinguish_closed_native_shells_from_open_surfaces() {
+        use nodes::kernel_bridge::BrepValue;
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+        use solidcraft_kernel::{box_solid, join_apart, patch_region};
+        use std::sync::Arc;
+
+        let stop = || false;
+        let a = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        let gap = 2_f64.powi(-22);
+        let b = box_solid(
+            Vec3::new(2. + gap, 2. + gap, 0.),
+            Vec3::new(3. + gap, 3. + gap, 2.),
+        )
+        .unwrap();
+        let closed = Value::Brep(Arc::new(BrepValue::new(a.clone(), &stop).unwrap()));
+        let closed_summary = value_text(&closed);
+        assert!(closed_summary.ends_with("位相が閉じた形状"));
+        assert!(!closed_summary.contains("体積"));
+        let native = join_apart(&[a, b]).unwrap().unwrap();
+        let brep = BrepValue::new(native, &stop).unwrap();
+        assert!(brep.native_is_closed() && !brep.is_closed());
+        let value = Value::Brep(Arc::new(brep));
+        let expected = value_text(&value);
+        let status = "位相は閉じています・表示メッシュは水密ではありません";
+        assert!(expected.ends_with(status));
+        assert!(!expected.contains("開いた面"));
+
+        let ctx = egui::Context::default();
+        let tree = Tree::single(value);
+        viewer_frame(&ctx, &tree, vec![]);
+        let frame = viewer_frame(&ctx, &tree, vec![]);
+        assert!(visible_label(&frame, &expected).is_some());
+
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = BrepValue::new(patch_region(&Plane::XY, &region).unwrap(), &stop).unwrap();
+        assert!(!sheet.native_is_closed());
+        assert!(value_text(&Value::Brep(Arc::new(sheet))).ends_with("開いた面"));
+    }
+
+    #[test]
+    fn mesh_source_reports_open_and_closed_without_passive_measurement() {
+        use nodes::kernel_bridge::BrepValue;
+        use solidcraft_geom::Vec3;
+        use solidcraft_kernel::mesh_body;
+        use std::sync::Arc;
+
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+        let triangles = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        for (faces, closed, status) in [
+            (&triangles[..], true, "閉じたメッシュ"),
+            (&triangles[..3], false, "開いたメッシュ"),
+        ] {
+            let body = mesh_body(&positions, faces).unwrap();
+            let brep = BrepValue::new(body, &|| false).unwrap();
+            assert!(brep.body().is_mesh());
+            assert!(!brep.native_is_closed());
+            assert_eq!(brep.is_closed(), closed);
+            let value = Value::Brep(Arc::new(brep));
+            let expected = format!("メッシュ由来 · 4 頂点 / {} 三角形 · {status}", faces.len());
+            assert_eq!(value_text(&value), expected);
+            let tree = Tree::single(value);
+            assert!(probe_lines(&tree).contains(&format!("  {expected}")));
+            let ctx = egui::Context::default();
+            viewer_frame(&ctx, &tree, vec![]);
+            let frame = viewer_frame(&ctx, &tree, vec![]);
+            assert!(visible_label(&frame, &expected).is_some());
+        }
     }
 
     fn click_label(
