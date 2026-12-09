@@ -75,7 +75,9 @@ pub(super) fn show(
     selected: &BTreeSet<NodeId>,
 ) -> Option<[egui::Response; 4]> {
     let Some(state) = selection_flags(graph, selected) else {
-        ui.label(theme::small("選択状態を確認できません。選び直してください。"));
+        ui.label(theme::small(
+            "選択状態を確認できません。選び直してください。",
+        ));
         return None;
     };
     let [enable, disable] = flag_row(ui, graph, selected, Flag::Enabled, &state);
