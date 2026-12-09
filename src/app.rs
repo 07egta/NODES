@@ -1758,9 +1758,18 @@ impl NodesApp {
             self.notify(e, true);
         }
     }
+    /// CAD selection is session state, not part of the document history.
+    /// Keep surviving IDs; never reselect objects merely because Undo restored them.
+    fn prune_cad_object_selection(&mut self) {
+        let scene = &self.project.cad_scene;
+        self.cad_object_selection
+            .retain(|id| scene.get(*id).is_some());
+    }
+
     fn undo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            self.prune_cad_object_selection();
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();
@@ -1772,6 +1781,7 @@ impl NodesApp {
     fn redo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            self.prune_cad_object_selection();
             self.suppress_history = true;
             self.dirty = true;
             self.queue_compute();

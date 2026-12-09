@@ -116,12 +116,12 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, selection: &mut BTr
     ui.heading("CAD オブジェクト情報・削除");
     let mut delete_error = None;
     ui.horizontal(|ui| {
-        ui.label(format!("選択: {} 件", selection.len()));
         if ui.button("選択解除").clicked() {
             selection.clear();
         }
         let (_, error) = delete_button(ui, project, selection);
         delete_error = error;
+        ui.label(format!("選択: {} 件", selection.len()));
     });
     if let Some(error) = delete_error {
         ui.label(format!("削除できません: {error}"));
@@ -397,5 +397,167 @@ mod tests {
         assert!(selection.is_empty());
         assert_eq!(project.cad_scene.objects(), &[survivor]);
         assert_eq!(inspect(&project, &selection).rows[0].1, "取得不可");
+    }
+
+    /// Drive the real deletion button, existing frame edit tracker, and the
+    /// application's Undo/Redo handlers. A nonempty source graph makes an
+    /// accidental node or wire deletion observable in every snapshot.
+    fn history_deletion_case(multiple: bool) {
+        use crate::app::{EditTracker, NodesApp};
+        use nodes::cad_scene::SourceSlot;
+        use nodes::model::{Mesh, NodeKind, Tree};
+        use std::sync::Arc;
+
+        let (mut project, a, b) = fixture();
+        let source = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
+        let sink = project.graph.add(NodeKind::Reroute, [100., 0.]).unwrap();
+        project
+            .graph
+            .bake_node(
+                source,
+                &Tree::single(Value::Mesh(Arc::new(Mesh {
+                    vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 3., 0.]],
+                    triangles: vec![[0, 1, 2]],
+                }))),
+            )
+            .unwrap();
+        project.graph.connect(source, sink, "value").unwrap();
+        let baked = project
+            .cad_bake(
+                SourceSlot {
+                    node: source,
+                    path: vec![0],
+                    index: 0,
+                },
+                CadMetadata::default(),
+                &|| false,
+            )
+            .unwrap();
+        let before = project.clone();
+        let survivor = project.cad_scene.get(b).unwrap().clone();
+        let mut targets = BTreeSet::from([baked]);
+        if multiple {
+            targets.insert(a);
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-cad-delete-history-test.png")),
+        );
+        app.project = project;
+        app.edits = EditTracker::new(&app.project);
+        app.cad_object_selection = targets.clone();
+
+        let frame = |app: &mut NodesApp, events: Vec<egui::Event>, down: bool| {
+            app.edits.begin(&app.project, down);
+            let mut center = egui::Pos2::ZERO;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (response, error) =
+                            delete_button(ui, &mut app.project, &mut app.cad_object_selection);
+                        assert!(error.is_none());
+                        center = response.rect.center();
+                    });
+                },
+            );
+            let (_, recalculate) =
+                app.edits
+                    .finish(&app.project, down, false, &mut app.history);
+            assert!(
+                !recalculate,
+                "CAD-only deletion must not change graph calculation"
+            );
+            center
+        };
+        let center = frame(&mut app, Vec::new(), false);
+        let event = |pressed| egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            vec![egui::Event::PointerMoved(center), event(true)],
+            true,
+        );
+        assert!(!app.history.can_undo());
+        frame(&mut app, vec![event(false)], false);
+        assert!(app.history.can_undo());
+        assert!(app.cad_object_selection.is_empty());
+        assert_eq!(app.project.graph, before.graph);
+        assert_eq!(app.project.cad_scene.get(b), Some(&survivor));
+        for id in &targets {
+            assert!(app.project.cad_scene.get(*id).is_none());
+        }
+        assert_eq!(
+            app.project.cad_scene.objects().len(),
+            before.cad_scene.objects().len() - targets.len()
+        );
+        let deleted = app.project.clone();
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.undo(ctx));
+        assert!(app.suppress_history);
+        assert_eq!(app.project, before);
+        assert!(app.cad_object_selection.is_empty());
+        assert!(
+            !app.history.can_undo(),
+            "one click must create just one checkpoint"
+        );
+        assert!(app.history.can_redo());
+        assert_eq!(
+            app.edits
+                .finish(&app.project, false, app.suppress_history, &mut app.history),
+            (false, false)
+        );
+        app.suppress_history = false;
+
+        // Empty deletion is a no-op and cannot invalidate the pending Redo.
+        assert_eq!(
+            delete_selected(&mut app.project, &mut app.cad_object_selection).unwrap(),
+            0
+        );
+        assert_eq!(
+            app.edits
+                .finish(&app.project, false, false, &mut app.history),
+            (false, false)
+        );
+        assert!(app.history.can_redo());
+        // Select restored objects plus a surviving object before Redo.
+        app.cad_object_selection = targets;
+        app.cad_object_selection.insert(b);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.redo(ctx));
+        assert_eq!(app.project, deleted);
+        assert_eq!(app.project.graph, before.graph);
+        assert_eq!(app.cad_object_selection, BTreeSet::from([b]));
+        assert_eq!(inspect(&app.project, &app.cad_object_selection).missing, 0);
+        assert_eq!(
+            inspect(&app.project, &app.cad_object_selection).rows[1].1,
+            "別の点"
+        );
+        assert!(!app.history.can_redo());
+        assert!(app.history.can_undo());
+    }
+
+    #[test]
+    fn single_baked_deletion_undo_redo_preserves_source_graph() {
+        history_deletion_case(false);
+    }
+
+    #[test]
+    fn multiple_deletion_undo_redo_prunes_only_deleted_selection() {
+        history_deletion_case(true);
     }
 }
