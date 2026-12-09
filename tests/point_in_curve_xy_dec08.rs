@@ -148,12 +148,7 @@ fn separate_outer_and_inner_contours_have_individual_relations() {
         [10., 10., 0.],
         [0., 10., 0.],
     ]);
-    let inner = closed_curve(vec![
-        [3., 3., 0.],
-        [3., 7., 0.],
-        [7., 7., 0.],
-        [7., 3., 0.],
-    ]);
+    let inner = closed_curve(vec![[3., 3., 0.], [3., 7., 0.], [7., 7., 0.], [7., 3., 0.]]);
     for (point, expected) in [
         ([11., 5., 0.], [0., 0.]),
         ([0., 5., 0.], [1., 0.]),
