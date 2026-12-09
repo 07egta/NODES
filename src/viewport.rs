@@ -217,6 +217,8 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
+    /// Session-only orientation indicator, independent of the floor grid.
+    show_orientation_axes: bool,
     pub auto_rotate: bool,
     /// `true` is parallel (orthographic) projection, the default. `false` is perspective.
     pub orthographic: bool,
@@ -270,6 +272,7 @@ impl Default for Viewport {
         Self {
             wireframe: false,
             show_grid: true,
+            show_orientation_axes: true,
             auto_rotate: false,
             orthographic: true,
             printer: Printer::Off,
@@ -1089,7 +1092,9 @@ impl Viewport {
             FontId::proportional(10.0),
             muted,
         );
-        self.paint_axes(&painter, rect, camera, dark);
+        if self.show_orientation_axes {
+            self.paint_axes(&painter, rect, camera, dark);
+        }
 
         // Probe the current projection once, not the previous scene on every
         // moving frame. show_previous has no live items and is never labeled.
@@ -1237,7 +1242,10 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド");
+            ui.checkbox(&mut self.show_grid, "グリッド")
+                .on_hover_text("床面の格子とX/Y軸（造形台では格子のみ）。ノードの格子吸着とは独立です");
+            ui.checkbox(&mut self.show_orientation_axes, "座標軸（右下）")
+                .on_hover_text("右下のXYZ方向表示だけを切り替えます");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
@@ -1281,6 +1289,11 @@ impl Viewport {
                         ui.selectable_value(&mut self.printer, printer, printer.name());
                     }
                 });
+            if self.printer == Printer::Off {
+                ui.label("格子間隔：自動（ズーム連動）");
+            } else {
+                ui.label(format!("格子間隔：{BED_GRID_MM} mm（固定）"));
+            }
             if self.printer == Printer::Custom {
                 for (axis, value) in ["X", "Y", "Z"].into_iter().zip(self.custom_bed.iter_mut()) {
                     ui.label(axis);
@@ -3922,6 +3935,76 @@ mod rendering_tests {
         assert_eq!(f.volume_lines(), 0);
         f.click("グリッド");
         assert!(f.floor_lines() > 4);
+    }
+
+    #[test]
+    fn grid_and_orientation_axes_are_independent_display_controls() {
+        fn count_axis_labels(shape: &Shape) -> usize {
+            match shape {
+                Shape::Text(t) if matches!(t.galley.text(), "X" | "Y" | "Z") => 1,
+                Shape::Vec(shapes) => shapes.iter().map(count_axis_labels).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut f = BedGridFixture::new();
+        let axes = |f: &mut BedGridFixture| {
+            f.frame(vec![])
+                .shapes
+                .iter()
+                .map(|s| count_axis_labels(&s.shape))
+                .sum::<usize>()
+        };
+        assert_eq!(axes(&mut f), 3);
+        let lines = f.floor_lines();
+        let generation = f.viewport.generation;
+        let camera = (
+            f.viewport.yaw,
+            f.viewport.pitch,
+            f.viewport.target,
+            f.viewport.span,
+        );
+        let point = &f.viewport.scene.points[0];
+        let model = (point.p, point.node_id, point.selected);
+        let projected = f.viewport.projected.as_ref().unwrap().points[0].p;
+
+        f.click("座標軸（右下）");
+        assert!(!f.viewport.show_orientation_axes);
+        assert!(f.viewport.show_grid);
+        assert_eq!(axes(&mut f), 0);
+        assert_eq!(f.floor_lines(), lines);
+
+        f.click("グリッド");
+        assert!(!f.viewport.show_grid);
+        assert_eq!(axes(&mut f), 0);
+        assert_eq!(f.floor_lines(), 0);
+
+        f.click("座標軸（右下）");
+        assert!(f.viewport.show_orientation_axes);
+        assert_eq!(axes(&mut f), 3);
+        assert_eq!(f.floor_lines(), 0);
+
+        f.click("グリッド");
+        assert!(f.viewport.show_grid);
+        assert_eq!(axes(&mut f), 3);
+        assert_eq!(f.floor_lines(), lines);
+        assert_eq!(f.viewport.generation, generation);
+        assert_eq!(
+            (
+                f.viewport.yaw,
+                f.viewport.pitch,
+                f.viewport.target,
+                f.viewport.span
+            ),
+            camera
+        );
+        let point = &f.viewport.scene.points[0];
+        assert_eq!((point.p, point.node_id, point.selected), model);
+        assert_eq!(
+            f.viewport.projected.as_ref().unwrap().points[0].p,
+            projected
+        );
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 
     #[test]

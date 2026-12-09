@@ -6564,6 +6564,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn viewport_grid_command_preserves_canvas_snap_and_project() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-viewport-grid-test.png")),
+        );
+        let project = app.project.clone();
+        let selected = app.canvas.selected.clone();
+        let canvas_grid = app.canvas.hide_grid;
+        let dirty = app.dirty;
+        for snap in [false, true] {
+            app.canvas.snap = snap;
+            for expected in [false, true] {
+                app.execute_command(CommandAction::ToggleViewportGrid, &ctx);
+                assert_eq!(app.viewport.show_grid, expected);
+                assert_eq!(app.canvas.snap, snap);
+                assert_eq!(app.canvas.hide_grid, canvas_grid);
+                assert_eq!(app.canvas.selected, selected);
+                assert_eq!(app.project, project);
+                assert_eq!(app.dirty, dirty);
+                assert!(!app.history.can_undo());
+            }
+        }
+    }
+
+    #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
