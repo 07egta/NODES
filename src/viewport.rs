@@ -1204,9 +1204,8 @@ impl Viewport {
             );
         }
 
-        // Derive W XYZ and CPlane U,V,H from the existing snap winner or
-        // the existing CPlane ray probe. Never imply that a screen location
-        // is an exact 3D position when the ray does not meet a CPlane.
+        // Use only this frame's resolved candidate or existing CPlane ray probe.
+        // Never report a stored location after a camera change or lost focus.
         use coordinate_status::{CoordinateStatus, SnapDisplay};
         let status_eligible = items.is_some()
             && focused
@@ -1220,12 +1219,15 @@ impl Viewport {
         } else if ctrl {
             SnapDisplay::Bypassed
         } else if let Some((_, kind, approximate)) = coordinate_hit {
-            SnapDisplay::Hit { label: kind, approximate }
+            SnapDisplay::Hit {
+                label: kind,
+                approximate,
+            }
         } else {
             SnapDisplay::EnabledNoHit
         };
-        let on_plane = if status_eligible && let Some(cursor) = pointer {
-            self.grid.probe(camera, cursor, self.span, ctrl)
+        let on_plane = if status_eligible {
+            pointer.and_then(|cursor| self.grid.probe(camera, cursor, self.span, ctrl))
         } else {
             None
         };
@@ -1245,12 +1247,11 @@ impl Viewport {
             let uv = plane.to_local(point);
             Some([uv.x, uv.y, plane.height(point)])
         });
-        let coordinates = CoordinateStatus::new(world, local, snap_state);
-        let coordinate_label = coordinates.label();
+        let label = CoordinateStatus::new(world, local, snap_state).label();
         painter.text(
             Pos2::new(rect.min.x + 14.0, rect.max.y - 53.0),
             Align2::LEFT_BOTTOM,
-            coordinate_label,
+            label,
             FontId::proportional(10.0),
             muted,
         );
