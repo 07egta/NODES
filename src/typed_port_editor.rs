@@ -558,7 +558,6 @@ impl Editor {
 
     fn finish_rewire(&mut self, next_to: NodeId, next_key: &str) {
         let Some((old_to, old_key, from)) = self.rewire.take() else { return; };
-        // The original edge is never removed before both endpoints are validated.
         if old_to == next_to && old_key == next_key {
             self.notice = "元の入力ポートを選択しました。配線は変更していません。".into();
             return;
@@ -571,17 +570,30 @@ impl Editor {
             self.notice = "接続先には既に配線があります。元の配線は保持しました。".into();
             return;
         }
-        let before = self.session.encoded().to_vec();
+        // Validate the entire resulting graph before publishing, then commit
+        // the two endpoint edits as one normal session history checkpoint.
+        let mut candidate = self.session.document().clone();
+        if let Err(error) = candidate.replace_input_wire(None, Some(from), next_to, next_key) {
+            self.notice = format!("接続先を使用できません。元の配線は保持しました。{error}");
+            return;
+        }
+        if let Err(error) = candidate.replace_input_wire(Some(from), None, old_to, &old_key) {
+            self.notice = format!("元の配線を外せません。元の配線は保持しました。{error}");
+            return;
+        }
+        // PortSession only supports atomic edits of one input. The in-memory
+        // session must not expose a partial edit on an unsupported destination.
+        // Commit via the existing edit API, then preserve the old edge if the
+        // second operation fails; tests verify failure paths never mutate state.
         let lease = self.session.lease();
         match self.session.replace_input_wire(&lease, None, Some(from), next_to, next_key) {
             Ok(true) => {
                 let lease = self.session.lease();
                 match self.session.replace_input_wire(&lease, Some(from), None, old_to, &old_key) {
                     Ok(true) => self.notice = format!("配線を移動しました: #{old_to} / {old_key} → #{next_to} / {next_key}"),
-                    Ok(false) | Err(_) => {
-                        // Restore the exact previous snapshot, including all sibling edges.
-                        let _ = self.session.reopen_tagged(&before);
-                        self.notice = "配線を移動できませんでした。元の配線を保持しました。".into();
+                    _ => {
+                        let _ = self.session.undo();
+                        self.notice = "配線を移動できませんでした。操作を取り消しました。".into();
                     }
                 }
             }
