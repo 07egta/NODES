@@ -779,7 +779,9 @@ pub fn multi_sided_patch(
     }
     let contacts = crate::mesh_geometry_checks::nonadjacent_contacts(patch.preview(), stop)?;
     if contacts != 0 {
-        return Err(format!("多辺パッチ: プレビューに自己接触の候補が {contacts} 件あります。"));
+        return Err(format!(
+            "多辺パッチ: プレビューに自己接触の候補が {contacts} 件あります。"
+        ));
     }
     stopped(stop)?;
     Ok((patch, report))

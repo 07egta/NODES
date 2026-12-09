@@ -951,7 +951,13 @@ fn multi_sided_patch_api_preserves_legacy_planar_sheet_and_rejects_bad_requests(
     assert!(!sheet.is_closed());
     assert!(!report.general);
     assert_eq!(report.curvature_samples, 0);
-    assert!(sheet.preview().vertices.iter().all(|p| (p[2] - 10.0).abs() < 1e-6));
+    assert!(
+        sheet
+            .preview()
+            .vertices
+            .iter()
+            .all(|p| (p[2] - 10.0).abs() < 1e-6)
+    );
     assert_eq!(stock.face_count(), 6);
     assert!(stock.is_closed());
 

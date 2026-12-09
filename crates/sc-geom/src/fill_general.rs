@@ -1142,7 +1142,13 @@ fn final_point_gap(surface: &NurbsSurface, located: &[[f64; 2]], points: &[Vec3]
 }
 
 fn recheck_crowned(
-    surface: &NurbsSurface, st: &[Station], dev: &Developed, spec: &FillSpec, located: &[[f64; 2]], corners: (&Near, &Fade), got: &mut Measured,
+    surface: &NurbsSurface,
+    st: &[Station],
+    dev: &Developed,
+    spec: &FillSpec,
+    located: &[[f64; 2]],
+    corners: (&Near, &Fade),
+    got: &mut Measured,
 ) -> SplineResult<()> {
     let (near, fade) = corners;
     let sense = if dev.counter_clockwise { 1.0 } else { -1.0 };
