@@ -312,6 +312,69 @@ mod tests {
 
 
     #[test]
+    fn object_rename_empty_name_keeps_object_identity() {
+        use nodes::cad_scene::CadMetadata;
+        use nodes::model::Value;
+
+        let mut project = Project::new("GUI", Graph::default());
+        let id = project
+            .cad_insert(&Value::Point([1.0, 2.0, 3.0]), CadMetadata::default(), &|| false)
+            .unwrap();
+        let old = project.cad_scene.get(id).unwrap().clone();
+        let mut metadata = old.metadata().clone();
+        metadata.name = "仮の名前".to_string();
+        project.cad_set_metadata(id, metadata).unwrap();
+        let mut metadata = project.cad_scene.get(id).unwrap().metadata().clone();
+        metadata.name.clear();
+        project.cad_set_metadata(id, metadata).unwrap();
+
+        let renamed = project.cad_scene.get(id).unwrap();
+        assert_eq!(renamed.id(), id);
+        assert!(renamed.metadata().name.is_empty());
+        assert_eq!(renamed.transform(), old.transform());
+        assert_eq!(renamed.source(), old.source());
+        assert_eq!(renamed.revision(), old.revision());
+        assert_eq!(renamed.local_value(&|| false).unwrap(), old.local_value(&|| false).unwrap());
+        let restored = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
+        assert!(restored.cad_scene.get(id).unwrap().metadata().name.is_empty());
+    }
+
+    #[test]
+    fn object_rename_preserves_existing_cad_reference_snapshot() {
+        use nodes::cad_scene::CadMetadata;
+        use nodes::model::Value;
+
+        let mut project = Project::new("GUI", Graph::default());
+        let id = project
+            .cad_insert(&Value::Point([2.0, 4.0, 8.0]), CadMetadata::default(), &|| false)
+            .unwrap();
+        let node = project.cad_reference(id, [20.0, 40.0], &|| false).unwrap();
+        let original_object = project.cad_scene.get(id).unwrap().clone();
+        let original_references = project.cad_scene.references().to_vec();
+        let original_graph = project.graph.clone();
+        let original_diagnostics = project.cad_scene.diagnostics(&project.graph);
+        let mut metadata = original_object.metadata().clone();
+        metadata.name = "参照先を改名（日本語）".into();
+        project.cad_set_metadata(id, metadata).unwrap();
+
+        let renamed = project.cad_scene.get(id).unwrap();
+        assert_eq!(renamed.id(), id);
+        assert_eq!(renamed.revision(), original_object.revision());
+        assert_eq!(renamed.source(), original_object.source());
+        assert_eq!(renamed.transform(), original_object.transform());
+        assert_eq!(project.cad_scene.references(), original_references.as_slice());
+        assert_eq!(project.graph, original_graph);
+        assert_eq!(project.cad_scene.diagnostics(&project.graph), original_diagnostics);
+        assert!(project.cad_scene.references().iter().any(|r| r.object == id && r.node == node));
+
+        let restored = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
+        assert_eq!(restored.cad_scene.references(), original_references.as_slice());
+        assert_eq!(restored.graph, original_graph);
+        assert_eq!(restored.cad_scene.diagnostics(&restored.graph), original_diagnostics);
+        assert_eq!(restored.cad_scene.get(id).unwrap().metadata().name, "参照先を改名（日本語）");
+    }
+
+    #[test]
     fn object_rename_fixture_preserves_identity_and_cancels() {
         use nodes::cad_scene::{CadMetadata, ObjectId};
         use nodes::model::Value;
