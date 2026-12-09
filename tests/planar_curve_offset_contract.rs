@@ -31,11 +31,10 @@ fn preview(points: &[[f64; 3]], closed: bool, distance: f64) -> Result<Arc<Curve
         geometry: None,
     }));
     let distance = Value::Number(distance);
-    let output = curve_nodes::run_item(
-        NodeKind::CurveOffsetPreview,
-        &[&input, &distance],
-        &|| false,
-    )?;
+    let output =
+        curve_nodes::run_item(NodeKind::CurveOffsetPreview, &[&input, &distance], &|| {
+            false
+        })?;
     let [Value::Curve(curve)] = output.as_slice() else {
         panic!("expected exactly one curve");
     };
@@ -51,12 +50,7 @@ fn check_preview(curve: &Curve, expected: &[[f64; 3]], closed: bool) {
     }
 }
 
-const RECT: [[f64; 3]; 4] = [
-    [0., 0., 7.],
-    [10., 0., 7.],
-    [10., 6., 7.],
-    [0., 6., 7.],
-];
+const RECT: [[f64; 3]; 4] = [[0., 0., 7.], [10., 0., 7.], [10., 6., 7.], [0., 6., 7.]];
 
 #[test]
 fn preview_oblique_line_signed_distance_and_reversal() {
@@ -87,12 +81,7 @@ fn preview_open_right_angle_uses_intersection_of_shifted_lines() {
 #[test]
 fn preview_rectangle_preserves_closed_seam_and_winding() {
     let inner = [[1., 1., 7.], [9., 1., 7.], [9., 5., 7.], [1., 5., 7.]];
-    let outer = [
-        [-1., -1., 7.],
-        [11., -1., 7.],
-        [11., 7., 7.],
-        [-1., 7., 7.],
-    ];
+    let outer = [[-1., -1., 7.], [11., -1., 7.], [11., 7., 7.], [-1., 7., 7.]];
     check_preview(&preview(&RECT, true, 1.).unwrap(), &inner, true);
     check_preview(&preview(&RECT, true, -1.).unwrap(), &outer, true);
 
@@ -139,14 +128,7 @@ fn exact_oblique_line_has_analytic_right_normal() {
 
 fn tilted_circle() -> CurveGeometry {
     // Orthogonal radius vectors of length 5; unit normal (0,-0.8,0.6).
-    CurveGeometry::arc(
-        [5., -7., 11.],
-        [5., 0., 0.],
-        [0., 3., 4.],
-        0.,
-        TAU,
-    )
-    .unwrap()
+    CurveGeometry::arc([5., -7., 11.], [5., 0., 0.], [0., 3., 4.], 0., TAU).unwrap()
 }
 
 #[test]
