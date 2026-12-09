@@ -24,11 +24,11 @@ const KINDS: [NodeKind; 11] = [
 
 fn vector(graph: &mut Graph, p: [f64; 3]) -> NodeId {
     let id = graph.add(NodeKind::ConstructVector, [0.; 2]).unwrap();
-    graph
-        .node_mut(id)
-        .unwrap()
-        .params
-        .extend([("x".into(), p[0]), ("y".into(), p[1]), ("z".into(), p[2])]);
+    graph.node_mut(id).unwrap().params.extend([
+        ("x".into(), p[0]),
+        ("y".into(), p[1]),
+        ("z".into(), p[2]),
+    ]);
     id
 }
 
@@ -60,10 +60,7 @@ fn fixture(kind: NodeKind, count: usize, mode: MatchMode) -> (Graph, NodeId, Vec
             ("y_b", vector(&mut graph, [3., -1., 1.])),
             ("point", points),
         ],
-        _ => vec![
-            ("a", points),
-            ("b", vector(&mut graph, [-1., 2., 0.5])),
-        ],
+        _ => vec![("a", points), ("b", vector(&mut graph, [-1., 2., 0.5]))],
     };
     for &(port, source) in &inputs {
         graph.connect(source, target, port).unwrap();
@@ -79,7 +76,11 @@ fn fixture(kind: NodeKind, count: usize, mode: MatchMode) -> (Graph, NodeId, Vec
         .params
         .insert(MATCH_PARAM.into(), mode_value);
     graph.validate().unwrap();
-    (graph, target, inputs.into_iter().map(|(_, id)| id).collect())
+    (
+        graph,
+        target,
+        inputs.into_iter().map(|(_, id)| id).collect(),
+    )
 }
 
 fn assert_bits(actual: &Value, expected: &Value) {
@@ -140,9 +141,7 @@ fn vector_scalar_edge_contract() {
         &math_nodes::run_item(NodeKind::VectorLength, &[&zero], &|| false).unwrap()[0],
         &Value::Number(0.),
     );
-    assert!(
-        math_nodes::run_item(NodeKind::VectorAddition, &[&invalid, &unit], &|| false).is_err()
-    );
+    assert!(math_nodes::run_item(NodeKind::VectorAddition, &[&invalid, &unit], &|| false).is_err());
     assert!(math_nodes::run_item(NodeKind::VectorLength, &[&unit], &|| true).is_err());
 }
 
