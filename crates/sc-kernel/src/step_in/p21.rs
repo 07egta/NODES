@@ -606,16 +606,7 @@ mod tests {
 
     #[test]
     fn numeric_tokens_do_not_swallow_adjacent_signs_or_exponents() {
-        let valid = [
-            ("0", 0.0),
-            ("-23", -23.0),
-            ("+17", 17.0),
-            (".5", 0.5),
-            ("-.5", -0.5),
-            ("1.", 1.0),
-            ("1.E-3", 0.001),
-            ("-2.5E+2", -250.0),
-        ];
+        let valid = [("0", 0.0), ("-23", -23.0), ("+17", 17.0), (".5", 0.5), ("-.5", -0.5), ("1.", 1.0), ("1.E-3", 0.001), ("-2.5E+2", -250.0)];
         for (token, expected) in valid {
             let text = format!("ISO-10303-21;DATA;#1=A({token});ENDSEC;END-ISO-10303-21;");
             let ex = parse(&text).unwrap_or_else(|e| panic!("{token}: {e}"));
@@ -634,7 +625,8 @@ mod tests {
     fn numeric_parser_preserves_exact_box_dimensions_and_topology() {
         // Self-generated geometry: no external CAD fixture or license dependency.
         let body = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
-        let text = step_export_bodies(&[ExportBody { body: &body, name: "P21 numeric dimensions".into(), color: None }], &StepHeader::default()).unwrap();
+        let text =
+            step_export_bodies(&[ExportBody { body: &body, name: "P21 numeric dimensions".into(), color: None }], &StepHeader::default()).unwrap();
         let imported = step_import(&text).unwrap();
         assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
         assert_eq!(imported.bodies.len(), 1);
