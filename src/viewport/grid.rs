@@ -561,12 +561,7 @@ mod tests {
 
     #[test]
     fn ranked_candidates_use_rotated_lattice_and_ctrl_bypass() {
-        let plane = Plane::new(
-            World::new(0., 0., 5.),
-            World::X,
-            World::new(0., 1., 1.),
-        )
-        .unwrap();
+        let plane = Plane::new(World::new(0., 0., 5.), World::X, World::new(0., 1., 1.)).unwrap();
         let grid = GridSettings {
             plane: Some(plane),
             fixed: true,
@@ -584,7 +579,10 @@ mod tests {
                 .any(|p| World::from(*p).dist(expected) < 1e-10)
         );
         assert!(grid.candidates(camera, cursor, 140.0, 0.0, true).is_empty());
-        let disabled = GridSettings { snap: false, ..grid };
+        let disabled = GridSettings {
+            snap: false,
+            ..grid
+        };
         assert!(
             disabled
                 .candidates(camera, cursor, 140.0, 0.0, false)

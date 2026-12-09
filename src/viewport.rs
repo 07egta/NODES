@@ -963,7 +963,11 @@ impl Viewport {
             Align2::LEFT_TOP,
             format!(
                 "{}  ·  mm  ·  {}",
-                if self.orthographic { "正投影" } else { "透視" },
+                if self.orthographic {
+                    "正投影"
+                } else {
+                    "透視"
+                },
                 self.snap.status(ctrl)
             ),
             FontId::proportional(10.0),
@@ -991,7 +995,8 @@ impl Viewport {
         let grid_status = if !self.show_grid {
             "格子 非表示 · スナップ OFF".into()
         } else if self.printer == Printer::Off {
-            self.grid.status(camera, self.span, ground, ctrl, ranked_grid)
+            self.grid
+                .status(camera, self.span, ground, ctrl, ranked_grid)
         } else {
             let state = match (ranked_grid, ctrl) {
                 (Some(true), true) => "Ctrl OFF",
@@ -1142,7 +1147,8 @@ impl Viewport {
         {
             let grid = snap_adapter::printer_grid_for(self);
             let grid_points = if self.show_grid && self.printer == Printer::Off {
-                self.grid.candidates(camera, cursor, self.span, ground, snap_ctrl)
+                self.grid
+                    .candidates(camera, cursor, self.span, ground, snap_ctrl)
             } else {
                 Vec::new()
             };

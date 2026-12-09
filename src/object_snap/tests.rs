@@ -104,14 +104,7 @@ fn supplied_plane_grid_uses_the_same_feature_priority_and_modes() {
         .unwrap();
     assert_eq!(hit.kind, SnapKind::Endpoint);
     let hit = index
-        .query_with_grid_candidates(
-            view(),
-            &only(&[SnapKind::Grid]),
-            cursor,
-            None,
-            None,
-            &grid,
-        )
+        .query_with_grid_candidates(view(), &only(&[SnapKind::Grid]), cursor, None, None, &grid)
         .unwrap();
     assert_eq!(hit.kind, SnapKind::Grid);
     assert_eq!(hit.position, grid[0]);
