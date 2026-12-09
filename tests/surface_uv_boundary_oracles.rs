@@ -168,10 +168,7 @@ fn closed_rational_cylinder_seam_and_unsupported_transpose_are_explicit() {
     let surface = Surface::nurbs(NurbsSurface::vase(5., 5., 5., 7.).unwrap());
     for v in [0., 0.2, 1.] {
         for u in [0., 1.] {
-            point_near(
-                surface.evaluate(u, v).unwrap().point,
-                [5., 0., 7. * v],
-            );
+            point_near(surface.evaluate(u, v).unwrap().point, [5., 0., 7. * v]);
             point_near(surface.normal(u, v).unwrap(), [1., 0., 0.]);
         }
     }
@@ -183,7 +180,10 @@ fn closed_rational_cylinder_seam_and_unsupported_transpose_are_explicit() {
 
 #[test]
 fn nonperiodic_bounds_and_invalid_uv_are_not_silently_wrapped() {
-    for surface in [Surface::sphere(5.).unwrap(), Surface::torus(4., 1.).unwrap()] {
+    for surface in [
+        Surface::sphere(5.).unwrap(),
+        Surface::torus(4., 1.).unwrap(),
+    ] {
         for t in [-1e-10, 1. + f64::EPSILON, f64::NAN, f64::INFINITY] {
             for (u, v) in [(t, 0.5), (0.5, t)] {
                 assert!(surface.evaluate(u, v).is_err());
