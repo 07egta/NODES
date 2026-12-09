@@ -17,7 +17,12 @@ fn poly(points: Vec<[f64; 3]>) -> Value {
 fn locate(c: &Value, p: [f64; 3], mode: f64, tol: f64) -> Result<f64, String> {
     let output = run_item(
         NodeKind::PointInCurve,
-        &[c, &Value::Point(p), &Value::Number(mode), &Value::Number(tol)],
+        &[
+            c,
+            &Value::Point(p),
+            &Value::Number(mode),
+            &Value::Number(tol),
+        ],
         &|| false,
     )?;
     output[0].number()
@@ -62,7 +67,12 @@ fn vertical_and_oblique_planes_and_reversed_boundaries() {
 
 #[test]
 fn self_crossing_and_double_winding() {
-    let bow = poly(vec![[0., 0., 0.], [10., 10., 0.], [0., 10., 0.], [10., 0., 0.]]);
+    let bow = poly(vec![
+        [0., 0., 0.],
+        [10., 10., 0.],
+        [0., 10., 0.],
+        [10., 0., 0.],
+    ]);
     for (p, expected) in [
         ([5., 2., 0.], 2.),
         ([5., 8., 0.], 2.),
@@ -152,7 +162,12 @@ fn rejects_unreliable_geometry_invalid_modes_and_cancellation() {
     assert!(
         run_item(
             NodeKind::PointInCurve,
-            &[&c, &Value::Point([5., 5., 0.]), &Value::Number(1.), &Value::Number(1e-6)],
+            &[
+                &c,
+                &Value::Point([5., 5., 0.]),
+                &Value::Number(1.),
+                &Value::Number(1e-6)
+            ],
             &|| true,
         )
         .is_err()

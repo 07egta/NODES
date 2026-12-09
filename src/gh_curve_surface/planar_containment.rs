@@ -38,11 +38,7 @@ fn contour(c: &Curve, tolerance: f64, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
             return Err("曲線の有効区間が無効です。".into());
         }
         if nb.knots().windows(2).any(|w| {
-            w[0] == w[1]
-                && w[0] > native_lo
-                && w[0] < native_hi
-                && w[0] >= lo
-                && w[0] <= hi
+            w[0] == w[1] && w[0] > native_lo && w[0] < native_hi && w[0] >= lo && w[0] <= hi
         }) {
             return Err("不連続な曲線は領域として判定できません。".into());
         }
@@ -162,9 +158,7 @@ fn on_edge(a: P2, b: P2, q: P2, tol: f64, sign: Ordering) -> bool {
     if (0..2).any(|i| q[i] < a[i].min(b[i]) - tol || q[i] > a[i].max(b[i]) + tol) {
         return false;
     }
-    if sign == Ordering::Equal
-        && (0..2).all(|i| q[i] >= a[i].min(b[i]) && q[i] <= a[i].max(b[i]))
-    {
+    if sign == Ordering::Equal && (0..2).all(|i| q[i] >= a[i].min(b[i]) && q[i] <= a[i].max(b[i])) {
         return true;
     }
     if tol == 0. {
@@ -214,9 +208,8 @@ pub(super) fn locate(
         cancelled(stop)?;
         let b = polygon[(i + 1) % polygon.len()];
         let crosses = (a[1] > q[1]) != (b[1] > q[1]);
-        let near_box = (0..2).all(|k| {
-            q[k] >= a[k].min(b[k]) - frame.tol && q[k] <= a[k].max(b[k]) + frame.tol
-        });
+        let near_box = (0..2)
+            .all(|k| q[k] >= a[k].min(b[k]) - frame.tol && q[k] <= a[k].max(b[k]) + frame.tol);
         if !crosses && !near_box {
             continue;
         }
