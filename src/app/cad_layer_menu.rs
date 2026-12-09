@@ -136,7 +136,9 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, creation: &mut Crea
                     creation.reset();
                 }
                 for path in &paths {
-                    if path == DEFAULT_CREATION_LAYER {
+                    if path == DEFAULT_CREATION_LAYER
+                        || project.cad_scene.cad_layer_style(path).is_none()
+                    {
                         continue;
                     }
                     let style = project.cad_scene.cad_effective_layer_style(path);
