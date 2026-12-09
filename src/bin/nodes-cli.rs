@@ -27,6 +27,7 @@ const MAX_ERROR_CHARS: usize = 2048;
 const HELP: &str = "\
 NODES offline console CLI
 Usage:
+  nodes-cli version (or --version)
   nodes-cli catalog
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
@@ -48,6 +49,8 @@ Usage:
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
 or convert-ghx to limit cooperative graph evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
+version reports the compiled Cargo app version, not the CLI/API protocol version.
+A null release_channel means the executable alone does not verify its release channel.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
 diagnose evaluates once and reports root failure candidates and measured node costs.
@@ -510,7 +513,7 @@ fn export_stl(
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
-        "catalog" => 0,
+        "catalog" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
@@ -549,6 +552,10 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         ));
     }
     match command {
+        "version" | "--version" => Ok(json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "release_channel": null
+        })),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
