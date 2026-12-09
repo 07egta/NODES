@@ -813,18 +813,44 @@ impl NodesApp {
         };
         self.save_to(path)
     }
+    // A missing file cannot be canonicalized. Resolve its existing parent
+    // instead so choosing an alternate spelling of the open, deleted source
+    // in Save As cannot skip the explicit recreation confirmation.
+    fn same_project_destination(open: &Path, target: &Path) -> bool {
+        if open == target {
+            return true;
+        }
+        if let (Ok(a), Ok(b)) = (open.canonicalize(), target.canonicalize()) {
+            return a == b;
+        }
+        let (Some(a), Some(b)) = (open.file_name(), target.file_name()) else {
+            return false;
+        };
+        let same_name = a == b
+            || (cfg!(windows)
+                && a.as_encoded_bytes()
+                    .eq_ignore_ascii_case(b.as_encoded_bytes()));
+        let parent = |path: &Path| {
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .canonicalize()
+                .ok()
+        };
+        same_name
+            && parent(open)
+                .zip(parent(target))
+                .is_some_and(|(a, b)| a == b)
+    }
+
     fn save_to(&mut self, path: PathBuf) -> bool {
         if self.save_conflict.is_some() {
             return false;
         }
-        let current = self.file_path.as_ref().is_some_and(|open| {
-            open == &path
-                || open
-                    .canonicalize()
-                    .ok()
-                    .zip(path.canonicalize().ok())
-                    .is_some_and(|(a, b)| a == b)
-        });
+        let current = self
+            .file_path
+            .as_ref()
+            .is_some_and(|open| Self::same_project_destination(open, &path));
         let result = if current {
             match self.file_source_bytes.as_deref() {
                 Some(bytes) => {
