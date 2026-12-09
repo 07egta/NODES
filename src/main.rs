@@ -2,6 +2,8 @@
 mod app;
 mod cage_edit;
 mod canvas;
+#[cfg(test)]
+mod canvas_interaction_bench;
 mod command_palette;
 mod control_panel;
 mod data_view;
