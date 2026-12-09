@@ -259,13 +259,17 @@ impl Usage {
     }
 
     fn encode(&self) -> String {
+        self.encode_with_enabled(self.enabled)
+    }
+
+    fn encode_with_enabled(&self, enabled: bool) -> String {
         let entries = self
             .counts
             .iter()
             .map(|(&kind, count)| format!("{}:{count}", kind_key(kind)))
             .collect::<Vec<_>>()
             .join(",");
-        let mode = if self.enabled { "on" } else { "off" };
+        let mode = if enabled { "on" } else { "off" };
         format!("{mode};{entries}")
     }
 
@@ -485,6 +489,20 @@ impl Shelf {
 
     pub fn set_recommendations(&mut self, enabled: bool) {
         self.usage.set_enabled(enabled);
+    }
+
+    /// Prepare the preference reset without discarding usage counts or mutating live state.
+    pub fn default_recommendation_line(&self) -> String {
+        format!(
+            "{USAGE_KEY}={}",
+            self.usage.encode_with_enabled(Usage::default().enabled)
+        )
+    }
+
+    /// The batch settings write has already saved this preference and its counts.
+    pub fn accept_saved_recommendation_default(&mut self) {
+        self.usage.enabled = Usage::default().enabled;
+        self.usage.dirty = false;
     }
 
     pub fn clear_usage(&mut self) {

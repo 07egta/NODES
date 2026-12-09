@@ -116,6 +116,7 @@ enum PendingAction {
     Template(usize),
     Open(PathBuf),
     Exit,
+    ResetSettings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -827,6 +828,13 @@ impl NodesApp {
     }
 
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        // Resetting preferences is not a document departure, even when it is dirty.
+        if matches!(&action, PendingAction::ResetSettings) {
+            if self.confirm_action.is_none() && self.screenshot.is_none() {
+                self.confirm_action = Some(action);
+            }
+            return;
+        }
         self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
@@ -848,6 +856,10 @@ impl NodesApp {
             PendingAction::Exit => {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                None
+            }
+            PendingAction::ResetSettings => {
+                self.reset_app_settings(ctx);
                 None
             }
         };
@@ -2022,6 +2034,71 @@ impl NodesApp {
         }
     }
 
+    /// Restore only supported application preferences. Persist all keys in one
+    /// existing atomic batch before applying any live changes.
+    fn reset_app_settings(&mut self, ctx: &egui::Context) {
+        let defaults = ui_polish::SettingsSnapshot::default();
+        let theme_mode = ui_polish::load_theme_from(&defaults);
+        let nav = ui_polish::load_nav_preset(&defaults);
+        let hover_labels = ui_polish::load_hover_labels(&defaults);
+        let scale = ui_polish::load_ui_scale(&defaults);
+        let wire_focus = crate::canvas::WireFocus::default();
+        let mode = WorkspaceMode::initial(None, true, false);
+        let layout = Self::workspace_layout_from(&defaults, mode);
+        let mut lines = vec![
+            ui_polish::format_theme(theme_mode),
+            format!("navigation_preset={}", nav.key()),
+            format!("hover_labels={}", if hover_labels { "on" } else { "off" }),
+            format!("ui_scale={scale:.2}"),
+            "grid=on".to_owned(),
+            format!("wire_focus={}", wire_focus.setting()),
+            format!("workspace_mode={}", mode.key()),
+            self.shelf.default_recommendation_line(),
+        ];
+        for workspace in WorkspaceMode::ALL {
+            let (library, preview, inspector) = Self::workspace_layout_from(&defaults, workspace);
+            lines.push(format!(
+                "workspace_{}={},{},{}",
+                workspace.key(),
+                u8::from(library),
+                u8::from(preview),
+                u8::from(inspector)
+            ));
+        }
+        let refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
+        if let Err(error) = ui_polish::save_setting_lines(&refs) {
+            self.notify(format!("アプリ設定を初期化できませんでした: {error}"), true);
+            return;
+        }
+
+        self.theme_mode = theme_mode;
+        theme::set_mode(theme_mode);
+        theme::apply_style(ctx);
+        ui_polish::set_nav_preset(nav);
+        ui_polish::set_hover_labels(hover_labels);
+        self.ui_scale = scale;
+        ctx.set_zoom_factor(scale);
+        self.canvas.hide_grid = false;
+        self.canvas.wire_focus = wire_focus;
+        self.shelf.accept_saved_recommendation_default();
+        self.focus_mode = false;
+        self.workspace_mode = mode;
+        (self.show_library, self.show_workspace, self.show_inspector) = layout;
+        self.saved_workspace = layout;
+        self.notify("アプリ設定を既定値に戻しました", false);
+        ctx.request_repaint();
+    }
+
+    fn finish_settings_reset(&mut self, confirmed: bool, ctx: &egui::Context) {
+        if !matches!(self.confirm_action.as_ref(), Some(PendingAction::ResetSettings)) {
+            return;
+        }
+        self.confirm_action = None;
+        if confirmed && self.screenshot.is_none() {
+            self.perform(PendingAction::ResetSettings, ctx);
+        }
+    }
+
     fn topbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
             .exact_height(44.)
@@ -2223,6 +2300,16 @@ impl NodesApp {
                                     self.workspace_mode.panels();
                                 self.show_inspector =
                                     self.workspace_mode != WorkspaceMode::Presentation;
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.screenshot.is_none() && self.confirm_action.is_none(),
+                                    egui::Button::new("アプリ設定を既定値に戻す…"),
+                                )
+                                .clicked()
+                            {
+                                self.request(PendingAction::ResetSettings, ctx);
                                 ui.close();
                             }
                             if ui.button("操作盤").clicked() {
@@ -4284,6 +4371,33 @@ impl NodesApp {
         let Some(action) = self.confirm_action.clone() else {
             return;
         };
+        if matches!(&action, PendingAction::ResetSettings) {
+            let modal = egui::Modal::new(egui::Id::new("reset_app_settings")).show(ctx, |ui| {
+                ui.set_width(390.);
+                ui.heading("アプリ設定を既定値に戻しますか？");
+                ui.add_space(9.);
+                ui.label("テーマ、UI倍率、操作方式、格子、線の表示、ラベル、作業モードとパネル表示を戻します。");
+                ui.label("ローカル推薦を有効に戻します。お気に入りや使用履歴は保持します。");
+                ui.label("未保存の作品、復旧ファイル、外部サービスの認証情報は変更しません。");
+                ui.add_space(14.);
+                ui.horizontal(|ui| {
+                    let cancel = ui.button("取消").clicked();
+                    let confirm = ui.button("既定値に戻す").clicked();
+                    (cancel, confirm)
+                })
+                .inner
+            });
+            let (cancel, confirm) = modal.inner;
+            let escape = modal.is_top_modal
+                && !modal.any_popup_open
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            if cancel || escape || ctx.input(|i| i.viewport().close_requested()) {
+                self.finish_settings_reset(false, ctx);
+            } else if confirm {
+                self.finish_settings_reset(true, ctx);
+            }
+            return;
+        }
         let modal = egui::Modal::new(egui::Id::new("unsaved_changes")).show(ctx, |ui| {
             ui.set_width(390.);
             ui.heading("作品に未保存の変更があります");
@@ -4495,6 +4609,10 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
+        let settings_reset_pending = matches!(
+            self.confirm_action.as_ref(),
+            Some(PendingAction::ResetSettings)
+        );
         if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
             self.shelf_panel(ctx);
         }
@@ -4593,7 +4711,12 @@ impl eframe::App for NodesApp {
         // replacement can change it. The OS order of a mixed drop should not
         // decide which project receives the geometry or discard the new node.
         let mut project_drops = Vec::new();
-        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+        let dropped_files = if settings_reset_pending {
+            Vec::new()
+        } else {
+            ctx.input(|i| i.raw.dropped_files.clone())
+        };
+        for dropped in dropped_files {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // The drop itself carries no position; the last pointer position is used.
@@ -4614,6 +4737,7 @@ impl eframe::App for NodesApp {
         }
         self.file_dialog(ctx);
         let allowed = self.coordinate_popup_allowed()
+            && !settings_reset_pending
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
@@ -4642,6 +4766,7 @@ impl eframe::App for NodesApp {
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
+                && !settings_reset_pending
                 && self.confirm_action.is_none()
                 && self.file_picker.is_none()
         });
@@ -6562,6 +6687,216 @@ mod viewport_cache_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_settings_reset_fixture() {
+        // Run the real settings API and constructor in a separate profile and
+        // process; never change the environment of the parallel test harness.
+        const MARKER: &str = "NODES_APP_SETTINGS_RESET_FIXTURE_ROOT";
+        if let Some(root) = std::env::var_os(MARKER) {
+            exercise_app_settings_reset(Path::new(&root));
+            return;
+        }
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = (0..64)
+            .find_map(|attempt| {
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-settings-reset-{}-{nonce}-{attempt}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(Scratch(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(err) => panic!("create isolated profile: {err}"),
+                }
+            })
+            .expect("reserve an exclusive fixture directory");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "app::tests::app_settings_reset_fixture", "--nocapture"])
+            .env(MARKER, &root.0)
+            .env("LOCALAPPDATA", &root.0)
+            .env("XDG_DATA_HOME", &root.0)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "settings reset subprocess: {status}");
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("settings reset subprocess timed out");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn exercise_app_settings_reset(root: &Path) {
+        let path = ui_polish::settings_path().unwrap();
+        assert!(path.starts_with(root));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = concat!(
+            "theme=dark\nnavigation_preset=mouse\nhover_labels=off\nui_scale=1.25\n",
+            "grid=off\nwire_focus=fainter\nworkspace_mode=professional\n",
+            "workspace_professional=0,0,0\nworkspace_beginner=1,0,0\n",
+            "adaptive_nodes=off;box:7\nfavorites=box\nrecent=circle\n",
+            "unknown=a=b\nexternal_service_token=fixture-only=a=b\n",
+        );
+        std::fs::write(&path, initial).unwrap();
+        let favorites_path = path.with_file_name("favorites.json");
+        let recovery = recovery_path().unwrap();
+        let credentials = path.with_file_name("fixture-credentials.json");
+        std::fs::write(&favorites_path, b"[]").unwrap();
+        std::fs::write(&recovery, b"recovery fixture").unwrap();
+        std::fs::write(&credentials, b"fixture only, not a real credential").unwrap();
+        let project_path = root.join("work.morph");
+        persistence::save(&project_path, &Project::new("作品", Graph::default())).unwrap();
+        let original_file = std::fs::read(&project_path).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(project_path.clone()), None);
+        assert_eq!(app.theme_mode, theme::Mode::Dark);
+        assert_eq!(app.ui_scale, 1.25);
+        assert_eq!(ui_polish::nav_preset(), ui_polish::NavPreset::Mouse);
+        assert!(!ui_polish::hover_labels_enabled());
+        assert!(app.canvas.hide_grid);
+        assert_eq!(app.canvas.wire_focus, crate::canvas::WireFocus::Fainter);
+        assert_eq!(app.workspace_mode, WorkspaceMode::Expert);
+        assert!(!app.shelf.recommendations_enabled());
+        let old_layout = app.saved_workspace;
+        app.history.checkpoint(&app.project);
+        let id = app.project.graph.add(NodeKind::Box, [30., 40.]).unwrap();
+        app.canvas.select_only(id);
+        app.dirty = true;
+        let edited = app.project.clone();
+        let selected = app.canvas.selected.clone();
+        let revision = app.revision;
+        let favorites = app.shelf.favorites().to_vec();
+        let recent = app.recent.kinds().to_vec();
+
+        // No reset on request, and Escape/cancel must leave both disk and live state alone.
+        app.request(PendingAction::ResetSettings, &ctx);
+        assert!(matches!(
+            app.confirm_action.as_ref(),
+            Some(PendingAction::ResetSettings)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.confirm_dialog(ctx));
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ctx| app.confirm_dialog(ctx),
+        );
+        assert!(app.confirm_action.is_none());
+        app.request(PendingAction::ResetSettings, &ctx);
+        app.finish_settings_reset(false, &ctx);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+        assert_eq!(app.theme_mode, theme::Mode::Dark);
+        assert_eq!(app.saved_workspace, old_layout);
+        assert!(!app.shelf.recommendations_enabled());
+        assert!(!document_changed(&app.project, &edited));
+
+        // Failed reads must not replace settings or partially apply live defaults.
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        app.request(PendingAction::ResetSettings, &ctx);
+        app.finish_settings_reset(true, &ctx);
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe]);
+        assert_eq!(app.theme_mode, theme::Mode::Dark);
+        assert_eq!(app.ui_scale, 1.25);
+        assert_eq!(app.saved_workspace, old_layout);
+        assert!(!app.shelf.recommendations_enabled());
+        assert!(app.toast.as_ref().is_some_and(|(_, error, _)| *error));
+
+        std::fs::write(&path, initial).unwrap();
+        app.request(PendingAction::ResetSettings, &ctx);
+        app.finish_settings_reset(true, &ctx);
+        assert!(app.confirm_action.is_none());
+        assert_eq!(app.theme_mode, theme::Mode::Melt);
+        assert_eq!(app.ui_scale, 1.);
+        assert_eq!(ui_polish::nav_preset(), ui_polish::NavPreset::Standard);
+        assert!(ui_polish::hover_labels_enabled());
+        assert!(!app.canvas.hide_grid);
+        assert_eq!(app.canvas.wire_focus, crate::canvas::WireFocus::Faint);
+        assert_eq!(app.workspace_mode, WorkspaceMode::Easy);
+        assert_eq!(app.saved_workspace, (false, true, true));
+        assert!(app.shelf.recommendations_enabled());
+        assert_eq!(app.shelf.favorites(), favorites.as_slice());
+        assert_eq!(app.recent.kinds(), recent.as_slice());
+        assert!(!document_changed(&app.project, &edited));
+        assert_eq!(app.canvas.selected, selected);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.file_path.as_deref(), Some(project_path.as_path()));
+        assert!(app.dirty);
+        let mut history_probe = edited.clone();
+        assert!(app.history.undo(&mut history_probe));
+        assert!(history_probe.graph.nodes.is_empty());
+
+        let settings = ui_polish::SettingsSnapshot::load();
+        for workspace in WorkspaceMode::ALL {
+            assert_eq!(
+                NodesApp::workspace_layout_from(&settings, workspace),
+                NodesApp::workspace_layout_from(&ui_polish::SettingsSnapshot::default(), workspace)
+            );
+        }
+        assert_eq!(settings.get("adaptive_nodes").as_deref(), Some("on;box:7"));
+        for (key, value) in [
+            ("favorites", "box"),
+            ("recent", "circle"),
+            ("unknown", "a=b"),
+            ("external_service_token", "fixture-only=a=b"),
+        ] {
+            assert_eq!(settings.get(key).as_deref(), Some(value));
+        }
+        assert_eq!(std::fs::read(&project_path).unwrap(), original_file);
+        assert_eq!(std::fs::read(&favorites_path).unwrap(), b"[]");
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"recovery fixture");
+        assert_eq!(
+            std::fs::read(&credentials).unwrap(),
+            b"fixture only, not a real credential"
+        );
+
+        let saved = std::fs::read(&path).unwrap();
+        app.persist_workspace();
+        app.shelf.persist_usage().unwrap();
+        app.finish_settings_reset(true, &ctx); // No pending request: no action.
+        app.request(PendingAction::ResetSettings, &ctx);
+        app.finish_settings_reset(true, &ctx);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        drop(app);
+        let restarted_ctx = egui::Context::default();
+        let restarted_cc = eframe::CreationContext::_new_kittest(restarted_ctx);
+        let restarted = NodesApp::new(&restarted_cc, Some(project_path), None);
+        assert_eq!(restarted.theme_mode, theme::Mode::Melt);
+        assert_eq!(restarted.ui_scale, 1.);
+        assert_eq!(restarted.workspace_mode, WorkspaceMode::Easy);
+        assert_eq!(restarted.saved_workspace, (false, true, true));
+        assert!(!restarted.canvas.hide_grid);
+        assert_eq!(restarted.canvas.wire_focus, crate::canvas::WireFocus::Faint);
+        assert!(restarted.shelf.recommendations_enabled());
+        assert_eq!(ui_polish::nav_preset(), ui_polish::NavPreset::Standard);
+        assert!(ui_polish::hover_labels_enabled());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
 
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
