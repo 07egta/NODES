@@ -279,12 +279,12 @@ fn selected_cpu_never_dispatches_and_gpu_failure_preserves_reference() {
         AcceleratorFailure::InvalidOutput,
     ] {
         let mut adapter = FailingAdapter { calls: 0, failure };
-        let forced = add_vectors(&lhs, &rhs, compute_mode(cpu), Some(&mut adapter), &cancel)
-            .unwrap();
+        let forced =
+            add_vectors(&lhs, &rhs, compute_mode(cpu), Some(&mut adapter), &cancel).unwrap();
         assert_eq!(adapter.calls, 0);
         assert_eq!(forced.backend, Backend::CpuForced);
-        let fallback = add_vectors(&lhs, &rhs, compute_mode(gpu), Some(&mut adapter), &cancel)
-            .unwrap();
+        let fallback =
+            add_vectors(&lhs, &rhs, compute_mode(gpu), Some(&mut adapter), &cancel).unwrap();
         assert_eq!(adapter.calls, 1);
         assert_eq!(fallback.backend, Backend::CpuFallback(failure));
         assert_eq!(
