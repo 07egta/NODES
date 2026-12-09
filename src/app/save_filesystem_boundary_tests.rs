@@ -45,7 +45,10 @@ impl Fixture {
         assert!(!app.dirty);
         app.history.checkpoint(&baseline);
         app.project.name = "Unsaved project".into();
-        app.project.graph.add(NodeKind::Number, [110., 20.]).unwrap();
+        app.project
+            .graph
+            .add(NodeKind::Number, [110., 20.])
+            .unwrap();
         app.dirty = true;
         Self {
             app,
@@ -319,7 +322,10 @@ mod windows {
         // Check specifically that this reached replacement, not a codec or
         // backup validation failure. The current destination remains readable.
         let (message, _, _) = f.app.toast.as_ref().unwrap();
-        assert!(message.contains("保存先を更新できませんでした"), "{message}");
+        assert!(
+            message.contains("保存先を更新できませんでした"),
+            "{message}"
+        );
         f.assert_original_unchanged();
         drop(lock);
         f.retry(&target);
