@@ -70,12 +70,8 @@ fn empty_selection_is_noop_and_empty_all_resets() {
 #[test]
 fn actual_canvas_frame_fits_all_then_selection_without_editing_graph() {
     let mut graph = Graph::default();
-    let first = graph
-        .add(NodeKind::Number, [-900_000., -500_000.])
-        .unwrap();
-    let other = graph
-        .add(NodeKind::Reroute, [800_000., 700_000.])
-        .unwrap();
+    let first = graph.add(NodeKind::Number, [-900_000., -500_000.]).unwrap();
+    let other = graph.add(NodeKind::Reroute, [800_000., 700_000.]).unwrap();
     let mut project = Project::new("far cards", graph.clone());
     let mut canvas = GraphCanvas::default();
     canvas.select_only(first);
@@ -93,11 +89,7 @@ fn actual_canvas_frame_fits_all_then_selection_without_editing_graph() {
     frame(&mut canvas, &mut project, &ctx);
     let viewport = canvas.last_rect.unwrap();
     assert_visible(&project, viewport, Some(&canvas.selected));
-    assert!(!viewport.intersects(card(
-        &project,
-        viewport,
-        project.graph.node(other).unwrap()
-    )));
+    assert!(!viewport.intersects(card(&project, viewport, project.graph.node(other).unwrap())));
     assert!(project.zoom > 1.);
     assert_eq!(project.graph, graph);
     assert_eq!(canvas.selected, BTreeSet::from([first]));
