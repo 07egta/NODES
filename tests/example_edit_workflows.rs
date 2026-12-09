@@ -51,6 +51,7 @@ macro_rules! example_cases {
 }
 
 example_cases! {
+    (beginner_proportion_plinth, "beginner/proportion-plinth.morph", 0, "value", 40.0, 4, Mesh, true),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),
     (light_ring, "02.morph", 1, "x", 75.0, 3, Mesh, true),
     (star_totem, "03.morph", 1, "height", 120.0, 3, Mesh, false),
@@ -561,4 +562,65 @@ fn verify_stl_roundtrip(tree: &Tree, directory: &Path, fixture: Fixture) {
             fixture.path
         );
     }
+}
+
+#[test]
+fn beginner_proportion_plinth_analytic_dimensions() {
+    let fixture = FIXTURES
+        .iter()
+        .copied()
+        .find(|fixture| fixture.path == "beginner/proportion-plinth.morph")
+        .expect("registered beginner fixture");
+    let path = examples_root().join(fixture.path);
+    let mut project = persistence::load(&path).unwrap();
+    assert_eq!(project.controls, vec![0, 1]);
+    assert_eq!(project.graph.nodes.len(), 5);
+    let mut evaluator = Evaluator::default();
+    let check = |project: &Project, result: &Evaluation, width: f64, depth: f64, height: f64| {
+        verify_evaluation(project, result, fixture, "analytic dimensions");
+        let product = result.outputs[&2].as_ref().unwrap();
+        assert_eq!(product.item_count(), 1);
+        assert_eq!(
+            product.branches.values().flatten().next(),
+            Some(&Value::Number(width))
+        );
+        let terminal = result.outputs[&4].as_ref().unwrap();
+        assert_eq!(terminal.item_count(), 1);
+        let Some(Value::Mesh(mesh)) = terminal.branches.values().flatten().next() else {
+            panic!("expected one mesh");
+        };
+        assert_eq!(
+            triangle_bounds(&[mesh.as_ref()]),
+            [[-width / 2., -depth / 2., 0.], [width / 2., depth / 2., height]]
+        );
+        let report = persistence::mesh_stats(std::slice::from_ref(terminal)).unwrap();
+        assert_eq!(report.mesh_count, 1);
+        assert!(report.is_closed());
+        assert_eq!(report.degenerate_triangles, 0);
+        assert!((report.signed_volume_mm3 - width * depth * height).abs() < 1e-8);
+    };
+    let initial = evaluator.evaluate(&project.graph, &|| false);
+    check(&project, &initial, 60., 30., 12.);
+    for (id, key, value, width, depth, height) in [
+        (0, "value", 40., 80., 40., 12.),
+        (1, "value", 20., 80., 40., 20.),
+        (2, "b", 1.5, 60., 40., 20.),
+    ] {
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert(key.into(), value);
+        project.validate().unwrap();
+        let result = evaluator.evaluate(&project.graph, &|| false);
+        check(&project, &result, width, depth, height);
+    }
+    let temporary = TemporaryDirectory::new();
+    let saved = temporary.0.join("my-plinth.morph");
+    persistence::save(&saved, &project).unwrap();
+    let loaded = persistence::load(&saved).unwrap();
+    assert_eq!(loaded, project);
+    let restored = Evaluator::default().evaluate(&loaded.graph, &|| false);
+    check(&loaded, &restored, 60., 40., 20.);
 }

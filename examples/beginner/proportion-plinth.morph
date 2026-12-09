@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "name": "はじめての比率で作る展示台",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "奥行 D (mm)",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "value": 30
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "高さ H (mm)",
+        "position": [
+          20,
+          240
+        ],
+        "params": {
+          "value": 12
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "multiply",
+        "name": "幅 = 奥行 × B",
+        "position": [
+          260,
+          30
+        ],
+        "params": {
+          "a": 30,
+          "b": 2
+        },
+        "inputs": {
+          "a": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "box",
+        "name": "展示台（箱）",
+        "position": [
+          500,
+          130
+        ],
+        "params": {
+          "depth": 30,
+          "height": 12,
+          "width": 60
+        },
+        "inputs": {
+          "depth": 0,
+          "height": 1,
+          "width": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "output",
+        "name": "完成した展示台",
+        "position": [
+          740,
+          130
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 3
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 5
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8,
+  "controls": [
+    0,
+    1
+  ]
+}
