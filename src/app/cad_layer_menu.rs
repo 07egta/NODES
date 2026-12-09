@@ -150,9 +150,6 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project, creation: &mut Crea
         if ui.button("作成先を既定レイヤーへ戻す").clicked() {
             creation.reset();
         }
-        if let Err(message) = creation.set(project, creation.current(project).to_owned().as_str()) {
-            ui.label(format!("作成先を確認してください: {message}"));
-        }
 
         let id = ui.make_persistent_id("new_cad_layer");
         let mut draft = ui.data_mut(|data| data.get_temp::<String>(id).unwrap_or_default());
