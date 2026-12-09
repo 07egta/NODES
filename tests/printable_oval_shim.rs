@@ -92,9 +92,8 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 
 fn check_stl(path: &Path, dimensions: Point, report: &Value) {
     let [width, depth, height] = dimensions;
-    let expected_volume =
-        SEGMENTS as f64 * width * depth * height * (std::f64::consts::TAU / SEGMENTS as f64).sin()
-            / 8.0;
+    let angle = std::f64::consts::TAU / SEGMENTS as f64;
+    let expected_volume = SEGMENTS as f64 * width * depth * height * angle.sin() / 8.0;
     assert_eq!(report["format"], "binary_stl");
     assert_eq!(report["units"], "millimeters");
     assert_eq!(report["output_node_ids"], json!([5]));
