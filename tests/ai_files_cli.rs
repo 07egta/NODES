@@ -75,7 +75,8 @@ fn invoke(root: Option<&Path>, args: &[&str], grant: Option<&str>) -> Value {
 }
 
 const TRIANGLE: &str = "v 0 0 0\nv 2 0 0\nv 0 3 0\nf 1 2 3\n";
-const CREATE: &str = r#"{"api_version":1,"edits":[{"op":"add","alias":"n","kind":"number","position":[0,0]}]}"#;
+const CREATE: &str =
+    r#"{"api_version":1,"edits":[{"op":"add","alias":"n","kind":"number","position":[0,0]}]}"#;
 
 #[test]
 fn create_load_copy_and_confirmed_overwrite() {
@@ -90,7 +91,11 @@ fn create_load_copy_and_confirmed_overwrite() {
     let original = fs::read(ws.path("作品.morph")).unwrap();
     ws.ok(&["save", "作品.morph", "copy.morph"], None);
     assert_eq!(fs::read(ws.path("copy.morph")).unwrap(), original);
-    ws.reject(&["save", "作品.morph", "copy.morph"], None, "overwrite_required");
+    ws.reject(
+        &["save", "作品.morph", "copy.morph"],
+        None,
+        "overwrite_required",
+    );
     ws.reject(
         &["save", "作品.morph", "copy.morph"],
         Some("different.morph"),
@@ -176,7 +181,11 @@ fn native_step_import_and_export() {
     assert_eq!(bodies[0].face_count(), 6);
     let volume = bodies[0].volume().unwrap();
     assert!((volume - 24.0).abs() < 1.0e-6, "{volume}");
-    ws.reject(&["export", "box.morph", "wrong.stl"], None, "unsupported_geometry");
+    ws.reject(
+        &["export", "box.morph", "wrong.stl"],
+        None,
+        "unsupported_geometry",
+    );
     assert!(!ws.path("wrong.stl").exists());
 }
 
@@ -211,12 +220,17 @@ fn malformed_inputs_and_failures_do_not_replace_existing_data() {
         Some("existing.step"),
         "unsupported_geometry",
     );
-    assert_eq!(fs::read(ws.path("existing.step")).unwrap(), b"previous data");
-    assert!(
-        fs::read_dir(&ws.0)
-            .unwrap()
-            .all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with(".nodes-ai-"))
+    assert_eq!(
+        fs::read(ws.path("existing.step")).unwrap(),
+        b"previous data"
     );
+    assert!(fs::read_dir(&ws.0).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".nodes-ai-")
+    }));
 }
 
 #[test]
@@ -225,7 +239,12 @@ fn authority_and_path_rejections() {
     let no_root = invoke(None, &["load", "sample.morph"], None);
     assert_eq!(no_root["error"]["code"], "workspace_required");
     ws.put("edit.json", CREATE);
-    for name in ["../outside.morph", r"C:\other.morph", "NUL.morph", "x:ads.morph"] {
+    for name in [
+        "../outside.morph",
+        r"C:\other.morph",
+        "NUL.morph",
+        "x:ads.morph",
+    ] {
         ws.reject(&["create", "edit.json", name], Some(name), "invalid_path");
     }
     ws.reject(&["load", "../outside.morph"], None, "invalid_path");
@@ -237,9 +256,14 @@ fn authority_and_path_rejections() {
         "invalid_path",
     );
     let file = fs::File::create(ws.path("large.morph")).unwrap();
-    file.set_len(nodes::persistence::MAX_PROJECT_BYTES as u64 + 1).unwrap();
+    file.set_len(nodes::persistence::MAX_PROJECT_BYTES as u64 + 1)
+        .unwrap();
     ws.reject(&["load", "large.morph"], None, "file_too_large");
-    ws.reject(&["create", "edit.json", "wrong.stl"], None, "unsupported_format");
+    ws.reject(
+        &["create", "edit.json", "wrong.stl"],
+        None,
+        "unsupported_format",
+    );
 }
 
 #[cfg(unix)]
@@ -273,7 +297,10 @@ fn read_only_destination_remains_intact() {
     let mut readonly = previous.clone();
     readonly.set_readonly(true);
     fs::set_permissions(&path, readonly).unwrap();
-    let reply = ws.run(&["create", "edit.json", "target.morph"], Some("target.morph"));
+    let reply = ws.run(
+        &["create", "edit.json", "target.morph"],
+        Some("target.morph"),
+    );
     fs::set_permissions(&path, previous).unwrap();
     assert_eq!(reply["error"]["code"], "invalid_path");
     assert_eq!(fs::read(path).unwrap(), original);

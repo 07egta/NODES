@@ -43,12 +43,9 @@ fn name_ok(name: &str) -> bool {
         || name.len() > 200
         || name.starts_with(['.', ' '])
         || name.ends_with(['.', ' '])
-        || name
-            .chars()
-            .any(|c| {
-                c.is_control()
-                    || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
-            })
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
     {
         return false;
     }
@@ -173,7 +170,9 @@ impl Workspace {
     fn path(&self, name: &str) -> Result<PathBuf> {
         self.check_root()?;
         if !name_ok(name) {
-            return Err(invalid_path("Use one portable filename inside the workspace."));
+            return Err(invalid_path(
+                "Use one portable filename inside the workspace.",
+            ));
         }
         Ok(self.root.join(name))
     }
@@ -187,7 +186,9 @@ impl Workspace {
         let existing = match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if !regular(&metadata) || metadata.permissions().readonly() {
-                    return Err(invalid_path("Destination is a link, non-file or read-only."));
+                    return Err(invalid_path(
+                        "Destination is a link, non-file or read-only.",
+                    ));
                 }
                 if self.overwrite.as_deref() != Some(std::ffi::OsStr::new(name)) {
                     return Err(problem(
@@ -220,7 +221,10 @@ impl Destination {
                 || current.permissions().readonly()
                 || read_bounded(&self.path, MAX_OUTPUT)?.as_slice() != previous.as_slice()
             {
-                return Err(problem("destination_changed", "Destination changed during staging."));
+                return Err(problem(
+                    "destination_changed",
+                    "Destination changed during staging.",
+                ));
             }
             // Host must serialize operations and own the directory. The check
             // and rename are not an atomic compare-and-swap against other OS
@@ -229,7 +233,10 @@ impl Destination {
         } else {
             fs::hard_link(&stage.file, &self.path).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
-                    problem("destination_changed", "Destination appeared during staging.")
+                    problem(
+                        "destination_changed",
+                        "Destination appeared during staging.",
+                    )
                 } else {
                     io_error(error)
                 }
@@ -266,9 +273,10 @@ impl Stage {
         let builder = fs::DirBuilder::new();
         for _ in 0..32 {
             let sequence = STAGE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let directory = workspace
-                .root
-                .join(format!(".nodes-ai-{}-{time}-{sequence}", std::process::id()));
+            let directory = workspace.root.join(format!(
+                ".nodes-ai-{}-{time}-{sequence}",
+                std::process::id()
+            ));
             match builder.create(&directory) {
                 Ok(()) => {
                     return Ok(Self {
@@ -286,7 +294,10 @@ impl Stage {
     fn size(&self) -> Result<u64> {
         let metadata = fs::symlink_metadata(&self.file).map_err(io_error)?;
         if !regular(&metadata) || metadata.len() == 0 || metadata.len() > MAX_OUTPUT {
-            return Err(problem("output_size", "Staged output is invalid or exceeds the byte limit."));
+            return Err(problem(
+                "output_size",
+                "Staged output is invalid or exceeds the byte limit.",
+            ));
         }
         Ok(metadata.len())
     }
@@ -310,10 +321,15 @@ fn extension(name: &str) -> String {
 
 fn require_extension(name: &str, expected: &str) -> Result<()> {
     if !name_ok(name) {
-        return Err(invalid_path("Use one portable filename inside the workspace."));
+        return Err(invalid_path(
+            "Use one portable filename inside the workspace.",
+        ));
     }
     if extension(name) != expected {
-        return Err(problem("unsupported_format", format!("Expected .{expected}.")));
+        return Err(problem(
+            "unsupported_format",
+            format!("Expected .{expected}."),
+        ));
     }
     Ok(())
 }
@@ -339,7 +355,10 @@ fn write_project(path: &Path, project: &Project) -> Result<()> {
     let reloaded = persistence::load(path).map_err(codec_error)?;
     graph_api::validate_safe(&reloaded.graph).map_err(codec_error)?;
     if reloaded != *project || !persistence::same_parameter_bits(&reloaded.graph, &project.graph) {
-        return Err(problem("round_trip_failed", "Staged project failed native round-trip."));
+        return Err(problem(
+            "round_trip_failed",
+            "Staged project failed native round-trip.",
+        ));
     }
     Ok(())
 }
@@ -401,16 +420,27 @@ fn import_project(workspace: &Workspace, source: &str) -> Result<(Project, Json)
             .map_err(codec_error)?;
             for body in bodies {
                 if body.body().is_mesh() {
-                    return Err(problem("unsupported_geometry", "Native B-rep import required."));
+                    return Err(problem(
+                        "unsupported_geometry",
+                        "Native B-rep import required.",
+                    ));
                 }
                 geometry.push(Value::Brep(Arc::new(body)));
             }
             "native_brep"
         }
-        _ => return Err(problem("unsupported_format", "Unsupported CAD import extension.")),
+        _ => {
+            return Err(problem(
+                "unsupported_format",
+                "Unsupported CAD import extension.",
+            ));
+        }
     };
     if geometry.is_empty() {
-        return Err(problem("empty_geometry", "Import contains no supported geometry."));
+        return Err(problem(
+            "empty_geometry",
+            "Import contains no supported geometry.",
+        ));
     }
     let count = geometry.len();
     let mut graph = Graph::default();
@@ -420,7 +450,9 @@ fn import_project(workspace: &Workspace, source: &str) -> Result<(Project, Json)
         let id = graph
             .add(NodeKind::Output, [0.0, index as f32 * 90.0])
             .map_err(codec_error)?;
-        graph.bake_node(id, &Tree::single(value)).map_err(codec_error)?;
+        graph
+            .bake_node(id, &Tree::single(value))
+            .map_err(codec_error)?;
     }
     let project = Project::new(source, graph);
     checked_evaluate(&project, Some(EVALUATION_TIMEOUT))?;
@@ -444,9 +476,17 @@ fn import_project(workspace: &Workspace, source: &str) -> Result<(Project, Json)
 fn output_trees(project: &Project) -> Result<Vec<Tree>> {
     let mut evaluated = checked_evaluate(project, Some(EVALUATION_TIMEOUT))?;
     let mut trees = Vec::new();
-    for node in project.graph.nodes.iter().filter(|n| n.kind == NodeKind::Output) {
+    for node in project
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Output)
+    {
         if node.off {
-            return Err(problem("disabled_output", "An explicit Output is disabled."));
+            return Err(problem(
+                "disabled_output",
+                "An explicit Output is disabled.",
+            ));
         }
         let tree = evaluated
             .outputs
@@ -459,7 +499,10 @@ fn output_trees(project: &Project) -> Result<Vec<Tree>> {
         trees.push(tree);
     }
     if trees.is_empty() {
-        return Err(problem("output_required", "An explicit Output node is required."));
+        return Err(problem(
+            "output_required",
+            "An explicit Output node is required.",
+        ));
     }
     Ok(trees)
 }
@@ -470,7 +513,10 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
         let bodies = values()
             .map(|value| match value {
                 Value::Brep(body) if !body.body().is_mesh() => Ok(body.as_ref()),
-                _ => Err(problem("unsupported_geometry", "Native B-rep Output required.")),
+                _ => Err(problem(
+                    "unsupported_geometry",
+                    "Native B-rep Output required.",
+                )),
             })
             .collect::<Result<Vec<_>>>()?;
         let text = if matches!(format, "step" | "stp") {
@@ -490,15 +536,24 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
     let mut triangles = 0usize;
     for value in values() {
         let Value::Mesh(mesh) = value else {
-            return Err(problem("unsupported_geometry", "Explicit Mesh Output required."));
+            return Err(problem(
+                "unsupported_geometry",
+                "Explicit Mesh Output required.",
+            ));
         };
         if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
-            return Err(problem("empty_geometry", "Mesh Output contains an empty mesh."));
+            return Err(problem(
+                "empty_geometry",
+                "Mesh Output contains an empty mesh.",
+            ));
         }
         vertices = vertices.saturating_add(mesh.vertices.len());
         triangles = triangles.saturating_add(mesh.triangles.len());
         if vertices > MAX_MESH_ITEMS || triangles > MAX_MESH_ITEMS {
-            return Err(problem("output_size", "Mesh export exceeds the geometry budget."));
+            return Err(problem(
+                "output_size",
+                "Mesh export exceeds the geometry budget.",
+            ));
         }
     }
     match format {
@@ -511,7 +566,10 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
         "3mf" => {
             let (meshes, skipped) = stl_export::gather_meshes(trees).map_err(codec_error)?;
             if skipped != 0 {
-                return Err(problem("unsupported_geometry", "Export would skip geometry."));
+                return Err(problem(
+                    "unsupported_geometry",
+                    "Export would skip geometry.",
+                ));
             }
             let bytes = stl_export::encode_3mf(&meshes).map_err(codec_error)?;
             if bytes.len() as u64 > MAX_OUTPUT {
@@ -519,7 +577,12 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
             }
             persistence::save_bytes_atomic(path, &bytes).map_err(codec_error)?;
         }
-        _ => return Err(problem("unsupported_format", "Unsupported CAD export extension.")),
+        _ => {
+            return Err(problem(
+                "unsupported_format",
+                "Unsupported CAD export extension.",
+            ));
+        }
     }
     Ok(json!({
         "representation": if format == "stl" { "mesh_f32" } else { "mesh" },
@@ -531,11 +594,19 @@ fn encode_cad(path: &Path, format: &str, trees: &[Tree]) -> Result<Json> {
 
 fn export(workspace: &Workspace, source: &str, destination: &str) -> Result<Json> {
     if !name_ok(destination) {
-        return Err(invalid_path("Use one portable filename inside the workspace."));
+        return Err(invalid_path(
+            "Use one portable filename inside the workspace.",
+        ));
     }
     let format = extension(destination);
-    if !matches!(format.as_str(), "stl" | "obj" | "3mf" | "step" | "stp" | "iges" | "igs") {
-        return Err(problem("unsupported_format", "Unsupported CAD export extension."));
+    if !matches!(
+        format.as_str(),
+        "stl" | "obj" | "3mf" | "step" | "stp" | "iges" | "igs"
+    ) {
+        return Err(problem(
+            "unsupported_format",
+            "Unsupported CAD export extension.",
+        ));
     }
     let target = workspace.destination(destination)?;
     let project = load(workspace, source)?;
@@ -620,7 +691,10 @@ pub(super) fn run(arguments: &[OsString]) -> Result<Json> {
             save_project(&workspace, destination, &target, &project, details)
         }
         ["export", source, destination] => export(&workspace, source, destination),
-        _ => Err(problem("usage", "Use nodes-cli files load|create|save|apply|import|export.")),
+        _ => Err(problem(
+            "usage",
+            "Use nodes-cli files load|create|save|apply|import|export.",
+        )),
     }
 }
 
@@ -712,10 +786,25 @@ mod tests {
             assert!(name_ok(name), "{name}");
         }
         for name in [
-            "", ".", "..", ".hidden", "../outside.morph", "x/y.morph",
-            r"x\y.morph", r"C:\work\file.morph", r"\\server\share",
-            "a:stream", "x. ", "x.", "CON.txt", "nul .stl", "LPT².obj",
-            "COM1", "CONOUT$.txt", "a\u{0000}b", "a*b",
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "../outside.morph",
+            "x/y.morph",
+            r"x\y.morph",
+            r"C:\work\file.morph",
+            r"\\server\share",
+            "a:stream",
+            "x. ",
+            "x.",
+            "CON.txt",
+            "nul .stl",
+            "LPT².obj",
+            "COM1",
+            "CONOUT$.txt",
+            "a\u{0000}b",
+            "a*b",
         ] {
             assert!(!name_ok(name), "{name}");
         }
