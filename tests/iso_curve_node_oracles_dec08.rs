@@ -103,7 +103,10 @@ fn weighted_nonunit_multispan_node_preserves_both_axes_and_direction() {
                 let expected = oracle(u, v);
                 near(g.point(t).unwrap(), expected);
                 near(s.evaluate(u, v).unwrap().point, expected);
-                near(coarse.geometry.as_ref().unwrap().point(t).unwrap(), expected);
+                near(
+                    coarse.geometry.as_ref().unwrap().point(t).unwrap(),
+                    expected,
+                );
             }
         }
     }
