@@ -279,7 +279,11 @@ mod tests {
                 branches: BTreeMap::from([(vec![0], vec![Value::Number(f64::NAN)])]),
             }),
         );
-        assert!(hints(&graph, &evaluation, divide)[0].cause.contains("有限でない"));
+        assert!(
+            hints(&graph, &evaluation, divide)[0]
+                .cause
+                .contains("有限でない")
+        );
 
         graph
             .node_mut(divide)
