@@ -33,7 +33,11 @@ fn direct_self_wire_is_atomic_and_deserialized_self_wire_is_rejected() {
     assert!(error.contains("#0 → #0"), "{error}");
     assert_eq!(graph, before);
 
-    graph.node_mut(node).unwrap().inputs.insert("a".into(), node);
+    graph
+        .node_mut(node)
+        .unwrap()
+        .inputs
+        .insert("a".into(), node);
     let bytes = serde_json::to_vec(&graph).unwrap();
     let loaded: Graph = serde_json::from_slice(&bytes).unwrap();
     assert_rejected_without_evaluation(&loaded, "#0 → #0");
