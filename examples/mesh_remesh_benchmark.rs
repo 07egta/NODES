@@ -55,9 +55,7 @@ fn main() -> Result<(), String> {
         if remesh(&mesh, 1.6, 1, stop).is_ok() {
             return Err("Production remesh unexpectedly accepted an oversized mesh.".into());
         }
-        println!(
-            "mode=edge_map_only,vertices={vertices},faces={faces},edge_ms={edge_ms:.3}"
-        );
+        println!("mode=edge_map_only,vertices={vertices},faces={faces},edge_ms={edge_ms:.3}");
         return Ok(());
     }
     let start = Instant::now();
@@ -74,7 +72,9 @@ fn main() -> Result<(), String> {
         || report.degenerate_faces != 0
         || (area - expected).abs() > expected * 1e-8
     {
-        return Err(format!("Unexpected remesh quality: {report:?}, area={area}"));
+        return Err(format!(
+            "Unexpected remesh quality: {report:?}, area={area}"
+        ));
     }
     println!(
         "mode=remesh,vertices={vertices},faces={faces},output_faces={},edge_ms={edge_ms:.3},remesh_ms={remesh_ms:.3},area={area:.6},boundary_edges={}",
