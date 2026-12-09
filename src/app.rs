@@ -909,11 +909,7 @@ impl NodesApp {
             FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
         ));
         self.import_target = None;
-        self.file_picker = Some(FilePicker::new(
-            task,
-            self.start_directory(),
-            String::new(),
-        ));
+        self.file_picker = Some(FilePicker::new(task, self.start_directory(), String::new()));
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(

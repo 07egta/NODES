@@ -1037,10 +1037,18 @@ mod directory_listing_tests {
             ("部品.3MF", FileTask::ImportMesh, NodeKind::ImportMesh),
             ("model.3dm", FileTask::ImportMesh, NodeKind::ImportMesh),
             ("部品.STP", FileTask::ImportStep, NodeKind::ExactStepImport),
-            ("model.step", FileTask::ImportStep, NodeKind::ExactStepImport),
+            (
+                "model.step",
+                FileTask::ImportStep,
+                NodeKind::ExactStepImport,
+            ),
             ("part.IGES", FileTask::ImportStep, NodeKind::ExactStepImport),
             ("part.igs", FileTask::ImportStep, NodeKind::ExactStepImport),
-            ("部品.3DM", FileTask::Import3dmBrep, NodeKind::Exact3dmImport),
+            (
+                "部品.3DM",
+                FileTask::Import3dmBrep,
+                NodeKind::Exact3dmImport,
+            ),
         ];
         for (name, task, kind) in supported {
             let file = directory.0.join(name);
@@ -1061,17 +1069,23 @@ mod directory_listing_tests {
             FileTask::Import3dmBrep,
         ] {
             let (entries, _) = read_directory(&directory.0, task).unwrap();
-            assert!(entries
-                .iter()
-                .filter(|entry| !entry.is_dir)
-                .all(|entry| task.accepts(&entry.path)));
+            assert!(
+                entries
+                    .iter()
+                    .filter(|entry| !entry.is_dir)
+                    .all(|entry| task.accepts(&entry.path))
+            );
         }
     }
 
     #[test]
     fn geometry_import_rejects_wrong_extension_or_missing_file_without_rewriting() {
         let directory = temp_directory("geometry-import-bad-file");
-        for task in [FileTask::ImportMesh, FileTask::ImportStep, FileTask::Import3dmBrep] {
+        for task in [
+            FileTask::ImportMesh,
+            FileTask::ImportStep,
+            FileTask::Import3dmBrep,
+        ] {
             for filename in ["unknown.txt", "shape.step.bak", "shape", "missing"] {
                 let mut picker = FilePicker::new(task, directory.0.clone(), filename.into());
                 assert!(picker.choose().is_none(), "{task:?}: {filename}");
@@ -1081,11 +1095,8 @@ mod directory_listing_tests {
         }
         let file = directory.0.join("対象.stl");
         fs::write(&file, b"sentinel").unwrap();
-        let mut picker = FilePicker::new(
-            FileTask::ImportStep,
-            directory.0.clone(),
-            "対象.stl".into(),
-        );
+        let mut picker =
+            FilePicker::new(FileTask::ImportStep, directory.0.clone(), "対象.stl".into());
         assert!(picker.choose().is_none());
         assert_eq!(fs::read(file).unwrap(), b"sentinel");
     }
@@ -1101,9 +1112,7 @@ mod directory_listing_tests {
             directory.0.clone(),
             "作品 1.obj".into(),
         );
-        assert!(
-            keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none()
-        );
+        assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
         assert!(keyboard_picker_frame(&ctx, &mut picker, egui::Modifiers::NONE, vec![]).is_none());
         let escape = picker_key_event(egui::Key::Escape, egui::Modifiers::NONE);
         assert!(matches!(
