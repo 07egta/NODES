@@ -1,0 +1,90 @@
+name: Cold fan-out CPU benchmark
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+    paths:
+      - 'examples/fanout_cold_bench.rs'
+      - '.github/workflows/fanout-cold-bench.yml'
+      - 'docs/development/COLD_FANOUT_BENCH.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fanout-cold-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+  NODES_BENCH_SHA: ${{ github.event.pull_request.head.sha }}
+  NODES_BENCH_PROFILE: dev
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Install Linux desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Verify exact head and record environment
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$NODES_BENCH_SHA"
+          test -z "$(git status --porcelain)"
+          mkdir evidence
+          {
+            git rev-parse HEAD
+            rustc --version --verbose
+            cargo --version
+            echo "runner=$RUNNER_OS arch=$RUNNER_ARCH profile=$NODES_BENCH_PROFILE"
+            echo "CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS CARGO_PROFILE_DEV_DEBUG=$CARGO_PROFILE_DEV_DEBUG"
+            echo 'cargo run --locked --example fanout_cold_bench'
+          } | tee evidence/environment.txt
+      - name: Linux CPU details
+        if: runner.os == 'Linux'
+        run: lscpu | tee evidence/cpu.txt
+      - name: Windows CPU details
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor |
+            Select-Object Name,NumberOfCores,NumberOfLogicalProcessors |
+            Format-List | Out-String | Tee-Object -FilePath evidence/cpu.txt
+      - name: Check format
+        run: cargo fmt --all -- --check
+      - name: Measure cold evaluator
+        shell: bash
+        run: cargo run --locked --example fanout_cold_bench | tee evidence/fanout.json
+      - name: Upload exact-head evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cold-fanout-${{ matrix.os }}-${{ env.NODES_BENCH_SHA }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 14
