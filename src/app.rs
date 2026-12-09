@@ -2026,8 +2026,12 @@ impl NodesApp {
     }
 
     fn toggle_library_for_width(&mut self, width: f32) {
-        (self.show_library, self.show_workspace) =
-            library_toggle(self.focus_mode, self.show_library, self.show_workspace, width);
+        (self.show_library, self.show_workspace) = library_toggle(
+            self.focus_mode,
+            self.show_library,
+            self.show_workspace,
+            width,
+        );
         self.focus_mode = false;
     }
 
@@ -6695,11 +6699,17 @@ mod tests {
     fn compact_display_fixture_library_switch() {
         for width in [480., 683., 768., 849.] {
             let saved = (true, true);
-            assert_eq!(visible_panels(false, saved.0, saved.1, width), (false, true));
+            assert_eq!(
+                visible_panels(false, saved.0, saved.1, width),
+                (false, true)
+            );
             let chosen = library_toggle(false, saved.0, saved.1, width);
             assert_eq!(chosen, (true, false));
             assert_eq!(visible_panels(false, chosen.0, chosen.1, width), chosen);
-            assert_eq!(library_toggle(false, chosen.0, chosen.1, width), (false, false));
+            assert_eq!(
+                library_toggle(false, chosen.0, chosen.1, width),
+                (false, false)
+            );
             assert_eq!(library_toggle(true, false, true, width), (true, false));
         }
         assert_eq!(library_toggle(false, false, true, 850.), (true, true));
@@ -6713,6 +6723,7 @@ mod tests {
         let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused.png")));
         theme::configure(&ctx, theme::Mode::Melt);
         app.theme_mode = theme::Mode::Melt;
+        ctx.set_zoom_factor(1.0);
         for (width, height) in [(1024., 768.), (1366., 768.), (1920., 1080.)] {
             for dpi in [1., 1.25, 1.5, 1.75, 2., 1.] {
                 let screen = egui::Rect::from_min_size(
@@ -6729,6 +6740,39 @@ mod tests {
                     .native_pixels_per_point = Some(dpi);
                 let _ = ctx.run(raw.clone(), |ctx| app.topbar(ctx));
                 let output = ctx.run(raw, |ctx| app.topbar(ctx));
+                assert!((ctx.pixels_per_point() - dpi).abs() < 0.001);
+                let mut file_visible = false;
+                let mut overflow_visible = false;
+                for shape in &output.shapes {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        continue;
+                    };
+                    let label = text.galley.job.text.as_str();
+                    // Project names can deliberately scroll in the text edit;
+                    // the fixed navigation labels must remain fully readable.
+                    if !["ファイル", "編集", "表示", "ヘルプ", "その他"]
+                        .iter()
+                        .any(|prefix| label.starts_with(*prefix))
+                    {
+                        continue;
+                    }
+                    let bounds = text.visual_bounding_rect();
+                    assert!(
+                        !text.galley.elided && bounds.is_positive(),
+                        "empty or elided label {label:?} at {width}px / {dpi}"
+                    );
+                    assert!(
+                        shape.clip_rect.expand(0.5).contains_rect(bounds)
+                            && screen.expand(0.5).contains_rect(bounds),
+                        "clipped label {label:?} at {width}px / {dpi}"
+                    );
+                    file_visible |= label.starts_with("ファイル");
+                    overflow_visible |= label.starts_with("その他");
+                }
+                assert!(file_visible, "missing File at {width}px / {dpi}");
+                if width / dpi <= 700. {
+                    assert!(overflow_visible, "missing overflow at {width}px / {dpi}");
+                }
                 let buttons: Vec<_> = output
                     .shapes
                     .iter()
