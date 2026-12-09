@@ -61,7 +61,10 @@ fn independent_rational_and_decimal_oracle() {
         close(answer(Variance, &data, None), 22.4);
         close(answer(Variance, &data, Some(1.0)), 28.0);
         close(answer(StdDeviation, &data, None), 4.732_863_826_479_693);
-        close(answer(StdDeviation, &data, Some(1.0)), 5.291_502_622_129_181);
+        close(
+            answer(StdDeviation, &data, Some(1.0)),
+            5.291_502_622_129_181,
+        );
     }
 }
 
