@@ -162,7 +162,13 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
         .filter(|(saved_revision, base, _)| *saved_revision == revision && base == &node.script)
         .map(|(_, _, draft)| draft)
         .unwrap_or_else(|| node.script.clone());
-    let focused = ui.memory(|memory| memory.has_focus(field_id));
+    // egui clears focus at the beginning of a frame containing Escape.
+    let (focused, previously_focused) = ui.memory(|memory| {
+        (
+            memory.has_focus(field_id),
+            memory.had_focus_last_frame(field_id),
+        )
+    });
     let (enter, escape) = ui.input(|input| {
         (
             input.key_pressed(egui::Key::Enter),
@@ -181,7 +187,7 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revis
     let mut parsed = expr::parse(&buffer);
     let dirty = buffer != node.script;
     let mut apply = focused && enter;
-    let mut cancel = focused && escape;
+    let mut cancel = (focused || previously_focused) && escape;
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(dirty && parsed.is_ok(), egui::Button::new("適用"))
@@ -637,9 +643,16 @@ mod formula_overflow_tests {
     fn expression_rejects_syntax_errors_and_cancel_restores_committed_formula() {
         let mut edit = Formula::new(NodeKind::Expression);
         let original = edit.graph.clone();
-        for invalid in ["x +", "q + 2", "if(x, y, z)", ""] {
+        for invalid in ["x +", "q + 2", "unsupported(x)", ""] {
             edit.click(OLD);
-            let draft = edit.paste_into_focused(invalid);
+            let draft = if invalid.is_empty() {
+                edit.frame(vec![
+                    key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                    key(Key::Backspace, Modifiers::NONE),
+                ])
+            } else {
+                edit.paste_into_focused(invalid)
+            };
             let error = expr::parse(invalid).unwrap_err();
             assert!(painted(&draft, &error).is_some());
             assert!(painted(&draft, "使用変数: 構文エラー").is_some());
