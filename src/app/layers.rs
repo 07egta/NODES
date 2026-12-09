@@ -35,6 +35,12 @@ struct Flags {
     locked: bool,
 }
 
+impl Flags {
+    fn selectable(self) -> bool {
+        self.visible && !self.locked
+    }
+}
+
 struct LayerBook {
     layers: BTreeMap<LayerId, Layer>,
     membership: BTreeMap<NodeId, LayerId>,
@@ -101,11 +107,7 @@ impl LayerBook {
     }
 
     fn rename(&mut self, id: LayerId, name: &str) -> Result<(), &'static str> {
-        let parent = self
-            .layers
-            .get(&id)
-            .ok_or("レイヤーがありません。")?
-            .parent;
+        let parent = self.layers.get(&id).ok_or("レイヤーがありません。")?.parent;
         let name = self.valid_name(name, parent, Some(id))?;
         self.layers.get_mut(&id).expect("validated id").name = name;
         Ok(())
@@ -122,11 +124,7 @@ impl LayerBook {
         false
     }
 
-    fn move_to(
-        &mut self,
-        id: LayerId,
-        parent: Option<LayerId>,
-    ) -> Result<bool, &'static str> {
+    fn move_to(&mut self, id: LayerId, parent: Option<LayerId>) -> Result<bool, &'static str> {
         let layer = self.layers.get(&id).ok_or("レイヤーがありません。")?;
         if id == DEFAULT_LAYER {
             return Err("既定レイヤーは移動できません。");
@@ -301,8 +299,25 @@ impl Layers {
     }
 
     pub(super) fn selectable(&self, id: NodeId) -> bool {
-        let flags = self.book.flags(self.book.layer_of(id));
-        flags.visible && !flags.locked
+        self.book.flags(self.book.layer_of(id)).selectable()
+    }
+
+    // Only live nodes directly assigned to chosen layers are selected.
+    // Keep canvas editing independent of the viewport layer policy.
+    fn select_chosen_nodes(&self, graph: &Graph, selection: &mut BTreeSet<NodeId>) -> bool {
+        let next: BTreeSet<_> = graph
+            .nodes
+            .iter()
+            .filter(|node| {
+                self.chosen.contains(&self.book.layer_of(node.id)) && self.selectable(node.id)
+            })
+            .map(|node| node.id)
+            .collect();
+        if *selection == next {
+            return false;
+        }
+        *selection = next;
+        true
     }
 
     pub(super) fn prune(&mut self, graph: &Graph) {
@@ -324,8 +339,9 @@ impl Layers {
         }
     }
 
-    /// Returns whether visibility, locking, or membership changed, so an
-    /// in-flight viewport cage edit can be cancelled without touching the graph.
+    /// Returns whether visibility, locking, membership, hierarchy, or the
+    /// panel's node selection changed, so an in-flight viewport cage edit
+    /// can be cancelled without touching the graph.
     pub(super) fn show(
         &mut self,
         ctx: &eframe::egui::Context,
@@ -344,7 +360,12 @@ impl Layers {
             .default_width(460.)
             .show(ctx, |ui| {
                 ui.label("この作品を開いている間のみ有効 · 保存・出力・ノード接続は変更しません。");
-                ui.label("分類単位：生成元ノードの全出力。色は一覧用、ロックは3D選択・ケージ編集用。");
+                ui.label(
+                    "分類単位：生成元ノードの全出力。色は一覧用、ロックは3D選択・ケージ編集用。",
+                );
+                ui.label(
+                    "親の非表示・ロックは子へ継承。ボタンは選択レイヤー自身の設定を変更します。",
+                );
                 ui.horizontal(|ui| {
                     ui.label("検索");
                     ui.text_edit_singleline(&mut self.query);
@@ -409,9 +430,21 @@ impl Layers {
                                     } else {
                                         "非表示"
                                     });
-                                    if flags.locked {
-                                        ui.label(if layer.locked { "ロック" } else { "ロック (親)" });
-                                    }
+                                    ui.label(if layer.locked {
+                                        "ロック"
+                                    } else if flags.locked {
+                                        "ロック (親)"
+                                    } else {
+                                        "解除"
+                                    });
+                                    ui.label(if flags.selectable() {
+                                        "選択可"
+                                    } else {
+                                        "選択不可"
+                                    })
+                                    .on_hover_text(
+                                        "実効状態：表示中かつ非ロックのときだけ3D選択可能",
+                                    );
                                 });
                             });
                         }
@@ -486,7 +519,10 @@ impl Layers {
                             .clicked();
                         let to_root = ui.button("最上位へ").clicked();
                         if to_parent || to_root {
-                            match self.book.move_to(source, if to_root { None } else { target }) {
+                            match self
+                                .book
+                                .move_to(source, if to_root { None } else { target })
+                            {
                                 Ok(did_change) => {
                                     changed |= did_change;
                                     self.move_source = None;
@@ -549,19 +585,11 @@ impl Layers {
                 if ui
                     .add_enabled(
                         !self.chosen.is_empty(),
-                        egui::Button::new("選択レイヤー内の表示・非ロックノードを選択"),
+                        egui::Button::new("選択レイヤーに直接属する選択可能ノードを選択"),
                     )
                     .clicked()
                 {
-                    *selection = graph
-                        .nodes
-                        .iter()
-                        .filter(|node| {
-                            self.chosen.contains(&self.book.layer_of(node.id))
-                                && self.selectable(node.id)
-                        })
-                        .map(|node| node.id)
-                        .collect();
+                    changed |= self.select_chosen_nodes(graph, selection);
                 }
                 if !self.message.is_empty() {
                     ui.label(&self.message);
@@ -625,10 +653,16 @@ mod tests {
         let original = graph.clone();
         let mut layers = Layers::default();
         let layer = layers.book.add("部品", None).unwrap();
-        assert!(layers.book.assign(&graph, &BTreeSet::from([a, b, u64::MAX]), layer));
+        assert!(
+            layers
+                .book
+                .assign(&graph, &BTreeSet::from([a, b, u64::MAX]), layer)
+        );
         assert_eq!(layers.book.membership.len(), 2);
         assert!(!layers.book.assign(&graph, &BTreeSet::from([a]), layer));
-        layers.book.set_flags(&BTreeSet::from([layer]), None, Some(true));
+        layers
+            .book
+            .set_flags(&BTreeSet::from([layer]), None, Some(true));
         assert!(layers.visible(a));
         assert!(!layers.selectable(a));
         assert_eq!(graph, original);
@@ -677,3 +711,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "layer_operation_fixtures.rs"]
+mod layer_operation_fixtures;
