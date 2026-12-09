@@ -189,12 +189,8 @@ fn shared_dag_is_valid_but_project_self_alias_is_not() {
     .unwrap();
     assert!(lock.verify(&project, &context()).unwrap().is_empty());
     assert!(
-        DependencyLock::capture(
-            &project,
-            context(),
-            vec![spec("self", "作品.morph", &[])],
-        )
-        .is_err()
+        DependencyLock::capture(&project, context(), vec![spec("self", "作品.morph", &[])],)
+            .is_err()
     );
     assert!(
         DependencyLock::capture(
@@ -296,12 +292,9 @@ fn symlink_escape_and_alias_are_not_accepted() {
     fs::write(fixture.0.join("data"), b"inside").unwrap();
     symlink(outside.0.join("secret"), fixture.0.join("escape")).unwrap();
     symlink(fixture.0.join("data"), fixture.0.join("alias")).unwrap();
-    let escaped = DependencyLock::capture(
-        &project,
-        context(),
-        vec![spec("external", "escape", &[])],
-    )
-    .unwrap_err();
+    let escaped =
+        DependencyLock::capture(&project, context(), vec![spec("external", "escape", &[])])
+            .unwrap_err();
     assert!(escaped.contains("EscapesRoot"));
     assert!(
         DependencyLock::capture(
@@ -322,12 +315,8 @@ fn oversized_inputs_and_invalid_sidecars_fail_without_replacing_files() {
     file.set_len(nodes::dependency_lock::MAX_FILE_BYTES as u64 + 1)
         .unwrap();
     drop(file);
-    let error = DependencyLock::capture(
-        &project,
-        context(),
-        vec![spec("large", "large.dat", &[])],
-    )
-    .unwrap_err();
+    let error = DependencyLock::capture(&project, context(), vec![spec("large", "large.dat", &[])])
+        .unwrap_err();
     assert!(error.contains("SizeLimit"));
     let lock = DependencyLock::capture(&project, context(), vec![]).unwrap();
     let sidecar = fixture.0.join("作品.morph.nodeslock");

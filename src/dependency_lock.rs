@@ -168,9 +168,7 @@ fn portable_path(value: &str) -> bool {
                 && !stem
                     .strip_prefix("COM")
                     .or_else(|| stem.strip_prefix("LPT"))
-                    .is_some_and(|n| {
-                        n.chars().count() == 1 && "123456789¹²³".contains(n)
-                    })
+                    .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n))
         })
 }
 
@@ -374,7 +372,10 @@ impl DependencyLock {
             ),
             (self.context.unit != actual.unit, Problem::UnitChanged),
             (self.context.seed != actual.seed, Problem::SeedChanged),
-            (self.context.compute != actual.compute, Problem::ComputeChanged),
+            (
+                self.context.compute != actual.compute,
+                Problem::ComputeChanged,
+            ),
             (
                 self.context.worker_count != actual.worker_count,
                 Problem::WorkerCountChanged,
@@ -454,12 +455,19 @@ impl DependencyLock {
         match fs::symlink_metadata(&sidecar) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("依存ロックを確認できません。".into()),
-            Ok(m) if !m.is_file() => return Err("依存ロックは通常のファイルではありません。".into()),
+            Ok(m) if !m.is_file() => {
+                return Err("依存ロックは通常のファイルではありません。".into());
+            }
             Ok(_) => {}
         }
         let mut budget = MAX_LOCK_BYTES;
-        let snapshot = read_snapshot(&location.root, &location.sidecar, MAX_LOCK_BYTES, &mut budget)
-            .map_err(|p| format!("依存ロック: {p:?}"))?;
+        let snapshot = read_snapshot(
+            &location.root,
+            &location.sidecar,
+            MAX_LOCK_BYTES,
+            &mut budget,
+        )
+        .map_err(|p| format!("依存ロック: {p:?}"))?;
         Self::decode(&snapshot.bytes).map(Some)
     }
 
@@ -532,7 +540,10 @@ impl Location {
     fn project(&self, budget: &mut usize) -> Result<Snapshot, Problem> {
         let requested = self.root.join(&self.project);
         // A project symlink could alias the sidecar destination; refuse it.
-        if !fs::symlink_metadata(requested).map_err(io_problem)?.is_file() {
+        if !fs::symlink_metadata(requested)
+            .map_err(io_problem)?
+            .is_file()
+        {
             return Err(Problem::NotRegular);
         }
         read_snapshot(
