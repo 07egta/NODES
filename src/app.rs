@@ -1757,9 +1757,9 @@ impl NodesApp {
     fn toggle_snap(&mut self) {
         self.canvas.snap = !self.canvas.snap;
         let text = if self.canvas.snap {
-            "格子に吸着: ON（ノードは離したときに格子点へ揃います）"
+            "グリッドスナップ：有効（ノードを離すとグリッドの点に揃います）"
         } else {
-            "格子に吸着: OFF"
+            "グリッドスナップ：無効"
         };
         self.notify(text, false);
     }
@@ -2141,7 +2141,7 @@ impl NodesApp {
                                 ui.close();
                             }
                             if ui
-                                .add_enabled(selected, egui::Button::new("グループ  Ctrl+G"))
+                                .add_enabled(selected, egui::Button::new("グループ化  Ctrl+G"))
                                 .clicked()
                             {
                                 self.make_group();
@@ -2350,7 +2350,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Fit,
                             "全体",
-                            "すべてのノードを画面に収める  F",
+                            "全体表示（ノードと3D形状を画面に収める）  F",
                             false,
                             wide,
                         )
@@ -2374,8 +2374,8 @@ impl NodesApp {
                         if melt::tool_button(
                             ui,
                             melt::Tool::Map,
-                            "地図",
-                            "全体の小さな地図を出す・隠す",
+                            "ミニマップ",
+                            "キャンバスのミニマップを切り替える",
                             !self.canvas.hide_minimap,
                             wide,
                         )
@@ -2386,8 +2386,8 @@ impl NodesApp {
                         if melt::tool_button(
                             ui,
                             melt::Tool::Grid,
-                            "格子",
-                            "背景の点（格子）を出す・隠す",
+                            "グリッド",
+                            "キャンバスのグリッドを切り替える",
                             !self.canvas.hide_grid,
                             wide,
                         )
@@ -2407,7 +2407,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Cube,
                             "3D",
-                            "3D プレビューと設定パネルを出す・隠す",
+                            "3D プレビューと設定パネルの表示を切り替える",
                             self.show_workspace && !self.focus_mode,
                             labels,
                         )
@@ -2424,7 +2424,7 @@ impl NodesApp {
                             ui,
                             melt::Tool::Library,
                             "ライブラリ",
-                            "ノード一覧（ライブラリ）を出す・隠す",
+                            "ノードライブラリの表示を切り替える",
                             self.show_library && !self.focus_mode,
                             labels,
                         )
@@ -2751,7 +2751,7 @@ impl NodesApp {
         };
         ui.label(theme::small(shown))
             .on_hover_text(if file.is_empty() { hint } else { file });
-        if ui.button("ファイルを選ぶ").on_hover_text(hint).clicked() {
+        if ui.button("ファイルを選択").on_hover_text(hint).clicked() {
             self.import_target = Some(node.id);
             self.file_picker = Some(FilePicker::new(task, self.start_directory(), String::new()));
         }
@@ -3274,7 +3274,7 @@ impl NodesApp {
                         self.delete_selected();
                     }
                     if ui
-                        .button("グループ")
+                        .button("グループ化")
                         .on_hover_text("選択中のノードを色つきの枠で囲みます · Ctrl+G")
                         .clicked()
                     {
@@ -3319,7 +3319,7 @@ impl NodesApp {
                             ui.selectable_value(&mut self.preview_mode, 2, "表示中");
                             if ui
                                 .small_button("全体")
-                                .on_hover_text("形を画面に収める · F")
+                                .on_hover_text("全体表示（形状を画面に収める） · F")
                                 .clicked()
                             {
                                 self.fit_preview();
@@ -3440,7 +3440,7 @@ impl NodesApp {
                                 }
                                 let can_connect = self.connection_source().is_some();
                                 if ui
-                                    .add_enabled(can_connect, egui::Button::new("つないで追加"))
+                                    .add_enabled(can_connect, egui::Button::new("接続して追加"))
                                     .on_hover_text(if can_connect {
                                         "選んだノードにつながる処理を検索 · Ctrl+Shift+K"
                                     } else {
@@ -3492,14 +3492,14 @@ impl NodesApp {
                             }
                             if ui
                                 .small_button("全体")
-                                .on_hover_text("すべてのノードを画面に収める · F")
+                                .on_hover_text("全体表示（すべてのノードを画面に収める） · F")
                                 .clicked()
                             {
                                 self.canvas.fit_requested = true;
                             }
                             if ui
                                 .small_button("選択")
-                                .on_hover_text("選んだノードにズーム · Shift+F")
+                                .on_hover_text("選択にズーム（選択ノードを画面に収める） · Shift+F")
                                 .clicked()
                             {
                                 self.canvas.fit_selection_requested = true;
@@ -3568,7 +3568,7 @@ impl NodesApp {
                                 {
                                     self.canvas.hide_minimap = !minimap;
                                 }
-                                ui.checkbox(&mut self.canvas.snap, "格子に吸着");
+                                ui.checkbox(&mut self.canvas.snap, "グリッドスナップ");
                                 if ui.button("メモを追加").clicked() {
                                     let at = self.canvas.center_for_add(&self.project);
                                     self.add_note(at);
