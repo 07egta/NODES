@@ -1,8 +1,8 @@
 //! Regression fixtures for metadata-driven Inspector input reset.
 //! This is independent of Parameter Internalise Data and node evaluation.
-use super::{reset_unconnected_input, document_changed, same_calculation};
+use super::{document_changed, reset_unconnected_input, same_calculation};
 use nodes::model::{Graph, NodeKind};
-use nodes::persistence::{History, Project, decode_project, encode_normal_copy};
+use nodes::persistence::{decode_project, encode_normal_copy, History, Project};
 
 #[test]
 fn numeric_reset_restores_declared_default_and_preserves_siblings() {
@@ -20,7 +20,7 @@ fn numeric_reset_restores_declared_default_and_preserves_siblings() {
     assert_eq!(node.params.get(second), Some(&17.));
     assert_eq!(node.kind.spec().inputs[0].default, Some(default));
     assert!(!reset_unconnected_input(graph.node_mut(id).unwrap(), first));
-    let reopened = decode_project(&encode_normal_copy(&Project::new("reset", graph)).unwrap()).unwrap();
+    let reopened =\n        decode_project(&encode_normal_copy(&Project::new("reset", graph)).unwrap()).unwrap();
     assert!(!reopened.graph.node(id).unwrap().params.contains_key(first));
     assert_eq!(reopened.graph.node(id).unwrap().params.get(second), Some(&17.));
 }
@@ -74,8 +74,8 @@ fn reset_is_undoable_and_redoable_without_rewriting_wires() {
     assert!(!same_calculation(&previous.graph, &project.graph));
     let reset = project.clone();
     assert!(history.undo(&mut project));
-    assert_eq!(project.graph.node(target).unwrap().params["b"].to_bits(), (-0.0_f64).to_bits());
-    assert_eq!(project.graph.node(target).unwrap().inputs.get("a"), Some(&source));
+    assert_eq!(\n        project.graph.node(target).unwrap().params["b"].to_bits(),\n        (-0.0_f64).to_bits()\n    );
+    assert_eq!(\n        project.graph.node(target).unwrap().inputs.get("a"),\n        Some(&source)\n    );
     assert_eq!(project, previous);
     assert!(history.redo(&mut project));
     assert_eq!(project, reset);
@@ -89,7 +89,7 @@ fn cancelled_reset_leaves_original_state_and_no_history() {
     graph.node_mut(id).unwrap().params.insert(spec.key.into(), 12.);
     let mut project = Project::new("cancel", graph);
     let before = project.clone();
-    // A cancelled confirmation never invokes the reset action.
+    // Cancellation before invoking reset is a no-op. Undo of a completed\n    // reset is the supported way to reverse it; there is no reset modal.
     let mut history = History::default();
     assert_eq!(project, before);
     assert!(!history.can_undo());
