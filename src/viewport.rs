@@ -617,6 +617,17 @@ impl Viewport {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_floor_line_count(&self) -> usize {
+        self.projected
+            .as_ref()
+            .expect("viewport projection")
+            .under
+            .iter()
+            .filter(|shape| matches!(shape, Shape::LineSegment { .. }))
+            .count()
+    }
+
     /// The print-check report shown in the viewport overlay.
     #[cfg(test)]
     pub(crate) fn test_report(&self) -> Option<&ExportReport> {
@@ -1208,25 +1219,26 @@ impl Viewport {
         self.projected = None;
     }
 
-    /// The same display flags are available in the preview header and view settings.
-    pub fn grid_display_controls(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.show_grid, "グリッド")
-            .on_hover_text(format!(
-                "床の格子を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
-                BED_GRID_MM
-            ));
-        ui.add_enabled(
-            self.printer == Printer::Off,
-            egui::Checkbox::new(&mut self.show_floor_axes, "床XY軸"),
-        )
-        .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます。格子を非表示にすると軸も隠れます。");
-        ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
-            .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
-        if self.printer == Printer::Off {
-            ui.label("間隔: 自動").on_hover_text("ズームに応じた自動間隔です");
-        } else {
-            ui.label(format!("間隔: {BED_GRID_MM} mm（固定）"));
-        }
+    /// Quick access to the existing display flags even when details are closed.
+    pub(crate) fn grid_header_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.show_grid, "3D グリッド")
+                .on_hover_text("床と造形台の格子線を切り替えます。吸着設定は変わりません");
+            ui.add_enabled(
+                self.printer == Printer::Off,
+                egui::Checkbox::new(&mut self.show_floor_axes, "床XY軸"),
+            )
+            .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます");
+            ui.checkbox(&mut self.show_orientation_axes, "XYZ軸")
+                .on_hover_text("右下の方向表示だけを切り替えます");
+            let spacing = if self.printer == Printer::Off {
+                "間隔: 自動".to_owned()
+            } else {
+                format!("間隔: {BED_GRID_MM} mm 固定")
+            };
+            ui.label(spacing)
+                .on_hover_text("床はズーム連動、造形台は固定間隔。手動変更には未対応です");
+        });
     }
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
@@ -1266,7 +1278,18 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            self.grid_display_controls(ui);
+            ui.checkbox(&mut self.show_grid, "グリッド")
+                .on_hover_text(format!(
+                    "床の格子を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
+                    BED_GRID_MM
+                ));
+            ui.add_enabled(
+                self.printer == Printer::Off,
+                egui::Checkbox::new(&mut self.show_floor_axes, "床XY軸"),
+            )
+            .on_hover_text("通常グリッドの色付きXY軸だけを切り替えます。格子を非表示にすると軸も隠れます。");
+            ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
+                .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
@@ -3750,6 +3773,7 @@ mod rendering_tests {
         items: Vec<PreviewItem>,
         project: persistence::Project,
         saved: Vec<u8>,
+        header_only: bool,
     }
 
     impl BedGridFixture {
@@ -3782,6 +3806,7 @@ mod rendering_tests {
                 items,
                 project,
                 saved,
+                header_only: false,
             }
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
@@ -3793,7 +3818,11 @@ mod rendering_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        self.viewport.controls(ui);
+                        if self.header_only {
+                            self.viewport.grid_header_controls(ui);
+                        } else {
+                            self.viewport.controls(ui);
+                        }
                         self.viewport.show(ui, &self.items);
                     });
                 },
@@ -4105,6 +4134,80 @@ mod rendering_tests {
         assert_eq!(f.viewport.geometry_hash, geometry);
         assert_eq!(f.viewport.selection_hash, selection);
         assert_eq!(f.viewport.projected.as_ref().unwrap().points[0].p, point);
+        assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
+    }
+
+    #[test]
+    fn grid_display_roundtrip_between_header_and_detail_controls() {
+        let mut f = BedGridFixture::new();
+        f.header_only = true;
+        f.frame(vec![]);
+        let floor = f.floor_lines();
+        let generation = f.viewport.generation;
+        let geometry = f.viewport.geometry_hash;
+        let selection = f.viewport.selection_hash;
+        let camera = f.viewport.test_cache_state().camera;
+        assert!(floor > 2);
+
+        // Change one surface and render the other before operating it.
+        f.click("床XY軸");
+        f.click("XYZ軸");
+        assert_eq!(f.floor_lines(), floor - 2);
+        assert!(f.viewport.show_grid);
+        assert!(!f.viewport.show_floor_axes && !f.viewport.show_orientation_axes);
+
+        f.header_only = false;
+        f.frame(vec![]);
+        assert_eq!(f.floor_lines(), floor - 2);
+        f.click("グリッド");
+        assert_eq!(f.floor_lines(), 0);
+        f.click("XYZ方向軸");
+        assert!(f.viewport.show_orientation_axes);
+
+        f.header_only = true;
+        f.frame(vec![]);
+        assert!(!f.viewport.show_grid);
+        assert_eq!(f.floor_lines(), 0);
+        f.click("3D グリッド");
+        assert!(f.viewport.show_grid);
+        assert_eq!(f.floor_lines(), floor - 2);
+        f.click("床XY軸");
+        assert_eq!(f.floor_lines(), floor);
+
+        // Switch printer while the detailed surface is open. Its disabled
+        // floor-axis option must stay disabled when returning to the header.
+        f.header_only = false;
+        f.frame(vec![]);
+        f.click("床XY軸");
+        f.click("なし");
+        f.click("Bambu A1");
+        assert_eq!(f.viewport.printer, Printer::BambuA1);
+        let bed = f.floor_lines();
+        let volume = f.volume_lines();
+        f.header_only = true;
+        f.frame(vec![]);
+        f.click("床XY軸");
+        assert!(!f.viewport.show_floor_axes);
+        assert_eq!(f.floor_lines(), bed);
+        assert_eq!(f.volume_lines(), volume);
+
+        f.header_only = false;
+        f.frame(vec![]);
+        f.click("Bambu A1");
+        f.click("なし");
+        assert_eq!(f.viewport.printer, Printer::Off);
+        assert_eq!(f.floor_lines(), floor - 2);
+        f.header_only = true;
+        f.frame(vec![]);
+        f.click("床XY軸");
+        assert_eq!(f.floor_lines(), floor);
+        assert!(f.viewport.show_grid && f.viewport.show_orientation_axes);
+
+        assert_eq!(f.viewport.generation, generation);
+        assert_eq!(f.viewport.geometry_hash, geometry);
+        assert_eq!(f.viewport.selection_hash, selection);
+        assert_eq!(f.viewport.test_cache_state().camera, camera);
+        assert_eq!(f.viewport.projected.as_ref().unwrap().points.len(), 1);
         assert_eq!(serde_json::to_vec(&f.project).unwrap(), f.saved);
     }
 

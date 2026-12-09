@@ -148,110 +148,6 @@ fn mesh_from(evaluation: &Evaluation, node: NodeId) -> Arc<Mesh> {
 }
 
 #[test]
-fn viewport_grid_header_uses_existing_display_flags_and_spacing() {
-    fn label(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
-        match shape {
-            egui::Shape::Text(t) if t.galley.text() == text => {
-                let pos = t.visual_bounding_rect().center();
-                clip.contains(pos).then_some(pos)
-            }
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| label(s, clip, text)),
-            _ => None,
-        }
-    }
-
-    fn visible(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
-        output
-            .shapes
-            .iter()
-            .find_map(|s| label(&s.shape, s.clip_rect, text))
-    }
-
-    fn click(test: &mut PreviewTest, text: &str) -> egui::FullOutput {
-        test.frame(vec![]);
-        let output = test.frame(vec![]);
-        let pos = visible(&output, text)
-            .unwrap_or_else(|| panic!("missing visible header control: {text}"));
-        test.frame(vec![egui::Event::PointerMoved(pos)]);
-        for pressed in [true, false] {
-            test.frame(vec![egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
-        }
-        test.frame(vec![])
-    }
-
-    let mut test = PreviewTest::new(16);
-    test.app.show_inspector = false;
-    test.app.canvas.selected.insert(test.output);
-    let selection = test.app.canvas.selected.clone();
-    let project = serde_json::to_vec(&test.app.project).unwrap();
-    let mesh = test.mesh();
-    test.frame(vec![]);
-    let frame = test.frame(vec![]);
-    assert!(visible(&frame, "間隔: 自動").is_some());
-    assert!(visible(&frame, "X").is_some());
-    let before = test.app.viewport.test_cache_state();
-    assert!(before.has_bounds && before.triangles > 0);
-    let revision = test.app.revision;
-    let serial = test.app.evaluation_serial;
-    let pending = test.app.pending_compute;
-    let dirty = test.app.dirty;
-    let undo = test.app.history.can_undo();
-
-    for snap in [false, true] {
-        test.app.canvas.snap = snap;
-        test.app.canvas.hide_grid = !snap;
-        assert!(test.app.viewport.show_grid);
-        for (action, grid, axes) in [
-            ("グリッド", false, true),
-            ("XYZ方向軸", false, false),
-            ("command", true, false),
-            ("床XY軸", true, false),
-            ("床XY軸", true, false),
-            ("XYZ方向軸", true, true),
-        ] {
-            let frame = if action == "command" {
-                test.app
-                    .execute_command(CommandAction::ToggleViewportGrid, &test.context);
-                test.frame(vec![])
-            } else {
-                click(&mut test, action)
-            };
-            assert_eq!(test.app.viewport.show_grid, grid);
-            assert_eq!(visible(&frame, "X").is_some(), axes);
-            assert_eq!(test.app.canvas.snap, snap);
-            assert_eq!(test.app.canvas.hide_grid, !snap);
-            assert_eq!(test.app.canvas.selected, selection);
-            assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), project);
-            assert_eq!(test.app.revision, revision);
-            assert_eq!(test.app.evaluation_serial, serial);
-            assert_eq!(test.app.pending_compute, pending);
-            assert_eq!(test.app.dirty, dirty);
-            assert_eq!(test.app.history.can_undo(), undo);
-            assert!(Arc::ptr_eq(&mesh, &test.mesh()));
-            let after = test.app.viewport.test_cache_state();
-            assert_eq!(after.camera, before.camera);
-            assert_eq!(after.work, before.work);
-            assert_eq!(after.triangles, before.triangles);
-            assert_eq!(after.selected_triangles, before.selected_triangles);
-        }
-    }
-
-    test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
-    test.frame(vec![]);
-    let frame = test.frame(vec![]);
-    assert!(visible(&frame, "床XY軸").is_some());
-    assert!(visible(&frame, "間隔: 10 mm（固定）").is_some());
-    assert!(visible(&frame, "間隔: 自動").is_none());
-    assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), project);
-    assert!(Arc::ptr_eq(&mesh, &test.mesh()));
-}
-
-#[test]
 fn pending_unrelated_edit_retains_the_actual_viewport_scene_and_diagnostics() {
     let mut test = PreviewTest::new(24);
     test.frame(vec![]);
@@ -665,6 +561,134 @@ fn box_selection_applies_contains_add_subtract_and_stale_gate() {
         test.app.canvas.selected, adopted,
         "a stale scene must not box-select"
     );
+}
+
+#[test]
+fn viewport_grid_header_preserves_geometry_and_canvas_snap() {
+    fn find_label(shape: &egui::Shape, caption: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == caption => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_label(s, caption)),
+            _ => None,
+        }
+    }
+    fn has_label(output: &egui::FullOutput, caption: &str) -> bool {
+        output
+            .shapes
+            .iter()
+            .any(|s| find_label(&s.shape, caption).is_some())
+    }
+    fn axes(output: &egui::FullOutput) -> usize {
+        ["X", "Y", "Z"]
+            .into_iter()
+            .filter(|caption| has_label(output, caption))
+            .count()
+    }
+    fn click(test: &mut PreviewTest, caption: &str) {
+        test.frame(vec![]);
+        let output = test.frame(vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| find_label(&s.shape, caption).filter(|p| s.clip_rect.contains(*p)))
+            .unwrap_or_else(|| panic!("missing preview header control: {caption}"));
+        test.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        test.frame(vec![]);
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.viewport.show_grid = true;
+    test.app.viewport.printer = nodes::print_info::Printer::Off;
+    test.app.canvas.select_only(test.output);
+    test.frame(vec![]);
+    let output = test.frame(vec![]);
+    assert!(has_label(&output, "間隔: 自動"));
+    assert_eq!(axes(&output), 3);
+    let original = test.mesh();
+    let saved = serde_json::to_vec(&test.app.project).unwrap();
+    let selected = test.app.canvas.selected.clone();
+    let revision = (test.app.revision, test.app.evaluation_serial);
+    let editing = (
+        test.app.dirty,
+        test.app.history.can_undo(),
+        test.app.history.can_redo(),
+        test.app.pending_compute,
+    );
+    let before = test.app.viewport.test_cache_state();
+    let floor = test.app.viewport.test_floor_line_count();
+    assert!(before.triangles > 0);
+    assert!(floor > 2);
+
+    for snap in [false, true] {
+        test.app.canvas.snap = snap;
+        test.app.canvas.hide_grid = !snap;
+        click(&mut test, "床XY軸");
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor - 2);
+        assert_eq!(axes(&test.frame(vec![])), 3);
+        click(&mut test, "3D グリッド");
+        assert!(!test.app.viewport.show_grid);
+        assert_eq!(test.app.viewport.test_floor_line_count(), 0);
+        assert_eq!(axes(&test.frame(vec![])), 3);
+        click(&mut test, "XYZ軸");
+        assert_eq!(axes(&test.frame(vec![])), 0);
+        assert!(!test.app.viewport.show_grid);
+        test.app
+            .execute_command(CommandAction::ToggleViewportGrid, &test.context);
+        test.frame(vec![]);
+        assert!(test.app.viewport.show_grid);
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor - 2);
+        assert_eq!(axes(&test.frame(vec![])), 0);
+        click(&mut test, "XYZ軸");
+        assert_eq!(axes(&test.frame(vec![])), 3);
+        click(&mut test, "床XY軸");
+        assert_eq!(test.app.viewport.test_floor_line_count(), floor);
+
+        assert_eq!(test.app.canvas.snap, snap);
+        assert_eq!(test.app.canvas.hide_grid, !snap);
+        assert_eq!(test.app.canvas.selected, selected);
+        assert_eq!(test.app.preview_mode, 0);
+        assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), saved);
+        assert!(Arc::ptr_eq(&test.mesh(), &original));
+        assert_eq!((test.app.revision, test.app.evaluation_serial), revision);
+        assert_eq!(
+            (
+                test.app.dirty,
+                test.app.history.can_undo(),
+                test.app.history.can_redo(),
+                test.app.pending_compute,
+            ),
+            editing
+        );
+        let after = test.app.viewport.test_cache_state();
+        assert_eq!(after.work, before.work);
+        assert_eq!(after.triangles, before.triangles);
+        assert_eq!(after.selected_triangles, before.selected_triangles);
+        assert_eq!(after.camera, before.camera);
+    }
+
+    test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
+    assert!(has_label(&test.frame(vec![]), "間隔: 10 mm 固定"));
+    let bed = test.app.viewport.test_floor_line_count();
+    click(&mut test, "床XY軸");
+    assert_eq!(test.app.viewport.test_floor_line_count(), bed);
+    test.app.viewport.printer = nodes::print_info::Printer::Off;
+    test.frame(vec![]);
+    assert_eq!(test.app.viewport.test_floor_line_count(), floor);
+    assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), saved);
+    assert!(Arc::ptr_eq(&test.mesh(), &original));
+    assert!(test.app.canvas.snap);
+    assert!(!test.app.canvas.hide_grid);
 }
 
 /// cargo test --locked --bin NODES benchmark_pending_preview -- --ignored --nocapture --test-threads=1
