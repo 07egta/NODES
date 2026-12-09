@@ -14,7 +14,10 @@ use std::sync::Arc;
 const STOP: &dyn Fn() -> bool = &|| false;
 
 fn reference(object: u64) -> ShapeRef {
-    ShapeRef { object, revision: 0 }
+    ShapeRef {
+        object,
+        revision: 0,
+    }
 }
 
 fn approximate() -> Options {
@@ -50,7 +53,11 @@ fn tetrahedron() -> Arc<Mesh> {
 fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {
     let b = Arc::new(kernel_bridge::box_solid(10., 20., 30., STOP).unwrap());
     let shape = Shape::from_value(reference(1), &Value::Brep(Arc::clone(&b)), metadata()).unwrap();
-    assert!(shape.convert(reference(2), Kind::Mesh, Options::default(), STOP).is_err());
+    assert!(
+        shape
+            .convert(reference(2), Kind::Mesh, Options::default(), STOP)
+            .is_err()
+    );
     let result = shape
         .convert(
             reference(2),
@@ -75,9 +82,20 @@ fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {
     assert!((kernel_bridge::mesh_volume(&mesh).abs() - 6000.).abs() < 1e-5);
     let audit = result.report.target_mesh.unwrap();
     assert!(audit.closed_oriented());
-    assert_eq!(audit.payload_bytes, audit.vertices * 24 + audit.triangles * 12);
-    assert!(result.shape.convert(reference(3), Kind::Brep, approximate(), STOP).is_err());
-    let identity = result.shape.convert(reference(3), Kind::Mesh, Options::default(), STOP).unwrap();
+    assert_eq!(
+        audit.payload_bytes,
+        audit.vertices * 24 + audit.triangles * 12
+    );
+    assert!(
+        result
+            .shape
+            .convert(reference(3), Kind::Brep, approximate(), STOP)
+            .is_err()
+    );
+    let identity = result
+        .shape
+        .convert(reference(3), Kind::Mesh, Options::default(), STOP)
+        .unwrap();
     assert_eq!(identity.report.fidelity, Fidelity::Lossless);
     assert_eq!(identity.shape.origin(), Origin::DerivedApproximate);
     let Value::Mesh(same) = identity.shape.to_value().unwrap() else {
@@ -90,7 +108,9 @@ fn brep_box_mesh_is_shared_and_has_independent_volume_oracle() {
 fn triangular_control_roundtrip_is_distinct_from_limit_surface() {
     let mesh = tetrahedron();
     let s = Shape::from_value(reference(1), &Value::Mesh(Arc::clone(&mesh)), metadata()).unwrap();
-    let subd = s.convert(reference(2), Kind::Subd, approximate(), STOP).unwrap();
+    let subd = s
+        .convert(reference(2), Kind::Subd, approximate(), STOP)
+        .unwrap();
     assert_eq!(subd.report.fidelity, Fidelity::Approximate);
     let deviation = subd.report.sampled_mesh_deviation.as_ref().unwrap();
     assert_eq!(deviation.source_samples, 4);
@@ -99,7 +119,10 @@ fn triangular_control_roundtrip_is_distinct_from_limit_surface() {
     assert!(deviation.target_samples > 0 && deviation.max_target_to_source_mm.is_finite());
     assert_eq!(subd.shape.triangular_control_mesh(STOP).unwrap(), *mesh);
     assert_eq!(subd.shape.metadata(), s.metadata());
-    let limit = subd.shape.convert(reference(3), Kind::Mesh, approximate(), STOP).unwrap();
+    let limit = subd
+        .shape
+        .convert(reference(3), Kind::Mesh, approximate(), STOP)
+        .unwrap();
     let Value::Mesh(m) = limit.shape.to_value().unwrap() else {
         panic!("mesh expected");
     };
@@ -110,13 +133,33 @@ fn triangular_control_roundtrip_is_distinct_from_limit_surface() {
 #[test]
 fn rejects_non_manifold_and_invalid_references_or_cancelled_work() {
     let mesh = Mesh {
-        vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., -1., 0.], [0., 0., 1.]],
+        vertices: vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., -1., 0.],
+            [0., 0., 1.],
+        ],
         triangles: vec![[0, 1, 2], [1, 0, 3], [0, 1, 4]],
     };
-    let s = Shape::new(reference(1), Geometry::Mesh(Arc::new(mesh)), Metadata::default()).unwrap();
-    assert!(s.convert(reference(2), Kind::Subd, approximate(), STOP).is_err());
-    assert!(s.convert(reference(1), Kind::Mesh, Options::default(), STOP).is_err());
-    assert!(s.convert(reference(2), Kind::Mesh, Options::default(), &|| true).is_err());
+    let s = Shape::new(
+        reference(1),
+        Geometry::Mesh(Arc::new(mesh)),
+        Metadata::default(),
+    )
+    .unwrap();
+    assert!(
+        s.convert(reference(2), Kind::Subd, approximate(), STOP)
+            .is_err()
+    );
+    assert!(
+        s.convert(reference(1), Kind::Mesh, Options::default(), STOP)
+            .is_err()
+    );
+    assert!(
+        s.convert(reference(2), Kind::Mesh, Options::default(), &|| true)
+            .is_err()
+    );
     let invalid = Metadata {
         tolerance: Tolerance {
             absolute_mm: f64::NAN,
@@ -131,7 +174,9 @@ fn rejects_non_manifold_and_invalid_references_or_cancelled_work() {
 fn grid_cage_extracts_native_periodic_nurbs_without_claiming_id_equivalence() {
     let cage = Arc::new(Cage::cylinder_cage(10., 20., 8, 4, 0., STOP).unwrap());
     let s = Shape::new(reference(1), Geometry::Subd(cage), metadata()).unwrap();
-    let c = s.convert(reference(2), Kind::NurbsPatches, Options::default(), STOP).unwrap();
+    let c = s
+        .convert(reference(2), Kind::NurbsPatches, Options::default(), STOP)
+        .unwrap();
     assert_eq!(c.report.fidelity, Fidelity::ExactGeometry);
     assert_eq!(c.shape.origin(), Origin::DerivedExact);
     let Geometry::NurbsPatches(patches) = c.shape.geometry() else {
@@ -153,8 +198,13 @@ fn grid_cage_extracts_native_periodic_nurbs_without_claiming_id_equivalence() {
 fn acc_cube_is_approximate_and_retains_six_finite_patches() {
     let cage = Arc::new(Cage::box_cage(10., 10., 10., STOP).unwrap());
     let s = Shape::new(reference(1), Geometry::Subd(cage), Metadata::default()).unwrap();
-    assert!(s.convert(reference(2), Kind::NurbsPatches, Options::default(), STOP).is_err());
-    let c = s.convert(reference(2), Kind::NurbsPatches, approximate(), STOP).unwrap();
+    assert!(
+        s.convert(reference(2), Kind::NurbsPatches, Options::default(), STOP)
+            .is_err()
+    );
+    let c = s
+        .convert(reference(2), Kind::NurbsPatches, approximate(), STOP)
+        .unwrap();
     let Geometry::NurbsPatches(patches) = c.shape.geometry() else {
         panic!("patches expected");
     };
@@ -164,7 +214,9 @@ fn acc_cube_is_approximate_and_retains_six_finite_patches() {
         assert!(v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
     }
     assert_eq!(c.report.fidelity, Fidelity::Approximate);
-    let b = s.convert(reference(3), Kind::Brep, approximate(), STOP).unwrap();
+    let b = s
+        .convert(reference(3), Kind::Brep, approximate(), STOP)
+        .unwrap();
     assert_eq!(b.report.fidelity, Fidelity::Approximate);
     assert!(b.shape.to_value().is_ok());
 }
@@ -205,14 +257,19 @@ fn sdf_sphere_reports_sampled_residual_not_certified_error() {
 fn implicit_fields_do_not_claim_distance_or_unclipped_surface() {
     let f = Field::new(2., |_| Ok(-1.)).unwrap();
     let s = Shape::new(reference(1), Geometry::Implicit(f), Metadata::default()).unwrap();
-    let c = s.convert(reference(2), Kind::Mesh, approximate(), STOP).unwrap();
+    let c = s
+        .convert(reference(2), Kind::Mesh, approximate(), STOP)
+        .unwrap();
     let r = c.report.field.unwrap();
     assert!(!r.distance_units_declared);
     assert_eq!(r.max_abs_original_field_at_vertices, 1.);
     assert!(r.vertices_near_clip_box > 0);
     let bad = Field::new(2., |_| Ok(f64::NAN)).unwrap();
     let bad = Shape::new(reference(3), Geometry::Implicit(bad), Metadata::default()).unwrap();
-    assert!(bad.convert(reference(4), Kind::Mesh, approximate(), STOP).is_err());
+    assert!(
+        bad.convert(reference(4), Kind::Mesh, approximate(), STOP)
+            .is_err()
+    );
     assert!(
         s.convert(
             reference(5),
@@ -342,8 +399,7 @@ fn voxel_boundary_is_explicit_and_backend_identity_is_shared() {
     let identity = s
         .convert(reference(2), Kind::Voxel, Options::default(), STOP)
         .unwrap();
-    let (Geometry::Voxel(a), Geometry::Voxel(b)) = (s.geometry(), identity.shape.geometry())
-    else {
+    let (Geometry::Voxel(a), Geometry::Voxel(b)) = (s.geometry(), identity.shape.geometry()) else {
         panic!("voxel expected");
     };
     assert!(Arc::ptr_eq(a.backend(), b.backend()));
@@ -376,12 +432,7 @@ fn voxel_boundary_is_explicit_and_backend_identity_is_shared() {
 
 #[test]
 fn error_gates_fail_closed_and_do_not_promote_sampled_evidence() {
-    let strict = Shape::new(
-        reference(1),
-        Geometry::Mesh(tetrahedron()),
-        metadata(),
-    )
-    .unwrap();
+    let strict = Shape::new(reference(1), Geometry::Mesh(tetrahedron()), metadata()).unwrap();
     assert!(
         strict
             .convert_checked(

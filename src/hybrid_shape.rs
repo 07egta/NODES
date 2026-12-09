@@ -338,7 +338,11 @@ impl Shape {
             Geometry::Brep(b) => Value::Brep(Arc::clone(b)),
             Geometry::Mesh(m) => Value::Mesh(Arc::clone(m)),
             Geometry::Subd(c) => Value::Cage(Arc::clone(c)),
-            _ => return Err("この形状に対応する既存ノード値はありません。明示的に変換してください。".into()),
+            _ => {
+                return Err(
+                    "この形状に対応する既存ノード値はありません。明示的に変換してください。".into(),
+                );
+            }
         })
     }
 
@@ -483,10 +487,14 @@ impl Shape {
                     Geometry::Mesh(Arc::new(voxel.backend.boundary_mesh(stop)?))
                 }
                 (_, Kind::Mesh) => Geometry::Mesh(Arc::clone(
-                    self.geometry.preview().ok_or("メッシュ化経路がありません。")?,
+                    self.geometry
+                        .preview()
+                        .ok_or("メッシュ化経路がありません。")?,
                 )),
                 (Geometry::Mesh(m), Kind::Subd) => {
-                    let audit = source_mesh.as_ref().ok_or("入力メッシュの診断がありません。")?;
+                    let audit = source_mesh
+                        .as_ref()
+                        .ok_or("入力メッシュの診断がありません。")?;
                     Geometry::Subd(Arc::new(mesh_to_cage(m, audit, stop)?))
                 }
                 (Geometry::Subd(c), Kind::NurbsPatches) => {
@@ -520,11 +528,18 @@ impl Shape {
         let target_mesh = if fidelity == Fidelity::Lossless || shared_preview {
             source_mesh.clone()
         } else {
-            geometry.preview().map(|m| mesh_report(m, stop)).transpose()?
+            geometry
+                .preview()
+                .map(|m| mesh_report(m, stop))
+                .transpose()?
         };
         let sampled_mesh_deviation = if source == Kind::Mesh && target == Kind::Subd {
-            if source_mesh.as_ref().is_some_and(MeshReport::closed_oriented)
-                && !target_mesh.as_ref().is_some_and(MeshReport::closed_oriented)
+            if source_mesh
+                .as_ref()
+                .is_some_and(MeshReport::closed_oriented)
+                && !target_mesh
+                    .as_ref()
+                    .is_some_and(MeshReport::closed_oriented)
             {
                 return Err("閉じた入力から開いた SubD プレビューが生成されました。".into());
             }
@@ -542,7 +557,9 @@ impl Shape {
             _ => None,
         };
         if options.require_closed_mesh
-            && !target_mesh.as_ref().is_some_and(MeshReport::closed_oriented)
+            && !target_mesh
+                .as_ref()
+                .is_some_and(MeshReport::closed_oriented)
         {
             return Err("変換結果のメッシュは閉じた有向多様体ではありません。".into());
         }
@@ -778,10 +795,7 @@ impl Report {
                 d.max_source_to_target_mm.max(d.max_target_to_source_mm)
             }
             ErrorGate::DeclaredSdfResidual => {
-                let f = self
-                    .field
-                    .as_ref()
-                    .ok_or("SDF 残差が未測定です。")?;
+                let f = self.field.as_ref().ok_or("SDF 残差が未測定です。")?;
                 if !f.distance_units_declared || f.vertices_near_clip_box != 0 {
                     return Err("SDF の距離単位またはクリップ境界が不適合です。".into());
                 }
