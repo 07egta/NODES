@@ -12,7 +12,10 @@
 use nodes::curve_geometry::CurveGeometry;
 use nodes::engine::Evaluator;
 use nodes::model::{Curve, Graph, NodeKind as K, Value};
-use std::{f64::consts::{PI, TAU}, sync::Arc};
+use std::{
+    f64::consts::{PI, TAU},
+    sync::Arc,
+};
 
 type P = [f64; 3];
 const CENTER: P = [4., -2., 7.];
@@ -74,8 +77,10 @@ fn dot(a: P, b: P) -> f64 {
 }
 
 fn near(a: f64, b: f64, eps: f64) {
-    assert!(a.is_finite() && b.is_finite() && (a - b).abs() <= eps,
-        "actual={a}, expected={b}, tolerance={eps}");
+    assert!(
+        a.is_finite() && b.is_finite() && (a - b).abs() <= eps,
+        "actual={a}, expected={b}, tolerance={eps}"
+    );
 }
 
 fn point_near(a: P, b: P) {
@@ -152,8 +157,30 @@ fn three_point_circle_and_arc_in_vertical_plane() {
         locus(&major, CENTER, [1., 0., 0.], 5., false);
         point_near(exact(&major).point(0.).unwrap(), a);
         point_near(exact(&major).point(1.).unwrap(), end);
-        let t = if a == A { 1. / 3. } else { 2. / 3. };
-        point_near(exact(&major).point(t).unwrap(), middle);
+        // The interior point must be visited in order, regardless of the
+        // number of rational spans (rounding may change the span count).
+        let g = exact(&major);
+        let t0 = (a[2] - CENTER[2]).atan2(a[1] - CENTER[1]);
+        let tangent = g.tangent(0.).unwrap();
+        let sign = ((a[1] - CENTER[1]) * tangent[2]
+            - (a[2] - CENTER[2]) * tangent[1])
+            .signum();
+        let angle = |p: P| {
+            let theta = (p[2] - CENTER[2]).atan2(p[1] - CENTER[1]);
+            ((theta - t0) * sign).rem_euclid(TAU)
+        };
+        let wanted = angle(middle);
+        assert!(wanted > 0. && wanted < angle(end));
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..48 {
+            let mid = (lo + hi) / 2.;
+            if angle(g.point(mid).unwrap()) < wanted {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        point_near(g.point((lo + hi) / 2.).unwrap(), middle);
         length(&major, 7.5 * PI);
     }
 }
@@ -202,7 +229,11 @@ fn legacy_arc_is_sampled_start_to_end_not_start_plus_sweep() {
 fn original_circle_graph_preserves_angular_preview_and_exact_geometry() {
     let mut graph = Graph::default();
     let id = graph.add(K::Circle, [0.; 2]).unwrap();
-    graph.node_mut(id).unwrap().params.extend([("radius".into(), 5.), ("segments".into(), 8.)]);
+    graph
+        .node_mut(id)
+        .unwrap()
+        .params
+        .extend([("radius".into(), 5.), ("segments".into(), 8.)]);
     let result = Evaluator::default().evaluate(&graph, &|| false);
     let tree = result.outputs[&id].as_ref().unwrap();
     assert_eq!(tree.item_count(), 1);
