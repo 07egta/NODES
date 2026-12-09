@@ -223,7 +223,8 @@ fn layered_mesh(reverse: bool) -> Value {
     };
     for z in [5., -2., 1., 3.] {
         let i = mesh.vertices.len() as u32;
-        mesh.vertices.extend([[-1., -1., z], [1., -1., z], [0., 1., z]]);
+        mesh.vertices
+            .extend([[-1., -1., z], [1., -1., z], [0., 1., z]]);
         mesh.triangles.push([i, i + 1, i + 2]);
     }
     if reverse {
@@ -270,7 +271,11 @@ fn mesh_ray_order_is_independent_of_face_order_and_direction_magnitude() {
         }
         let miss = gh_params_mesh::run_item(
             K::MeshRayHits,
-            &[&mesh, &Value::Point([3., 0., 0.]), &Value::Point([0., 0., 1.])],
+            &[
+                &mesh,
+                &Value::Point([3., 0., 0.]),
+                &Value::Point([0., 0., 1.]),
+            ],
             &|| false,
         )
         .unwrap();
@@ -279,8 +284,7 @@ fn mesh_ray_order_is_independent_of_face_order_and_direction_magnitude() {
         let zero = Value::Point([0.; 3]);
         let up = Value::Point([0., 0., 1.]);
         assert!(
-            gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin, &zero], &|| false)
-                .is_err()
+            gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin, &zero], &|| false).is_err()
         );
         assert!(
             gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin, &up], &|| true).is_err()
