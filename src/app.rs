@@ -861,7 +861,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.project = project;
-        self.cad_object_selection.clear();
+            self.cad_object_selection.clear();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -4301,7 +4301,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.project = recovery;
-        self.cad_object_selection.clear();
+                    self.cad_object_selection.clear();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
