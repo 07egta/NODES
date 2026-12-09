@@ -1,0 +1,50 @@
+name: Extrude regression fixture
+
+on:
+  pull_request:
+    paths:
+      - 'tests/extrude_regression_fixture.rs'
+      - '.github/workflows/extrude-regression-fixture.yml'
+      - 'src/engine.rs'
+      - 'src/surface_nodes.rs'
+      - 'src/nurbs_nodes.rs'
+      - 'src/kernel_bridge.rs'
+      - 'src/model.rs'
+      - 'src/surface_kernel.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'vendor/**'
+
+permissions:
+  contents: read
+
+jobs:
+  extrude-windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head checkout
+        shell: pwsh
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_HEAD) {
+            throw "Checkout SHA mismatch: $actual"
+          }
+          Write-Output "Verified source SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Run extrusion fixture
+        run: cargo test --locked --test extrude_regression_fixture -- --nocapture
