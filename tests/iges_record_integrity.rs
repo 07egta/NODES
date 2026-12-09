@@ -7,18 +7,14 @@ use solidcraft_kernel::{
 // Independently authored rational biquadratic patches, with unequal positive weights
 // and an off-plane interior pole. The first index varies fastest in IGES Type 128.
 fn patch(offset: f64) -> String {
-    let mut fields: Vec<String> = [
-        "128", "2", "2", "2", "2", "0", "0", "0", "0", "0",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let mut fields: Vec<String> = ["128", "2", "2", "2", "2", "0", "0", "0", "0", "0"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     for _ in 0..2 {
         fields.extend(["0.", "0.", "0.", "1.", "1.", "1."].map(str::to_owned));
     }
-    fields.extend(
-        ["1.", "1.", "1.", "1.", "0.75", "1.", "1.", "1.", "1."].map(str::to_owned),
-    );
+    fields.extend(["1.", "1.", "1.", "1.", "0.75", "1.", "1.", "1.", "1."].map(str::to_owned));
     for j in 0..3 {
         for i in 0..3 {
             let z = if i == 1 && j == 1 { 6.0 } else { 0.0 };
@@ -45,10 +41,7 @@ fn fixture() -> Vec<String> {
         let record = patch(offset);
         for chunk in record.as_bytes().chunks(64) {
             let data = std::str::from_utf8(chunk).unwrap();
-            parameter.push(format!(
-                "{data:<64}{seq:>8}P{:>7}",
-                parameter.len() + 1
-            ));
+            parameter.push(format!("{data:<64}{seq:>8}P{:>7}", parameter.len() + 1));
         }
         let count = parameter.len() + 1 - start;
         lines.push(format!(
@@ -57,7 +50,15 @@ fn fixture() -> Vec<String> {
         ));
         lines.push(format!(
             "{:>8}{:>8}{:>8}{count:>8}{:>8}{:>8}{:>8}{:>8}{:>8}D{:>7}",
-            128, 0, 0, 0, 0, 0, "", 0, seq + 1
+            128,
+            0,
+            0,
+            0,
+            0,
+            0,
+            "",
+            0,
+            seq + 1
         ));
     }
     let p_count = parameter.len();
@@ -82,7 +83,10 @@ fn valid_multiline_rational_surface_records_survive_translation() {
     assert_eq!(step.matches("RATIONAL_B_SPLINE_SURFACE((").count(), 2);
     assert_eq!(step.matches("SHELL_BASED_SURFACE_MODEL(").count(), 2);
     // These fixtures are intentionally open sheets.
-    assert!(warnings.iter().all(|w| w.contains("open body")), "{warnings:?}");
+    assert!(
+        warnings.iter().all(|w| w.contains("open body")),
+        "{warnings:?}"
+    );
 }
 
 #[test]
@@ -168,9 +172,11 @@ fn lofted_freeform_passage_iges_round_trip_keeps_volume_and_hole() {
             &StepHeader::default(),
         )
         .unwrap();
-        assert!(text.lines().any(|line| {
-            line.as_bytes().get(72) == Some(&b'D') && line[..8].trim() == "128"
-        }));
+        assert!(
+            text.lines().any(|line| {
+                line.as_bytes().get(72) == Some(&b'D') && line[..8].trim() == "128"
+            })
+        );
         let imported = iges_import(&text).unwrap();
         assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
         assert_eq!(imported.bodies.len(), 1);
