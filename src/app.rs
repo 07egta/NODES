@@ -578,7 +578,10 @@ impl NodesApp {
     }
     fn record_recent_project(&mut self, path: &Path) {
         if let Err(error) = self.recent_projects.record(path) {
-            self.notify(format!("作品は開きましたが、履歴を更新できません: {error}"), true);
+            self.notify(
+                format!("作品は開きましたが、履歴を更新できません: {error}"),
+                true,
+            );
         }
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
