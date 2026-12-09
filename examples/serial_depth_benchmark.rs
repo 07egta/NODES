@@ -10,6 +10,7 @@ const DEPTHS: [usize; 6] = [100, 1_000, 2_000, 5_000, 10_000, 16_384];
 const STACKS_KIB: [usize; 4] = [0, 1_024, 2_048, 8_192];
 const REPEATS: usize = 5;
 const CASE_TIMEOUT: Duration = Duration::from_secs(90);
+const _: () = assert!(MAX_NODES >= 16_384);
 
 fn chain(depth: usize) -> Graph {
     assert!((2..=MAX_NODES).contains(&depth));
@@ -22,7 +23,11 @@ fn chain(depth: usize) -> Graph {
     add.params.insert("b".into(), 1.);
     graph.nodes = (0..depth)
         .map(|i| {
-            let mut node = if i == 0 { source.clone() } else { add.clone() };
+            let mut node = if i == 0 {
+                source.clone()
+            } else {
+                add.clone()
+            };
             node.id = i as NodeId;
             if i > 0 {
                 node.inputs.insert("a".into(), (i - 1) as NodeId);
@@ -114,7 +119,9 @@ fn isolated_case(depth: usize, stack_kib: usize) -> bool {
     loop {
         if let Some(status) = child.try_wait().expect("poll isolated case") {
             let success = status.success();
-            println!("case=exit depth={depth} stack_kib={stack_kib} success={success} status={status}");
+            println!(
+                "case=exit depth={depth} stack_kib={stack_kib} success={success} status={status}"
+            );
             flush();
             return success;
         }
@@ -148,7 +155,6 @@ fn main() {
         std::env::var_os("RUST_MIN_STACK"),
         thread::available_parallelism().map_or(1, |n| n.get())
     );
-    assert!(MAX_NODES >= DEPTHS[DEPTHS.len() - 1]);
     let mut all_pass = true;
     for stack_kib in STACKS_KIB {
         let mut highest = 0;
