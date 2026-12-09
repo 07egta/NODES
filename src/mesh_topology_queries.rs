@@ -399,7 +399,6 @@ mod tests {
         assert!(query(NodeKind::MeshVertexFacets, &m, 0., 0.).is_err());
     }
 
-
     #[test]
     fn selected_valence_matches_neighbour_count_and_preserves_isolated_vertices() {
         let m = sample();
@@ -417,9 +416,7 @@ mod tests {
         let n = MAX_ITEMS + 1;
         let m = Value::Mesh(Arc::new(Mesh {
             vertices: vec![[0., 0., 0.]; n + 1],
-            triangles: (1..n)
-                .map(|v| [0, v as u32, v as u32 + 1])
-                .collect(),
+            triangles: (1..n).map(|v| [0, v as u32, v as u32 + 1]).collect(),
         }));
         assert!(query(NodeKind::MeshVertexNeighbours, &m, 0., 0.).is_err());
         assert_eq!(
@@ -506,7 +503,10 @@ mod tests {
                 triangles.extend([[a, b, d], [a, d, c]]);
             }
         }
-        Mesh { vertices, triangles }
+        Mesh {
+            vertices,
+            triangles,
+        }
     }
 
     #[test]
