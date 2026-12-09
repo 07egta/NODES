@@ -39,7 +39,7 @@ fn zero_item_count_does_not_imply_absent_paths() {
     assert_eq!(absent.item_count(), 0);
     assert_eq!(rows.item_count(), 0);
     assert_ne!(absent, rows);
-    assert_eq!(dt::statistics(&absent), vec![]);
+    assert!(dt::statistics(&absent).is_empty());
     assert_eq!(dt::statistics(&rows), vec![(vec![4, 2], 0), (vec![4, 8], 0)]);
     assert_eq!(
         dt::statistics(&numeric_zero),
@@ -73,10 +73,7 @@ fn zero_cardinality_port_transforms_use_explicit_topology_policies() {
         dt::apply_transform(&absent, PortTransform::Flatten),
         Ok(flat.clone())
     );
-    assert_eq!(
-        dt::apply_transform(&rows, PortTransform::Flatten),
-        Ok(flat)
-    );
+    assert_eq!(dt::apply_transform(&rows, PortTransform::Flatten), Ok(flat));
     assert_eq!(
         dt::apply_transform(&absent, PortTransform::Simplify),
         Ok(Tree::default())
