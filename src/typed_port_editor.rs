@@ -1400,8 +1400,8 @@ mod tests {
             }
             assert!(visible(&f, &format!("← #{dispatch} 出力 X")).is_none());
             assert!(visible(&f, &format!("← #{point} / 3")).is_none());
-            let axes = ["X", "Y", "Z"]
-                .map(|axis| visible(&f, &format!("#{point} 出力 {axis}")).unwrap());
+            let axes =
+                ["X", "Y", "Z"].map(|axis| visible(&f, &format!("#{point} 出力 {axis}")).unwrap());
             for pair in axes.windows(2) {
                 assert!(
                     pair[0].y + 1. < pair[1].y
@@ -1462,8 +1462,8 @@ mod tests {
             let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
             let first = graph.add(NodeKind::Add, [0.; 2]).unwrap();
             let second = graph.add(NodeKind::Add, [0.; 2]).unwrap();
-            let mut document = PortProject::from_legacy(Project::new("display fixture", graph))
-                .unwrap();
+            let mut document =
+                PortProject::from_legacy(Project::new("display fixture", graph)).unwrap();
             let routes = [
                 (xyz, Y_PORT, first, "a", "A", "Y"),
                 (xyz, X_PORT, first, "b", "B", "X"),
@@ -1505,17 +1505,16 @@ mod tests {
             let _ = paint(&mut editor);
             let f = paint(&mut editor);
             let visible = |label: &str| {
-                f.shapes.iter().find_map(|s| {
-                    find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos))
-                })
+                f.shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
             };
             let declared = declared_outputs(kind);
             assert_eq!(
                 declared.iter().map(|p| p.label).collect::<Vec<_>>(),
                 ["Result", "X", "Y", "Z"]
             );
-            let axes = ["X", "Y", "Z"]
-                .map(|axis| visible(&format!("#{xyz} 出力 {axis}")).unwrap());
+            let axes = ["X", "Y", "Z"].map(|axis| visible(&format!("#{xyz} 出力 {axis}")).unwrap());
             for pair in axes.windows(2) {
                 assert!((pair[0].y - pair[1].y).abs() <= 1.);
                 assert!(pair[0].x < pair[1].x);
