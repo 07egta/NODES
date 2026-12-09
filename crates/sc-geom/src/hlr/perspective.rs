@@ -8,8 +8,8 @@
 //! without a second occlusion engine. Its numerical/visibility limits still apply.
 //! Curved faces and geometry crossing the near plane are not supported here.
 
-use super::{Drawing, HlrError, Options, Placement, Source, View, hidden_lines, prepare_cancellable};
 use super::curve::C3;
+use super::{Drawing, HlrError, Options, Placement, Source, View, hidden_lines, prepare_cancellable};
 use crate::brep::{Brep, Curve, Edge, Face, Frame, Shell, Surface};
 use crate::section::CurveAccuracy;
 use crate::{Seg2, Vec2, Vec3};
@@ -33,14 +33,18 @@ impl PerspectiveView {
     /// Direction points into the scene; up sets the image's vertical axis.
     /// The focal distance is in millimetres, not a field-of-view angle.
     pub fn new(eye: Vec3, direction: Vec3, up: Vec3, focal_mm: f64, near_mm: f64) -> Result<Self, HlrError> {
-        if !bounded(eye) || !direction.is_finite() || !up.is_finite()
+        if !bounded(eye)
+            || !direction.is_finite()
+            || !up.is_finite()
             || !(1e-6..=1e6).contains(&focal_mm)
             || !(1e-9..=super::MAX_COORDINATE).contains(&near_mm)
         {
             return Err(HlrError::Invalid("perspective camera"));
         }
         let basis = View::new(direction, up)?;
-        if !basis.x.is_finite() || !basis.y.is_finite() || !basis.d.is_finite()
+        if !basis.x.is_finite()
+            || !basis.y.is_finite()
+            || !basis.d.is_finite()
             || (basis.x.len() - 1.).abs() > 1e-9
             || (basis.y.len() - 1.).abs() > 1e-9
             || (basis.d.len() - 1.).abs() > 1e-9
@@ -164,13 +168,7 @@ fn arc_controls(frame: &Frame, radii: [f64; 2], angle: [f64; 2]) -> (Vec<f64>, V
     (knots, points)
 }
 
-fn map_curve(
-    view: &PerspectiveView,
-    place: &Placement,
-    curve: &Curve,
-    budget: &mut usize,
-    cancel: &dyn Fn() -> bool,
-) -> Result<Curve, HlrError> {
+fn map_curve(view: &PerspectiveView, place: &Placement, curve: &Curve, budget: &mut usize, cancel: &dyn Fn() -> bool) -> Result<Curve, HlrError> {
     match curve {
         Curve::Line { start, end } => {
             spend(budget, 2)?;
@@ -180,7 +178,9 @@ fn map_curve(
             spend(budget, points.len())?;
             let mut result = Vec::with_capacity(points.len());
             for (i, p) in points.iter().enumerate() {
-                if i % 256 == 0 { poll(cancel)?; }
+                if i % 256 == 0 {
+                    poll(cancel)?;
+                }
                 result.push(map_point(view, place, *p)?);
             }
             Ok(Curve::Polyline { points: result })
@@ -236,13 +236,7 @@ fn map_plane(view: &PerspectiveView, place: &Placement, surface: &Surface, ancho
     Ok(Surface::Plane { origin: origin.into(), u_axis: u.into(), v_axis: v.into() })
 }
 
-fn map_body(
-    body: &Brep,
-    view: &PerspectiveView,
-    place: &Placement,
-    budget: &mut usize,
-    cancel: &dyn Fn() -> bool,
-) -> Result<Brep, HlrError> {
+fn map_body(body: &Brep, view: &PerspectiveView, place: &Placement, budget: &mut usize, cancel: &dyn Fn() -> bool) -> Result<Brep, HlrError> {
     body.validate().map_err(|_| HlrError::Invalid("perspective portable B-rep"))?;
     let mut shells = Vec::with_capacity(body.shells.len());
     for shell in &body.shells {
@@ -252,7 +246,9 @@ fn map_body(
         spend(budget, shell.faces.len())?;
         let mut vertices = Vec::with_capacity(shell.vertices.len());
         for (i, p) in shell.vertices.iter().enumerate() {
-            if i % 256 == 0 { poll(cancel)?; }
+            if i % 256 == 0 {
+                poll(cancel)?;
+            }
             vertices.push(map_point(view, place, *p)?);
         }
         let mut edges = Vec::with_capacity(shell.edges.len());
@@ -266,14 +262,14 @@ fn map_body(
             for wire in &face.loops {
                 spend(budget, wire.len())?;
             }
-            let edge = face.loops.first().and_then(|w| w.first())
-                .and_then(|u| edges.get(u.edge as usize)).ok_or(HlrError::Invalid("perspective face boundary"))?;
+            let edge = face
+                .loops
+                .first()
+                .and_then(|w| w.first())
+                .and_then(|u| edges.get(u.edge as usize))
+                .ok_or(HlrError::Invalid("perspective face boundary"))?;
             let p = vertices.get(edge.vertices[0] as usize).ok_or(HlrError::Invalid("perspective face vertex"))?;
-            faces.push(Face {
-                loops: face.loops.clone(),
-                surface: map_plane(view, place, &face.surface, Vec3::from(*p))?,
-                forward: face.forward,
-            });
+            faces.push(Face { loops: face.loops.clone(), surface: map_plane(view, place, &face.surface, Vec3::from(*p))?, forward: face.forward });
         }
         shells.push(Shell { vertices, edges, faces });
     }
@@ -285,9 +281,8 @@ fn map_body(
 /// reparameterises the same locus, rather than moving any point on the curve.
 fn conic(ctrl: &[[f64; 4]], lo: f64, hi: f64) -> Option<Seg2> {
     let [a, b, c] = ctrl else { return None };
-    let blossom = |s: f64, t: f64| -> [f64; 4] {
-        std::array::from_fn(|i| (1. - s) * (1. - t) * a[i] + (s * (1. - t) + t * (1. - s)) * b[i] + s * t * c[i])
-    };
+    let blossom =
+        |s: f64, t: f64| -> [f64; 4] { std::array::from_fn(|i| (1. - s) * (1. - t) * a[i] + (s * (1. - t) + t * (1. - s)) * b[i] + s * t * c[i]) };
     let p = blossom(lo, lo);
     let q = blossom(lo, hi);
     let r = blossom(hi, hi);
@@ -297,15 +292,16 @@ fn conic(ctrl: &[[f64; 4]], lo: f64, hi: f64) -> Option<Seg2> {
     let point = |h: [f64; 4]| Vec2::new(h[0] / h[3], h[1] / h[3]);
     let (a, apex, b) = (point(p), point(q), point(r));
     let w = q[3] / (p[3].sqrt() * r[3].sqrt());
-    (a.is_finite() && apex.is_finite() && b.is_finite() && a != b && (1e-12..=1e12).contains(&w))
-        .then_some(Seg2::Conic { a, apex, b, w })
+    (a.is_finite() && apex.is_finite() && b.is_finite() && a != b && (1e-12..=1e12).contains(&w)).then_some(Seg2::Conic { a, apex, b, w })
 }
 
 fn exact_quadratics(c: &C3, range: [f64; 2]) -> Option<Vec<Seg2>> {
     let C3::Spline { degree: 2, knots, pieces, .. } = c else { return None };
     // Only use the existing Bezier extraction on continuous, clamped splines.
     // A fully repeated interior knot can be a discontinuity; do not certify it.
-    if knots.len() < 6 || knots[0] != knots[2] || knots[knots.len() - 3] != knots[knots.len() - 1]
+    if knots.len() < 6
+        || knots[0] != knots[2]
+        || knots[knots.len() - 3] != knots[knots.len() - 1]
         || knots[3..knots.len() - 3].windows(3).any(|w| w[0] == w[2])
     {
         return None;
@@ -314,11 +310,17 @@ fn exact_quadratics(c: &C3, range: [f64; 2]) -> Option<Vec<Seg2>> {
     let mut cursor = range[0];
     let first = pieces.partition_point(|(domain, _)| domain[1] <= range[0]);
     for (domain, ctrl) in &pieces[first..] {
-        if domain[0] >= range[1] { break; }
+        if domain[0] >= range[1] {
+            break;
+        }
         let [a, b] = *domain;
         let (lo, hi) = (range[0].max(a), range[1].min(b));
-        if hi <= lo { continue; }
-        if lo != cursor || b <= a { return None; }
+        if hi <= lo {
+            continue;
+        }
+        if lo != cursor || b <= a {
+            return None;
+        }
         result.push(conic(ctrl, (lo - a) / (b - a), (hi - a) / (b - a))?);
         cursor = hi;
     }
@@ -374,7 +376,9 @@ pub fn perspective_hidden_lines(
     for line in &mut drawing.lines {
         poll(cancel)?;
         let Source::Edge { edge, .. } = line.source else { continue };
-        if !line.pieces.iter().any(|p| matches!(p.accuracy, CurveAccuracy::Sampled { .. })) { continue; }
+        if !line.pieces.iter().any(|p| matches!(p.accuracy, CurveAccuracy::Sampled { .. })) {
+            continue;
+        }
         let Some(record) = edge_records.get(line.placement).and_then(|edges| edges.get(edge)) else {
             return Err(HlrError::Invalid("perspective source edge"));
         };
@@ -394,7 +398,6 @@ pub fn perspective_hidden_lines(
     }
     Ok(drawing)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -436,20 +439,21 @@ mod tests {
         // independent evaluation of the transformed source.
         let g = exact_quadratics(&curve, [0.2, 0.8]).unwrap();
         let [Seg2::Conic { a, apex, b, w }] = g.as_slice() else { panic!("one exact conic expected") };
-        let xy = |t| { let p = curve.at(t); Vec2::new(p.x, p.y) };
+        let xy = |t| {
+            let p = curve.at(t);
+            Vec2::new(p.x, p.y)
+        };
         assert!((*a - xy(0.2)).len() < 1e-10);
         assert!((*b - xy(0.8)).len() < 1e-10);
         assert!(apex.is_finite() && *w > 0.);
         // End-weight normalization changes parameterization. The locus is
         // checked at its midpoint with the corresponding rational parameter.
         let Curve::RationalSpline { homogeneous, .. } = mapped else { unreachable!() };
-        let weight_at = |t: f64| (1. - t).powi(2) * homogeneous[0][3]
-            + 2. * t * (1. - t) * homogeneous[1][3] + t.powi(2) * homogeneous[2][3];
+        let weight_at = |t: f64| (1. - t).powi(2) * homogeneous[0][3] + 2. * t * (1. - t) * homogeneous[1][3] + t.powi(2) * homogeneous[2][3];
         let k = (weight_at(0.2) / weight_at(0.8)).sqrt();
         let u = 1. / (1. + k);
         let v = 1. - u;
-        let q = (*a * (v * v) + *apex * (2. * u * v * *w) + *b * (u * u))
-            / (v * v + 2. * u * v * *w + u * u);
+        let q = (*a * (v * v) + *apex * (2. * u * v * *w) + *b * (u * u)) / (v * v + 2. * u * v * *w + u * u);
         assert!((q - expected).len() < 1e-10);
     }
 

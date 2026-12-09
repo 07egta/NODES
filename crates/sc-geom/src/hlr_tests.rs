@@ -2212,7 +2212,6 @@ fn chords_only_near_each_other_still_meet_their_crossings() {
     assert!(tracks.iter().all(|t| t.splits.len() == 2), "{:?}", tracks.iter().map(|t| &t.splits).collect::<Vec<_>>());
 }
 
-
 // Perspective uses the same HLR classification and coverage, in projective
 // coordinates; these are independent geometric expectations, not snapshots.
 #[test]
@@ -2226,10 +2225,16 @@ fn perspective_cube_hides_the_three_edges_at_the_far_corner() {
     let mut hidden = Vec::new();
     for edge in 0..12 {
         let line = edge_line(&d, 0, edge);
-        let middle = line.pieces.iter().find(|p| p.t[0] < 0.5 && p.t[1] > 0.5)
-            .or_else(|| line.pieces.iter().find(|p| p.t[0] <= 0.5 && p.t[1] >= 0.5)).unwrap();
+        let middle = line
+            .pieces
+            .iter()
+            .find(|p| p.t[0] < 0.5 && p.t[1] > 0.5)
+            .or_else(|| line.pieces.iter().find(|p| p.t[0] <= 0.5 && p.t[1] >= 0.5))
+            .unwrap();
         assert_ne!(middle.visibility, Visibility::Uncertain, "edge {edge}: {middle:?}");
-        if middle.visibility == Visibility::Hidden { hidden.push(edge); }
+        if middle.visibility == Visibility::Hidden {
+            hidden.push(edge);
+        }
     }
     assert_eq!(hidden, vec![0, 4, 8]);
 }
@@ -2256,11 +2261,9 @@ fn perspective_duplicate_placements_do_not_draw_the_same_visible_edge_twice() {
     use super::perspective::{PerspectiveView, perspective_hidden_lines};
     let eye = Vec3::new(3., 3., 3.);
     let camera = PerspectiveView::new(eye, -eye, Vec3::Z, 5., 0.1).unwrap();
-    let d = perspective_hidden_lines(
-        &[cuboid([0.; 3], [1.; 3])],
-        &[identity(0, [0.; 3]), identity(0, [0.; 3])],
-        &camera, &Options::default(), &never,
-    ).unwrap();
+    let d =
+        perspective_hidden_lines(&[cuboid([0.; 3], [1.; 3])], &[identity(0, [0.; 3]), identity(0, [0.; 3])], &camera, &Options::default(), &never)
+            .unwrap();
     assert!(d.stats.covered_pieces > 0);
     for edge in 0..12 {
         let a = edge_line(&d, 0, edge);
@@ -2279,8 +2282,11 @@ fn perspective_reuses_body_placements_but_accounts_for_their_depth() {
     let d = perspective_hidden_lines(
         std::slice::from_ref(&body),
         &[identity(0, [0., 5., 0.]), identity(0, [0., 10., 0.])],
-        &camera, &Options::default(), &never,
-    ).unwrap();
+        &camera,
+        &Options::default(),
+        &never,
+    )
+    .unwrap();
     assert_eq!(body, original);
     // Edge 0 has endpoints x=1 and x=2 at the same depth, hence
     // image lengths 2 mm and 1 mm. Include covered pieces for this measurement.
@@ -2306,12 +2312,21 @@ fn perspective_rejects_near_plane_crossing_curved_faces_bad_placement_and_cancel
     let opts = Options::default();
     let place = identity(0, [0.; 3]);
     let b = cuboid([0., 0.5, 0.], [1., 2., 1.]);
-    assert!(matches!(perspective_hidden_lines(&[b], &[place], &camera, &opts, &never), Err(HlrError::Unsupported("perspective near-plane clipping"))));
+    assert!(matches!(
+        perspective_hidden_lines(&[b], &[place], &camera, &opts, &never),
+        Err(HlrError::Unsupported("perspective near-plane clipping"))
+    ));
     let cyl = cylinder(1., 2.);
-    assert!(matches!(perspective_hidden_lines(&[cyl], &[identity(0, [0., 10., 0.])], &camera, &opts, &never), Err(HlrError::Unsupported("perspective nonplanar face"))));
+    assert!(matches!(
+        perspective_hidden_lines(&[cyl], &[identity(0, [0., 10., 0.])], &camera, &opts, &never),
+        Err(HlrError::Unsupported("perspective nonplanar face"))
+    ));
     let b = cuboid([0., 2., 0.], [1., 3., 1.]);
     let mirrored = Placement { rotation: [-Vec3::X, Vec3::Y, Vec3::Z], ..place };
-    assert!(matches!(perspective_hidden_lines(std::slice::from_ref(&b), &[mirrored], &camera, &opts, &never), Err(HlrError::Invalid("perspective placement"))));
+    assert!(matches!(
+        perspective_hidden_lines(std::slice::from_ref(&b), &[mirrored], &camera, &opts, &never),
+        Err(HlrError::Invalid("perspective placement"))
+    ));
     assert!(matches!(perspective_hidden_lines(&[b], &[place], &camera, &opts, &|| true), Err(HlrError::Cancelled)));
     assert!(PerspectiveView::new(Vec3::ZERO, Vec3::Y, Vec3::Y, 10., 1.).is_err());
     assert!(PerspectiveView::new(Vec3::ZERO, Vec3::Y, Vec3::Z, 0., 1.).is_err());
