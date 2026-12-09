@@ -1982,6 +1982,35 @@ impl GraphCanvas {
                     && slider_keys.contains(&spec.key)
                     && !linked
                 {
+                    if n.kind == NodeKind::ParamToggle && spec.key == "on" {
+                        let m = &mut p.graph.nodes[*node_index];
+                        let mut value = m.params.get(spec.key).copied().unwrap_or(default);
+                        let toggle_rect = Rect::from_min_size(
+                            ip + egui::vec2(88., -11.) * p.zoom,
+                            egui::vec2(113., 22.) * p.zoom,
+                        );
+                        let response = ui
+                            .scope_builder(
+                                egui::UiBuilder::new()
+                                    .id(("canvas_boolean_toggle", n.id, spec.key))
+                                    .max_rect(toggle_rect)
+                                    .layout(egui::Layout::centered_and_justified(
+                                        egui::Direction::TopDown,
+                                    )),
+                                |ui| {
+                                    ui.set_clip_rect(ui.clip_rect().intersect(toggle_rect));
+                                    ui.spacing_mut().interact_size = toggle_rect.size();
+                                    ui.style_mut().override_font_id =
+                                        Some(FontId::proportional(10. * p.zoom));
+                                    crate::app::boolean_toggle_editor(ui, &mut value)
+                                },
+                            )
+                            .inner;
+                        if response.changed() {
+                            m.params.insert(spec.key.into(), value);
+                        }
+                        continue;
+                    }
                     // The first numeric inputs have a track and a direct-entry field.
                     // A Number's value field follows the contract shared by its
                     // downstream inputs; its own spec still draws the port/label.

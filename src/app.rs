@@ -6049,8 +6049,11 @@ fn inspector_numeric_parameter(
 ) -> egui::Response {
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
-    let response =
-        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    let response = if node.kind == NodeKind::ParamToggle && input.key == "on" {
+        boolean_toggle_editor(ui, &mut value)
+    } else {
+        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)")
+    };
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
@@ -6270,6 +6273,19 @@ pub(crate) fn parameter_drag_value<'a>(
         .max_decimals_opt(spec.integer.then_some(0))
         .custom_formatter(|number, _| number.to_string())
         .custom_parser(parse_parameter_number)
+}
+
+/// Render the existing numeric Boolean Toggle as a two-state control.
+pub(crate) fn boolean_toggle_editor(ui: &mut egui::Ui, value: &mut f64) -> egui::Response {
+    // Match ParamToggle's existing nonzero truth rule. Reading a legacy value
+    // (including signed zero or a noncanonical true value) must not rewrite it.
+    let mut on = *value != 0.;
+    let label = if on { "ON (1)" } else { "OFF (0)" };
+    let response = ui.checkbox(&mut on, label);
+    if response.changed() {
+        *value = if on { 1. } else { 0. };
+    }
+    response.on_hover_text("クリックでオン・オフを切替")
 }
 
 /// Keep the text field bound directly to the parameter. Slider's built-in value

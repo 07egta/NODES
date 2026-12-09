@@ -592,3 +592,122 @@ fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
         102.7
     );
 }
+
+fn toggle_label(frame: &egui::FullOutput, expected: &str) -> Option<Pos2> {
+    fn find(shape: &egui::Shape, expected: &str) -> Option<Pos2> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == expected => {
+                Some(text.pos + text.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, expected)),
+            _ => None,
+        }
+    }
+    frame
+        .shapes
+        .iter()
+        .find_map(|shape| find(&shape.shape, expected))
+}
+
+#[test]
+fn canvas_boolean_toggle_clicks_once_and_roundtrips_existing_values() {
+    for initial in [None, Some(0.), Some(-0.), Some(1.), Some(-2.5)] {
+        let mut graph = Graph::default();
+        let toggle = graph.add(NodeKind::ParamToggle, [40., 40.]).unwrap();
+        let converter = graph.add(NodeKind::ParamBoolean, [380., 40.]).unwrap();
+        let params = &mut graph.node_mut(toggle).unwrap().params;
+        params.clear();
+        if let Some(value) = initial {
+            params.insert("on".into(), value);
+        }
+        graph.connect(toggle, converter, "value").unwrap();
+        let mut test = CanvasTest::new(graph, 1.);
+        // Use the normal v1 reader, not a widget-local cached Boolean.
+        let json = serde_json::to_vec(&test.project).unwrap();
+        test.project = persistence::decode_project(&json).unwrap();
+        let mut expected = initial.is_some_and(|value| value != 0.);
+        let mut evaluator = Evaluator::default();
+        for _ in 0..4 {
+            let before = test.project.clone();
+            let label = if expected { "ON (1)" } else { "OFF (0)" };
+            let position = toggle_label(&test.frame(vec![]), label).unwrap();
+            for _ in 0..3 {
+                assert!(toggle_label(&test.frame(vec![]), label).is_some());
+                assert!(persistence::same_parameter_bits(
+                    &before.graph,
+                    &test.project.graph
+                ));
+            }
+            let value = if expected { 1. } else { 0. };
+            let result = evaluator.evaluate(&test.project.graph, &|| false);
+            assert_eq!(scalar(&result, toggle), value);
+            assert_eq!(scalar(&result, converter), value);
+
+            test.frame(vec![egui::Event::PointerMoved(position)]);
+            test.frame(vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            // Holding the button or repainting does not issue a write.
+            for _ in 0..3 {
+                test.frame(vec![]);
+                assert!(persistence::same_parameter_bits(
+                    &before.graph,
+                    &test.project.graph
+                ));
+            }
+            test.frame(vec![egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            expected = !expected;
+            let next = if expected { 1. } else { 0. };
+            let node = test.project.graph.node(toggle).unwrap();
+            assert_eq!(node.params["on"], next);
+            assert_eq!(node.position, before.graph.node(toggle).unwrap().position);
+            assert_eq!(
+                test.project.graph.node(converter),
+                before.graph.node(converter)
+            );
+            let result = evaluator.evaluate(&test.project.graph, &|| false);
+            assert_eq!(scalar(&result, toggle), next);
+            assert_eq!(scalar(&result, converter), next);
+            let saved = serde_json::to_vec(&test.project).unwrap();
+            let loaded = persistence::decode_project(&saved).unwrap();
+            assert!(persistence::same_parameter_bits(
+                &loaded.graph,
+                &test.project.graph
+            ));
+        }
+    }
+}
+
+#[test]
+fn canvas_boolean_toggle_does_not_edit_connected_input() {
+    let mut graph = Graph::default();
+    let toggle = graph.add(NodeKind::ParamToggle, [380., 40.]).unwrap();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    graph.connect(number, toggle, "on").unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    let before = test.project.clone();
+    let frame = test.frame(vec![]);
+    assert!(toggle_label(&frame, "ON (1)").is_none());
+    assert!(toggle_label(&frame, "OFF (0)").is_none());
+    let position = input_pos(
+        test.project.graph.node(toggle).unwrap(),
+        0,
+        test.canvas.last_rect.unwrap(),
+        test.project.pan,
+        test.project.zoom,
+    ) + egui::vec2(144., 0.);
+    test.click(position);
+    assert_eq!(test.project.graph, before.graph);
+    assert!(persistence::same_parameter_bits(
+        &test.project.graph,
+        &before.graph
+    ));
+}

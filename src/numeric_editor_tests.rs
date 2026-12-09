@@ -518,3 +518,102 @@ fn inspector_number_row_keeps_its_own_range_when_consumers_conflict() {
     assert!(super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input).is_none());
     assert_eq!(type_value(Editor::Inspector, input, 1.0, "102.7"), 102.7);
 }
+
+#[test]
+fn inspector_boolean_toggle_records_one_edit_per_click_and_no_idle_updates() {
+    use super::{EditTracker, Graph, History, Project, inspector_numeric_parameter};
+
+    for initial in [None, Some(1.), Some(-0.), Some(-2.5)] {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::ParamToggle, [0., 0.]).unwrap();
+        let params = &mut graph.node_mut(id).unwrap().params;
+        params.clear();
+        if let Some(value) = initial {
+            params.insert("on".into(), value);
+        }
+        let mut project = Project::new("toggle", graph);
+        let original = project.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+        let ctx = egui::Context::default();
+        let spec = &NodeKind::ParamToggle.spec().inputs[0];
+        let mut frame = |project: &mut Project, events, pressed, down| {
+            tracker.begin(project, pressed);
+            let mut response = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            response = Some(inspector_numeric_parameter(
+                                ui,
+                                project.graph.node_mut(id).unwrap(),
+                                spec,
+                                spec.default.unwrap(),
+                            ));
+                        });
+                    });
+                },
+            );
+            let edits = tracker.finish(project, down, false, &mut history);
+            (response.unwrap().rect.center(), edits)
+        };
+        let mut expected = initial.is_some_and(|value| value != 0.);
+        for _ in 0..3 {
+            let (position, idle) = frame(&mut project, vec![], false, false);
+            assert_eq!(idle, (false, false));
+            let before = project.clone();
+            assert_eq!(
+                frame(
+                    &mut project,
+                    vec![egui::Event::PointerMoved(position)],
+                    false,
+                    false,
+                )
+                .1,
+                (false, false)
+            );
+            for pressed in [true, false] {
+                let (_, edit) = frame(
+                    &mut project,
+                    vec![egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    pressed,
+                    pressed,
+                );
+                assert_eq!(edit, (!pressed, !pressed));
+                if pressed {
+                    assert!(nodes::persistence::same_parameter_bits(
+                        &before.graph,
+                        &project.graph
+                    ));
+                }
+            }
+            expected = !expected;
+            assert_eq!(
+                project.graph.node(id).unwrap().params["on"],
+                if expected { 1. } else { 0. }
+            );
+            assert_eq!(frame(&mut project, vec![], false, false).1, (false, false));
+        }
+        for _ in 0..3 {
+            assert!(history.undo(&mut project));
+        }
+        assert!(nodes::persistence::same_parameter_bits(
+            &original.graph,
+            &project.graph
+        ));
+        assert!(!history.can_undo());
+    }
+}
