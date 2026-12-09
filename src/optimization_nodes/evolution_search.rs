@@ -270,11 +270,7 @@ fn trial(
         return config.bounds.iter().map(|b| b.sample(t)).collect();
     }
     if parents.len() < 4 || rng.unit() < 0.125 {
-        return config
-            .bounds
-            .iter()
-            .map(|b| b.sample(rng.unit()))
-            .collect();
+        return config.bounds.iter().map(|b| b.sample(rng.unit())).collect();
     }
     let n = parents.len();
     // Sample three distinct donors without rejection loops.

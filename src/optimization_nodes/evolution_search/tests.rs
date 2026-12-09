@@ -21,10 +21,7 @@ fn shifted_sphere_accuracy_and_exact_seed_replay() {
         ..Default::default()
     };
     let sphere = |x: &[f64], _: &(dyn Fn() -> bool + Sync)| {
-        observation(
-            vec![(x[0] - 2.7).powi(2) + (x[1] + 1.4).powi(2)],
-            vec![],
-        )
+        observation(vec![(x[0] - 2.7).powi(2) + (x[1] + 1.4).powi(2)], vec![])
     };
     let a = search(&config, &|| false, sphere).unwrap();
     let b = search(&config, &|| false, sphere).unwrap();
@@ -33,18 +30,12 @@ fn shifted_sphere_accuracy_and_exact_seed_replay() {
     assert_eq!(a.failed, 0);
     assert!(a.population.len() <= config.population);
     assert!(a.pareto_front[0].objectives[0] < 1e-4);
-    assert!(a.history.windows(2).all(|w| {
-        w[1].ideal.as_ref().unwrap()[0] <= w[0].ideal.as_ref().unwrap()[0]
-    }));
-    let different = search(
-        &SearchConfig {
-            seed: 1,
-            ..config
-        },
-        &|| false,
-        sphere,
-    )
-    .unwrap();
+    assert!(
+        a.history
+            .windows(2)
+            .all(|w| { w[1].ideal.as_ref().unwrap()[0] <= w[0].ideal.as_ref().unwrap()[0] })
+    );
+    let different = search(&SearchConfig { seed: 1, ..config }, &|| false, sphere).unwrap();
     assert_ne!(a, different);
 }
 
@@ -112,18 +103,21 @@ fn mixed_direction_pareto_preserves_tradeoffs_and_extremes() {
     })
     .unwrap();
     let f = &report.pareto_front;
-    assert_eq!(report, search(&config, &|| false, |x, _| {
-        observation(vec![x[0], x[0]], vec![])
-    }).unwrap());
+    assert_eq!(
+        report,
+        search(&config, &|| false, |x, _| {
+            observation(vec![x[0], x[0]], vec![])
+        })
+        .unwrap()
+    );
     assert_eq!(f.len(), config.population);
     assert!(f.iter().any(|a| a.genes[0] == 0.));
     assert!(f.iter().any(|a| a.genes[0] == 1.));
     assert!(f.iter().any(|a| (0.4..0.6).contains(&a.genes[0])));
-    assert!(f.iter().all(|a| f.iter().all(|b| !dominates(
-        b,
-        a,
-        &config.objectives
-    ))));
+    assert!(
+        f.iter()
+            .all(|a| f.iter().all(|b| !dominates(b, a, &config.objectives)))
+    );
 }
 
 #[test]
@@ -167,17 +161,13 @@ fn cancellation_discards_inflight_result_and_deadline_is_distinct() {
     };
     let flag = AtomicBool::new(false);
     let calls = AtomicUsize::new(0);
-    let report = search(
-        &config,
-        &|| flag.load(Ordering::Relaxed),
-        |_, stop| {
-            if calls.fetch_add(1, Ordering::Relaxed) == 1 {
-                flag.store(true, Ordering::Relaxed);
-                assert!(stop());
-            }
-            observation(vec![1.], vec![])
-        },
-    )
+    let report = search(&config, &|| flag.load(Ordering::Relaxed), |_, stop| {
+        if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+            flag.store(true, Ordering::Relaxed);
+            assert!(stop());
+        }
+        observation(vec![1.], vec![])
+    })
     .unwrap();
     assert_eq!(report.reason, StopReason::Cancelled);
     assert_eq!(report.evaluations, 2);
