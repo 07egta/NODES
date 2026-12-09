@@ -133,12 +133,7 @@ fn handle_drag_preserves_order_and_stays_in_normalized_domain() {
     let mut expected = node.clone();
     expected.params.insert("x1".into(), 0.75);
     expected.params.insert("y1".into(), 1.0);
-    drag(
-        &ctx,
-        &mut node,
-        points[0],
-        Pos2::new(points[1].x + 20., 5.),
-    );
+    drag(&ctx, &mut node, points[0], Pos2::new(points[1].x + 20., 5.));
     assert_eq!(node, expected);
 }
 
@@ -213,11 +208,6 @@ fn connected_settings_cannot_be_reset_or_dragged_locally() {
     assert!(label_position(&output, "制御点をリセット", true).is_none());
     assert!(label_position(&output, "ベジェ", true).is_none());
     let points = handles(&output);
-    drag(
-        &ctx,
-        &mut node,
-        points[0],
-        points[0] + Vec2::new(40., -30.),
-    );
+    drag(&ctx, &mut node, points[0], points[0] + Vec2::new(40., -30.));
     assert_eq!(node, before);
 }
