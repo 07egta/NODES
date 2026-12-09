@@ -55,7 +55,10 @@ fn dimension_at(session: &SketchSession, line: usize) -> String {
         .iter()
         .filter(|c| c.kind.is_dimension() && session.source_line(&c.id) == Some(line));
     let id = matches.next().unwrap().id.clone();
-    assert!(matches.next().is_none(), "ambiguous dimension at line {line}");
+    assert!(
+        matches.next().is_none(),
+        "ambiguous dimension at line {line}"
+    );
     id
 }
 
