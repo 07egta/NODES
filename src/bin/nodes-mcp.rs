@@ -124,7 +124,12 @@ fn call_tool(base: &Project, name: &str, args: Value) -> Result<Value, String> {
             let offset = page(args)?.offset;
             let catalog = graph_api::catalog();
             let total = catalog.nodes.len();
-            let nodes: Vec<_> = catalog.nodes.into_iter().skip(offset).take(PAGE_SIZE).collect();
+            let nodes: Vec<_> = catalog
+                .nodes
+                .into_iter()
+                .skip(offset)
+                .take(PAGE_SIZE)
+                .collect();
             let end = offset.saturating_add(nodes.len());
             Ok(json!({
                 "api_version": catalog.api_version,
@@ -202,7 +207,11 @@ impl Session {
         }
         let result = match method {
             "initialize" if !self.negotiated => {
-                if params.get("protocolVersion").and_then(Value::as_str).is_none() {
+                if params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .is_none()
+                {
                     return Some(rpc_error(id, -32602, "protocolVersion required"));
                 }
                 self.negotiated = true;
@@ -222,7 +231,10 @@ impl Session {
                 if !matches!(name, "nodes_catalog" | "nodes_inspect" | "nodes_preview") {
                     return Some(rpc_error(id, -32602, "unknown tool"));
                 }
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let (value, is_error) = match call_tool(base, name, args) {
                     Ok(value) => (value, false),
                     Err(message) => (json!({"error": message}), true),
@@ -254,7 +266,10 @@ fn serve(base: &Project, mut input: impl BufRead, mut output: impl Write) -> io:
             return Ok(());
         }
         if n > MAX_LINE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "MCP input too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP input too large",
+            ));
         }
         let response = match serde_json::from_slice(&line) {
             Ok(message) => session.handle(base, message),
@@ -263,7 +278,10 @@ fn serve(base: &Project, mut input: impl BufRead, mut output: impl Write) -> io:
         if let Some(response) = response {
             let bytes = serde_json::to_vec(&response).map_err(io::Error::other)?;
             if bytes.len() > MAX_RESPONSE {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "MCP response too large"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP response too large",
+                ));
             }
             output.write_all(&bytes)?;
             output.write_all(b"\n")?;
