@@ -40,14 +40,7 @@ fn near(actual: f64, expected: f64, tol: f64, label: &str) {
     );
 }
 
-fn check_body(
-    body: &BrepValue,
-    origin: Vec3,
-    radial: Vec3,
-    axis: Vec3,
-    inner: f64,
-    angle: f64,
-) {
+fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f64, angle: f64) {
     assert!(body.native_is_closed(), "native B-rep is not closed");
     assert!(body.mesh_is_watertight(), "preview seam is not watertight");
     assert!(body.is_closed());
@@ -112,10 +105,7 @@ fn check_body(
     let faces = body.body().faces(0.01).expect("native face measurements");
     let cap_area: f64 = faces
         .iter()
-        .filter(|f| {
-            f.plane_normal
-                .is_some_and(|n| n.dot(axis).abs() < 1e-6)
-        })
+        .filter(|f| f.plane_normal.is_some_and(|n| n.dot(axis).abs() < 1e-6))
         .map(|f| f.area)
         .sum();
     let expected_cap_area = if angle == TAU {
@@ -123,12 +113,7 @@ fn check_body(
     } else {
         2.0 * (OUTER - inner) * HEIGHT
     };
-    near(
-        cap_area,
-        expected_cap_area,
-        0.05,
-        "radial closure-face area",
-    );
+    near(cap_area, expected_cap_area, 0.05, "radial closure-face area");
 }
 
 #[test]
