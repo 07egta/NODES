@@ -149,7 +149,7 @@ fn malformed_project_drops_keep_saved_document_and_history() {
         assert!(app.history.can_undo() && app.history.can_redo(), "{name}");
         assert!(app.confirm_action.is_none(), "{name}");
         let (message, error, _) = app.toast.as_ref().expect("fresh load error");
-        assert!(*error && message.contains(expected), "{name}: {message}");
+        assert!(*error && message.contains(*expected), "{name}: {message}");
         assert_eq!(&fs::read(&path).unwrap(), bytes, "{name}");
         assert_eq!(fs::read(&current).unwrap(), original_bytes, "{name}");
     }
