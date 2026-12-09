@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "baseline": {
+    "repository": "07egta/NODES",
+    "main_sha": "ce63f51c848f4d91eea199396165a292f2e11f2d",
+    "project_path": "examples/01.morph",
+    "project_name": "ねじれの花器",
+    "node_ids": [
+      0,
+      1,
+      2
+    ],
+    "edges": [
+      {
+        "source": 0,
+        "target": 1,
+        "input": "geometry"
+      },
+      {
+        "source": 1,
+        "target": 2,
+        "input": "geometry"
+      }
+    ],
+    "instructions": "Copy the pinned project separately for each device and reopen a clean copy before each case. Never overwrite the original. Matching = mouse preset for mouse, trackpad preset for trackpad."
+  },
+  "status_values": [
+    "not_run",
+    "pass",
+    "fail",
+    "blocked",
+    "not_applicable"
+  ],
+  "receipt_fields": [
+    "case_id",
+    "device",
+    "preset",
+    "source_sha",
+    "windows_build",
+    "device_model",
+    "driver",
+    "windows_touchpad_settings",
+    "display_scale",
+    "input_description",
+    "before_evidence",
+    "after_evidence",
+    "observed",
+    "status",
+    "reason"
+  ],
+  "cases": [
+    {
+      "id": "C01",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Click node 1 header; release without movement",
+      "expected": "Node 1 can be selected; graph unchanged.",
+      "source": "src/canvas.rs:1755-1792",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C02",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Primary-drag node 1 header about 80 logical px; release",
+      "expected": "Node 1 moves, edge endpoints follow; no other node or connection changes. Reopen baseline after case.",
+      "source": "src/canvas.rs:1755-1775",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C03",
+      "region": "canvas",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Middle-button drag on empty canvas",
+      "expected": "Canvas pans; graph/zoom unchanged.",
+      "source": "src/canvas.rs:1150-1160",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C04",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Two-finger vertical scroll over empty canvas",
+      "expected": "Canvas pans, not zooms; graph unchanged.",
+      "source": "src/canvas.rs:1060-1084",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C05",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Two-finger horizontal scroll over empty canvas",
+      "expected": "Canvas pans horizontally if Windows delivers nonzero smooth_scroll_delta.x; no graph edits.",
+      "source": "src/canvas.rs:1063-1068",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C06",
+      "region": "canvas",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Vertical wheel up/down at an off-center blank point",
+      "expected": "Zoom changes about pointer; no graph edits.",
+      "source": "src/canvas.rs:1060-1073",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C07",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Pinch out/in at an off-center blank point",
+      "expected": "If non-unit finite egui zoom_delta arrives without command, zoom changes about pointer; no graph edits.",
+      "source": "src/canvas.rs:1074-1084",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C08",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Ctrl held during vertical two-finger scroll",
+      "expected": "Advertised zoom, not pan; verify on device (canvas reads smooth_scroll_delta.y with command; do not infer native delivery).",
+      "source": "src/canvas.rs:1060-1084",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C09",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Secondary click on blank canvas; inspect menu; dismiss without choosing",
+      "expected": "Menu offers add node and add note; graph unchanged; no pan.",
+      "source": "src/canvas.rs:1215-1239",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C10",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Secondary click node 1 header; inspect menu; dismiss",
+      "expected": "Node menu reachable (select/duplicate/delete, etc.); no edit on dismissal.",
+      "source": "src/canvas.rs:1792-1844",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C11",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Secondary click node 1 linked geometry input; inspect menu; dismiss",
+      "expected": "Parameter menu opens; original connection remains until an explicit action.",
+      "source": "src/canvas.rs:1975-2004",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C12",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Repeat C11, choose disconnect in disposable copy; reopen baseline",
+      "expected": "Only selected input link is removed; do not save over example.",
+      "source": "src/canvas.rs:1975-1984",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "C13",
+      "region": "canvas",
+      "device": "both",
+      "preset": "matching",
+      "action": "Space + primary drag on blank canvas (existing fallback)",
+      "expected": "Canvas pans without moving node or changing edges.",
+      "source": "src/canvas.rs:1150-1160",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V01",
+      "region": "viewport",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Middle drag over blank viewport",
+      "expected": "View orbits; graph unchanged.",
+      "source": "src/ui_polish.rs:831-851; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V02",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Primary click-drag on blank viewport",
+      "expected": "View orbits; graph unchanged.",
+      "source": "src/ui_polish.rs:831-851; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V03",
+      "region": "viewport",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Shift + middle drag on blank viewport",
+      "expected": "View pans, not orbits; graph unchanged.",
+      "source": "src/ui_polish.rs:842-850; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V04",
+      "region": "viewport",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Right-button drag on blank viewport",
+      "expected": "View pans, not orbits. This is navigation, not a context-menu promise.",
+      "source": "src/ui_polish.rs:842-850; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V05",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Two-finger vertical then diagonal scroll on blank viewport",
+      "expected": "View pans if vertical smooth scroll passes gate, not zooms.",
+      "source": "src/viewport.rs:758-769,1494-1500",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V06",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Pure horizontal two-finger scroll (best effort; record diagonal contamination)",
+      "expected": "Known static limitation: y-only wheel gate skips pure horizontal scroll when y=0; do not label native result pass based on source.",
+      "source": "src/viewport.rs:758-769,1494-1500",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V07",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Shift + primary drag on blank viewport",
+      "expected": "View pans; no orbit or graph changes.",
+      "source": "src/ui_polish.rs:831-841; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V08",
+      "region": "viewport",
+      "device": "mouse",
+      "preset": "mouse",
+      "action": "Vertical wheel at off-center pointer, both directions",
+      "expected": "View zooms about pointer; graph unchanged.",
+      "source": "src/viewport.rs:758-769,1463-1505",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V09",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Pinch out/in at off-center pointer",
+      "expected": "If non-unit finite egui zoom_delta arrives and no modified vertical wheel, view zooms about pointer.",
+      "source": "src/viewport.rs:771-777",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V10",
+      "region": "viewport",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Ctrl + vertical two-finger scroll",
+      "expected": "If modified vertical wheel is delivered, view zooms about center; avoid double zoom. Native delivery unverified.",
+      "source": "src/viewport.rs:758-777,1463-1500",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "V11",
+      "region": "viewport",
+      "device": "both",
+      "preset": "matching",
+      "action": "Secondary click without movement on empty viewport",
+      "expected": "No new canvas menu or graph edit; no right-drag pan from a click. No 3D context menu is promised here.",
+      "source": "src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X01",
+      "region": "canvas",
+      "device": "mouse",
+      "preset": "trackpad",
+      "action": "Use unmodified vertical mouse wheel in Trackpad preset",
+      "expected": "Pan rather than zoom; preset is explicit, not automatic device detection.",
+      "source": "src/ui_polish.rs:854-860; src/canvas.rs:1060-1073",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X02",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "standard",
+      "action": "Two-finger vertical scroll in Standard preset",
+      "expected": "If vertical scroll arrives, zoom rather than pan; record observed mapping.",
+      "source": "src/ui_polish.rs:854-860; src/canvas.rs:1060-1073",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X03",
+      "region": "viewport",
+      "device": "both",
+      "preset": "matching",
+      "action": "Scroll over viewport, then separately over canvas; no drag crossing boundary",
+      "expected": "Only hovered pane navigates; note any other pane movement or graph change.",
+      "source": "src/canvas.rs:1060-1085; src/viewport.rs:758-782",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X04",
+      "region": "canvas",
+      "device": "trackpad",
+      "preset": "trackpad",
+      "action": "Compare configured two-finger tap and lower-right physical click where supported for C09",
+      "expected": "Both should reach same secondary-click menu if OS emits secondary click; unavailable OS mapping is device limitation, not a NODES pass.",
+      "source": "src/canvas.rs:1215-1239",
+      "physical_status": "not_run"
+    },
+    {
+      "id": "X05",
+      "region": "viewport",
+      "device": "mouse",
+      "preset": "standard",
+      "action": "Left drag, then middle drag, separately on blank viewport",
+      "expected": "Left orbits; middle pans. Standard is a control, not Mouse preset.",
+      "source": "src/ui_polish.rs:831-841; src/viewport.rs:890-909",
+      "physical_status": "not_run"
+    }
+  ],
+  "physical_receipts": []
+}
