@@ -494,8 +494,11 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
-            recent_projects: crate::recent_projects_ui::RecentProjects::load(&settings),
-            external_open_failure:
+            recent_projects: crate::recent_projects_ui::RecentProjects::load(
+                &settings,
+                screenshot.is_none(),
+            ),
+            external_open_failure,
             file_picker: None,
             after_save: None,
             dirty: false,
@@ -566,14 +569,17 @@ impl NodesApp {
             .and_then(|v| crate::canvas::WireFocus::parse(&v))
             .unwrap_or_default();
         if let Some(path) = app.file_path.clone() {
-            if let Err(e) = app.recent_projects.record(&path) {
-                app.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
-            }
+            app.record_recent_project(&path);
         }
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
         app
+    }
+    fn record_recent_project(&mut self, path: &Path) {
+        if let Err(error) = self.recent_projects.record(path) {
+            self.notify(format!("作品は開きましたが、履歴を更新できません: {error}"), true);
+        }
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.toast = Some((message.into(), error, Instant::now()));
@@ -808,16 +814,19 @@ impl NodesApp {
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
-                self.file_path = Some(path.clone());
-                if let Err(e) = self.recent_projects.record(&path) {
-                    self.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
-                }
+                let history_error = self.recent_projects.record(&path).err();
+                self.file_path = Some(path);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
                 if let Some(slot) = self.recovery_slot.take()
                     && let Err(error) = slot.clear()
                 {
                     self.notify(format!("作品は保存済みですが、{error}"), true);
+                } else if let Some(error) = history_error {
+                    self.notify(
+                        format!("作品は保存済みですが、履歴を更新できません: {error}"),
+                        true,
+                    );
                 } else {
                     self.notify("作品を保存しました", false);
                 }
@@ -872,11 +881,9 @@ impl NodesApp {
             self.clipboard_marker = None;
             self.wire_source = None;
             self.palette_open = false;
-            self.file_path = path.clone();
-            if let Some(path) = path {
-                if let Err(e) = self.recent_projects.record(&path) {
-                    self.notify(format!("最近開いた作品の記録に失敗しました: {e}"), true);
-                }
+            self.file_path = path;
+            if let Some(path) = self.file_path.clone() {
+                self.record_recent_project(&path);
             }
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
@@ -2083,16 +2090,18 @@ impl NodesApp {
                                 ui.close();
                             }
                             ui.menu_button("最近開いた作品", |ui| {
+                                use crate::recent_projects_ui::Action;
                                 if let Some(action) = self.recent_projects.menu(ui) {
-                                    match action {
-                                        crate::recent_projects_ui::Action::Open(path) => {
+                                    let result = match action {
+                                        Action::Open(path) => {
                                             self.request(PendingAction::Open(path), ctx);
+                                            Ok(())
                                         }
-                                        crate::recent_projects_ui::Action::Remove(path) => {
-                                            if let Err(e) = self.recent_projects.remove(&path) {
-                                                self.notify(format!("履歴の除去に失敗しました: {e}"), true);
-                                            }
-                                        }
+                                        Action::Remove(path) => self.recent_projects.remove(&path),
+                                        Action::Clear => self.recent_projects.clear(),
+                                    };
+                                    if let Err(error) = result {
+                                        self.notify(format!("履歴を更新できません: {error}"), true);
                                     }
                                     ui.close();
                                 }

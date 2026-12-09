@@ -254,7 +254,13 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
     let mut corners = [[0.0f64; 3]; 3];
     let mut filled = 0usize;
     let mut state = State::Outside;
-    for (line_no, line) in text.lines().enumerate() {
+    // Accept legacy CR records as well as LF and CRLF without copying the text.
+    // Strip only the CR that can form a CRLF pair, so logical line numbers
+    // still count blank records (including CR followed by CRLF).
+    let lines = text
+        .split_terminator('\n')
+        .flat_map(|chunk| chunk.strip_suffix('\r').unwrap_or(chunk).split('\r'));
+    for (line_no, line) in lines.enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
