@@ -42,8 +42,12 @@ fn repeated_placements_share_geometry_and_keep_independent_transforms() {
             &never,
         )
         .unwrap();
-    let first = store.insert_instance(definition, translation(10.0)).unwrap();
-    let second = store.insert_instance(definition, translation(20.0)).unwrap();
+    let first = store
+        .insert_instance(definition, translation(10.0))
+        .unwrap();
+    let second = store
+        .insert_instance(definition, translation(20.0))
+        .unwrap();
 
     let first_leaf = store.explode(first, 1, &never).unwrap().remove(0);
     let second_leaf = store.explode(second, 1, &never).unwrap().remove(0);
@@ -84,11 +88,11 @@ fn definition_replacement_updates_direct_and_nested_placements() {
         .define("assembly", vec![nested(part, 2.0)], &never)
         .unwrap();
     let direct = store.insert_instance(part, translation(10.0)).unwrap();
-    let nested_root = store
-        .insert_instance(assembly, translation(20.0))
-        .unwrap();
+    let nested_root = store.insert_instance(assembly, translation(20.0)).unwrap();
 
-    store.replace_members(part, vec![point(4.0)], &never).unwrap();
+    store
+        .replace_members(part, vec![point(4.0)], &never)
+        .unwrap();
     assert_eq!(
         world_point(&store.explode(direct, 1, &never).unwrap()[0]),
         [14.0, 0.0, 0.0]

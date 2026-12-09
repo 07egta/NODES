@@ -227,7 +227,9 @@ static NEXT_BLOCK_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
 fn allocate_block_store_id() -> u64 {
     NEXT_BLOCK_STORE_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| current.checked_add(1))
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
         .expect("BlockStore session namespace exhausted")
 }
 
@@ -378,7 +380,10 @@ impl BlockStore {
         if self.definitions.len() >= MAX_DEFINITIONS {
             return Err(BlockError::Capacity("definitions"));
         }
-        let id = DefinitionId { store_id: self.store_id, local_id: self.next_definition };
+        let id = DefinitionId {
+            store_id: self.store_id,
+            local_id: self.next_definition,
+        };
         let next = self
             .next_definition
             .checked_add(1)
@@ -461,7 +466,10 @@ impl BlockStore {
         if self.instances.len() >= MAX_INSTANCES {
             return Err(BlockError::Capacity("instances"));
         }
-        let id = InstanceId { store_id: self.store_id, local_id: self.next_instance };
+        let id = InstanceId {
+            store_id: self.store_id,
+            local_id: self.next_instance,
+        };
         let next = self
             .next_instance
             .checked_add(1)
