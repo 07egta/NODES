@@ -369,7 +369,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshVolumeCentroid => node_spec!(
             "体積の重心",
             "立体",
-            "閉じたメッシュの、中身の重心を点で渡します。面の向きが外向きにそろった閉じたメッシュ向けで、体積が 0 に近いときはエラーです。",
+            "閉じたメッシュの、中身の重心を点で渡します。開いた辺、ばらばらの面の向き、非多様体、ほぼ 0 の体積はエラーです。",
             "volume centroid center of mass mesh solid 重心 体積 メッシュ",
             DataType::Point,
             [g("mesh", "メッシュ", DataType::Mesh)]
@@ -1641,6 +1641,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::MeshVolumeCentroid => {
             let mesh = mesh_ref(a)?;
             checked_mesh(mesh, MAX_TRIANGLES)?;
+            // The signed tetrahedron formula only defines a volume moment
+            // for a closed, consistently oriented boundary.
+            let topology = crate::mesh_fabrication::audit(mesh, stop)?;
+            if mesh.triangles.is_empty() || !topology.closed_oriented() {
+                return Err("体積の重心には閉じた一貫したメッシュが必要です。".into());
+            }
             let base = mesh
                 .vertices
                 .first()
