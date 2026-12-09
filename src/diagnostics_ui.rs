@@ -894,7 +894,8 @@ mod tests {
         failure.message_truncated = false;
         failure.message = "未知のエラー: ゼロでは割れません".into();
         assert!(known_kernel_remedy(&failure).is_none());
-        failure.message = "枝 {0}: ゼロでの剰余は計算できません。B を 0 以外にしてください。".into();
+        failure.message =
+            "枝 {0}: ゼロでの剰余は計算できません。B を 0 以外にしてください。".into();
         assert!(known_kernel_remedy(&failure).is_none());
         failure.node.kind = NodeKind::Modulo;
         assert_eq!(known_kernel_remedy(&failure).unwrap().0, "b");
@@ -939,7 +940,11 @@ mod tests {
                 "許容範囲外",
                 "範囲",
             ),
-            (InputIssue::NonInteger(0.5), "整数ではありません", "整数を指定"),
+            (
+                InputIssue::NonInteger(0.5),
+                "整数ではありません",
+                "整数を指定",
+            ),
         ];
         for (issue, cause_fragment, remedy_fragment) in fixtures {
             let (cause, remedy) = input_issue_details(issue);
