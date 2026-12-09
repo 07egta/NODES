@@ -1382,3 +1382,8 @@
 - [#524](https://github.com/07egta/NODES/pull/524) の旧候補 `88981417` は [Check 48190969205](https://github.com/07egta/NODES/actions/runs/48190969205) でLinux 2,228件・Windows 2,224件合格。長い接続、循環、復旧の3つの回帰試験も両OSで合格し、WindowsのZIP 1,033ファイルを独立照合。公式の展開後CLIも合格。Windowsの実機UI検証とは別。
 - 保護キューが旧ベースを理由に保留したため、現行main `4b5b1fc5` に追従。変更は `src/melt.rs` のみ。署名済み候補 `1ea6200469701f12facba29db7150b7072d675b5` の [Check 48199909450](https://github.com/07egta/NODES/actions/runs/48199909450) を開始。mainは変更していない。
 - [#585](https://github.com/07egta/NODES/pull/585) の直前main候補の実行版で、作成可能な最小面積の三角形を水平・垂直、表裏で検証。面法線は正しいのに頂点法線が全てゼロになることを再現した。反対向きの面が本当に打ち消し合う共有頂点はゼロのまま、それ以外の頂点と面の傾きを直す差分と回帰試験を準備。未コンパイルで、進行中のPRは変更していない。
+
+### 2026-12-09 10:00 JST — 数式入力 #586 の再検証とメッシュ順序の実測
+
+- [#586](https://github.com/07egta/NODES/pull/586) の旧候補 `6eb78278` は [Check 48192079977](https://github.com/07egta/NODES/actions/runs/48192079977) でLinux 2,228件・Windows 2,224件、各0失敗。数式の長い貼り付けを安全に扱う3試験も合格。Windows ZIP 1,033ファイルを独立照合。保護キューの旧ベース保留を確認後、`src/script_ui.rs` だけを現行main `4b5b1fc5` へ追従させ、新候補の [Check 48201264778](https://github.com/07egta/NODES/actions/runs/48201264778) を開始。mainは未変更。直前main `2460886f` も両OS・ZIP合格、現行mainの新ビルドはLinuxを開始した。
+- [#1913](https://github.com/07egta/NODES/issues/1913) 向けに、現行mainと同じ内容のLinux実行版で既存Rustの面順最適化を試験。8,064面・96,768面で、向きを含む三角形の集合は同一だが、STL内の順序が変わる。大きい例はFIFO16のモデル値が1面あたり3→0.9603。2面に1面残す説明用のモデルでは、二つの領域への割り当てが48,384対0から24,192対24,192へ変化した。この間引きは実際の画面・選択・GPU速度の測定ではない。通常の描画はCPUで深度画像を作る経路があるため、先に画面・選択・メモリを測り、外部ライブラリ追加や無条件の面順変更はしていない。
