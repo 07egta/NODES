@@ -129,8 +129,8 @@ fn double_projection_keeps_analytic_line_at_large_translations() {
                 Point3::new(origin + x, origin + 0.25, origin - 0.125),
                 Point3::new(origin + x + 1.0, origin + 0.25, origin - 0.125),
             ]);
-            let curve = IntersectionCurveWithParameters::try_new(a, b, poly, 0.01)
-                .unwrap_or_else(|| panic!("projection failed at origin {origin}, x {x}"));
+            let curve =
+                IntersectionCurveWithParameters::try_new(a, b, poly, 0.01).unwrap_or_else(|| panic!("projection failed at origin {origin}, x {x}"));
             let (lo, hi) = curve.range_tuple();
             for (t, expected_x) in [(lo, origin + x), (hi, origin + x + 1.0)] {
                 let p = curve.subs(t);
