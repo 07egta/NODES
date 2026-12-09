@@ -7275,3 +7275,7 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "compact_screen_tests.rs"]
+mod compact_screen_tests;
