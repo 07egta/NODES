@@ -19,6 +19,7 @@ Rustで独自HTTPサーバーやクライアントを再実装する必要がな
 python scripts/local_llm_http_fixture.py
 python scripts/local_llm_http_fixture.py --serve normal
 python scripts/local_llm_http_fixture.py --serve stream
+python scripts/local_llm_http_fixture.py --serve cancel-stream
 ```
 
 `--serve CASE` は IPv4 127.0.0.1 のOS割当ポートを使用し、stdoutへ
@@ -40,12 +41,13 @@ APIキー・実作品・外部接続は不要。接続先を外部APIへ自動fa
 | http-error | HTTP 503とfixture_unavailable | サービス障害を識別、成功扱いしない |
 | timeout-headers | 応答ヘッダ前1.5秒待機 | 例: 0.25秒timeoutで有限時間内に失敗 |
 | timeout-stream | 最初のroleフレーム後1.5秒待機 | 読取り停止を検出し、不完全と判定 |
-| refused | 非listenのローカル予約port | 接続不能を明示し、グラフ/設定を変更しない |
+| refused | 非listenのローカル予約port。接続段階で拒否またはtimeout | 接続不能を明示し、グラフ/設定を変更しない |
+| cancel-stream | roleフレームの後、完了を送信せずクライアント切断（EOF/reset）を観測 | 取消後に不完全応答を成功扱いせず、操作を確定しない |
 
-正常・異常の全12 unittest は、Pythonの参照HTTPクライアントでfixture自体の
+正常・異常の全14 unittest は、Pythonの参照HTTPクライアントでfixture自体の
 応答・失敗を確認するもの。製品providerのテストではない。SSEのUTF-8途中で
 複数writeするがTCP境界は保証されない。完全なOpenAI互換仕様、HTTPS、IPv6専用、
-認証、HTTP chunked、プロキシ、全体deadline、キャンセル、再試行、トークン上限、
+認証、HTTP chunked、プロキシ、全体deadline、製品側のキャンセル、再試行、トークン上限、
 ツール呼出、GUI、Ollama/LM Studio等の実モデルは未検証。個別クライアントの
 設定/実機検証は #1040 等に委ねる。
 
@@ -64,3 +66,12 @@ APIキー・実作品・外部接続は不要。接続先を外部APIへ自動fa
 - #945 の実際のtrait宣言とコメントも確認し、transport/authentication/timeout/cancellation
   が実装側の責任であることを確認した。HTTP adapterが統合されるまでは、
   上記の製品側受入をBLOCKEDのまま維持する。mainへマージしない。
+
+## 2026-12-09 追補（同一Draft PRの継続）
+
+- 今回の開始時 main: `ce63f51c848f4d91eea199396165a292f2e11f2d`。固定SHAの [Cargo.toml](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/Cargo.toml)、[src/lib.rs](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/lib.rs)、[nodes-cli.rs](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/bin/nodes-cli.rs)、[remote_nodes.rs](https://github.com/07egta/NODES/blob/ce63f51c848f4d91eea199396165a292f2e11f2d/src/remote_nodes.rs) を再確認。候補 `src/ai_plan.rs`、`src/llm.rs`、`src/bin/nodes-ai-connect.rs` はこのSHAでは取得できず、コード検索も完全な木の列挙ではない。直接HTTP providerを確認できないため製品設定/モデル/失敗/取消は引き続き BLOCKED / NOT RUN。
+- #1568 に既存fixtureがあるため新規PRは作らない。#1899 は #1431 上のMCP接続先表示で、モデル処理先は不明と明記。#945 は未統合の計画層。双方の製品コードや設定基盤は変更しない。
+- 旧head `a31eabe9b0db3b816c9be0aec85ace1e36033b18` の [専用CI](https://github.com/07egta/NODES/actions/runs/48026574585) は Ubuntu 成功、Windows 失敗（`test_unreachable`、非listen予約portへの接続が ConnectionRefusedError ではなく TimeoutError）。[通常Check](https://github.com/07egta/NODES/actions/runs/48026574732) は成功。これらは旧head関連の結果で、新headには転用しない。
+- 接続段階の ConnectionRefusedError / TimeoutError の両方を到達不能として許容する修正。読取timeoutとは別ケースで、任意のOSErrorを許容しない。新しい設定fixtureは `--serve` と同じJSON receipt（loopback URL、case、架空model ID）を再読込し、参照HTTP clientでモデル一覧と選択IDを照合する。NODES製品の設定schemaではない。
+- 取消fixtureは最初のSSE roleフレームの後で完了通知を送らず、参照clientが応答を閉じた際のEOF/resetを観測し、別接続のモデル一覧取得を確認する。これは通信切断の合成試験であり、GUI取消、モデル推論の停止、製品状態の復元は保証しない。IPv4 loopback、合成データのみ、資格情報なし、外部LLMへの送信なし。
+- Linuxコンテナで同じ切断観測の最小独立再現5/5と接続拒否1件を確認した（変更済みfixture本体の実行結果ではない）。GitHub直接cloneはDNS失敗、Cargoなし。対象headの専用CI結果はPR本文で追跡する。mainへマージしない。
