@@ -1205,6 +1205,22 @@ impl Viewport {
         self.projected = None;
     }
 
+    /// The same display flags are available in the preview header and view settings.
+    pub fn grid_display_controls(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.show_grid, "グリッド")
+            .on_hover_text(format!(
+                "床の格子と床のXY軸を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
+                BED_GRID_MM
+            ));
+        ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
+            .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
+        if self.printer == Printer::Off {
+            ui.label("間隔: 自動").on_hover_text("ズームに応じた自動間隔です");
+        } else {
+            ui.label(format!("間隔: {BED_GRID_MM} mm（固定）"));
+        }
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
@@ -1242,13 +1258,7 @@ impl Viewport {
             });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
-            ui.checkbox(&mut self.show_grid, "グリッド")
-                .on_hover_text(format!(
-                    "床の格子と床のXY軸を表示します。通常はズームに応じた自動間隔、造形台は固定{} mm。キャンバスの格子吸着とは別の設定です。",
-                    BED_GRID_MM
-                ));
-            ui.checkbox(&mut self.show_orientation_axes, "XYZ方向軸")
-                .on_hover_text("画面右下の方向表示だけを切り替えます。床の格子や形状には影響しません。");
+            self.grid_display_controls(ui);
             ui.checkbox(&mut self.orthographic, "正投影")
                 .on_hover_text("外すと透視投影になります");
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")

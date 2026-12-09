@@ -148,6 +148,107 @@ fn mesh_from(evaluation: &Evaluation, node: NodeId) -> Arc<Mesh> {
 }
 
 #[test]
+fn viewport_grid_header_uses_existing_display_flags_and_spacing() {
+    fn label(shape: &egui::Shape, clip: egui::Rect, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let pos = t.visual_bounding_rect().center();
+                clip.contains(pos).then_some(pos)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| label(s, clip, text)),
+            _ => None,
+        }
+    }
+
+    fn visible(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| label(&s.shape, s.clip_rect, text))
+    }
+
+    fn click(test: &mut PreviewTest, text: &str) -> egui::FullOutput {
+        test.frame(vec![]);
+        let output = test.frame(vec![]);
+        let pos = visible(&output, text)
+            .unwrap_or_else(|| panic!("missing visible header control: {text}"));
+        test.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        test.frame(vec![])
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.canvas.selected.insert(test.output);
+    let selection = test.app.canvas.selected.clone();
+    let project = serde_json::to_vec(&test.app.project).unwrap();
+    let mesh = test.mesh();
+    test.frame(vec![]);
+    let frame = test.frame(vec![]);
+    assert!(visible(&frame, "間隔: 自動").is_some());
+    assert!(visible(&frame, "X").is_some());
+    let before = test.app.viewport.test_cache_state();
+    assert!(before.has_bounds && before.triangles > 0);
+    let revision = test.app.revision;
+    let serial = test.app.evaluation_serial;
+    let pending = test.app.pending_compute;
+    let dirty = test.app.dirty;
+    let undo = test.app.history.can_undo();
+
+    for snap in [false, true] {
+        test.app.canvas.snap = snap;
+        test.app.canvas.hide_grid = !snap;
+        assert!(test.app.viewport.show_grid);
+        for (action, grid, axes) in [
+            ("グリッド", false, true),
+            ("XYZ方向軸", false, false),
+            ("command", true, false),
+            ("XYZ方向軸", true, true),
+        ] {
+            let frame = if action == "command" {
+                test.app
+                    .execute_command(CommandAction::ToggleViewportGrid, &test.context);
+                test.frame(vec![])
+            } else {
+                click(&mut test, action)
+            };
+            assert_eq!(test.app.viewport.show_grid, grid);
+            assert_eq!(visible(&frame, "X").is_some(), axes);
+            assert_eq!(test.app.canvas.snap, snap);
+            assert_eq!(test.app.canvas.hide_grid, !snap);
+            assert_eq!(test.app.canvas.selected, selection);
+            assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), project);
+            assert_eq!(test.app.revision, revision);
+            assert_eq!(test.app.evaluation_serial, serial);
+            assert_eq!(test.app.pending_compute, pending);
+            assert_eq!(test.app.dirty, dirty);
+            assert_eq!(test.app.history.can_undo(), undo);
+            assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+            let after = test.app.viewport.test_cache_state();
+            assert_eq!(after.camera, before.camera);
+            assert_eq!(after.work, before.work);
+            assert_eq!(after.triangles, before.triangles);
+            assert_eq!(after.selected_triangles, before.selected_triangles);
+        }
+    }
+
+    test.app.viewport.printer = nodes::print_info::Printer::BambuA1;
+    test.frame(vec![]);
+    let frame = test.frame(vec![]);
+    assert!(visible(&frame, "間隔: 10 mm（固定）").is_some());
+    assert!(visible(&frame, "間隔: 自動").is_none());
+    assert_eq!(serde_json::to_vec(&test.app.project).unwrap(), project);
+    assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+}
+
+#[test]
 fn pending_unrelated_edit_retains_the_actual_viewport_scene_and_diagnostics() {
     let mut test = PreviewTest::new(24);
     test.frame(vec![]);

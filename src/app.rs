@@ -3324,6 +3324,7 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            self.viewport.grid_display_controls(ui);
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses
