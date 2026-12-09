@@ -195,8 +195,7 @@ mod tests {
         let mut viewport = super::super::Viewport::default();
         viewport.context_target = Some(47);
         viewport.pending_context_selection = Some(47);
-        viewport.pending_context_action =
-            Some((47, ViewportContextAction::DeleteSourceNode));
+        viewport.pending_context_action = Some((47, ViewportContextAction::DeleteSourceNode));
         viewport.clear();
         assert_eq!(viewport.context_target, None);
         assert_eq!(viewport.take_context_selection(), None);
