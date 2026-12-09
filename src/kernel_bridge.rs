@@ -2145,13 +2145,7 @@ fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
 /// product of unit tangent columns rather than squaring their condition
 /// number in the Gram determinant. Rank-one projection remains available at a
 /// singular tangent pair. This is numerical refinement, not a root certificate.
-fn refine_curve_pair(
-    a: &Piece,
-    b: &Piece,
-    mut u: f64,
-    mut v: f64,
-    stop: Stop,
-) -> R<(P3, f64)> {
+fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<(P3, f64)> {
     let origin = a.point_at(u);
     let jet = |piece: &Piece, t| {
         intersection_jet(piece, t, origin).ok_or_else(|| "曲線交差の微分が無効です。".to_string())
@@ -2333,10 +2327,16 @@ fn bernstein_roots(c: &[f64], work: &mut usize, stop: Stop) -> R<Vec<PlaneRoot>>
     if c.iter().all(|&x| x >= 0.) || c.iter().all(|&x| x <= 0.) {
         let mut roots = Vec::new();
         if c[0] == 0. {
-            roots.push(PlaneRoot { t: 0., roundoff: false });
+            roots.push(PlaneRoot {
+                t: 0.,
+                roundoff: false,
+            });
         }
         if c[c.len() - 1] == 0. {
-            roots.push(PlaneRoot { t: 1., roundoff: false });
+            roots.push(PlaneRoot {
+                t: 1.,
+                roundoff: false,
+            });
         }
         return Ok(roots);
     }
@@ -2358,7 +2358,10 @@ fn bernstein_roots(c: &[f64], work: &mut usize, stop: Stop) -> R<Vec<PlaneRoot>>
     for i in 0..boundaries.len() {
         let y = values[i];
         if y == 0. {
-            roots.push(PlaneRoot { t: boundaries[i], roundoff: false });
+            roots.push(PlaneRoot {
+                t: boundaries[i],
+                roundoff: false,
+            });
         } else if i > 0
             && i + 1 < boundaries.len()
             && y.abs() <= roundoff
@@ -2367,7 +2370,10 @@ fn bernstein_roots(c: &[f64], work: &mut usize, stop: Stop) -> R<Vec<PlaneRoot>>
         {
             // Do not collapse two close crossing roots into a tangent merely
             // because their intervening stationary value is very small.
-            roots.push(PlaneRoot { t: boundaries[i], roundoff: true });
+            roots.push(PlaneRoot {
+                t: boundaries[i],
+                roundoff: true,
+            });
         }
         if i + 1 == boundaries.len() || !opposite_sign(y, values[i + 1]) {
             continue;
@@ -2429,22 +2435,33 @@ pub fn curve_plane_contacts(
     let n = normal.map(|x| x / length);
     // curve_pieces can intentionally fall back to polylines for other
     // geometry; never present those samples as native curve/plane results.
-    if !curve.geometry.as_ref().and_then(CurveGeometry::as_nurbs).is_some_and(|c| {
-        c.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE
-    }) {
+    if !curve
+        .geometry
+        .as_ref()
+        .and_then(CurveGeometry::as_nurbs)
+        .is_some_and(|c| c.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE)
+    {
         return Err("精密な曲線・平面交差には対応次数の NURBS が必要です。".into());
     }
     let (pieces, _) = curve_pieces(curve, stop)?;
     let mut report = CurvePlaneReport::default();
     for (i, piece) in pieces.iter().enumerate() {
         stopped(stop)?;
-        if piece.h.iter().any(|h| h[3] <= 0. || !h.iter().all(|x| x.is_finite())) {
+        if piece
+            .h
+            .iter()
+            .any(|h| h[3] <= 0. || !h.iter().all(|x| x.is_finite()))
+        {
             return Err("交差曲線の同次座標が無効です。".into());
         }
-        let c: Vec<f64> = piece.h.iter().map(|h| {
-            let local: P3 = std::array::from_fn(|k| (-origin[k]).mul_add(h[3], h[k]));
-            dot(local, n)
-        }).collect();
+        let c: Vec<f64> = piece
+            .h
+            .iter()
+            .map(|h| {
+                let local: P3 = std::array::from_fn(|k| (-origin[k]).mul_add(h[3], h[k]));
+                dot(local, n)
+            })
+            .collect();
         if c.iter().any(|x| !x.is_finite()) {
             return Err("平面の符号付き距離が有限ではありません。".into());
         }
@@ -2463,18 +2480,23 @@ pub fn curve_plane_contacts(
         };
         let coefficients: Vec<f64> = c.iter().map(|x| x / divisor).collect();
         for root in bernstein_roots(&coefficients, &mut report.evaluations, stop)? {
-            let (local, _) = intersection_jet(piece, root.t, origin)
-                .ok_or("交点を評価できません。")?;
+            let (local, _) =
+                intersection_jet(piece, root.t, origin).ok_or("交点を評価できません。")?;
             let point = add(origin, local);
             let residual = dot(local, n).abs().max(dot(sub(point, origin), n).abs());
             if !residual.is_finite() || residual > tolerance {
-                return Err(format!("曲線・平面交差の残差 {residual:e} が許容差を超えました。"));
+                return Err(format!(
+                    "曲線・平面交差の残差 {residual:e} が許容差を超えました。"
+                ));
             }
             // The same knot is visited by adjacent pieces. Do not spatially
             // merge other visits or distinct close roots.
-            if root.t == 0. && report.contacts.last().is_some_and(|last| {
-                last.piece + 1 == i && last.parameter == 1.
-            }) {
+            if root.t == 0.
+                && report
+                    .contacts
+                    .last()
+                    .is_some_and(|last| last.piece + 1 == i && last.parameter == 1.)
+            {
                 continue;
             }
             report.contacts.push(CurvePlaneContact {
@@ -2488,8 +2510,14 @@ pub fn curve_plane_contacts(
     }
     if curve.closed
         && report.contacts.len() > 1
-        && report.contacts.first().is_some_and(|c| c.piece == 0 && c.parameter == 0.)
-        && report.contacts.last().is_some_and(|c| c.piece + 1 == pieces.len() && c.parameter == 1.)
+        && report
+            .contacts
+            .first()
+            .is_some_and(|c| c.piece == 0 && c.parameter == 0.)
+        && report
+            .contacts
+            .last()
+            .is_some_and(|c| c.piece + 1 == pieces.len() && c.parameter == 1.)
     {
         report.contacts.pop();
     }
@@ -2980,7 +3008,11 @@ mod intersection_local_refinement_tests {
     use super::*;
 
     fn make_curve(points: Vec<P3>) -> Curve {
-        curve_value(CurveGeometry::nurbs(NurbsCurve::bezier(points).unwrap()), &|| false).unwrap()
+        curve_value(
+            CurveGeometry::nurbs(NurbsCurve::bezier(points).unwrap()),
+            &|| false,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -3013,24 +3045,26 @@ mod intersection_local_refinement_tests {
         let a = 0.375;
         for scale in [2_f64.powi(-30), 1., 2_f64.powi(16)] {
             let tangent = quadratic(a, a, scale, 0., 0.);
-            let hits = curve_plane_contacts(&tangent, [0.; 3], [0., 1., 0.],
-                scale * 1e-12, &|| false).unwrap();
+            let hits =
+                curve_plane_contacts(&tangent, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                    .unwrap();
             assert_eq!(hits.contacts.len(), 1, "{hits:?}");
             assert!((hits.contacts[0].parameter - a).abs() <= 1e-9);
             assert!(hits.overlap_pieces.is_empty());
 
             let b = a + 2_f64.powi(-16);
             let crossing = quadratic(a, b, scale, 0., 0.);
-            let hits = curve_plane_contacts(&crossing, [0.; 3], [0., 1., 0.],
-                scale * 1e-12, &|| false).unwrap();
+            let hits =
+                curve_plane_contacts(&crossing, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                    .unwrap();
             assert_eq!(hits.contacts.len(), 2, "{hits:?}");
             for (contact, want) in hits.contacts.iter().zip([a, b]) {
                 assert!((contact.parameter - want).abs() < 1e-7, "{contact:?}");
             }
 
             let miss = quadratic(a, a, scale, 0., scale * 2_f64.powi(-20));
-            let hits = curve_plane_contacts(&miss, [0.; 3], [0., 1., 0.],
-                scale * 1e-12, &|| false).unwrap();
+            let hits = curve_plane_contacts(&miss, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                .unwrap();
             assert!(hits.contacts.is_empty(), "{hits:?}");
         }
         let coincident = make_curve(vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]]);
@@ -3054,27 +3088,15 @@ mod intersection_local_refinement_tests {
         let mut params = Vec::new();
         for g in [geometry.clone(), geometry.reversed()] {
             let c = curve_value(g, &|| false).unwrap();
-            let report = curve_plane_contacts(
-                &c,
-                [0.5, 0., 0.],
-                [1., 0., 0.],
-                1e-10,
-                &|| false,
-            )
-            .unwrap();
+            let report =
+                curve_plane_contacts(&c, [0.5, 0., 0.], [1., 0., 0.], 1e-10, &|| false).unwrap();
             assert_eq!(report.contacts.len(), 1, "{report:?}");
             let hit = &report.contacts[0];
             assert!((hit.point[0] - 0.5).abs() < 1e-10);
             assert!((hit.point[1] - 0.75_f64.sqrt()).abs() < 1e-10);
             params.push(hit.parameter);
-            let tangent = curve_plane_contacts(
-                &c,
-                [1., 0., 0.],
-                [1., 0., 0.],
-                1e-10,
-                &|| false,
-            )
-            .unwrap();
+            let tangent =
+                curve_plane_contacts(&c, [1., 0., 0.], [1., 0., 0.], 1e-10, &|| false).unwrap();
             assert_eq!(tangent.contacts.len(), 1, "{tangent:?}");
             assert!(tangent.overlap_pieces.is_empty());
         }
@@ -3100,8 +3122,9 @@ mod intersection_local_refinement_tests {
             let scale = 2_f64.powi((i % 37) as i32 - 20);
             let x0 = if i % 2 == 0 { 0. } else { 2_f64.powi(18) };
             let curve = quadratic(a, b, scale, x0, 0.);
-            let result = curve_plane_contacts(&curve, [0.; 3], [0., 1., 0.],
-                scale * 1e-10, &|| false).unwrap();
+            let result =
+                curve_plane_contacts(&curve, [0.; 3], [0., 1., 0.], scale * 1e-10, &|| false)
+                    .unwrap();
             assert_eq!(result.contacts.len(), 2, "roots {a}, {b}: {result:?}");
             for (hit, want) in result.contacts.iter().zip([a, b]) {
                 assert!((hit.parameter - want).abs() < 1e-8, "{hit:?}");
@@ -3126,6 +3149,9 @@ mod intersection_local_refinement_tests {
     fn plane_intersection_benchmark() {
         let start = std::time::Instant::now();
         let (successes, max_residual, work) = analytic_campaign(4096);
-        eprintln!("successes={successes}, max residual={max_residual:e}, evaluations={work}, elapsed={:?}", start.elapsed());
+        eprintln!(
+            "successes={successes}, max residual={max_residual:e}, evaluations={work}, elapsed={:?}",
+            start.elapsed()
+        );
     }
 }
