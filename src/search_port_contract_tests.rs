@@ -183,7 +183,10 @@ fn stale_same_node_output_and_failed_rewire_preserve_document() {
     let initial = evaluator
         .evaluate(&document, &[y, z, x], &|| false)
         .unwrap();
-    assert_eq!(initial.outputs[&sum_out], Ok(Tree::single(Value::Number(10.))));
+    assert_eq!(
+        initial.outputs[&sum_out],
+        Ok(Tree::single(Value::Number(10.)))
+    );
     assert!(
         document
             .replace_input_wire(Some(x), Some(z), sum, "a")
@@ -214,12 +217,19 @@ fn stale_same_node_output_and_failed_rewire_preserve_document() {
             .is_err()
     );
     assert_eq!(document.encode().unwrap(), before);
-    assert!(!document.replace_input_wire(Some(z), Some(z), sum, "a").unwrap());
+    assert!(
+        !document
+            .replace_input_wire(Some(z), Some(z), sum, "a")
+            .unwrap()
+    );
     assert_eq!(document.encode().unwrap(), before);
     let changed = evaluator
         .evaluate(&document, &[x, y, z], &|| false)
         .unwrap();
-    assert_eq!(changed.outputs[&sum_out], Ok(Tree::single(Value::Number(18.))));
+    assert_eq!(
+        changed.outputs[&sum_out],
+        Ok(Tree::single(Value::Number(18.)))
+    );
 
     // Fixture only: stage a two-edge insertion, never publish a partial edit.
     // This does not assert that the normal canvas implements tagged insertion.
@@ -247,11 +257,20 @@ fn stale_same_node_output_and_failed_rewire_preserve_document() {
     assert_eq!(result.outputs[&x], Ok(Tree::single(Value::Number(3.))));
     assert_eq!(result.outputs[&y], Ok(Tree::single(Value::Number(7.))));
     assert_eq!(result.outputs[&z], Ok(Tree::single(Value::Number(11.))));
-    assert_eq!(result.outputs[&mul_out], Ok(Tree::single(Value::Number(22.))));
-    assert_eq!(result.outputs[&sum_out], Ok(Tree::single(Value::Number(29.))));
-    assert!(reopened.wires.iter().any(|wire| {
-        wire.from == y && wire.to == sum && wire.input == "b"
-    }));
+    assert_eq!(
+        result.outputs[&mul_out],
+        Ok(Tree::single(Value::Number(22.)))
+    );
+    assert_eq!(
+        result.outputs[&sum_out],
+        Ok(Tree::single(Value::Number(29.)))
+    );
+    assert!(
+        reopened
+            .wires
+            .iter()
+            .any(|wire| { wire.from == y && wire.to == sum && wire.input == "b" })
+    );
 }
 
 #[test]
