@@ -177,10 +177,7 @@ fn open_trimmed_sheet_has_area_center_but_no_volume() {
     let loops = &snapshot.shells[0].faces[0].loops;
     assert_eq!(loops.len(), 2);
     assert!(loops.iter().all(|wire| wire.len() == 4));
-    near(
-        number(&run(K::ExactArea, &[&value], &go).unwrap()[0]),
-        90.,
-    );
+    near(number(&run(K::ExactArea, &[&value], &go).unwrap()[0]), 90.);
     point_near(
         point(&run(K::ExactCentroid, &[&value], &go).unwrap()[0]),
         [525. / 90., 372. / 90., 0.],
