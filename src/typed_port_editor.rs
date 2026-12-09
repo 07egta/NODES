@@ -198,6 +198,7 @@ struct Editor {
     source: PathBuf,
     session: PortSession,
     pending: Option<(PortRef, WireGesture)>,
+    rewire: Option<(NodeId, String, PortRef)>,
     filename: String,
     copy_ime: CopyIme,
     node_filter: NodeFilter,
@@ -252,6 +253,7 @@ impl Editor {
             source,
             session,
             pending: None,
+            rewire: None,
             filename: String::new(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
@@ -507,6 +509,7 @@ impl Editor {
 
     fn history(&mut self, undo: bool) {
         self.pending = None;
+        self.rewire = None;
         let changed = if undo {
             self.session.undo()
         } else {
@@ -545,6 +548,46 @@ impl Editor {
             Ok(false) => "外す配線がありません。".into(),
             Err(e) => format!("配線を外せません。{e}"),
         };
+    }
+
+    fn begin_rewire(&mut self, to: NodeId, key: &str, expected: PortRef) {
+        self.pending = None;
+        self.rewire = Some((to, key.to_owned(), expected));
+        self.notice = format!("#{to} / {key} の接続先を選択してください。取消しても元の配線は保持されます。");
+    }
+
+    fn finish_rewire(&mut self, next_to: NodeId, next_key: &str) {
+        let Some((old_to, old_key, from)) = self.rewire.take() else { return; };
+        // The original edge is never removed before both endpoints are validated.
+        if old_to == next_to && old_key == next_key {
+            self.notice = "元の入力ポートを選択しました。配線は変更していません。".into();
+            return;
+        }
+        if self.input_source(old_to, &old_key) != Some(from) {
+            self.notice = "元の配線が変更されたため再接続を中止しました。".into();
+            return;
+        }
+        if self.input_source(next_to, next_key).is_some() {
+            self.notice = "接続先には既に配線があります。元の配線は保持しました。".into();
+            return;
+        }
+        let before = self.session.encoded().to_vec();
+        let lease = self.session.lease();
+        match self.session.replace_input_wire(&lease, None, Some(from), next_to, next_key) {
+            Ok(true) => {
+                let lease = self.session.lease();
+                match self.session.replace_input_wire(&lease, Some(from), None, old_to, &old_key) {
+                    Ok(true) => self.notice = format!("配線を移動しました: #{old_to} / {old_key} → #{next_to} / {next_key}"),
+                    Ok(false) | Err(_) => {
+                        // Restore the exact previous snapshot, including all sibling edges.
+                        let _ = self.session.reopen_tagged(&before);
+                        self.notice = "配線を移動できませんでした。元の配線を保持しました。".into();
+                    }
+                }
+            }
+            Ok(false) => self.notice = "配線は変更していません。".into(),
+            Err(error) => self.notice = format!("接続先を使用できません。元の配線は保持しました。{error}"),
+        }
     }
 
     fn target(&mut self, to: NodeId, key: &str, name: &str, replacing: bool) {
@@ -627,6 +670,7 @@ impl eframe::App for Editor {
             && !ctx.memory(|m| m.has_focus(filename_id) || m.has_focus(filter_id))
         {
             self.pending = None;
+            self.rewire = None;
         }
         let point_sources: HashSet<_> = self
             .session
@@ -651,11 +695,15 @@ impl eframe::App for Editor {
                 if ui.add_enabled(self.session.can_redo(), egui::Button::new("やり直す")).clicked() {
                     self.history(false);
                 }
-                if ui.add_enabled(self.pending.is_some(), egui::Button::new("選択を取り消す")).clicked() {
+                if ui.add_enabled(self.pending.is_some() || self.rewire.is_some(), egui::Button::new("選択を取り消す")).clicked() {
                     self.pending = None;
+                    self.rewire = None;
                 }
                 if let Some((selected, _)) = self.pending.as_ref() {
                     ui.label(format!("選択中: {}", source_caption(&point_sources, *selected)));
+                }
+                if let Some((node, key, _)) = &self.rewire {
+                    ui.label(format!("再接続中: #{node} / {key} → 新しい入力を選択"));
                 }
             });
             if ui.available_width() < 580. {
@@ -733,7 +781,10 @@ impl eframe::App for Editor {
                             if output.clicked() {
                                 output.request_focus();
                                 match self.session.begin_wire(endpoint) {
-                                    Ok(gesture) => self.pending = Some((endpoint, gesture)),
+                                    Ok(gesture) => {
+                                        self.rewire = None;
+                                        self.pending = Some((endpoint, gesture));
+                                    },
                                     Err(err) => self.notice = err,
                                 }
                             }
@@ -761,10 +812,11 @@ impl eframe::App for Editor {
                                 format!("#{id} 入力 {name}")
                             };
                             let input = ui.push_id(("target", id, key), |ui| {
-                                ui.add_enabled(selection.is_some(), egui::Button::new(action))
+                                ui.add_enabled(selection.is_some() || self.rewire.is_some(), egui::Button::new(if self.rewire.is_some() { format!("#{id} 入力 {name}へ再接続") } else { action }))
                             }).inner;
                             if input.clicked() {
-                                self.target(id, key, name, replacing);
+                                if self.rewire.is_some() { self.finish_rewire(id, key); }
+                                else { self.target(id, key, name, replacing); }
                             }
                             if move_to_match && first_input.is_none() && input.enabled() {
                                 first_input = Some(input);
@@ -772,8 +824,14 @@ impl eframe::App for Editor {
 
                             if let Some(source) = self.input_source(id, key) {
                                 ui.label(format!("← {}", source_caption(&point_sources, source)));
+                                let move_button = ui.push_id(("rewire", id, key), |ui|
+                                    ui.add_enabled(self.pending.is_none() && self.rewire.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線をつなぎ直す")))
+                                ).inner;
+                                if move_button.clicked() {
+                                    self.begin_rewire(id, key, source);
+                                }
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
-                                    ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
+                                    ui.add_enabled(self.pending.is_none() && self.rewire.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
                                 if remove.clicked() {
                                     self.disconnect(id, key, name, source);
@@ -987,6 +1045,7 @@ mod tests {
             source: PathBuf::from("do-not-create-a-copy.json"),
             session: PortSession::open_tagged(&before).unwrap(),
             pending: None,
+            rewire: None,
             filename: "未変換.morph".into(),
             copy_ime: CopyIme::default(),
             node_filter: NodeFilter::default(),
