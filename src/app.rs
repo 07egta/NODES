@@ -6564,6 +6564,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn viewport_display_controls_preserve_canvas_snap_and_project() {
+        fn find_label(shape: &egui::Shape, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == caption => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_label(s, caption)),
+                _ => None,
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-grid-fixture.png")));
+        let project = serde_json::to_vec(&app.project).unwrap();
+        let selection = app.canvas.selected.clone();
+        let revision = app.revision;
+        let dirty = app.dirty;
+        let undo = app.history.can_undo();
+        let frame = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.viewport.controls(ui));
+                },
+            )
+        };
+        let click = |app: &mut NodesApp, caption| {
+            let _ = frame(app, vec![]);
+            let output = frame(app, vec![]);
+            let point = output
+                .shapes
+                .iter()
+                .find_map(|s| find_label(&s.shape, caption))
+                .expect("viewport control must be visible");
+            let _ = frame(app, vec![egui::Event::PointerMoved(point)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        for snap in [false, true] {
+            app.canvas.snap = snap;
+            app.canvas.hide_grid = !snap;
+            assert!(app.viewport.show_grid);
+            app.execute_command(CommandAction::ToggleViewportGrid, &ctx);
+            assert!(!app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "グリッド");
+            assert!(app.viewport.show_grid);
+            assert_eq!(app.canvas.snap, snap);
+            click(&mut app, "XYZ方向軸");
+            click(&mut app, "XYZ方向軸");
+            assert_eq!(app.canvas.snap, snap);
+            assert_eq!(app.canvas.hide_grid, !snap);
+            assert_eq!(app.canvas.selected, selection);
+            assert_eq!(app.revision, revision);
+            assert_eq!(app.dirty, dirty);
+            assert_eq!(app.history.can_undo(), undo);
+            assert_eq!(serde_json::to_vec(&app.project).unwrap(), project);
+        }
+    }
+
+    #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {
         let saved = (true, true);
         assert_eq!(visible_panels(false, saved.0, saved.1, 1100.), saved);
