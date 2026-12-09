@@ -139,22 +139,30 @@ impl RecentProjects {
                 let label = if exists {
                     RichText::new(format!("{}. {}", index + 1, name))
                 } else {
-                    RichText::new(format!("{}. {}（見つかりません）", index + 1, name)).weak()
+                    RichText::new(format!("欠落：{}. {}", index + 1, name)).weak()
                 };
-                let width = (ui.available_width() - 75.).max(110.);
-                if ui
-                    .add_enabled(
-                        exists,
-                        egui::Button::new(label).truncate().min_size([width, 0.].into()),
-                    )
+                // Bound the name button and reserve room for history removal.
+                // The full name and path remain available even when truncated.
+                let remove_width = 56.;
+                let height = ui.spacing().interact_size.y;
+                let width =
+                    (ui.available_width().min(360.) - remove_width - ui.spacing().item_spacing.x)
+                        .max(1.);
+                let open = ui
+                    .add_enabled_ui(exists, |ui| {
+                        ui.add_sized([width, height], egui::Button::new(label).truncate())
+                    })
+                    .inner;
+                let unavailable = format!("作品ファイルが見つかりません。\n{full_path}");
+                if open
                     .on_hover_text(&full_path)
-                    .on_disabled_hover_text(&full_path)
+                    .on_disabled_hover_text(unavailable)
                     .clicked()
                 {
                     action = Some(Action::Open(path.clone()));
                 }
                 if ui
-                    .button("除去")
+                    .add_sized([remove_width, height], egui::Button::new("除去"))
                     .on_hover_text("履歴一覧からのみ除去します。作品ファイルは削除しません")
                     .clicked()
                 {
@@ -273,6 +281,59 @@ mod tests {
         assert!(history.paths.is_empty());
         assert_eq!(std::fs::read(&second).unwrap(), b"fixture project");
         assert_eq!(std::fs::read(&first).unwrap(), b"fixture project");
+    }
+
+    #[test]
+    fn recent_projects_moved_file_keeps_old_row_until_explicit_removal() {
+        let scratch = Scratch::new();
+        let original = scratch.file("移動前.morph");
+        let destination = scratch.0.join("移動後.morph");
+        let mut history = RecentProjects::from_setting(None, false);
+        history.record(&original).unwrap();
+
+        std::fs::rename(&original, &destination).unwrap();
+        assert!(!original.is_file());
+        assert!(destination.is_file());
+        assert_eq!(history.paths, vec![original.clone()]);
+
+        // A successful open at the new location creates its own history row.
+        history.record(&destination).unwrap();
+        history.record(&destination).unwrap();
+        assert_eq!(history.paths, vec![destination.clone(), original.clone()]);
+        history.remove(&original).unwrap();
+        assert_eq!(history.paths, vec![destination.clone()]);
+        history.clear().unwrap();
+        assert!(history.paths.is_empty());
+        assert!(!original.exists());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"fixture project");
+    }
+
+    #[test]
+    fn recent_projects_long_names_keep_full_distinct_paths() {
+        let scratch = Scratch::new();
+        let name = format!("{}作品.morph", "long_name_".repeat(8));
+        let first = scratch.file(&name);
+        let other_dir = scratch.0.join("other");
+        std::fs::create_dir(&other_dir).unwrap();
+        let second = other_dir.join(&name);
+        std::fs::write(&second, b"another fixture").unwrap();
+
+        let mut history = RecentProjects::from_setting(None, false);
+        let mut line = String::new();
+        history
+            .replace_with(vec![first.clone(), second.clone()], |value| {
+                line = value.to_owned();
+                Ok(())
+            })
+            .unwrap();
+        let value = line.strip_prefix("recent_projects_v1=").unwrap();
+        let mut loaded = RecentProjects::from_setting(Some(value), false);
+        assert_eq!(loaded.paths, vec![first.clone(), second.clone()]);
+        assert_eq!(loaded.paths[0].file_name(), loaded.paths[1].file_name());
+        loaded.remove(&first).unwrap();
+        assert_eq!(loaded.paths, vec![second.clone()]);
+        assert_eq!(std::fs::read(&first).unwrap(), b"fixture project");
+        assert_eq!(std::fs::read(&second).unwrap(), b"another fixture");
     }
 
     #[test]
