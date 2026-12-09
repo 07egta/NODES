@@ -33,8 +33,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-mod cold_open;
 mod cluster_editor;
+mod cold_open;
 
 struct ComputeRequest {
     revision: u64,
@@ -3408,7 +3408,11 @@ impl NodesApp {
                                 && !self.diagnostics_window.open
                                 && self.canvas.selected.len() == 1
                                 && let Some(&id) = self.canvas.selected.iter().next()
-                                && self.project.graph.node(id).is_some_and(|node| node.kind == NodeKind::Cluster)
+                                && self
+                                    .project
+                                    .graph
+                                    .node(id)
+                                    .is_some_and(|node| node.kind == NodeKind::Cluster)
                                 && ui.small_button("部品の中へ").clicked()
                             {
                                 match self.cluster_editor.enter(&self.project.graph, id) {
@@ -4490,7 +4494,10 @@ impl eframe::App for NodesApp {
             let allowed = self.coordinate_popup_allowed()
                 && !self.command_palette.open
                 && !ctx.input(|input| input.viewport().close_requested());
-            if let Err(error) = self.cluster_editor.show(ctx, &mut self.project.graph, allowed) {
+            if let Err(error) = self
+                .cluster_editor
+                .show(ctx, &mut self.project.graph, allowed)
+            {
                 self.notify(error, true);
             }
             None
@@ -4605,7 +4612,10 @@ impl eframe::App for NodesApp {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     if self.cluster_editor.is_open() {
-                        self.notify("部品の中ではファイルをドロップできません。ホームに戻ってください。", true);
+                        self.notify(
+                            "部品の中ではファイルをドロップできません。ホームに戻ってください。",
+                            true,
+                        );
                         continue;
                     }
                     // The drop itself carries no position; the last pointer position is used.

@@ -84,7 +84,13 @@ fn commit_inner(root: &mut Graph, path: &[Step], mut candidate: Graph) -> Result
         for (key, source) in &node.inputs {
             let existed = old.node(node.id).and_then(|n| n.inputs.get(key)) == Some(source);
             if !existed
-                && !node.kind.spec().inputs.iter().take(count).any(|s| s.key == key)
+                && !node
+                    .kind
+                    .spec()
+                    .inputs
+                    .iter()
+                    .take(count)
+                    .any(|s| s.key == key)
             {
                 return Err("公開されていない部品の入力には接続できません。".into());
             }
@@ -443,7 +449,11 @@ mod tests {
     fn fixture() -> (Graph, NodeId, NodeId) {
         let mut inner = Graph::default();
         let number = inner.add(NodeKind::Number, [0., 0.]).unwrap();
-        inner.node_mut(number).unwrap().params.insert("value".into(), 3.);
+        inner
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 3.);
         let mut outer = Graph::default();
         let nested = outer.add(NodeKind::Cluster, [0., 0.]).unwrap();
         outer.node_mut(nested).unwrap().cluster = Some(10);
@@ -479,9 +489,15 @@ mod tests {
         editor.enter(&root, instance).unwrap();
         editor.enter(&root, 0).unwrap();
         assert_eq!(editor.path.len(), 2);
-        assert_eq!(resolve(&root, &editor.path).unwrap().nodes[0].kind, NodeKind::Number);
+        assert_eq!(
+            resolve(&root, &editor.path).unwrap().nodes[0].kind,
+            NodeKind::Number
+        );
         editor.ascend(1);
-        assert_eq!(resolve(&root, &editor.path).unwrap().nodes[0].kind, NodeKind::Cluster);
+        assert_eq!(
+            resolve(&root, &editor.path).unwrap().nodes[0].kind,
+            NodeKind::Cluster
+        );
         editor.ascend(0);
         assert!(!editor.is_open());
         assert_eq!(resolve(&root, &editor.path).unwrap(), &root);
