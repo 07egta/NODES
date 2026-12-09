@@ -86,11 +86,7 @@ pub fn solve(
             let mut sorted = Vec::with_capacity(len);
             for &index in &order {
                 cancelled(stop)?;
-                sorted.push(
-                    list.get(index)
-                        .ok_or("並べ替えの順序が無効です。")?
-                        .clone(),
-                );
+                sorted.push(list.get(index).ok_or("並べ替えの順序が無効です。")?.clone());
             }
             outputs[lane].branches.insert(entry.path.clone(), sorted);
         }
