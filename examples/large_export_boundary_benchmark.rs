@@ -92,11 +92,8 @@ fn memory() -> io::Result<Memory> {
     #[link(name = "psapi")]
     unsafe extern "system" {
         #[link_name = "GetProcessMemoryInfo"]
-        fn get_process_memory_info(
-            process: *mut c_void,
-            counters: *mut Counters,
-            size: u32,
-        ) -> i32;
+        fn get_process_memory_info(process: *mut c_void, counters: *mut Counters, size: u32)
+        -> i32;
     }
 
     let size = std::mem::size_of::<Counters>() as u32;
