@@ -16,7 +16,16 @@ impl Quadric {
     fn plane(n: Vec3, p: Vec3) -> Self {
         let (a, b, c, d) = (n.x, n.y, n.z, -n.dot(p));
         Self([
-            a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d,
+            a * a,
+            a * b,
+            a * c,
+            a * d,
+            b * b,
+            b * c,
+            b * d,
+            c * c,
+            c * d,
+            d * d,
         ])
     }
 
@@ -132,10 +141,7 @@ impl State {
         }
         let world: Vec<_> = mesh.vertices.iter().copied().map(Vec3::from).collect();
         let origin = world[mesh.triangles[0][0] as usize];
-        let scale = world
-            .iter()
-            .map(|p| (*p - origin).len())
-            .fold(0., f64::max);
+        let scale = world.iter().map(|p| (*p - origin).len()).fold(0., f64::max);
         if !(scale > 0. && scale.is_finite()) {
             return Err("メッシュの大きさが不正です。".into());
         }
@@ -469,7 +475,12 @@ impl Surface {
         found.get()
     }
 
-    fn within(&self, other: &Self, tolerance: f64, stop: &dyn Fn() -> bool) -> Result<bool, String> {
+    fn within(
+        &self,
+        other: &Self,
+        tolerance: f64,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<bool, String> {
         for (i, &[a, b, c]) in self.triangles.iter().enumerate() {
             if i.is_multiple_of(256) {
                 cancelled(stop)?;
@@ -483,7 +494,10 @@ impl Surface {
                 (c + a) * 0.5,
                 (a + b + c) * (1. / 3.),
             ];
-            if samples.iter().any(|&p| !other.contains_sample(p, tolerance)) {
+            if samples
+                .iter()
+                .any(|&p| !other.contains_sample(p, tolerance))
+            {
                 return Ok(false);
             }
         }
@@ -509,7 +523,9 @@ pub(super) fn reduce(
         if !original.within(&reduced, tolerance, stop)?
             || !reduced.within(&original, tolerance, stop)?
         {
-            return Err("元形状との差が許容誤差を超えています。目標面数を増やしてください。".into());
+            return Err(
+                "元形状との差が許容誤差を超えています。目標面数を増やしてください。".into(),
+            );
         }
     }
     cancelled(stop)?;

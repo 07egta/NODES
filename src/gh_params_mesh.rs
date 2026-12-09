@@ -433,7 +433,13 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             [
                 g("mesh", "メッシュ", DataType::Mesh),
                 n("cell", "格子の大きさ（従来方式）", 1., 0.001, BIG, 0.1),
-                i("target", "目標面数（0 は従来方式）", 0., 0., MAX_TRIANGLES as f64),
+                i(
+                    "target",
+                    "目標面数（0 は従来方式）",
+                    0.,
+                    0.,
+                    MAX_TRIANGLES as f64
+                ),
                 n("max_error", "許容誤差（0 は無制限）", 0., 0., BIG, 0.01)
             ]
         ),
@@ -1755,7 +1761,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 }
                 as_mesh(decimate(mesh, num(a, 1)?, stop)?, stop)
             } else {
-                as_mesh(decimation::reduce(mesh, target as usize, error, stop)?, stop)
+                as_mesh(
+                    decimation::reduce(mesh, target as usize, error, stop)?,
+                    stop,
+                )
             }
         }
         K::MeshRayHits => {

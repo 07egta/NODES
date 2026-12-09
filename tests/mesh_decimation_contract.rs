@@ -166,8 +166,7 @@ fn sphere() -> Mesh {
         for [a, b, c] in std::mem::take(&mut m.triangles) {
             let mut midpoint = |u: u32, v: u32| {
                 *cache.entry((u.min(v), u.max(v))).or_insert_with(|| {
-                    let p = Vec3::from(m.vertices[u as usize])
-                        + Vec3::from(m.vertices[v as usize]);
+                    let p = Vec3::from(m.vertices[u as usize]) + Vec3::from(m.vertices[v as usize]);
                     let p = p * (1. / p.len());
                     let id = m.vertices.len() as u32;
                     m.vertices.push([p.x, p.y, p.z]);
