@@ -2983,7 +2983,11 @@ impl NodesApp {
                         let summary = if input_values_stale {
                             "接続元の更新待ち".into()
                         } else {
-                            match self.evaluation.as_ref().and_then(|e| e.outputs.get(&source)) {
+                            match self
+                                .evaluation
+                                .as_ref()
+                                .and_then(|e| e.outputs.get(&source))
+                            {
                                 Some(Ok(tree)) => inspector_source_summary(tree),
                                 Some(Err(_)) => "接続元にエラー".into(),
                                 None => "接続元は未計算".into(),
@@ -5840,9 +5844,8 @@ fn inspector_numeric_parameter(
 ) -> egui::Response {
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
-    let response =
-        inspector_parameter_editor(ui, &mut value, input)
-            .on_hover_text("数式入力: pi/4, 20*3, sin(30deg) · Enter で確定");
+    let response = inspector_parameter_editor(ui, &mut value, input)
+        .on_hover_text("数式入力: pi/4, 20*3, sin(30deg) · Enter で確定");
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.

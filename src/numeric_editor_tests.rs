@@ -1,5 +1,7 @@
 //! Headless regression coverage for the actual numeric widgets used by both editors.
-use super::{InputSpec, NodeKind, inspector_parameter_editor, parameter_drag_value, parameter_track};
+use super::{
+    InputSpec, NodeKind, inspector_parameter_editor, parameter_drag_value, parameter_track,
+};
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug)]
