@@ -171,7 +171,9 @@ fn line_circle_tangency_is_distance_to_supporting_line() {
         } else {
             line(&mut sk, 0, end)
         };
-        let c = sk.add_circle(Vec2::new(5.0, -3.2), 3.0, None).unwrap();
+        let c = sk
+            .add_circle(Vec2::new(5.0, -3.2), 3.0, None, None)
+            .unwrap();
         constrain(&mut sk, ConstraintKind::Tangent { a: c, b: l });
         solved(&mut sk, 2);
         let center = sk.center(c).unwrap();
