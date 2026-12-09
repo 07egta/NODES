@@ -48,8 +48,14 @@ fn public_cull_then_insert_example_is_not_an_inverse() {
 fn insertion_uses_original_positions_even_for_adjacent_unsorted_indices() {
     let list = [10., 20., 30., 40.];
     let expected = nums(&[10., 80., 20., 90., 30., 70., 40.]);
-    assert_eq!(insert(&list, &[3., 1., 2.], &[70., 80., 90.]).unwrap(), expected);
-    assert_eq!(insert(&list, &[1., 2., 3.], &[80., 90., 70.]).unwrap(), expected);
+    assert_eq!(
+        insert(&list, &[3., 1., 2.], &[70., 80., 90.]).unwrap(),
+        expected
+    );
+    assert_eq!(
+        insert(&list, &[1., 2., 3.], &[80., 90., 70.]).unwrap(),
+        expected
+    );
 }
 
 // Appending at length is documented. Tie order is a NODES regression
@@ -82,8 +88,14 @@ fn insertion_preserves_generic_values_and_stable_same_gap_order() {
 fn replacement_uses_original_indices_and_keeps_unedited_slots() {
     let list = [10., 20., 30., 40.];
     let expected = nums(&[10., 80., 30., 70.]);
-    assert_eq!(replace(&list, &[3., 1.], &[70., 80.], false).unwrap(), expected);
-    assert_eq!(replace(&list, &[1., 3.], &[80., 70.], false).unwrap(), expected);
+    assert_eq!(
+        replace(&list, &[3., 1.], &[70., 80.], false).unwrap(),
+        expected
+    );
+    assert_eq!(
+        replace(&list, &[1., 3.], &[80., 70.], false).unwrap(),
+        expected
+    );
 }
 
 // Last edit wins is the current NODES contract, not certified GH tie parity.
