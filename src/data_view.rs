@@ -309,18 +309,21 @@ fn page_control(ui: &mut egui::Ui, id: egui::Id, count: usize, size: usize) -> (
             {
                 page -= 1;
             }
-            ui.label(format!("{} / {}", page + 1, last + 1));
             if ui
                 .add_enabled(page < last, egui::Button::new("次へ"))
                 .clicked()
             {
                 page += 1;
             }
+            let mut display_page = page + 1;
             ui.add(
-                egui::DragValue::new(&mut page)
-                    .range(0..=last)
-                    .prefix("頁 (0始まり) "),
-            );
+                egui::DragValue::new(&mut display_page)
+                    .range(1..=last + 1)
+                    .prefix("ページ "),
+            )
+            .on_hover_text("ページ番号を入力して Enter");
+            ui.label(format!("/ {}", last + 1));
+            page = display_page - 1;
         });
     }
     let (page, start, end) = page_bounds(count, page, size);
@@ -613,6 +616,76 @@ mod tests {
         frame
     }
 
+    fn type_page(ctx: &egui::Context, tree: &Tree, label: &str, target: &str) -> egui::FullOutput {
+        let initial = viewer_frame(ctx, tree, vec![]);
+        click_label(ctx, tree, &initial, label);
+        assert!(ctx.memory(|m| m.focused()).is_some());
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            pressed,
+            modifiers,
+            physical_key: None,
+            repeat: false,
+        };
+        viewer_frame(
+            ctx,
+            tree,
+            vec![
+                key(egui::Key::A, true, egui::Modifiers::COMMAND),
+                egui::Event::Text(target.into()),
+            ],
+        );
+        viewer_frame(
+            ctx,
+            tree,
+            vec![
+                key(egui::Key::A, false, egui::Modifiers::COMMAND),
+                key(egui::Key::Enter, true, egui::Modifiers::NONE),
+            ],
+        );
+        viewer_frame(
+            ctx,
+            tree,
+            vec![key(egui::Key::Enter, false, egui::Modifiers::NONE)],
+        );
+        viewer_frame(ctx, tree, vec![])
+    }
+
+    #[test]
+    fn typed_page_two_selects_the_displayed_second_branch_page_and_shrink_resets_it() {
+        let ctx = egui::Context::default();
+        let t = many_branches();
+        let f = type_page(&ctx, &t, "ページ 1", "2");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "/ 2").is_some());
+        assert!(visible_label(&f, "{32} · 1 件").is_some());
+        let shrunk = Tree {
+            branches: (0..3)
+                .map(|i| (vec![i], vec![Value::Number(f64::from(i))]))
+                .collect(),
+        };
+        viewer_frame(&ctx, &shrunk, vec![]);
+        let expanded = viewer_frame(&ctx, &t, vec![]);
+        assert!(visible_label(&expanded, "ページ 1").is_some());
+        assert!(visible_label(&expanded, "{0} · 1 件").is_some());
+    }
+
+    #[test]
+    fn typed_page_two_also_selects_the_displayed_second_value_page() {
+        let ctx = egui::Context::default();
+        let t = Tree {
+            branches: [(
+                vec![0],
+                (0..140).map(|i| Value::Number(f64::from(i))).collect(),
+            )]
+            .into(),
+        };
+        let f = type_page(&ctx, &t, "ページ 1", "2");
+        assert!(visible_label(&f, "ページ 2").is_some());
+        assert!(visible_label(&f, "[100]").is_some());
+        assert!(visible_label(&f, "[0]").is_none());
+    }
+
     #[test]
     fn next_branch_page_starts_at_its_first_row_after_wheel_scrolling() {
         let ctx = egui::Context::default();
@@ -620,7 +693,7 @@ mod tests {
         let scrolled = scroll_page_down(&ctx, &tree, "{0} · 1 件");
         let next = click_label(&ctx, &tree, &scrolled, "次へ");
         assert!(
-            visible_label(&next, "2 / 2").is_some(),
+            visible_label(&next, "ページ 2").is_some(),
             "Next must change the selected page"
         );
         assert!(
@@ -645,7 +718,7 @@ mod tests {
         assert!(visible_label(&idle, "{32} · 1 件").is_none());
         let previous = click_label(&ctx, &tree, &idle, "前へ");
         assert!(
-            visible_label(&previous, "1 / 2").is_some(),
+            visible_label(&previous, "ページ 1").is_some(),
             "Previous must change the selected page"
         );
         assert!(
