@@ -134,7 +134,9 @@ fn helical_rail_matches_bishop_frame_at_end() {
     let start = corners(position(0.), normal(0.), binormal(0.));
     let profile = polyline(start.clone(), true);
     let rail = polyline(
-        (0..=64).map(|i| position(FRAC_PI_2 * f64::from(i) / 64.)).collect(),
+        (0..=64)
+            .map(|i| position(FRAC_PI_2 * f64::from(i) / 64.))
+            .collect(),
         false,
     );
     let body = kb::sweep1(&profile, &rail, &go).unwrap();
