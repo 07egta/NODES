@@ -455,8 +455,7 @@ pub fn verify_vase(
         .chain(code_lines(body).map(|line| (true, line)))
     {
         if is_body && line.starts_with("M106 ") {
-            if fan_seen || line != format!("M106 S{:.0}", (settings.fan_percent * 2.55).round())
-            {
+            if fan_seen || line != format!("M106 S{:.0}", (settings.fan_percent * 2.55).round()) {
                 return Err(fail("ファン命令が不正です。"));
             }
             fan_seen = true;
@@ -529,8 +528,7 @@ pub fn verify_vase(
     let mut end = code_lines(footer);
     let retract = report.filament_mm - 0.8;
     expect(&mut end, &format!("G1 E{retract:.5} F2400"))?;
-    let lift = (report.layers as f64 * settings.layer_height_mm + 10.0)
-        .min(settings.bed_mm[2]);
+    let lift = (report.layers as f64 * settings.layer_height_mm + 10.0).min(settings.bed_mm[2]);
     bounded(
         [0.0, rounded(settings.bed_mm[1], 3)?, rounded(lift, 3)?],
         settings.bed_mm,
