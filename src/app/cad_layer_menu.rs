@@ -6,6 +6,8 @@ use nodes::cad_scene::ObjectId;
 
 #[path = "cad_selection_properties.rs"]
 mod cad_selection_properties;
+#[path = "cad_object_color.rs"]
+mod cad_object_color;
 use nodes::cad_scene::{CadLayerStyle, CadLineType};
 use nodes::persistence::Project;
 
@@ -166,6 +168,9 @@ pub(super) fn show(
                 });
         });
         cad_selection_properties::show(ui, project, selection);
+        if let Some(message) = cad_object_color::show(ui, project, selection) {
+            error = Some(message);
+        }
         ui.separator();
         let ids: Vec<_> = project
             .cad_scene
