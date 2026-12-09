@@ -191,7 +191,9 @@ struct PngBuffer {
 impl Write for PngBuffer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if buf.len() > self.limit - self.bytes.len() {
-            return Err(io::Error::other("PNG output exceeds encoded payload limit."));
+            return Err(io::Error::other(
+                "PNG output exceeds encoded payload limit.",
+            ));
         }
         self.bytes.extend_from_slice(buf);
         Ok(buf.len())
@@ -258,9 +260,7 @@ fn run(args: &[OsString]) -> Result<serde_json::Value, String> {
         [mode, out, config] if mode == "reference" => {
             (None, Path::new(out), Some(Path::new(config)))
         }
-        [mode, source, out] if mode == "project" => {
-            (Some(Path::new(source)), Path::new(out), None)
-        }
+        [mode, source, out] if mode == "project" => (Some(Path::new(source)), Path::new(out), None),
         [mode, source, out, config] if mode == "project" => (
             Some(Path::new(source)),
             Path::new(out),
@@ -391,7 +391,11 @@ mod tests {
         let mut graph = Graph::default();
         let shape = graph.add(NodeKind::Box, [0.0, 0.0]).unwrap();
         for key in ["width", "depth", "height"] {
-            graph.node_mut(shape).unwrap().params.insert(key.into(), 2.0);
+            graph
+                .node_mut(shape)
+                .unwrap()
+                .params
+                .insert(key.into(), 2.0);
         }
         let result_node = graph.add(NodeKind::Output, [200.0, 0.0]).unwrap();
         graph.connect(shape, result_node, "geometry").unwrap();

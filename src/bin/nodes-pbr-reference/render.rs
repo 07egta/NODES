@@ -661,15 +661,9 @@ mod tests {
         let mut opt = options();
         opt.width = 1;
         opt.samples = 2;
-        assert_eq!(
-            render(&scene, opt, || false).unwrap(),
-            [188, 0, 0, 128]
-        );
+        assert_eq!(render(&scene, opt, || false).unwrap(), [188, 0, 0, 128]);
         opt.exposure_ev = 1.0;
-        assert_eq!(
-            render(&scene, opt, || false).unwrap(),
-            [213, 0, 0, 128]
-        );
+        assert_eq!(render(&scene, opt, || false).unwrap(), [213, 0, 0, 128]);
     }
 
     fn surface_hit(factors: SurfaceFactors) -> Hit {
