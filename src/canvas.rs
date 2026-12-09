@@ -3055,7 +3055,8 @@ impl WireSampleCache {
     }
 
     fn finish_frame(&mut self) {
-        self.entries.retain(|_, samples| samples.frame == self.frame);
+        self.entries
+            .retain(|_, samples| samples.frame == self.frame);
         self.frame = self.frame.wrapping_add(1);
     }
 }

@@ -214,7 +214,10 @@ fn wire_cache_bounded_and_culling_conservative() {
         let b = a + egui::vec2(-100., 10.);
         let mut scratch = None;
         let controls = super::wire_control_points(a, b);
-        assert_eq!(*cache.get(controls, &mut scratch), legacy_wire_samples(a, b));
+        assert_eq!(
+            *cache.get(controls, &mut scratch),
+            legacy_wire_samples(a, b)
+        );
     }
     assert_eq!(cache.entries.len(), super::MAX_WIRE_SAMPLE_CACHE);
     let clip = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(800., 600.));
@@ -232,7 +235,11 @@ fn wire_cache_bounded_and_culling_conservative() {
     ] {
         let bounds = super::wire_control_bounds(super::wire_control_points(a, b));
         assert!(bounds.intersects(clip));
-        assert!(legacy_wire_samples(a, b).iter().all(|p| bounds.contains(*p)));
+        assert!(
+            legacy_wire_samples(a, b)
+                .iter()
+                .all(|p| bounds.contains(*p))
+        );
     }
 }
 
