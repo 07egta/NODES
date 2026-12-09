@@ -170,7 +170,10 @@ fn required_list_presence_distinguishes_no_wire_empty_branch_and_no_branches() {
     let (mut graph, source, empty) = numeric_lists();
     let length = graph.add(K::ListLength, [400., 0.]).unwrap();
 
-    assert!(output(&graph, length).is_err(), "required input has no wire");
+    assert!(
+        output(&graph, length).is_err(),
+        "required input has no wire"
+    );
     graph.connect(source, length, "list").unwrap();
     assert_eq!(
         output(&graph, length).unwrap(),
