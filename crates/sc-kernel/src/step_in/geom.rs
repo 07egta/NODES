@@ -9,10 +9,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use mt::{
-    BoundedCurve, Cut, InnerSpace, Invertible, MetricSpace, ParametricCurve, ParametricSurface3D,
-    SearchNearestParameter,
-};
+use mt::{BoundedCurve, Cut, InnerSpace, Invertible, MetricSpace, ParametricCurve, ParametricSurface3D, SearchNearestParameter};
 use solidcraft_geom::Ring;
 use truck_modeling as mt;
 
@@ -38,12 +35,7 @@ pub(crate) struct Frame {
 
 impl Frame {
     pub fn matrix(&self) -> mt::Matrix4 {
-        mt::Matrix4::from_cols(
-            self.x.extend(0.0),
-            self.y.extend(0.0),
-            self.z.extend(0.0),
-            self.o.to_homogeneous(),
-        )
+        mt::Matrix4::from_cols(self.x.extend(0.0), self.y.extend(0.0), self.z.extend(0.0), self.o.to_homogeneous())
     }
     fn at(&self, cx: f64, cy: f64, cz: f64) -> mt::Point3 {
         self.o + self.x * cx + self.y * cy + self.z * cz
@@ -83,21 +75,13 @@ pub(crate) fn entity<'a>(cx: &Ctx<'a>, id: u64) -> R<&'a Entity> {
 }
 
 fn ent_of<'a>(cx: &Ctx<'a>, p: Option<&Param>, what: &str) -> R<(u64, &'a Entity)> {
-    let id = p
-        .and_then(Param::as_ref_id)
-        .ok_or_else(|| format!("{what}: expected a reference"))?;
+    let id = p.and_then(Param::as_ref_id).ok_or_else(|| format!("{what}: expected a reference"))?;
     Ok((id, entity(cx, id)?))
 }
 
 fn num(p: Option<&Param>, what: &str) -> R<f64> {
-    let x = p
-        .and_then(Param::as_f64)
-        .ok_or_else(|| format!("{what}: expected a number"))?;
-    if x.is_finite() && x.abs() < MAX_COORD {
-        Ok(x)
-    } else {
-        Err(format!("{what}: {x} out of range"))
-    }
+    let x = p.and_then(Param::as_f64).ok_or_else(|| format!("{what}: expected a number"))?;
+    if x.is_finite() && x.abs() < MAX_COORD { Ok(x) } else { Err(format!("{what}: {x} out of range")) }
 }
 
 fn length(cx: &Ctx, p: Option<&Param>, what: &str) -> R<f64> {
@@ -107,23 +91,10 @@ fn length(cx: &Ctx, p: Option<&Param>, what: &str) -> R<f64> {
 pub(crate) fn point(cx: &Ctx, id: u64) -> R<mt::Point3> {
     let e = entity(cx, id)?;
     if e.name() != "CARTESIAN_POINT" {
-        return Err(format!(
-            "#{id}: expected CARTESIAN_POINT, found {}",
-            e.name()
-        ));
+        return Err(format!("#{id}: expected CARTESIAN_POINT, found {}", e.name()));
     }
-    let c = e
-        .params()
-        .get(1)
-        .and_then(Param::as_list)
-        .ok_or("CARTESIAN_POINT without coordinates")?;
-    let g = |i: usize| -> R<f64> {
-        if i < c.len() {
-            num(c.get(i), "coordinate")
-        } else {
-            Ok(0.0)
-        }
-    };
+    let c = e.params().get(1).and_then(Param::as_list).ok_or("CARTESIAN_POINT without coordinates")?;
+    let g = |i: usize| -> R<f64> { if i < c.len() { num(c.get(i), "coordinate") } else { Ok(0.0) } };
     if c.is_empty() || c.len() > 3 {
         return Err(format!("#{id}: point with {} coordinates", c.len()));
     }
@@ -135,33 +106,15 @@ pub(super) fn direction(cx: &Ctx, id: u64) -> R<mt::Vector3> {
     if e.name() != "DIRECTION" {
         return Err(format!("#{id}: expected DIRECTION, found {}", e.name()));
     }
-    let c = e
-        .params()
-        .get(1)
-        .and_then(Param::as_list)
-        .ok_or("DIRECTION without ratios")?;
-    let g = |i: usize| -> R<f64> {
-        if i < c.len() {
-            num(c.get(i), "direction")
-        } else {
-            Ok(0.0)
-        }
-    };
+    let c = e.params().get(1).and_then(Param::as_list).ok_or("DIRECTION without ratios")?;
+    let g = |i: usize| -> R<f64> { if i < c.len() { num(c.get(i), "direction") } else { Ok(0.0) } };
     let v = mt::Vector3::new(g(0)?, g(1)?, g(2)?);
     let m = v.magnitude();
-    if m > 1e-12 && m.is_finite() {
-        Ok(v / m)
-    } else {
-        Err(format!("#{id}: zero direction"))
-    }
+    if m > 1e-12 && m.is_finite() { Ok(v / m) } else { Err(format!("#{id}: zero direction")) }
 }
 
 fn any_perpendicular(z: mt::Vector3) -> mt::Vector3 {
-    let a = if z.x.abs() < 0.9 {
-        mt::Vector3::unit_x()
-    } else {
-        mt::Vector3::unit_y()
-    };
+    let a = if z.x.abs() < 0.9 { mt::Vector3::unit_x() } else { mt::Vector3::unit_y() };
     let x = a - z * a.dot(z);
     x / x.magnitude()
 }
@@ -170,12 +123,7 @@ fn any_perpendicular(z: mt::Vector3) -> mt::Vector3 {
 pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
     let e = entity(cx, id)?;
     let p = e.params();
-    let o = point(
-        cx,
-        p.get(1)
-            .and_then(Param::as_ref_id)
-            .ok_or("placement without location")?,
-    )?;
+    let o = point(cx, p.get(1).and_then(Param::as_ref_id).ok_or("placement without location")?)?;
     let (z, rf) = match e.name() {
         "AXIS2_PLACEMENT_3D" => {
             let z = match p.get(2).and_then(Param::as_ref_id) {
@@ -191,32 +139,18 @@ pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
         Some(d) => {
             let r = direction(cx, d)?;
             let x = r - z * r.dot(z);
-            if x.magnitude() > 1e-9 {
-                x / x.magnitude()
-            } else {
-                any_perpendicular(z)
-            }
+            if x.magnitude() > 1e-9 { x / x.magnitude() } else { any_perpendicular(z) }
         }
         None => any_perpendicular(z),
     };
-    Ok(Frame {
-        o,
-        x,
-        y: z.cross(x),
-        z,
-    })
+    Ok(Frame { o, x, y: z.cross(x), z })
 }
 
 /// AXIS1_PLACEMENT: origin and unit axis.
 pub(crate) fn axis1(cx: &Ctx, id: u64) -> R<(mt::Point3, mt::Vector3)> {
     let e = entity(cx, id)?;
     let p = e.params();
-    let o = point(
-        cx,
-        p.get(1)
-            .and_then(Param::as_ref_id)
-            .ok_or("axis without location")?,
-    )?;
+    let o = point(cx, p.get(1).and_then(Param::as_ref_id).ok_or("axis without location")?)?;
     let d = match p.get(2).and_then(Param::as_ref_id) {
         Some(d) => direction(cx, d)?,
         None => mt::Vector3::unit_z(),
@@ -233,19 +167,9 @@ fn knot_vec(mults: Option<&Param>, knots: Option<&Param>, expected: usize) -> R<
         .and_then(Param::as_list)
         .ok_or("B-spline without knot multiplicities")?
         .iter()
-        .map(|x| {
-            x.as_i64()
-                .filter(|v| (1..=64).contains(v))
-                .map(|v| v as usize)
-                .ok_or_else(|| "bad knot multiplicity".to_string())
-        })
+        .map(|x| x.as_i64().filter(|v| (1..=64).contains(v)).map(|v| v as usize).ok_or_else(|| "bad knot multiplicity".to_string()))
         .collect::<R<_>>()?;
-    let k: Vec<f64> = knots
-        .and_then(Param::as_list)
-        .ok_or("B-spline without knots")?
-        .iter()
-        .map(|x| num(Some(x), "knot"))
-        .collect::<R<_>>()?;
+    let k: Vec<f64> = knots.and_then(Param::as_list).ok_or("B-spline without knots")?.iter().map(|x| num(Some(x), "knot")).collect::<R<_>>()?;
     if m.len() != k.len() || k.is_empty() || k.windows(2).any(|w| w.first() > w.get(1)) {
         return Err("inconsistent knot vector".into());
     }
@@ -339,9 +263,7 @@ fn unclamped_ends(kv: &mt::KnotVec, degree: usize) -> Option<(Option<f64>, Optio
 /// ends and the control points beyond them dropped). The kernel takes a B-spline's whole knot
 /// range as its parameter range, and an unclamped curve evaluated outside its domain leaves
 /// its control polygon (a rational one divides by zero at the outermost knots).
-fn clamped_curve<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(
-    mut c: mt::BSplineCurve<P>,
-) -> mt::BSplineCurve<P> {
+fn clamped_curve<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(mut c: mt::BSplineCurve<P>) -> mt::BSplineCurve<P> {
     let Some((lo, hi)) = unclamped_ends(c.knot_vec(), c.degree()) else {
         return c;
     };
@@ -355,9 +277,7 @@ fn clamped_curve<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(
 }
 
 /// [`clamped_curve`] for a surface, in each direction whose knot vector is unclamped.
-fn clamped_surface<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(
-    mut s: mt::BSplineSurface<P>,
-) -> mt::BSplineSurface<P> {
+fn clamped_surface<P: mt::control_point::ControlPoint<f64> + mt::Tolerance>(mut s: mt::BSplineSurface<P>) -> mt::BSplineSurface<P> {
     if let Some((lo, hi)) = unclamped_ends(s.uknot_vec(), s.udegree()) {
         if let Some(lo) = lo {
             s = s.ucut(lo);
@@ -381,84 +301,54 @@ fn weights_list(p: Option<&Param>) -> R<Vec<f64>> {
     p.and_then(Param::as_list)
         .ok_or("rational B-spline without weights")?
         .iter()
-        .map(|w| {
-            num(Some(w), "weight").and_then(|w| {
-                if w > 0.0 {
-                    Ok(w)
-                } else {
-                    Err("non-positive weight".into())
-                }
-            })
-        })
+        .map(|w| num(Some(w), "weight").and_then(|w| if w > 0.0 { Ok(w) } else { Err("non-positive weight".into()) }))
         .collect()
 }
 
 fn bspline_curve(cx: &Ctx, e: &Entity) -> R<CurveGeo> {
     // Common part (B_SPLINE_CURVE): degree, control points, form, closed, self-intersect.
-    let (base, knots, kind): (Vec<Param>, Option<(Option<&Param>, Option<&Param>)>, &str) =
-        if e.is_complex() {
-            let b = e
-                .record("B_SPLINE_CURVE")
-                .ok_or("complex curve without B_SPLINE_CURVE")?;
-            let mut base = vec![Param::Str(String::new())];
-            base.extend(b.iter().cloned());
-            let k = e
-                .record("B_SPLINE_CURVE_WITH_KNOTS")
-                .map(|k| (k.first(), k.get(1)));
-            let kind = if e.has("BEZIER_CURVE") {
-                "BEZIER"
-            } else if e.has("UNIFORM_CURVE") {
-                "UNIFORM"
-            } else {
-                "QUASI"
-            };
-            (base, k, kind)
+    let (base, knots, kind): (Vec<Param>, Option<(Option<&Param>, Option<&Param>)>, &str) = if e.is_complex() {
+        let b = e.record("B_SPLINE_CURVE").ok_or("complex curve without B_SPLINE_CURVE")?;
+        let mut base = vec![Param::Str(String::new())];
+        base.extend(b.iter().cloned());
+        let k = e.record("B_SPLINE_CURVE_WITH_KNOTS").map(|k| (k.first(), k.get(1)));
+        let kind = if e.has("BEZIER_CURVE") {
+            "BEZIER"
+        } else if e.has("UNIFORM_CURVE") {
+            "UNIFORM"
         } else {
-            let p = e.params();
-            let k = (e.name() == "B_SPLINE_CURVE_WITH_KNOTS").then(|| (p.get(6), p.get(7)));
-            let kind = match e.name() {
-                "BEZIER_CURVE" => "BEZIER",
-                "UNIFORM_CURVE" => "UNIFORM",
-                _ => "QUASI",
-            };
-            (p.to_vec(), k, kind)
+            "QUASI"
         };
-    let degree = base
-        .get(1)
-        .and_then(Param::as_i64)
-        .filter(|d| (1..=32).contains(d))
-        .ok_or("bad B-spline degree")? as usize;
-    let ctrl_ids = base
-        .get(2)
-        .and_then(Param::as_list)
-        .ok_or("B-spline without control points")?;
+        (base, k, kind)
+    } else {
+        let p = e.params();
+        let k = (e.name() == "B_SPLINE_CURVE_WITH_KNOTS").then(|| (p.get(6), p.get(7)));
+        let kind = match e.name() {
+            "BEZIER_CURVE" => "BEZIER",
+            "UNIFORM_CURVE" => "UNIFORM",
+            _ => "QUASI",
+        };
+        (p.to_vec(), k, kind)
+    };
+    let degree = base.get(1).and_then(Param::as_i64).filter(|d| (1..=32).contains(d)).ok_or("bad B-spline degree")? as usize;
+    let ctrl_ids = base.get(2).and_then(Param::as_list).ok_or("B-spline without control points")?;
     if ctrl_ids.len() > MAX_CTRL {
         return Err("B-spline with too many control points".into());
     }
-    let ctrl: Vec<mt::Point3> = ctrl_ids
-        .iter()
-        .map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?))
-        .collect::<R<_>>()?;
+    let ctrl: Vec<mt::Point3> = ctrl_ids.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?)).collect::<R<_>>()?;
     let kv = match knots {
         Some((m, k)) => knot_vec(m, k, ctrl.len() + degree + 1)?,
         None => generated_knots(kind, ctrl.len(), degree)?,
     };
     if kv.len() != ctrl.len() + degree + 1 {
-        return Err(format!(
-            "B-spline knot count {} does not match {} control points of degree {degree}",
-            kv.len(),
-            ctrl.len()
-        ));
+        return Err(format!("B-spline knot count {} does not match {} control points of degree {degree}", kv.len(), ctrl.len()));
     }
     let bsp = mt::BSplineCurve::try_new(kv, ctrl).map_err(|e| format!("B-spline: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_CURVE") {
         Some(r) => {
             let w = weights_list(r.first())?;
-            let n = mt::NurbsCurve::<mt::Vector4>::try_from_bspline_and_weights(bsp, w)
-                .map_err(|e| format!("rational B-spline: {e}"))?;
-            Ok(CurveGeo::Nurbs(mt::NurbsCurve::new(clamped_curve(
-                n.into_non_rationalized(),
-            ))))
+            let n = mt::NurbsCurve::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational B-spline: {e}"))?;
+            Ok(CurveGeo::Nurbs(mt::NurbsCurve::new(clamped_curve(n.into_non_rationalized()))))
         }
         None => Ok(CurveGeo::BSpline(clamped_curve(bsp))),
     }
@@ -476,29 +366,13 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
     }
     match e.name() {
         "LINE" => {
-            let pt = point(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("LINE without point")?,
-            )?;
+            let pt = point(cx, p.get(1).and_then(Param::as_ref_id).ok_or("LINE without point")?)?;
             let (_, v) = ent_of(cx, p.get(2), "LINE vector")?;
-            let d = direction(
-                cx,
-                v.params()
-                    .get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("VECTOR without direction")?,
-            )?;
+            let d = direction(cx, v.params().get(1).and_then(Param::as_ref_id).ok_or("VECTOR without direction")?)?;
             Ok(CurveGeo::Line { p: pt, d })
         }
         "CIRCLE" => {
-            let f = frame(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("CIRCLE without placement")?,
-            )?;
+            let f = frame(cx, p.get(1).and_then(Param::as_ref_id).ok_or("CIRCLE without placement")?)?;
             let r = length(cx, p.get(2), "radius")?;
             if r <= 0.0 {
                 return Err("circle radius must be positive".into());
@@ -506,53 +380,30 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
             Ok(CurveGeo::Conic { f, a: r, b: r })
         }
         "ELLIPSE" => {
-            let f = frame(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("ELLIPSE without placement")?,
-            )?;
-            let (a, b) = (
-                length(cx, p.get(2), "semi axis")?,
-                length(cx, p.get(3), "semi axis")?,
-            );
+            let f = frame(cx, p.get(1).and_then(Param::as_ref_id).ok_or("ELLIPSE without placement")?)?;
+            let (a, b) = (length(cx, p.get(2), "semi axis")?, length(cx, p.get(3), "semi axis")?);
             if a <= 0.0 || b <= 0.0 {
                 return Err("ellipse axes must be positive".into());
             }
             Ok(CurveGeo::Conic { f, a, b })
         }
         "HYPERBOLA" => {
-            let f = frame(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("HYPERBOLA without placement")?,
-            )?;
-            let (a, b) = (
-                length(cx, p.get(2), "semi axis")?,
-                length(cx, p.get(3), "semi imaginary axis")?,
-            );
+            let f = frame(cx, p.get(1).and_then(Param::as_ref_id).ok_or("HYPERBOLA without placement")?)?;
+            let (a, b) = (length(cx, p.get(2), "semi axis")?, length(cx, p.get(3), "semi imaginary axis")?);
             if a <= 0.0 || b <= 0.0 {
                 return Err("hyperbola axes must be positive".into());
             }
             Ok(CurveGeo::Hyperbola { f, a, b })
         }
         "PARABOLA" => {
-            let f = frame(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("PARABOLA without placement")?,
-            )?;
+            let f = frame(cx, p.get(1).and_then(Param::as_ref_id).ok_or("PARABOLA without placement")?)?;
             let focal = length(cx, p.get(2), "focal distance")?;
             if focal == 0.0 {
                 return Err("parabola focal distance must not be zero".into());
             }
             Ok(CurveGeo::Parabola { f, focal })
         }
-        "B_SPLINE_CURVE_WITH_KNOTS" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" => {
-            bspline_curve(cx, e)
-        }
+        "B_SPLINE_CURVE_WITH_KNOTS" | "BEZIER_CURVE" | "UNIFORM_CURVE" | "QUASI_UNIFORM_CURVE" => bspline_curve(cx, e),
         "POLYLINE" => {
             let pts: Vec<mt::Point3> = p
                 .get(1)
@@ -567,37 +418,20 @@ pub(crate) fn curve(cx: &Ctx, id: u64, depth: usize) -> R<CurveGeo> {
             let mut k = vec![0.0];
             k.extend((0..pts.len()).map(|i| i as f64));
             k.push((pts.len() - 1) as f64);
-            Ok(CurveGeo::BSpline(
-                mt::BSplineCurve::try_new(mt::KnotVec::from(k), pts)
-                    .map_err(|e| format!("polyline: {e}"))?,
-            ))
+            Ok(CurveGeo::BSpline(mt::BSplineCurve::try_new(mt::KnotVec::from(k), pts).map_err(|e| format!("polyline: {e}"))?))
         }
         "TRIMMED_CURVE" => trimmed_curve(cx, p, depth),
-        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => curve(
-            cx,
-            p.get(1)
-                .and_then(Param::as_ref_id)
-                .ok_or("surface curve without 3D curve")?,
-            depth + 1,
-        ),
+        "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE" | "BOUNDED_SURFACE_CURVE" => {
+            curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("surface curve without 3D curve")?, depth + 1)
+        }
         n => Err(format!("unsupported curve {n}")),
     }
 }
 
 /// Resolve one STEP conic trimming selector. Cartesian selectors are in model
 /// length units; parameter selectors use the representation's plane angle unit.
-fn conic_trim_angle(
-    cx: &Ctx,
-    trim: Option<&Param>,
-    master: &str,
-    f: &Frame,
-    a: f64,
-    b: f64,
-) -> R<f64> {
-    let entries = trim
-        .and_then(Param::as_list)
-        .filter(|p| (1..=2).contains(&p.len()))
-        .ok_or("invalid conic trimming selector")?;
+fn conic_trim_angle(cx: &Ctx, trim: Option<&Param>, master: &str, f: &Frame, a: f64, b: f64) -> R<f64> {
+    let entries = trim.and_then(Param::as_list).filter(|p| (1..=2).contains(&p.len())).ok_or("invalid conic trimming selector")?;
     let mut angle = None;
     let mut cartesian = None;
     for entry in entries {
@@ -619,31 +453,17 @@ fn conic_trim_angle(
             _ => return Err("invalid or repeated conic trimming selector".into()),
         }
     }
-    if master == "CARTESIAN" {
-        cartesian.or(angle)
-    } else {
-        angle.or(cartesian)
-    }
-    .ok_or_else(|| "conic trimming information missing".into())
+    if master == "CARTESIAN" { cartesian.or(angle) } else { angle.or(cartesian) }.ok_or_else(|| "conic trimming information missing".into())
 }
 
 fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
-    let basis = curve(
-        cx,
-        p.get(1)
-            .and_then(Param::as_ref_id)
-            .ok_or("TRIMMED_CURVE without basis")?,
-        depth + 1,
-    )?;
+    let basis = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("TRIMMED_CURVE without basis")?, depth + 1)?;
     // This slice covers circle/ellipse only. In particular, do not map spline
     // parameter values to conic angles or alter existing non-conic behavior.
     let CurveGeo::Conic { f, a, b } = basis else {
         return Ok(basis);
     };
-    let sense = p
-        .get(4)
-        .and_then(Param::as_bool)
-        .ok_or("conic trim without a sense")?;
+    let sense = p.get(4).and_then(Param::as_bool).ok_or("conic trim without a sense")?;
     let master = p
         .get(5)
         .and_then(Param::as_enum)
@@ -655,11 +475,7 @@ fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
     if !raw.is_finite() {
         return Err("invalid conic trim interval".into());
     }
-    let sweep = if (raw.abs() - TAU).abs() <= 1e-12 {
-        TAU
-    } else {
-        raw.rem_euclid(TAU)
-    };
+    let sweep = if (raw.abs() - TAU).abs() <= 1e-12 { TAU } else { raw.rem_euclid(TAU) };
     if sweep == 0.0 {
         return Err("conic trim interval has no extent".into());
     }
@@ -672,13 +488,7 @@ fn trimmed_curve(cx: &Ctx, p: &[Param], depth: usize) -> R<CurveGeo> {
 }
 
 /// Rational quadratic NURBS arc of an ellipse from angle `t0` over `sweep > 0`.
-pub(crate) fn conic_arc(
-    f: &Frame,
-    a: f64,
-    b: f64,
-    t0: f64,
-    sweep: f64,
-) -> mt::NurbsCurve<mt::Vector4> {
+pub(crate) fn conic_arc(f: &Frame, a: f64, b: f64, t0: f64, sweep: f64) -> mt::NurbsCurve<mt::Vector4> {
     let n = ((sweep / FRAC_PI_2).ceil() as usize).clamp(1, 8);
     let dt = sweep / n as f64;
     let w = (dt * 0.5).cos();
@@ -710,13 +520,7 @@ const HYPERBOLA_STEP: f64 = 1.0;
 /// Exact rational quadratic NURBS of the hyperbola branch from parameter `t0` to `t1` (either
 /// order): pieces whose middle control point is the meeting point of the end tangents, weighted
 /// `cosh` of the half step (the hyperbolic counterpart of [`conic_arc`]).
-pub(crate) fn hyperbola_arc(
-    f: &Frame,
-    a: f64,
-    b: f64,
-    t0: f64,
-    t1: f64,
-) -> mt::NurbsCurve<mt::Vector4> {
+pub(crate) fn hyperbola_arc(f: &Frame, a: f64, b: f64, t0: f64, t1: f64) -> mt::NurbsCurve<mt::Vector4> {
     let n = (((t1 - t0).abs() / HYPERBOLA_STEP).ceil() as usize).clamp(1, 64);
     let dt = (t1 - t0) / n as f64;
     let w = (dt * 0.5).cosh();
@@ -740,12 +544,7 @@ pub(crate) fn hyperbola_arc(
 }
 
 /// The parabola from parameter `t0` to `t1` (either order): one quadratic Bézier, exact.
-pub(crate) fn parabola_arc(
-    f: &Frame,
-    focal: f64,
-    t0: f64,
-    t1: f64,
-) -> mt::BSplineCurve<mt::Point3> {
+pub(crate) fn parabola_arc(f: &Frame, focal: f64, t0: f64, t1: f64) -> mt::BSplineCurve<mt::Point3> {
     let at = |t: f64| f.at(focal * t * t, 2.0 * focal * t, 0.0);
     // The end tangents meet above the parameter midpoint: o + focal·(t0·t1, t0 + t1).
     let mid = f.at(focal * t0 * t1, focal * (t0 + t1), 0.0);
@@ -769,11 +568,7 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
     if !t.is_finite() || !(d <= tol) {
         return Err(format!(
             "edge vertex is {d:.3e} mm off its {} curve",
-            if matches!(g, CurveGeo::Parabola { .. }) {
-                "parabola"
-            } else {
-                "hyperbola"
-            }
+            if matches!(g, CurveGeo::Parabola { .. }) { "parabola" } else { "hyperbola" }
         ));
     }
     Ok(t)
@@ -782,12 +577,8 @@ fn open_conic_param(g: &CurveGeo, p: mt::Point3, tol: f64) -> R<f64> {
 /// The open conic between parameters `t0` and `t1` as a kernel curve.
 fn open_conic_curve(g: &CurveGeo, t0: f64, t1: f64) -> R<mt::Curve> {
     match g {
-        CurveGeo::Hyperbola { f, a, b } => {
-            Ok(mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1)))
-        }
-        CurveGeo::Parabola { f, focal } => {
-            Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1)))
-        }
+        CurveGeo::Hyperbola { f, a, b } => Ok(mt::Curve::NurbsCurve(hyperbola_arc(f, *a, *b, t0, t1))),
+        CurveGeo::Parabola { f, focal } => Ok(mt::Curve::BSplineCurve(parabola_arc(f, *focal, t0, t1))),
         _ => Err("not an open conic".into()),
     }
 }
@@ -800,9 +591,7 @@ fn conic_angle(f: &Frame, a: f64, b: f64, p: mt::Point3) -> f64 {
 /// Parameter of the curve point nearest to `p`, and its distance.
 fn nearest_param<C>(c: &C, p: mt::Point3) -> Option<(f64, f64)>
 where
-    C: ParametricCurve<Point = mt::Point3>
-        + BoundedCurve
-        + SearchNearestParameter<mt::D1, Point = mt::Point3>,
+    C: ParametricCurve<Point = mt::Point3> + BoundedCurve + SearchNearestParameter<mt::D1, Point = mt::Point3>,
 {
     let (t0, t1) = c.range_tuple();
     let n = 256;
@@ -840,31 +629,15 @@ fn sub_curve<C: Cut + BoundedCurve + Clone>(c: &C, a: f64, b: f64) -> C {
 
 /// Pieces of a spline edge from `ps` to `pe` (two pieces for a closed edge). The vertices may
 /// be up to `snap` off the curve; `tol` decides whether the curve closes on itself.
-fn spline_pieces<C>(
-    c: &C,
-    ps: mt::Point3,
-    pe: mt::Point3,
-    sense: bool,
-    closed: bool,
-    tol: f64,
-    snap: f64,
-) -> R<Vec<C>>
+fn spline_pieces<C>(c: &C, ps: mt::Point3, pe: mt::Point3, sense: bool, closed: bool, tol: f64, snap: f64) -> R<Vec<C>>
 where
-    C: ParametricCurve<Point = mt::Point3>
-        + BoundedCurve
-        + SearchNearestParameter<mt::D1, Point = mt::Point3>
-        + Cut
-        + Clone
-        + Invertible,
+    C: ParametricCurve<Point = mt::Point3> + BoundedCurve + SearchNearestParameter<mt::D1, Point = mt::Point3> + Cut + Clone + Invertible,
 {
     let (t0, t1) = c.range_tuple();
     let (ts, ds) = nearest_param(c, ps).ok_or("spline evaluation failed")?;
     let (te, de) = nearest_param(c, pe).ok_or("spline evaluation failed")?;
     if !(ds <= snap && de <= snap) {
-        return Err(format!(
-            "edge vertices are {:.3e} mm off their curve",
-            ds.max(de)
-        ));
+        return Err(format!("edge vertices are {:.3e} mm off their curve", ds.max(de)));
     }
     let span = t1 - t0;
     let near = |a: f64, b: f64| (a - b).abs() <= span * 1e-7;
@@ -918,23 +691,14 @@ fn pin_end(c: &mut mt::Curve, p: mt::Point3, back: bool) {
     let at_end = |q: mt::Point3| q.distance(end) <= mt::TOLERANCE;
     match c {
         mt::Curve::BSplineCurve(b) => {
-            let cp = if back {
-                b.control_points_mut().last()
-            } else {
-                b.control_points_mut().next()
-            };
+            let cp = if back { b.control_points_mut().last() } else { b.control_points_mut().next() };
             if let Some(q) = cp.filter(|q| at_end(**q)) {
                 *q += d;
             }
         }
         mt::Curve::NurbsCurve(n) => {
-            let cp = if back {
-                n.control_points_mut().last()
-            } else {
-                n.control_points_mut().next()
-            };
-            if let Some(q) = cp.filter(|q| q.w != 0.0 && at_end(mt::Point3::from_homogeneous(**q)))
-            {
+            let cp = if back { n.control_points_mut().last() } else { n.control_points_mut().next() };
+            if let Some(q) = cp.filter(|q| q.w != 0.0 && at_end(mt::Point3::from_homogeneous(**q))) {
                 *q = (mt::Point3::from_homogeneous(*q) + d).to_homogeneous() * q.w;
             }
         }
@@ -945,23 +709,9 @@ fn pin_end(c: &mut mt::Curve, p: mt::Point3, back: bool) {
 /// Kernel curves for an edge from `ps` to `pe`: one piece, or two for a closed edge (so no
 /// kernel edge starts and ends at the same vertex). A spline or open-conic edge's ends are
 /// moved onto vertices up to `snap` off its curve, so the pieces meet the vertices exactly.
-pub(crate) fn edge_pieces(
-    g: &CurveGeo,
-    ps: mt::Point3,
-    pe: mt::Point3,
-    sense: bool,
-    closed: bool,
-    tol: f64,
-    snap: f64,
-) -> R<Vec<mt::Curve>> {
+pub(crate) fn edge_pieces(g: &CurveGeo, ps: mt::Point3, pe: mt::Point3, sense: bool, closed: bool, tol: f64, snap: f64) -> R<Vec<mt::Curve>> {
     let mut pieces = curve_pieces(g, ps, pe, sense, closed, tol, snap)?;
-    if matches!(
-        g,
-        CurveGeo::BSpline(_)
-            | CurveGeo::Nurbs(_)
-            | CurveGeo::Hyperbola { .. }
-            | CurveGeo::Parabola { .. }
-    ) {
+    if matches!(g, CurveGeo::BSpline(_) | CurveGeo::Nurbs(_) | CurveGeo::Hyperbola { .. } | CurveGeo::Parabola { .. }) {
         if let Some(c) = pieces.first_mut() {
             pin_end(c, ps, false);
         }
@@ -972,15 +722,7 @@ pub(crate) fn edge_pieces(
     Ok(pieces)
 }
 
-fn curve_pieces(
-    g: &CurveGeo,
-    ps: mt::Point3,
-    pe: mt::Point3,
-    sense: bool,
-    closed: bool,
-    tol: f64,
-    snap: f64,
-) -> R<Vec<mt::Curve>> {
+fn curve_pieces(g: &CurveGeo, ps: mt::Point3, pe: mt::Point3, sense: bool, closed: bool, tol: f64, snap: f64) -> R<Vec<mt::Curve>> {
     match g {
         CurveGeo::Line { .. } => {
             if closed {
@@ -997,11 +739,7 @@ fn curve_pieces(
             if closed || sweep < 1e-12 {
                 sweep = TAU;
             }
-            let pieces: Vec<(f64, f64)> = if sweep > PI * 1.5 {
-                vec![(0.0, sweep * 0.5), (sweep * 0.5, sweep)]
-            } else {
-                vec![(0.0, sweep)]
-            };
+            let pieces: Vec<(f64, f64)> = if sweep > PI * 1.5 { vec![(0.0, sweep * 0.5), (sweep * 0.5, sweep)] } else { vec![(0.0, sweep)] };
             Ok(pieces
                 .into_iter()
                 .map(|(s0, s1)| {
@@ -1021,24 +759,15 @@ fn curve_pieces(
             }
             // The curve is open, so the edge is the parameters between its vertices: rising
             // for the same sense, falling for the opposite one.
-            let (ts, te) = (
-                open_conic_param(g, ps, snap)?,
-                open_conic_param(g, pe, snap)?,
-            );
+            let (ts, te) = (open_conic_param(g, ps, snap)?, open_conic_param(g, pe, snap)?);
             let scale = 1.0 + ts.abs().max(te.abs());
             if (te - ts).abs() <= 1e-9 * scale {
                 return Err("degenerate conic edge".into());
             }
             Ok(vec![open_conic_curve(g, ts, te)?])
         }
-        CurveGeo::BSpline(c) => Ok(spline_pieces(c, ps, pe, sense, closed, tol, snap)?
-            .into_iter()
-            .map(mt::Curve::BSplineCurve)
-            .collect()),
-        CurveGeo::Nurbs(c) => Ok(spline_pieces(c, ps, pe, sense, closed, tol, snap)?
-            .into_iter()
-            .map(mt::Curve::NurbsCurve)
-            .collect()),
+        CurveGeo::BSpline(c) => Ok(spline_pieces(c, ps, pe, sense, closed, tol, snap)?.into_iter().map(mt::Curve::BSplineCurve).collect()),
+        CurveGeo::Nurbs(c) => Ok(spline_pieces(c, ps, pe, sense, closed, tol, snap)?.into_iter().map(mt::Curve::NurbsCurve).collect()),
     }
 }
 
@@ -1062,11 +791,7 @@ fn bounded_curve(g: &CurveGeo, extent: &[mt::Point3]) -> R<mt::Curve> {
                 lo = lo.min(t);
                 hi = hi.max(t);
             }
-            let (lo, hi) = if lo < hi {
-                (lo - (hi - lo) * 0.25 - 1e-3, hi + (hi - lo) * 0.25 + 1e-3)
-            } else {
-                (-1.0, 1.0)
-            };
+            let (lo, hi) = if lo < hi { (lo - (hi - lo) * 0.25 - 1e-3, hi + (hi - lo) * 0.25 + 1e-3) } else { (-1.0, 1.0) };
             open_conic_curve(g, lo, hi)?
         }
         CurveGeo::BSpline(c) => mt::Curve::BSplineCurve(c.clone()),
@@ -1112,11 +837,7 @@ fn common_angle(angles: impl Iterator<Item = f64>) -> Option<f64> {
 
 /// Middle and width of the largest gap between angles (radians, any range).
 fn largest_gap(angles: &[f64]) -> Option<(f64, f64)> {
-    let mut a: Vec<f64> = angles
-        .iter()
-        .map(|x| x.rem_euclid(TAU))
-        .filter(|x| x.is_finite())
-        .collect();
+    let mut a: Vec<f64> = angles.iter().map(|x| x.rem_euclid(TAU)).filter(|x| x.is_finite()).collect();
     if a.is_empty() {
         return None;
     }
@@ -1143,12 +864,7 @@ fn seam_frame(f: &Frame, extent: &[mt::Point3], seam: &[mt::Point3]) -> Frame {
         (x.hypot(y) > 1e-6 * (1.0 + d.magnitude())).then(|| y.atan2(x))
     })) {
         let x = f.x * m.cos() + f.y * m.sin();
-        return Frame {
-            o: f.o,
-            x,
-            y: f.z.cross(x),
-            z: f.z,
-        };
+        return Frame { o: f.o, x, y: f.z.cross(x), z: f.z };
     }
     let az: Vec<f64> = extent
         .iter()
@@ -1161,12 +877,7 @@ fn seam_frame(f: &Frame, extent: &[mt::Point3], seam: &[mt::Point3]) -> Frame {
     match largest_gap(&az) {
         Some((m, gap)) if gap > 1e-3 => {
             let x = f.x * m.cos() + f.y * m.sin();
-            Frame {
-                o: f.o,
-                x,
-                y: f.z.cross(x),
-                z: f.z,
-            }
+            Frame { o: f.o, x, y: f.z.cross(x), z: f.z }
         }
         _ => *f,
     }
@@ -1186,11 +897,7 @@ fn mean_direction(f: &Frame, pts: &[mt::Point3]) -> f64 {
     if dirs.is_empty() {
         return 0.0;
     }
-    (dirs
-        .iter()
-        .fold(mt::Vector3::new(0.0, 0.0, 0.0), |a, d| a + d)
-        / dirs.len() as f64)
-        .magnitude()
+    (dirs.iter().fold(mt::Vector3::new(0.0, 0.0, 0.0), |a, d| a + d) / dirs.len() as f64).magnitude()
 }
 
 /// Polar axis for a sphere: far from every boundary point, and (for a face concentrated on
@@ -1207,16 +914,9 @@ fn sphere_axis(f: &Frame, extent: &[mt::Point3]) -> mt::Vector3 {
     if dirs.is_empty() {
         return f.z;
     }
-    let mean = dirs
-        .iter()
-        .fold(mt::Vector3::new(0.0, 0.0, 0.0), |a, d| a + d)
-        / dirs.len() as f64;
+    let mean = dirs.iter().fold(mt::Vector3::new(0.0, 0.0, 0.0), |a, d| a + d) / dirs.len() as f64;
     let concentrated = mean.magnitude() > 0.3;
-    let mhat = if concentrated {
-        mean / mean.magnitude()
-    } else {
-        mean
-    };
+    let mhat = if concentrated { mean / mean.magnitude() } else { mean };
     let n = 400;
     let golden = PI * (3.0 - 5f64.sqrt());
     let mut best = (f64::NEG_INFINITY, f.z);
@@ -1229,10 +929,7 @@ fn sphere_axis(f: &Frame, extent: &[mt::Point3]) -> mt::Vector3 {
         if concentrated && a.dot(mhat).abs() > 0.35 {
             continue;
         }
-        let score = dirs
-            .iter()
-            .map(|d| 1.0 - d.dot(a).abs())
-            .fold(f64::INFINITY, f64::min);
+        let score = dirs.iter().map(|d| 1.0 - d.dot(a).abs()).fold(f64::INFINITY, f64::min);
         if score > best.0 {
             best = (score, a);
         }
@@ -1251,13 +948,7 @@ fn tube_angle(f: &Frame, big: f64, p: mt::Point3) -> f64 {
 /// A straight profile of a surface of revolution, bounded by the face: boundary points are
 /// turned into the profile's meridian plane and projected onto the line, and the line stops at
 /// the axis (beyond it the surface would fold over itself).
-fn revolved_line(
-    p: mt::Point3,
-    d: mt::Vector3,
-    o: mt::Point3,
-    axis: mt::Vector3,
-    extent: &[mt::Point3],
-) -> R<mt::Curve> {
+fn revolved_line(p: mt::Point3, d: mt::Vector3, o: mt::Point3, axis: mt::Vector3, extent: &[mt::Point3]) -> R<mt::Curve> {
     let radial = |q: mt::Point3| {
         let v = q - o;
         v - axis * v.dot(axis)
@@ -1266,11 +957,7 @@ fn revolved_line(
     let e = {
         let r = radial(p);
         let r2 = radial(p + d);
-        let r = if r.magnitude() >= r2.magnitude() {
-            r
-        } else {
-            r2
-        };
+        let r = if r.magnitude() >= r2.magnitude() { r } else { r2 };
         if r.magnitude() < 1e-12 {
             return Err("profile line on the axis".into());
         }
@@ -1308,21 +995,13 @@ fn revolved_line(
 }
 
 fn revolved(curve: mt::Curve, o: mt::Point3, axis: mt::Vector3) -> mt::Surface {
-    mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(
-        curve, o, axis,
-    )))
+    mt::Surface::RevolutedCurve(mt::Processor::new(mt::RevolutedCurve::by_revolution(curve, o, axis)))
 }
 
 /// A surface of revolution whose normal at the profile point `(u, 0)` points along `expected`.
 /// The rotation is reversed rather than the surface inverted: truck's inverted `Processor`
 /// swaps the parameters but not the search hints, which breaks meshing.
-pub(crate) fn revolved_oriented(
-    curve: mt::Curve,
-    o: mt::Point3,
-    axis: mt::Vector3,
-    u: f64,
-    expected: mt::Vector3,
-) -> mt::Surface {
+pub(crate) fn revolved_oriented(curve: mt::Curve, o: mt::Point3, axis: mt::Vector3, u: f64, expected: mt::Vector3) -> mt::Surface {
     let s = revolved(curve.clone(), o, axis);
     if s.normal(u, 0.0).dot(expected) >= 0.0 {
         return s;
@@ -1332,14 +1011,10 @@ pub(crate) fn revolved_oriented(
 
 pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
     let (base, knots, kind): (Vec<Param>, Option<[Option<&Param>; 4]>, &str) = if e.is_complex() {
-        let b = e
-            .record("B_SPLINE_SURFACE")
-            .ok_or("complex surface without B_SPLINE_SURFACE")?;
+        let b = e.record("B_SPLINE_SURFACE").ok_or("complex surface without B_SPLINE_SURFACE")?;
         let mut base = vec![Param::Str(String::new())];
         base.extend(b.iter().cloned());
-        let k = e
-            .record("B_SPLINE_SURFACE_WITH_KNOTS")
-            .map(|k| [k.first(), k.get(1), k.get(2), k.get(3)]);
+        let k = e.record("B_SPLINE_SURFACE_WITH_KNOTS").map(|k| [k.first(), k.get(1), k.get(2), k.get(3)]);
         let kind = if e.has("BEZIER_SURFACE") {
             "BEZIER"
         } else if e.has("UNIFORM_SURFACE") {
@@ -1350,8 +1025,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
         (base, k, kind)
     } else {
         let p = e.params();
-        let k = (e.name() == "B_SPLINE_SURFACE_WITH_KNOTS")
-            .then(|| [p.get(8), p.get(9), p.get(10), p.get(11)]);
+        let k = (e.name() == "B_SPLINE_SURFACE_WITH_KNOTS").then(|| [p.get(8), p.get(9), p.get(10), p.get(11)]);
         let kind = match e.name() {
             "BEZIER_SURFACE" => "BEZIER",
             "UNIFORM_SURFACE" => "UNIFORM",
@@ -1359,18 +1033,9 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
         };
         (p.to_vec(), k, kind)
     };
-    let deg = |i: usize| {
-        base.get(i)
-            .and_then(Param::as_i64)
-            .filter(|d| (1..=32).contains(d))
-            .map(|d| d as usize)
-            .ok_or("bad B-spline degree")
-    };
+    let deg = |i: usize| base.get(i).and_then(Param::as_i64).filter(|d| (1..=32).contains(d)).map(|d| d as usize).ok_or("bad B-spline degree");
     let (du, dv) = (deg(1)?, deg(2)?);
-    let rows = base
-        .get(3)
-        .and_then(Param::as_list)
-        .ok_or("B-spline surface without control points")?;
+    let rows = base.get(3).and_then(Param::as_list).ok_or("B-spline surface without control points")?;
     let mut ctrl: Vec<Vec<mt::Point3>> = Vec::with_capacity(rows.len());
     let mut total = 0usize;
     for r in rows {
@@ -1379,11 +1044,7 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
         if total > MAX_CTRL {
             return Err("B-spline surface with too many control points".into());
         }
-        ctrl.push(
-            r.iter()
-                .map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?))
-                .collect::<R<_>>()?,
-        );
+        ctrl.push(r.iter().map(|c| point(cx, c.as_ref_id().ok_or("bad control point")?)).collect::<R<_>>()?);
     }
     let nu = ctrl.len();
     let nv = ctrl.first().map(Vec::len).unwrap_or(0);
@@ -1391,20 +1052,13 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
         return Err("ragged B-spline control net".into());
     }
     let (ku, kv) = match knots {
-        Some([mu, mv, ku, kv]) => (
-            knot_vec(mu, ku, nu + du + 1)?,
-            knot_vec(mv, kv, nv + dv + 1)?,
-        ),
-        None => (
-            generated_knots(kind, nu, du)?,
-            generated_knots(kind, nv, dv)?,
-        ),
+        Some([mu, mv, ku, kv]) => (knot_vec(mu, ku, nu + du + 1)?, knot_vec(mv, kv, nv + dv + 1)?),
+        None => (generated_knots(kind, nu, du)?, generated_knots(kind, nv, dv)?),
     };
     if ku.len() != nu + du + 1 || kv.len() != nv + dv + 1 {
         return Err("B-spline surface knot counts do not match the control net".into());
     }
-    let bsp = mt::BSplineSurface::try_new((ku, kv), ctrl)
-        .map_err(|e| format!("B-spline surface: {e}"))?;
+    let bsp = mt::BSplineSurface::try_new((ku, kv), ctrl).map_err(|e| format!("B-spline surface: {e}"))?;
     match e.record("RATIONAL_B_SPLINE_SURFACE") {
         Some(r) => {
             let w: Vec<Vec<f64>> = r
@@ -1417,11 +1071,8 @@ pub(crate) fn bspline_surface(cx: &Ctx, e: &Entity) -> R<mt::Surface> {
             if w.len() != nu || w.iter().any(|r| r.len() != nv) {
                 return Err("weights do not match the control net".into());
             }
-            let n = mt::NurbsSurface::<mt::Vector4>::try_from_bspline_and_weights(bsp, w)
-                .map_err(|e| format!("rational surface: {e}"))?;
-            Ok(mt::Surface::NurbsSurface(mt::NurbsSurface::new(
-                clamped_surface(n.into_non_rationalized()),
-            )))
+            let n = mt::NurbsSurface::<mt::Vector4>::try_from_bspline_and_weights(bsp, w).map_err(|e| format!("rational surface: {e}"))?;
+            Ok(mt::Surface::NurbsSurface(mt::NurbsSurface::new(clamped_surface(n.into_non_rationalized()))))
         }
         None => Ok(mt::Surface::BSplineSurface(clamped_surface(bsp))),
     }
@@ -1439,10 +1090,7 @@ fn offset_basis(cx: &Ctx, id: u64, depth: usize) -> R<(u64, f64)> {
         return Ok((id, 0.0));
     }
     let p = e.params();
-    let basis = p
-        .get(1)
-        .and_then(Param::as_ref_id)
-        .ok_or("offset surface without basis")?;
+    let basis = p.get(1).and_then(Param::as_ref_id).ok_or("offset surface without basis")?;
     let distance = length(cx, p.get(2), "offset distance")?;
     if !matches!(p.get(3).and_then(Param::as_enum), Some("T" | "F" | "U")) {
         return Err("offset surface without a logical self_intersect flag".into());
@@ -1465,9 +1113,7 @@ fn offset_basis(cx: &Ctx, id: u64, depth: usize) -> R<(u64, f64)> {
         "CONICAL_SURFACE" => {
             let radius = length(cx, p.get(2), "radius")?;
             let angle = num(p.get(3), "semi angle")? * cx.ang;
-            if radius < 0.0
-                || !(angle.abs() > 1e-9 && angle.abs() < FRAC_PI_2 - 1e-9)
-                || !(0.0..MAX_COORD).contains(&(radius + offset / angle.cos()))
+            if radius < 0.0 || !(angle.abs() > 1e-9 && angle.abs() < FRAC_PI_2 - 1e-9) || !(0.0..MAX_COORD).contains(&(radius + offset / angle.cos()))
             {
                 return Err("offset cone has an invalid reference radius or angle".into());
             }
@@ -1475,11 +1121,7 @@ fn offset_basis(cx: &Ctx, id: u64, depth: usize) -> R<(u64, f64)> {
         "TOROIDAL_SURFACE" => {
             let major = length(cx, p.get(2), "major radius")?;
             let minor = length(cx, p.get(3), "minor radius")?;
-            if minor <= 0.0
-                || major <= minor
-                || major >= MAX_COORD
-                || !(1e-9..major).contains(&(minor + offset))
-            {
+            if minor <= 0.0 || major <= minor || major >= MAX_COORD || !(1e-9..major).contains(&(minor + offset)) {
                 return Err("offset torus collapses or becomes self-intersecting".into());
             }
         }
@@ -1493,14 +1135,7 @@ fn offset_basis(cx: &Ctx, id: u64, depth: usize) -> R<(u64, f64)> {
 /// `extent` holds points of the face boundary (bounds the analytic surfaces' parameter ranges).
 /// `sense` false gives the opposite normal (a face with `same_sense = .F.`).
 /// `seam` holds points of the face's seam edges (edges its loops use twice).
-pub(crate) fn surface(
-    cx: &Ctx,
-    id: u64,
-    extent: &[mt::Point3],
-    seam: &[mt::Point3],
-    sense: bool,
-    depth: usize,
-) -> R<mt::Surface> {
+pub(crate) fn surface(cx: &Ctx, id: u64, extent: &[mt::Point3], seam: &[mt::Point3], sense: bool, depth: usize) -> R<mt::Surface> {
     let sign = if sense { 1.0 } else { -1.0 };
     let flip = |mut s: mt::Surface| {
         if !sense {
@@ -1517,23 +1152,12 @@ pub(crate) fn surface(
         return bspline_surface(cx, e).map(flip);
     }
     let p = e.params();
-    let placement = || -> R<Frame> {
-        frame(
-            cx,
-            p.get(1)
-                .and_then(Param::as_ref_id)
-                .ok_or("surface without placement")?,
-        )
-    };
+    let placement = || -> R<Frame> { frame(cx, p.get(1).and_then(Param::as_ref_id).ok_or("surface without placement")?) };
     match e.name() {
         "PLANE" => {
             let f = placement()?;
             let o = f.o + f.z * offset;
-            Ok(flip(mt::Surface::Plane(mt::Plane::new(
-                o,
-                o + f.x,
-                o + f.y,
-            ))))
+            Ok(flip(mt::Surface::Plane(mt::Plane::new(o, o + f.x, o + f.y))))
         }
         "CYLINDRICAL_SURFACE" => {
             let f = seam_frame(&placement()?, extent, seam);
@@ -1565,17 +1189,8 @@ pub(crate) fn surface(
             if hi - lo <= 1e-9 {
                 return Err("cone face has no extent".into());
             }
-            let line = mt::Curve::Line(mt::Line(
-                f.at(r + lo * t, 0.0, lo),
-                f.at(r + hi * t, 0.0, hi),
-            ));
-            Ok(revolved_oriented(
-                line,
-                f.o,
-                f.z,
-                0.5,
-                (f.x * a.cos() - f.z * a.sin()) * sign,
-            ))
+            let line = mt::Curve::Line(mt::Line(f.at(r + lo * t, 0.0, lo), f.at(r + hi * t, 0.0, hi)));
+            Ok(revolved_oriented(line, f.o, f.z, 0.5, (f.x * a.cos() - f.z * a.sin()) * sign))
         }
         "SPHERICAL_SURFACE" => {
             let f = placement()?;
@@ -1591,57 +1206,27 @@ pub(crate) fn surface(
             let f = if seam.is_empty() || mean_direction(&f, extent) > 0.3 {
                 let z = sphere_axis(&f, extent);
                 let x = any_perpendicular(z);
-                seam_frame(
-                    &Frame {
-                        o: f.o,
-                        x,
-                        y: z.cross(x),
-                        z,
-                    },
-                    extent,
-                    seam,
-                )
+                seam_frame(&Frame { o: f.o, x, y: z.cross(x), z }, extent, seam)
             } else {
                 seam_frame(&f, extent, seam)
             };
-            let half = Frame {
-                o: f.o,
-                x: f.x,
-                y: f.z,
-                z: -f.y,
-            };
+            let half = Frame { o: f.o, x: f.x, y: f.z, z: -f.y };
             let arc = conic_arc(&half, r, r, -FRAC_PI_2, PI);
             let um = (arc.range_tuple().0 + arc.range_tuple().1) * 0.5;
-            Ok(revolved_oriented(
-                mt::Curve::NurbsCurve(arc),
-                f.o,
-                f.z,
-                um,
-                f.x * sign,
-            ))
+            Ok(revolved_oriented(mt::Curve::NurbsCurve(arc), f.o, f.z, um, f.x * sign))
         }
         "TOROIDAL_SURFACE" => {
             let f = placement()?;
-            let (big, small) = (
-                length(cx, p.get(2), "major radius")?,
-                length(cx, p.get(3), "minor radius")? + offset,
-            );
+            let (big, small) = (length(cx, p.get(2), "major radius")?, length(cx, p.get(3), "minor radius")? + offset);
             if small <= 0.0 || big < 0.0 {
                 return Err("bad torus radii".into());
             }
             // Seam edges either run around the axis (constant tube angle) or around the tube
             // (constant azimuth); each fixes one parameter seam.
-            let tube_seam: Vec<mt::Point3> = seam
-                .iter()
-                .copied()
-                .filter(|p| common_angle(std::iter::once(tube_angle(&f, big, *p))).is_some())
-                .collect();
+            let tube_seam: Vec<mt::Point3> =
+                seam.iter().copied().filter(|p| common_angle(std::iter::once(tube_angle(&f, big, *p))).is_some()).collect();
             let phis_seam = common_angle(tube_seam.iter().map(|p| tube_angle(&f, big, *p)));
-            let az_seam: Vec<mt::Point3> = if phis_seam.is_some() {
-                Vec::new()
-            } else {
-                seam.to_vec()
-            };
+            let az_seam: Vec<mt::Point3> = if phis_seam.is_some() { Vec::new() } else { seam.to_vec() };
             let f = seam_frame(&f, extent, &az_seam);
             let phis: Vec<f64> = extent.iter().map(|p| tube_angle(&f, big, *p)).collect();
             let phi0 = match (phis_seam, largest_gap(&phis)) {
@@ -1649,41 +1234,16 @@ pub(crate) fn surface(
                 (None, Some((m, _))) => m,
                 (None, None) => 0.0,
             };
-            let tube = Frame {
-                o: f.at(big, 0.0, 0.0),
-                x: f.x,
-                y: f.z,
-                z: -f.y,
-            };
+            let tube = Frame { o: f.at(big, 0.0, 0.0), x: f.x, y: f.z, z: -f.y };
             let circle = conic_arc(&tube, small, small, phi0, TAU);
             let u0 = circle.range_tuple().0;
             let outward = f.x * phi0.cos() + f.z * phi0.sin();
-            Ok(revolved_oriented(
-                mt::Curve::NurbsCurve(circle),
-                f.o,
-                f.z,
-                u0,
-                outward * sign,
-            ))
+            Ok(revolved_oriented(mt::Curve::NurbsCurve(circle), f.o, f.z, u0, outward * sign))
         }
-        "B_SPLINE_SURFACE_WITH_KNOTS"
-        | "BEZIER_SURFACE"
-        | "UNIFORM_SURFACE"
-        | "QUASI_UNIFORM_SURFACE" => bspline_surface(cx, e).map(flip),
+        "B_SPLINE_SURFACE_WITH_KNOTS" | "BEZIER_SURFACE" | "UNIFORM_SURFACE" | "QUASI_UNIFORM_SURFACE" => bspline_surface(cx, e).map(flip),
         "SURFACE_OF_REVOLUTION" => {
-            let g = curve(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("revolution without profile")?,
-                depth + 1,
-            )?;
-            let (o, axis) = axis1(
-                cx,
-                p.get(2)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("revolution without axis")?,
-            )?;
+            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("revolution without profile")?, depth + 1)?;
+            let (o, axis) = axis1(cx, p.get(2).and_then(Param::as_ref_id).ok_or("revolution without axis")?)?;
             let profile = match &g {
                 CurveGeo::Line { p, d } => revolved_line(*p, *d, o, axis, extent)?,
                 _ => bounded_curve(&g, extent)?,
@@ -1694,21 +1254,9 @@ pub(crate) fn surface(
             Ok(revolved(profile, o, -axis * sign))
         }
         "SURFACE_OF_LINEAR_EXTRUSION" => {
-            let g = curve(
-                cx,
-                p.get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("extrusion without profile")?,
-                depth + 1,
-            )?;
+            let g = curve(cx, p.get(1).and_then(Param::as_ref_id).ok_or("extrusion without profile")?, depth + 1)?;
             let (_, v) = ent_of(cx, p.get(2), "extrusion vector")?;
-            let d = direction(
-                cx,
-                v.params()
-                    .get(1)
-                    .and_then(Param::as_ref_id)
-                    .ok_or("VECTOR without direction")?,
-            )?;
+            let d = direction(cx, v.params().get(1).and_then(Param::as_ref_id).ok_or("VECTOR without direction")?)?;
             let profile = match &g {
                 CurveGeo::Conic { f, a, b } if d.dot(f.z).abs() > 1e-12 => {
                     // Keep the closed profile's parameter seam outside the trim. Otherwise a
@@ -1720,19 +1268,14 @@ pub(crate) fn surface(
                         (q.dot(f.y) / b).atan2(q.dot(f.x) / a)
                     };
                     let start = common_angle(seam.iter().map(angle))
-                        .or_else(|| {
-                            largest_gap(&extent.iter().map(angle).collect::<Vec<_>>())
-                                .map(|(mid, _)| mid)
-                        })
+                        .or_else(|| largest_gap(&extent.iter().map(angle).collect::<Vec<_>>()).map(|(mid, _)| mid))
                         .unwrap_or(0.0);
                     mt::Curve::NurbsCurve(conic_arc(f, *a, *b, start, TAU))
                 }
                 _ => bounded_curve(&g, extent)?,
             };
             let nurbs: mt::NurbsCurve<mt::Vector4> = match profile {
-                mt::Curve::Line(l) => {
-                    mt::BSplineCurve::new(mt::KnotVec::bezier_knot(1), vec![l.0, l.1]).into()
-                }
+                mt::Curve::Line(l) => mt::BSplineCurve::new(mt::KnotVec::bezier_knot(1), vec![l.0, l.1]).into(),
                 mt::Curve::BSplineCurve(c) => c.into(),
                 mt::Curve::NurbsCurve(c) => c,
                 mt::Curve::IntersectionCurve(_) => {
@@ -1740,43 +1283,20 @@ pub(crate) fn surface(
                 }
             };
             let (t0, t1) = nurbs.range_tuple();
-            let profile: Vec<mt::Point3> = (0..=32)
-                .map(|i| nurbs.subs(t0 + (t1 - t0) * i as f64 / 32.0))
-                .collect();
+            let profile: Vec<mt::Point3> = (0..=32).map(|i| nurbs.subs(t0 + (t1 - t0) * i as f64 / 32.0)).collect();
             let (plo, phi) = span_along(&profile, mt::Point3::new(0.0, 0.0, 0.0), d);
             let (elo, ehi) = span_along(extent, mt::Point3::new(0.0, 0.0, 0.0), d);
             let (lo, hi) = (elo - phi, ehi - plo);
             let bsp = nurbs.into_non_rationalized();
-            let shift = |w: &mt::Vector4, s: f64| {
-                mt::Vector4::new(
-                    w.x + d.x * s * w.w,
-                    w.y + d.y * s * w.w,
-                    w.z + d.z * s * w.w,
-                    w.w,
-                )
-            };
-            let ctrl: Vec<Vec<mt::Vector4>> = bsp
-                .control_points()
-                .iter()
-                .map(|w| vec![shift(w, lo), shift(w, hi)])
-                .collect();
-            let s = mt::BSplineSurface::try_new(
-                (bsp.knot_vec().clone(), mt::KnotVec::bezier_knot(1)),
-                ctrl,
-            )
-            .map_err(|e| format!("extrusion: {e}"))?;
+            let shift = |w: &mt::Vector4, s: f64| mt::Vector4::new(w.x + d.x * s * w.w, w.y + d.y * s * w.w, w.z + d.z * s * w.w, w.w);
+            let ctrl: Vec<Vec<mt::Vector4>> = bsp.control_points().iter().map(|w| vec![shift(w, lo), shift(w, hi)]).collect();
+            let s =
+                mt::BSplineSurface::try_new((bsp.knot_vec().clone(), mt::KnotVec::bezier_knot(1)), ctrl).map_err(|e| format!("extrusion: {e}"))?;
             Ok(flip(mt::Surface::NurbsSurface(mt::NurbsSurface::new(s))))
         }
-        "RECTANGULAR_TRIMMED_SURFACE" | "CURVE_BOUNDED_SURFACE" => surface(
-            cx,
-            p.get(1)
-                .and_then(Param::as_ref_id)
-                .ok_or("trimmed surface without basis")?,
-            extent,
-            seam,
-            sense,
-            depth + 1,
-        ),
+        "RECTANGULAR_TRIMMED_SURFACE" | "CURVE_BOUNDED_SURFACE" => {
+            surface(cx, p.get(1).and_then(Param::as_ref_id).ok_or("trimmed surface without basis")?, extent, seam, sense, depth + 1)
+        }
         n => Err(format!("unsupported surface {n}")),
     }
 }
