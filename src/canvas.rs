@@ -3353,6 +3353,10 @@ mod perf;
 mod numeric_tests;
 
 #[cfg(test)]
+#[path = "canvas_wire_hit_contract_tests.rs"]
+mod wire_hit_contract_tests;
+
+#[cfg(test)]
 mod keyboard_zoom_tests {
     use super::*;
 
