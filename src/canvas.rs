@@ -5806,3 +5806,122 @@ mod japanese_gcode_camera_tests {
         assert_eq!(middle_zoom, before_middle_zoom);
     }
 }
+
+#[cfg(test)]
+mod fit_extents_contract_tests {
+    use super::*;
+
+    fn viewport(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(egui::pos2(73., 41.), egui::vec2(width, height))
+    }
+
+    fn projected_bounds(project: &Project, rect: Rect) -> Rect {
+        let mut bounds = Rect::NOTHING;
+        for node in &project.graph.nodes {
+            let origin = to_screen(node.position, rect, project.pan, project.zoom);
+            bounds = bounds.union(Rect::from_min_size(
+                origin,
+                node_size(node) * project.zoom,
+            ));
+        }
+        bounds
+    }
+
+    fn assert_margin(bounds: Rect, rect: Rect, x: f32, y: f32) {
+        let epsilon = 0.02;
+        assert!(bounds.is_positive());
+        assert!(bounds.min.x >= rect.min.x + x - epsilon, "{bounds:?}");
+        assert!(bounds.max.x <= rect.max.x - x + epsilon, "{bounds:?}");
+        assert!(bounds.min.y >= rect.min.y + y - epsilon, "{bounds:?}");
+        assert!(bounds.max.y <= rect.max.y - y + epsilon, "{bounds:?}");
+        assert!(bounds.center().distance(rect.center()) < epsilon);
+    }
+
+    #[test]
+    fn fit_extents_contract_normal_frame_preserves_graph_and_selection() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [-2400., -1000.]).unwrap();
+        let last = graph.add(NodeKind::Add, [2300., 800.]).unwrap();
+        graph.add(NodeKind::Reroute, [-1200., 500.]).unwrap();
+        graph.connect(first, last, "a").unwrap();
+        let mut project = Project::new("extents fixture", graph.clone());
+        project.pan = [999., -222.];
+        project.zoom = 2.;
+        let mut canvas = GraphCanvas::default();
+        canvas.selected.insert(first);
+        canvas.fit_requested = true;
+        let ctx = egui::Context::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport(900., 550.)),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    canvas.show(ui, &mut project, None, false);
+                });
+            },
+        );
+        let rect = canvas.last_rect.unwrap();
+        assert_margin(projected_bounds(&project, rect), rect, 24., 32.);
+        assert!(!canvas.fit_requested);
+        assert_eq!(project.graph, graph);
+        assert_eq!(canvas.selected, BTreeSet::from([first]));
+        let before = (project.pan, project.zoom);
+        canvas.fit(&mut project, rect);
+        assert_eq!((project.pan, project.zoom), before);
+    }
+
+    #[test]
+    fn fit_extents_contract_floor_boundary_preserves_padding() {
+        let rect = viewport(640., 360.);
+        // Exactly 5920 x 2960 world units at 10% leave 24/32 logical
+        // points on each side. The asymmetric origin must not shift the fit.
+        let bounds = Rect::from_min_size(
+            egui::pos2(-3200., -1700.),
+            egui::vec2(5920., 2960.),
+        );
+        let (pan, zoom) = fit_transform(bounds, rect);
+        let origin = to_screen([bounds.min.x, bounds.min.y], rect, pan, zoom);
+        let actual = Rect::from_min_size(origin, bounds.size() * zoom);
+        assert!((zoom - 0.1).abs() < 0.0001);
+        assert_margin(actual, rect, 24., 32.);
+    }
+
+    #[test]
+    fn fit_extents_contract_empty_graph_restores_defaults() {
+        let mut project = Project::new("empty extents", Graph::default());
+        project.pan = [-321., 654.];
+        project.zoom = 2.;
+        let canvas = GraphCanvas::default();
+        canvas.fit(&mut project, viewport(640., 360.));
+        assert_eq!((project.pan, project.zoom), ([40., 60.], 1.));
+        assert!(project.graph.nodes.is_empty());
+        assert!(project.validate().is_ok());
+    }
+
+    #[test]
+    #[ignore = "known 10% fit floor clips distant nodes on current main; see #1847 and #1853"]
+    fn fit_extents_contract_distant_nodes_should_keep_padding() {
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Number, [-100_000., -100_000.]).unwrap();
+        graph.add(NodeKind::Add, [100_000., 100_000.]).unwrap();
+        let mut project = Project::new("distant extents", graph);
+        let rect = viewport(640., 360.);
+        GraphCanvas::default().fit(&mut project, rect);
+        assert_margin(projected_bounds(&project, rect), rect, 24., 32.);
+        assert!(project.validate().is_ok());
+    }
+
+    #[test]
+    #[ignore = "known 10% fit floor clips regular cards in a tiny canvas; see #1847 and #1853"]
+    fn fit_extents_contract_large_card_should_fit_tiny_canvas() {
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Add, [-400., -200.]).unwrap();
+        let mut project = Project::new("large card extents", graph);
+        let rect = viewport(20., 20.);
+        GraphCanvas::default().fit(&mut project, rect);
+        assert_margin(projected_bounds(&project, rect), rect, 1., 1.);
+        assert!(project.validate().is_ok());
+    }
+}
