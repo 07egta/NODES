@@ -1,5 +1,6 @@
-//! Source-token audit of the legacy Dark canvas and its adjacent controls.
-//! No production UI or palette changes; this is not a pixel/GUI capture.
+//! Supplemental native-style audit for the legacy Dark theme.
+//! #2024 owns the canvas semantic-pair/source-anchor fixture.
+//! No production UI changes; this is not a pixel/GUI capture.
 
 // Use the actual application palette without adding a module to src/theme.rs.
 // Unused production helpers are expected in this independent test target.
@@ -45,14 +46,10 @@ fn dark_context() -> Context {
 
 fn audit(pairs: &[Pair], enforce: bool) {
     let mut below = Vec::new();
-    for &Pair {
-        label,
-        foreground,
-        background,
-        minimum,
-    } in pairs
-    {
-        let ratio = contrast(foreground, background);
+    for pair in pairs {
+        let label = pair.label;
+        let minimum = pair.minimum;
+        let ratio = contrast(pair.foreground, pair.background);
         assert!(ratio.is_finite(), "{label}: non-finite ratio");
         println!("{label}: {ratio:.3}:1 (target {minimum}:1)");
         if ratio < minimum {
@@ -65,45 +62,14 @@ fn audit(pairs: &[Pair], enforce: bool) {
     }
 }
 
-// The outer/inner sides of the actual canvas card and reroute outline, the
-// minimap plate, and the actual idle egui widget stroke/fill tokens.
-// The line/panel pair is a separator-token proxy, not a screenshot.
-fn boundary_pairs(visuals: &Visuals) -> [Pair; 8] {
+// Additional pairs not covered by #2024's source-token canvas fixture:
+// the minimap and live egui idle control boundary.
+fn boundary_pairs(visuals: &Visuals) -> [Pair; 3] {
     [
-        Pair {
-            label: "node outline / canvas",
-            foreground: theme::card_border(),
-            background: theme::canvas_bg(),
-            minimum: 3.0,
-        },
-        Pair {
-            label: "node outline / card",
-            foreground: theme::card_border(),
-            background: theme::card_bg(),
-            minimum: 3.0,
-        },
-        Pair {
-            label: "node outline / off card",
-            foreground: theme::card_border(),
-            background: theme::card_off_bg(),
-            minimum: 3.0,
-        },
         Pair {
             label: "minimap outline / panel",
             foreground: theme::card_border(),
             background: theme::panel_bg(),
-            minimum: 3.0,
-        },
-        Pair {
-            label: "separator token / panel",
-            foreground: theme::line(),
-            background: theme::panel_bg(),
-            minimum: 3.0,
-        },
-        Pair {
-            label: "separator token / workspace",
-            foreground: theme::line(),
-            background: theme::workspace_bg(),
             minimum: 3.0,
         },
         Pair {
@@ -128,72 +94,12 @@ fn legacy_dark_contrast_oracle_sanity() {
 }
 
 #[test]
-fn legacy_dark_text_and_selection() {
+fn legacy_dark_live_selection() {
     let ctx = dark_context();
     let style = ctx.style();
     let visuals = &style.visuals;
     audit(
         &[
-            Pair {
-                label: "canvas ink",
-                foreground: theme::ink(),
-                background: theme::canvas_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "workspace ink",
-                foreground: theme::ink(),
-                background: theme::workspace_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "toolbar ink",
-                foreground: theme::ink(),
-                background: theme::toolbar_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "status muted",
-                foreground: theme::muted(),
-                background: theme::status_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "off node label",
-                foreground: theme::muted(),
-                background: theme::card_off_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "card muted",
-                foreground: theme::muted(),
-                background: theme::card_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "linked label",
-                foreground: theme::teal(),
-                background: theme::card_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "error label",
-                foreground: theme::error(),
-                background: theme::card_bg(),
-                minimum: 4.5,
-            },
-            Pair {
-                label: "selected outline / canvas",
-                foreground: theme::teal(),
-                background: theme::canvas_bg(),
-                minimum: 3.0,
-            },
-            Pair {
-                label: "selected outline / off card",
-                foreground: theme::teal(),
-                background: theme::card_off_bg(),
-                minimum: 3.0,
-            },
             Pair {
                 label: "egui selection stroke / fill",
                 foreground: visuals.selection.stroke.color,
@@ -209,18 +115,12 @@ fn legacy_dark_text_and_selection() {
 fn legacy_dark_boundary_report() {
     let ctx = dark_context();
     audit(&boundary_pairs(&ctx.style().visuals), false);
-    // These are advisory surface/state comparisons, not standalone WCAG gates.
-    // In particular, selection has an existing 2pt vs 1pt canvas outline.
-    for (label, a, b) in [
-        ("normal card / canvas", theme::card_bg(), theme::canvas_bg()),
-        ("off card / normal card", theme::card_off_bg(), theme::card_bg()),
-        ("panel / workspace", theme::panel_bg(), theme::workspace_bg()),
-        ("toolbar / workspace", theme::toolbar_bg(), theme::workspace_bg()),
-        ("status / workspace", theme::status_bg(), theme::workspace_bg()),
-        ("selected / ordinary outline", theme::teal(), theme::card_border()),
-    ] {
-        println!("{label}: {:.3}:1 (advisory)", contrast(a, b));
-    }
+    // Advisory: brightening ordinary outlines reduces their color-only
+    // difference from selected outlines. The existing stroke widths differ.
+    println!(
+        "selected / ordinary outline: {:.3}:1 (advisory)",
+        contrast(theme::teal(), theme::card_border())
+    );
 }
 
 // Main has known weak edges. Keep the baseline report runnable in the normal
