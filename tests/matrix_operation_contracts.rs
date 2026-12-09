@@ -169,7 +169,10 @@ fn new_nodes_are_registered_and_evaluated_as_branch_lists() {
         assert!(node_access::uses_list_access(kind));
         assert_eq!(node_access::for_input(kind, 0), Some(InputAccess::List));
     }
-    assert_eq!(node_access::for_input(MatrixAdd, 1), Some(InputAccess::List));
+    assert_eq!(
+        node_access::for_input(MatrixAdd, 1),
+        Some(InputAccess::List)
+    );
     assert_eq!(
         node_access::for_input(MatrixAdd, 2),
         Some(InputAccess::FirstItem)

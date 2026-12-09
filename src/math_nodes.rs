@@ -1672,7 +1672,11 @@ fn determinant_power(exponent: i32) -> f64 {
 /// A computed zero pivot gives zero, while a nonrepresentable nonzero
 /// determinant or an unsafe intermediate produces an explicit error.
 /// This is an approximate f64 determinant, not an exact rank oracle.
-fn matrix_determinant(mut a: Vec<f64>, size: usize, stop: &dyn Fn() -> bool) -> Result<f64, String> {
+fn matrix_determinant(
+    mut a: Vec<f64>,
+    size: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<f64, String> {
     matrix_shape(&a, size, size)?;
     let mut exponent = 0;
     let mut fraction = 1.0;
