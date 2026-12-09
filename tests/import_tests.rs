@@ -811,7 +811,10 @@ mod external_references {
         assert_eq!(restored.manifest_json().unwrap(), bytes);
         assert_eq!(restored.get(child).unwrap().parent(), Some(parent));
         assert_eq!(restored.get(child).unwrap().mode(), ReferenceMode::Mesh);
-        assert_eq!(restored.get(child).unwrap().state(), &ReferenceState::Unloaded);
+        assert_eq!(
+            restored.get(child).unwrap().state(),
+            &ReferenceState::Unloaded
+        );
         assert!(restored.get(child).unwrap().last_good().is_none());
         assert!(matches!(
             restored.reload(child, &|| false),
