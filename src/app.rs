@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cold_open;
 mod gui_ipc;
+mod save_conflict;
 
 struct ComputeRequest {
     revision: u64,
@@ -309,6 +310,7 @@ pub struct NodesApp {
     last_submit: Instant,
     file_path: Option<PathBuf>,
     file_source_bytes: Option<Vec<u8>>,
+    save_conflict: Option<save_conflict::Conflict>,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -503,6 +505,7 @@ impl NodesApp {
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
             file_source_bytes,
+            save_conflict: None,
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -794,6 +797,9 @@ impl NodesApp {
         }
     }
     fn save(&mut self, save_as: bool) -> bool {
+        if self.save_conflict.is_some() {
+            return false;
+        }
         if save_as || self.file_path.is_none() {
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
@@ -808,6 +814,9 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
+        if self.save_conflict.is_some() {
+            return false;
+        }
         let current = self.file_path.as_ref().is_some_and(|open| {
             open == &path
                 || open
@@ -834,6 +843,13 @@ impl NodesApp {
                 Err(e) => Err(format!("保存先を確認できませんでした: {e}")),
             }
         };
+        if result.is_err() && current && self.capture_save_conflict(&path) {
+            return false;
+        }
+        self.finish_save(path, result)
+    }
+
+    fn finish_save(&mut self, path: PathBuf, result: Result<Vec<u8>, String>) -> bool {
         match result {
             Ok(bytes) => {
                 self.file_path = Some(path);
@@ -863,6 +879,9 @@ impl NodesApp {
     }
 
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.save_conflict.is_some() {
+            return;
+        }
         self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
@@ -975,7 +994,7 @@ impl NodesApp {
                             if let Some(action) = self.after_save.take() {
                                 self.perform(action, ctx);
                             }
-                        } else {
+                        } else if self.save_conflict.is_none() {
                             self.after_save = None;
                         }
                     }
@@ -2749,6 +2768,7 @@ impl NodesApp {
             || self.suppress_history
             || self.edits.gesture.is_some()
             || self.confirm_action.is_some()
+            || self.save_conflict.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
@@ -3493,6 +3513,7 @@ impl NodesApp {
     }
     fn coordinate_popup_allowed(&self) -> bool {
         self.confirm_action.is_none()
+            && self.save_conflict.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && self.file_picker.is_none()
@@ -4394,7 +4415,7 @@ impl NodesApp {
             self.confirm_action = None;
             if self.save(false) {
                 self.perform(action, ctx);
-            } else if self.file_picker.is_some() {
+            } else if self.file_picker.is_some() || self.save_conflict.is_some() {
                 self.after_save = Some(action);
             }
         } else if discard {
@@ -4567,6 +4588,7 @@ impl eframe::App for NodesApp {
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
         if self.confirm_action.is_none()
+            && self.save_conflict.is_none()
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
@@ -4601,6 +4623,7 @@ impl eframe::App for NodesApp {
         // A dialog or native close can arrive after the palette was opened.
         // Do not let its explicit Enter/Escape routing run behind the dialog.
         if self.confirm_action.is_some()
+            || self.save_conflict.is_some()
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
@@ -4664,6 +4687,7 @@ impl eframe::App for NodesApp {
         self.recovery_dialog(ctx);
         if !showing_recovery
             && self.confirm_action.is_none()
+            && self.save_conflict.is_none()
             && self.file_picker.is_none()
             && let Some(failure) = &self.external_open_failure
             && let Some(action) = failure.show(ctx)
@@ -4678,6 +4702,9 @@ impl eframe::App for NodesApp {
         // decide which project receives the geometry or discard the new node.
         let mut project_drops = Vec::new();
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if self.save_conflict.is_some() {
+                break;
+            }
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
                     // The drop itself carries no position; the last pointer position is used.
@@ -4691,7 +4718,7 @@ impl eframe::App for NodesApp {
             }
         }
         for path in project_drops {
-            if self.confirm_action.is_some() {
+            if self.confirm_action.is_some() || self.save_conflict.is_some() {
                 break;
             }
             self.request(PendingAction::Open(path), ctx);
@@ -4727,6 +4754,7 @@ impl eframe::App for NodesApp {
         let save_shortcut = save_shortcut.filter(|_| {
             !self.replaced_document_this_frame
                 && self.confirm_action.is_none()
+                && self.save_conflict.is_none()
                 && self.file_picker.is_none()
         });
         if save_shortcut.is_some() {
@@ -4754,6 +4782,8 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
+        let conflict_owns_close = self.save_conflict.is_some();
+        self.save_conflict_dialog(ctx);
         if let Some((text, error, start)) = &self.toast
             && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
         {
@@ -4781,10 +4811,14 @@ impl eframe::App for NodesApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            if self.dirty {
+            if conflict_owns_close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_action = Some(PendingAction::Exit);
+            } else {
+                self.apply_departing_gcode_drafts(ctx);
+                if self.dirty {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.confirm_action = Some(PendingAction::Exit);
+                }
             }
         }
         self.save_recovery();
