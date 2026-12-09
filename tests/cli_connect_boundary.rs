@@ -180,11 +180,7 @@ fn rejected_connections_preserve_in_place_and_separate_destinations() {
             vec![wire("1", "3", "a"), wire("0", "3", "a")],
             "duplicate input connection edit",
         ),
-        (
-            "self cycle",
-            vec![wire("3", "3", "a")],
-            "循環",
-        ),
+        ("self cycle", vec![wire("3", "3", "a")], "循環"),
         (
             "back edge across two nodes",
             vec![wire("4", "3", "a")],
