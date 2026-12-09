@@ -8,23 +8,42 @@ fn no() -> bool {
 
 fn cube(o: [f64; 3], d: [f64; 3]) -> Mesh {
     let vertices = [
-        [0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.],
-        [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.],
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [1., 1., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [1., 0., 1.],
+        [1., 1., 1.],
+        [0., 1., 1.],
     ]
     .map(|p| std::array::from_fn(|i| o[i] + p[i] * d[i]))
     .to_vec();
     let triangles = vec![
-        [0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7],
-        [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5],
-        [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7],
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [1, 2, 6],
+        [1, 6, 5],
+        [2, 3, 7],
+        [2, 7, 6],
+        [3, 0, 4],
+        [3, 4, 7],
     ];
-    Mesh { vertices, triangles }
+    Mesh {
+        vertices,
+        triangles,
+    }
 }
 
 fn join(mut a: Mesh, b: Mesh) -> Mesh {
     let offset = a.vertices.len() as u32;
     a.vertices.extend(b.vertices);
-    a.triangles.extend(b.triangles.into_iter().map(|t| t.map(|v| v + offset)));
+    a.triangles
+        .extend(b.triangles.into_iter().map(|t| t.map(|v| v + offset)));
     a
 }
 
@@ -49,7 +68,11 @@ fn normal_box_and_floor_exclusion() {
     assert_eq!(&r[20..23], &[10.; 3]);
     assert_eq!(r[23], 1.);
     assert!((r[24] - 1000.).abs() < 1e-8);
-    assert!(risk_faces(&value(mesh), Settings::default(), &no).unwrap().is_empty());
+    assert!(
+        risk_faces(&value(mesh), Settings::default(), &no)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -85,8 +108,12 @@ fn thin_layer_and_direction_change_warnings() {
     assert_eq!(thin[0], 1.);
     assert_eq!(thin[27], 1.);
     assert!((thin[15] - 0.3).abs() < 1e-8);
-    let settings = Settings { tilt_deg: 45., overhang_deg: 30., bed_mm: [12.; 3],
-        ..Settings::default() };
+    let settings = Settings {
+        tilt_deg: 45.,
+        overhang_deg: 30.,
+        bed_mm: [12.; 3],
+        ..Settings::default()
+    };
     let mesh = cube([0.; 3], [10.; 3]);
     let r = report(mesh.clone(), settings);
     let ids = risk_faces(&value(mesh), settings, &no).unwrap();
@@ -95,7 +122,13 @@ fn thin_layer_and_direction_change_warnings() {
     assert!(ids.windows(2).all(|w| w[0] < w[1]));
     assert!((r[20] - 10. * 2f64.sqrt()).abs() < 1e-8);
     assert_eq!(r[23], 0.);
-    let r = report(cube([0.; 3], [10.; 3]), Settings { layer_mm: 0.35, ..Settings::default() });
+    let r = report(
+        cube([0.; 3], [10.; 3]),
+        Settings {
+            layer_mm: 0.35,
+            ..Settings::default()
+        },
+    );
     assert_eq!(r[26], 1.);
     assert_eq!(r[0], 1.);
 }
@@ -109,7 +142,10 @@ fn separated_small_shells_contacts_and_nesting() {
     assert_eq!(r[14], 1.);
     assert_eq!(r[28], 1.);
     assert!((r[24] - 1000.004).abs() < 1e-7);
-    let r = report(join(a.clone(), cube([5.; 3], [10.; 3])), Settings::default());
+    let r = report(
+        join(a.clone(), cube([5.; 3], [10.; 3])),
+        Settings::default(),
+    );
     assert!(r[11] > 0.);
     assert_eq!(r[0], 2.);
     assert_eq!(r[24], -1.);
@@ -122,7 +158,17 @@ fn separated_small_shells_contacts_and_nesting() {
 #[test]
 fn bad_inputs_cancellation_and_solid_preview() {
     let mesh = value(cube([0.; 3], [10.; 3]));
-    assert!(analyze(&mesh, Settings { nozzle_mm: f64::NAN, ..Settings::default() }, &no).is_err());
+    assert!(
+        analyze(
+            &mesh,
+            Settings {
+                nozzle_mm: f64::NAN,
+                ..Settings::default()
+            },
+            &no
+        )
+        .is_err()
+    );
     assert!(analyze(&mesh, Settings::default(), &|| true).is_err());
     assert!(risk_faces(&mesh, Settings::default(), &|| true).is_err());
     let mut broken = cube([0.; 3], [10.; 3]);
@@ -140,14 +186,23 @@ fn example_catalog_serialization_and_evaluation() {
     for kind in [NodeKind::PrintPreflight, NodeKind::PrintRiskFaces] {
         assert!(NodeKind::all().contains(&kind));
         assert!(nodes::graph_api::permitted(kind));
-        assert_eq!(serde_json::from_str::<NodeKind>(&serde_json::to_string(&kind).unwrap()).unwrap(), kind);
+        assert_eq!(
+            serde_json::from_str::<NodeKind>(&serde_json::to_string(&kind).unwrap()).unwrap(),
+            kind
+        );
     }
-    let project: nodes::persistence::Project =
-        serde_json::from_str(include_str!("../examples/mesh-fabrication/print-preflight.morph")).unwrap();
+    let project: nodes::persistence::Project = serde_json::from_str(include_str!(
+        "../examples/mesh-fabrication/print-preflight.morph"
+    ))
+    .unwrap();
     project.validate().unwrap();
     let evaluation = nodes::engine::Evaluator::default().evaluate(&project.graph, &no);
     for id in [1, 3, 4] {
-        assert!(evaluation.outputs[&id].is_ok(), "{:?}", evaluation.outputs[&id]);
+        assert!(
+            evaluation.outputs[&id].is_ok(),
+            "{:?}",
+            evaluation.outputs[&id]
+        );
     }
     for id in [1, 3] {
         let output = evaluation.outputs[&id].as_ref().unwrap();
@@ -168,7 +223,10 @@ fn exact_brep_preview_and_json_unknowns() {
     let encoded = serde_json::to_string(&r.to_json()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(json["schema_version"], 1);
-    assert_eq!(json["fields"].as_object().unwrap().len(), REPORT_FIELDS.len());
+    assert_eq!(
+        json["fields"].as_object().unwrap().len(),
+        REPORT_FIELDS.len()
+    );
     assert!(json["fields"]["estimated_volume_mm3"].is_null());
     assert_eq!(json["fields"]["status"], 2.);
     assert!(!json["notes"].as_array().unwrap().is_empty());

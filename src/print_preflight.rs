@@ -11,13 +11,35 @@ const UNKNOWN: f64 = -1.;
 const MAX_BOX_COMPARISONS: usize = 32_768;
 const PLATE_TOLERANCE: f64 = 1e-6;
 pub const REPORT_FIELDS: [&str; 29] = [
-    "status", "source", "indexed_closed", "boundary_edges", "nonmanifold_edges",
-    "nonmanifold_vertices", "orientation_conflicts", "duplicate_faces", "degenerate_faces",
-    "isolated_vertices", "duplicate_vertices", "nonadjacent_contacts", "shells",
-    "nonpositive_shells", "small_shells", "sampled_wall_mm", "wall_samples",
-    "target_wall_mm", "overhang_faces", "overhang_area_percent", "size_x_mm",
-    "size_y_mm", "size_z_mm", "fits", "estimated_volume_mm3", "brep_closed",
-    "high_layer_ratio", "sampled_thin_wall", "raised_shells",
+    "status",
+    "source",
+    "indexed_closed",
+    "boundary_edges",
+    "nonmanifold_edges",
+    "nonmanifold_vertices",
+    "orientation_conflicts",
+    "duplicate_faces",
+    "degenerate_faces",
+    "isolated_vertices",
+    "duplicate_vertices",
+    "nonadjacent_contacts",
+    "shells",
+    "nonpositive_shells",
+    "small_shells",
+    "sampled_wall_mm",
+    "wall_samples",
+    "target_wall_mm",
+    "overhang_faces",
+    "overhang_area_percent",
+    "size_x_mm",
+    "size_y_mm",
+    "size_z_mm",
+    "fits",
+    "estimated_volume_mm3",
+    "brep_closed",
+    "high_layer_ratio",
+    "sampled_thin_wall",
+    "raised_shells",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -278,13 +300,26 @@ pub fn analyze(
     v[26] = u8::from(settings.layer_mm > 0.8 * settings.nozzle_mm) as f64;
 
     if let Some(contacts) = recover(
-        nonadjacent_contacts(mesh, stop), &mut notes, "自己接触", stop,
+        nonadjacent_contacts(mesh, stop),
+        &mut notes,
+        "自己接触",
+        stop,
     )? {
         v[11] = contacts as f64;
     }
     if let Some((count, area)) = recover(
-        overhangs(mesh, frame, origin, outer.lo[2], settings.overhang_deg, stop, |_| Ok(())),
-        &mut notes, "張り出し", stop,
+        overhangs(
+            mesh,
+            frame,
+            origin,
+            outer.lo[2],
+            settings.overhang_deg,
+            stop,
+            |_| Ok(()),
+        ),
+        &mut notes,
+        "張り出し",
+        stop,
     )? {
         v[18] = count as f64;
         v[19] = area.clamp(0., 100.);
@@ -358,7 +393,10 @@ pub fn analyze(
 
     if eligible
         && let Some((wall, samples)) = recover(
-            sampled_thickness(mesh, settings.samples, stop), &mut notes, "肉厚サンプル", stop,
+            sampled_thickness(mesh, settings.samples, stop),
+            &mut notes,
+            "肉厚サンプル",
+            stop,
         )?
     {
         v[15] = wall;
@@ -393,7 +431,8 @@ pub fn analyze(
         0.
     };
     if source_kind != 0. {
-        notes.push("B-rep は既存の表示/STL 三角形近似を検査。解析曲面の保証ではありません。".into());
+        notes
+            .push("B-rep は既存の表示/STL 三角形近似を検査。解析曲面の保証ではありません。".into());
     }
     notes.push("最小肉厚・微小突起・支持・造形成功を保証する検査ではありません。".into());
     cancelled(stop)?;
@@ -416,7 +455,13 @@ pub fn risk_faces(
     let outer = bounds(mesh, frame, origin, stop)?;
     let mut faces = Vec::new();
     overhangs(
-        mesh, frame, origin, outer.lo[2], settings.overhang_deg, stop, |j| {
+        mesh,
+        frame,
+        origin,
+        outer.lo[2],
+        settings.overhang_deg,
+        stop,
+        |j| {
             if faces.len() >= MAX_ITEMS {
                 return Err("張り出し面番号が出力上限を超えました。".into());
             }
@@ -444,7 +489,9 @@ static PREFLIGHT: NodeSpec = NodeSpec {
         n("bed_x", "造形X mm", 180., 0.01, 10000., 1.),
         n("bed_y", "造形Y mm", 180., 0.01, 10000., 1.),
         n("bed_z", "造形Z mm", 180., 0.01, 10000., 1.),
-        TILT, AZIMUTH, ANGLE,
+        TILT,
+        AZIMUTH,
+        ANGLE,
         i("samples", "肉厚サンプル数", 64., 1., 512.),
     ],
     output: DataType::Number,
@@ -486,7 +533,10 @@ pub fn run(kind: NodeKind, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<
                 samples: samples as usize,
             };
             Ok(analyze(value, settings, stop)?
-                .values.into_iter().map(Value::Number).collect())
+                .values
+                .into_iter()
+                .map(Value::Number)
+                .collect())
         }
         NodeKind::PrintRiskFaces => {
             let settings = Settings {
@@ -496,7 +546,9 @@ pub fn run(kind: NodeKind, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<
                 ..Settings::default()
             };
             Ok(risk_faces(value, settings, stop)?
-                .into_iter().map(|id| Value::Number(id as f64)).collect())
+                .into_iter()
+                .map(|id| Value::Number(id as f64))
+                .collect())
         }
         _ => Err("造形診断ノードが不明です。".into()),
     }
