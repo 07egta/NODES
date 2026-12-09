@@ -7,10 +7,8 @@ fn request(bytes: &[u8]) -> graph_api::Request {
 
 #[test]
 fn rejected_mixed_destructive_batch_preserves_complete_graph() {
-    let mut project = graph_api::build(&request(include_bytes!(
-        "../examples/interop/ai-add.json"
-    )))
-    .unwrap();
+    let mut project =
+        graph_api::build(&request(include_bytes!("../examples/interop/ai-add.json"))).unwrap();
     let before = serde_json::to_vec(&project).unwrap();
     for bytes in [
         br#"{"api_version":1,"edits":[{"op":"remove","node":"0"},{"op":"set","node":"0","input":"value","value":9}]}"#.as_slice(),
@@ -26,10 +24,8 @@ fn rejected_mixed_destructive_batch_preserves_complete_graph() {
 fn raw_api_is_not_an_authorization_boundary() {
     // Positive control and known integration gap, not a security success:
     // the low-level API accepts a valid deletion without an approval token.
-    let mut project = graph_api::build(&request(include_bytes!(
-        "../examples/interop/ai-add.json"
-    )))
-    .unwrap();
+    let mut project =
+        graph_api::build(&request(include_bytes!("../examples/interop/ai-add.json"))).unwrap();
     let before = serde_json::to_vec(&project).unwrap();
     let remove = request(br#"{"api_version":1,"edits":[{"op":"remove","node":"0"}]}"#);
     graph_api::apply(&mut project.graph, &remove).unwrap();
