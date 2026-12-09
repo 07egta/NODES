@@ -64,10 +64,7 @@ fn two_hundred_nodes_preserve_graph_order_and_live_names() {
         ui_polish::find_in_graph(&graph, DUPLICATE_NAME),
         vec![ids[199]]
     );
-    assert_eq!(
-        ui_polish::find_in_graph(&graph, "改名後"),
-        vec![ids[17]]
-    );
+    assert_eq!(ui_polish::find_in_graph(&graph, "改名後"), vec![ids[17]]);
 }
 
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
@@ -146,13 +143,12 @@ impl FindFixture {
     }
 
     fn open(&mut self) {
-        let _ = self.ctx.run(
-            input(key(egui::Key::F, egui::Modifiers::COMMAND)),
-            |ctx| {
+        let _ = self
+            .ctx
+            .run(input(key(egui::Key::F, egui::Modifiers::COMMAND)), |ctx| {
                 self.app.keyboard(ctx);
                 self.app.find_window(ctx);
-            },
-        );
+            });
         // Give the window its normal first-layout/focus pass before editing.
         self.frame(vec![]);
         self.frame(vec![]);
@@ -215,7 +211,12 @@ fn ctrl_f_cycles_distinct_same_name_targets_and_frames_each_selection() {
     let first_pan = fixture.app.project.pan;
 
     for (press, modifiers, expected, label) in [
-        (egui::Key::Enter, egui::Modifiers::NONE, second, "2 件 · 2 / 2"),
+        (
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+            second,
+            "2 件 · 2 / 2",
+        ),
         (
             egui::Key::ArrowDown,
             egui::Modifiers::NONE,
@@ -275,10 +276,7 @@ fn no_matches_and_clear_do_not_move_or_mutate_the_current_work() {
     fixture.frame(key(egui::Key::Escape, egui::Modifiers::NONE));
     assert!(!fixture.app.find_open);
     assert_eq!(fixture.app.canvas.selected, BTreeSet::from([first]));
-    assert_eq!(
-        (fixture.app.project.pan, fixture.app.project.zoom),
-        view
-    );
+    assert_eq!((fixture.app.project.pan, fixture.app.project.zoom), view);
     assert_eq!(fixture.app.project.graph, fixture.before);
     assert!(!fixture.app.dirty);
     assert!(!fixture.app.palette_open);
