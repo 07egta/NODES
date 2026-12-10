@@ -1,7 +1,9 @@
 //! Mixed geometry/coordinate routing through the existing tagged graph.
 //! The earlier #1594/#1595 fixtures own ordered scalar slots and disconnects.
 use nodes::model::{Graph, NodeId, NodeKind, Tree, Value};
-use nodes::multi_port::{PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT};
+use nodes::multi_port::{
+    PortEvaluation, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT,
+};
 use nodes::persistence::Project;
 
 fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
