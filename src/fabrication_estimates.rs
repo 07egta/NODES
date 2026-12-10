@@ -47,14 +47,18 @@ impl Estimate {
     fn add(self, other: Self) -> R<Self> {
         Self::new(
             self.nominal + other.nominal,
-            self.bounds.zip(other.bounds).map(|(a, b)| [a[0] + b[0], a[1] + b[1]]),
+            self.bounds
+                .zip(other.bounds)
+                .map(|(a, b)| [a[0] + b[0], a[1] + b[1]]),
         )
     }
 
     fn mul(self, other: Self) -> R<Self> {
         Self::new(
             self.nominal * other.nominal,
-            self.bounds.zip(other.bounds).map(|(a, b)| [a[0] * b[0], a[1] * b[1]]),
+            self.bounds
+                .zip(other.bounds)
+                .map(|(a, b)| [a[0] * b[0], a[1] * b[1]]),
         )
     }
 
@@ -64,7 +68,9 @@ impl Estimate {
         }
         Self::new(
             self.nominal / other.nominal,
-            self.bounds.zip(other.bounds).map(|(a, b)| [a[0] / b[1], a[1] / b[0]]),
+            self.bounds
+                .zip(other.bounds)
+                .map(|(a, b)| [a[0] / b[1], a[1] / b[0]]),
         )
     }
 
@@ -176,7 +182,8 @@ impl PriceBasis {
         let year: u32 = self.date[..4].parse().map_err(|_| "年が無効です。")?;
         let month: u32 = self.date[5..7].parse().map_err(|_| "月が無効です。")?;
         let day: u32 = self.date[8..].parse().map_err(|_| "日が無効です。")?;
-        let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let leap =
+            year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
         let max_day = match month {
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
             4 | 6 | 9 | 11 => 30,
@@ -288,7 +295,9 @@ impl Material {
 /// Manufacturer typical data; published +/- values are reported bounds, not a design guarantee.
 pub fn prusament_pla() -> Material {
     let source = |conditions: &str| Source {
-        citation: "https://prusament.com/wp-content/uploads/2022/10/PLA_Prusament_TDS_2021_10_EN.pdf".into(),
+        citation:
+            "https://prusament.com/wp-content/uploads/2022/10/PLA_Prusament_TDS_2021_10_EN.pdf"
+                .into(),
         version: "TDS 1.1 (2022-02-16)".into(),
         conditions: conditions.into(),
         kind: SourceKind::ManufacturerTypical,
@@ -328,7 +337,9 @@ pub fn prusament_pla() -> Material {
 /// Manufacturer typical data for standard Prusament PETG, not modified grades.
 pub fn prusament_petg() -> Material {
     let source = |conditions: &str| Source {
-        citation: "https://prusament.com/wp-content/uploads/2022/10/PETG_Prusament_TDS_2021_10_EN.pdf".into(),
+        citation:
+            "https://prusament.com/wp-content/uploads/2022/10/PETG_Prusament_TDS_2021_10_EN.pdf"
+                .into(),
         version: "TDS 1.1 (2022-02-16)".into(),
         conditions: conditions.into(),
         kind: SourceKind::ManufacturerTypical,
@@ -548,13 +559,18 @@ fn amounts(part: &Part, material: &Material, basis: &PriceBasis) -> R<Amounts> {
     let net = material.mass_kg(part.net_volume_mm3_per_unit.scale(qty)?)?;
     let purchased = net.map(|n| n.div(y)).transpose()?;
     let waste = mul(purchased, Some(y.complement()?))?;
-    let hours = part.machine_hours_per_unit.map(|h| h.scale(qty)).transpose()?;
+    let hours = part
+        .machine_hours_per_unit
+        .map(|h| h.scale(qty))
+        .transpose()?;
     let material_cost = mul(purchased, rate(&material.price_per_kg, basis)?)?;
     let machine_cost = mul(hours, rate(&part.machine_rate_per_hour, basis)?)?;
     let fixed_cost = rate(&part.fixed_cost, basis)?;
     let total_cost = add(add(material_cost, machine_cost)?, fixed_cost)?;
     let e = &part.environment;
-    let energy = value(&e.energy_kwh_per_unit).map(|v| v.scale(qty)).transpose()?;
+    let energy = value(&e.energy_kwh_per_unit)
+        .map(|v| v.scale(qty))
+        .transpose()?;
     let factor = match value(&e.recycled_fraction) {
         Some(f) => add(
             weighted_factor(f.complement()?, value(&e.virgin_kg_co2e_per_kg))?,
@@ -599,7 +615,20 @@ impl Amounts {
     }
 
     fn from_fields(v: [Option<Estimate>; 12]) -> Self {
-        let [net_kg, purchased_kg, waste_kg, machine_hours, material_cost, machine_cost, fixed_cost, total_cost, energy_kwh, material_kg_co2e, process_kg_co2e, total_kg_co2e] = v;
+        let [
+            net_kg,
+            purchased_kg,
+            waste_kg,
+            machine_hours,
+            material_cost,
+            machine_cost,
+            fixed_cost,
+            total_cost,
+            energy_kwh,
+            material_kg_co2e,
+            process_kg_co2e,
+            total_kg_co2e,
+        ] = v;
         Self {
             net_kg,
             purchased_kg,
@@ -676,13 +705,16 @@ impl Report {
             "part,material,revision,currency,date,net_kg,purchased_kg,waste_kg,machine_hours,material_cost,machine_cost,fixed_cost,total_cost,energy_kwh,material_kg_co2e,process_kg_co2e,total_kg_co2e\n",
         );
         let mut row = |id: &str, material: &str, revision: &str, a: &Amounts| {
-            out.push_str(&[
-                cell(id),
-                cell(material),
-                cell(revision),
-                cell(&self.basis.currency),
-                cell(&self.basis.date),
-            ].join(","));
+            out.push_str(
+                &[
+                    cell(id),
+                    cell(material),
+                    cell(revision),
+                    cell(&self.basis.currency),
+                    cell(&self.basis.date),
+                ]
+                .join(","),
+            );
             for field in a.fields() {
                 out.push(',');
                 if let Some(v) = field {
@@ -692,7 +724,12 @@ impl Report {
             out.push('\n');
         };
         for line in &self.lines {
-            row(&line.input.id, &line.material.id, &line.material.revision, &line.amounts);
+            row(
+                &line.input.id,
+                &line.material.id,
+                &line.material.revision,
+                &line.amounts,
+            );
         }
         row("TOTAL", "", "", &self.totals);
         out

@@ -349,10 +349,7 @@ fn recover_known_axis_hole_and_first_layer_bias() {
     near(p.hole_diameter_delta_mm[0].unwrap().coefficient, 0.2);
     near(p.hole_diameter_delta_mm[1].unwrap().coefficient, 0.1);
     near(p.first_layer_outer_inset_mm[0].unwrap().coefficient, 0.2);
-    near(
-        p.first_layer_hole_expansion_mm[0].unwrap().coefficient,
-        0.1,
-    );
+    near(p.first_layer_hole_expansion_mm[0].unwrap().coefficient, 0.1);
     assert!(p.first_layer_outer_inset_mm[1].is_none());
     let target = 20.0;
     let scale = p.axis_scale[0].coefficient;

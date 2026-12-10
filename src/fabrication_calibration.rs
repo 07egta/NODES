@@ -24,10 +24,7 @@ impl Process {
             &self.settings_revision,
             &self.coupon_revision,
         ] {
-            if value.trim().is_empty()
-                || value.len() > 256
-                || value.chars().any(char::is_control)
-            {
+            if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
                 return Err("材料・機種・設定・試験片の版を指定してください。".into());
             }
         }
@@ -127,7 +124,11 @@ impl Measurement {
         {
             return Err("測定寸法または測定誤差が無効です。".into());
         }
-        match (self.feature.is_first_layer(), self.upper_mm, self.upper_error_mm) {
+        match (
+            self.feature.is_first_layer(),
+            self.upper_mm,
+            self.upper_error_mm,
+        ) {
             (true, Some(v), Some(e)) if dimension(v) && error(e, v) => Ok(()),
             (false, None, None) => Ok(()),
             _ => Err("初層測定には同一試験片の上層寸法と誤差が必要です。".into()),
@@ -183,19 +184,14 @@ fn slope(samples: &[&Measurement], max_residual: f64) -> R<Slope> {
     // Least squares through origin: y = s*x. The model deliberately does not
     // infer a separate intercept from an arbitrary single-size coupon.
     let xx: f64 = samples.iter().map(|s| s.commanded_mm.powi(2)).sum();
-    let xy: f64 = samples
-        .iter()
-        .map(|s| s.commanded_mm * s.measured_mm)
-        .sum();
+    let xy: f64 = samples.iter().map(|s| s.commanded_mm * s.measured_mm).sum();
     let nominal = xy / xx;
     let uncertainty = samples
         .iter()
         .map(|s| s.commanded_mm * s.error_mm)
         .sum::<f64>()
         / xx;
-    if !(0.5..=1.5).contains(&nominal)
-        || nominal - uncertainty < 0.5
-        || nominal + uncertainty > 1.5
+    if !(0.5..=1.5).contains(&nominal) || nominal - uncertainty < 0.5 || nominal + uncertainty > 1.5
     {
         return Err("収縮係数または誤差が許容範囲外です。".into());
     }
@@ -285,9 +281,7 @@ fn residual_fit(
                 coefficient_error.max((multiplier * delta / scale - coefficient).abs());
         }
     }
-    if coefficient.abs() + coefficient_error > 5.0
-        || (first_layer && coefficient < 0.0)
-    {
+    if coefficient.abs() + coefficient_error > 5.0 || (first_layer && coefficient < 0.0) {
         return Err("補正量が範囲外、または初層の広がり方向と逆です。".into());
     }
     Ok(Some(Fit {
@@ -409,12 +403,7 @@ impl ApprovedCalibration {
 
     /// Calculate an approved command dimension in mm. Refuse unavailable feature fits,
     /// incompatible process revisions and commands outside the calibrated domain.
-    pub fn command_dimension(
-        &self,
-        process: &Process,
-        feature: Feature,
-        target_mm: f64,
-    ) -> R<f64> {
+    pub fn command_dimension(&self, process: &Process, feature: Feature, target_mm: f64) -> R<f64> {
         if process != &self.proposal.process {
             return Err("承認済み校正の材料・機種・設定・試験片が一致しません。".into());
         }
