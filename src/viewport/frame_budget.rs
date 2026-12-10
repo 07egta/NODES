@@ -38,7 +38,10 @@ impl FrameBudget {
         } else if active {
             self.last_active = Some(now);
             self.reduced |= self.over_budget;
-        } else if self.last_active.is_none_or(|last| now - last >= RECOVERY_SECONDS) {
+        } else if self
+            .last_active
+            .is_none_or(|last| now - last >= RECOVERY_SECONDS)
+        {
             self.reduced = false;
             self.last_active = None;
         }

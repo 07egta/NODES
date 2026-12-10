@@ -33,7 +33,9 @@ fn adaptive_shading_preserves_raster_owners_and_painter_hit_geometry() {
             let camera = viewport.camera(rect);
             let hash = viewport.projection_hash(rect, true, 1.0);
             let full = viewport.project(camera, rect, 1.0, true, hash);
-            viewport.frame_budget.observe_full(Duration::from_millis(30));
+            viewport
+                .frame_budget
+                .observe_full(Duration::from_millis(30));
             assert!(viewport.frame_budget.update(1.0, true));
             let cheap = viewport.project(camera, rect, 1.0, true, hash);
             assert_eq!(cheap.hash, full.hash);
@@ -91,7 +93,9 @@ fn adaptive_shading_preserves_raster_owners_and_painter_hit_geometry() {
 fn interactive_preview_restores_without_new_geometry_or_input() {
     let mut viewport = fixture();
     viewport.first_fit = false;
-    viewport.frame_budget.observe_full(Duration::from_millis(30));
+    viewport
+        .frame_budget
+        .observe_full(Duration::from_millis(30));
     viewport.auto_rotate = true;
     let context = egui::Context::default();
     let frame = |viewport: &mut Viewport, time, pending| {
@@ -103,11 +107,7 @@ fn interactive_preview_restores_without_new_geometry_or_input() {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let items = if pending {
-                        None
-                    } else {
-                        Some(&[][..])
-                    };
+                    let items = if pending { None } else { Some(&[][..]) };
                     viewport.show_snapshot(ui, items, true, false);
                 });
             },
@@ -154,7 +154,9 @@ fn benchmark_adaptive_shading_projection() {
         viewport.yaw = -1.0 + f64::from(frame / 2) * 0.004;
         viewport.frame_budget = frame_budget::FrameBudget::default();
         if frame % 2 == 1 {
-            viewport.frame_budget.observe_full(Duration::from_millis(30));
+            viewport
+                .frame_budget
+                .observe_full(Duration::from_millis(30));
             viewport.frame_budget.update(0.0, true);
         }
         let camera = viewport.camera(rect);
@@ -205,7 +207,9 @@ fn interactive_budget_keeps_an_unchanged_full_projection() {
     };
     frame(&mut viewport, 1.0, false);
     assert!(!viewport.projected.as_ref().unwrap().reduced_shading);
-    viewport.frame_budget.observe_full(Duration::from_millis(30));
+    viewport
+        .frame_budget
+        .observe_full(Duration::from_millis(30));
     frame(&mut viewport, 1.05, true);
     assert!(viewport.frame_budget.reduced());
     assert!(!viewport.projected.as_ref().unwrap().reduced_shading);

@@ -135,7 +135,13 @@ fn button(pos: Pos2, pressed: bool) -> egui::Event {
 #[test]
 fn ten_thousand_nodes_keep_selection_and_drag_correct_after_camera_changes() {
     let mut test = Fixture::new(10_000);
-    let before: Vec<_> = test.project.graph.nodes.iter().map(|n| n.position).collect();
+    let before: Vec<_> = test
+        .project
+        .graph
+        .nodes
+        .iter()
+        .map(|n| n.position)
+        .collect();
     for (zoom, id) in [(1., 0), (0.5, 5_000), (0.3, 9_999), (1., 9_999)] {
         test.project.zoom = zoom;
         test.focus(id);
