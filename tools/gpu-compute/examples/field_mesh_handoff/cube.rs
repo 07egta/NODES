@@ -11,10 +11,7 @@ pub struct Cube {
 }
 
 pub fn side(extent: f64, resolution: usize) -> Result<usize, String> {
-    if !extent.is_finite()
-        || !(0.1..=1000.0).contains(&extent)
-        || !(8..=64).contains(&resolution)
-    {
+    if !extent.is_finite() || !(0.1..=1000.0).contains(&extent) || !(8..=64).contains(&resolution) {
         return Err("invalid mesher extent/resolution".into());
     }
     Ok(resolution + 2)

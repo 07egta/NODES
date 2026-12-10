@@ -112,10 +112,10 @@ fn sampled_grid_handoff() {
     // proof of backend; verify the sampler's separate receipt.
     let external = std::env::var_os("NODES_FIELD_GRID");
     let grid = match &external {
-        Some(path) => handoff::Cube::read(std::io::BufReader::new(
-            std::fs::File::open(path).unwrap(),
-        ))
-        .unwrap(),
+        Some(path) => {
+            handoff::Cube::read(std::io::BufReader::new(std::fs::File::open(path).unwrap()))
+                .unwrap()
+        }
         None => decoded,
     };
     assert_eq!(grid.extent, extent);
@@ -138,9 +138,8 @@ fn sampled_grid_handoff() {
         .iter()
         .map(|&p| sphere_sdf(p, radius).abs())
         .fold(0.0_f64, f64::max);
-    let relative_volume_error =
-        (volume(&mesh).abs() - 4.0 * PI * radius.powi(3) / 3.0).abs()
-            / (4.0 * PI * radius.powi(3) / 3.0);
+    let relative_volume_error = (volume(&mesh).abs() - 4.0 * PI * radius.powi(3) / 3.0).abs()
+        / (4.0 * PI * radius.powi(3) / 3.0);
     assert!(max_vertex_error <= 3.0 * pitch * pitch / radius);
     assert!(relative_volume_error <= 0.05);
     assert!(mesh_field(extent, resolution, |p| grid.at(p), &|| true).is_err());
