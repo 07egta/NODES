@@ -80,9 +80,7 @@ fn validate_input(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<(), String> {
     }
     validate_mesh(mesh, stop)?;
     let report = audit(mesh, stop)?;
-    if !report.closed_oriented()
-        || report.duplicate_vertices != 0
-        || report.isolated_vertices != 0
+    if !report.closed_oriented() || report.duplicate_vertices != 0 || report.isolated_vertices != 0
     {
         return Err("直交形状検査: 閉じた向きの一貫した非退化メッシュが必要です。".into());
     }
@@ -214,7 +212,9 @@ fn face_minimum(
     let first = if positive {
         level
     } else {
-        level.checked_sub(1).ok_or("直交形状検査: 法線が不正です。")?
+        level
+            .checked_sub(1)
+            .ok_or("直交形状検査: 法線が不正です。")?
     };
     if first >= grid.dims[axis] {
         return Err("直交形状検査: 法線が不正です。".into());
@@ -346,10 +346,7 @@ fn cavities(
     for (id, &solid) in mask.iter().enumerate() {
         work.tick()?;
         let p = coords(grid, id);
-        if !solid
-            && labels[id] == 0
-            && (0..3).any(|a| p[a] == 0 || p[a] + 1 == grid.dims[a])
-        {
+        if !solid && labels[id] == 0 && (0..3).any(|a| p[a] == 0 || p[a] + 1 == grid.dims[a]) {
             let _ = flood(grid, mask, &mut labels, id, EXTERIOR, work)?;
         }
     }
