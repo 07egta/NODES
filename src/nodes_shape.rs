@@ -1233,7 +1233,11 @@ fn subdivide(m: &Arc<Mesh>, levels: usize, cancel: &dyn Fn() -> bool) -> Result<
     Ok(current.map_or_else(|| Arc::clone(m), Arc::new))
 }
 
-fn subdivide_once(m: &Mesh, vertex_count: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+fn subdivide_once(
+    m: &Mesh,
+    vertex_count: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
     let mut out = Mesh {
         vertices: Vec::with_capacity(vertex_count),
         triangles: Vec::with_capacity(m.triangles.len().saturating_mul(4)),
