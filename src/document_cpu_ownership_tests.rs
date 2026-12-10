@@ -74,9 +74,17 @@ fn repeated_real_file_switch_releases_cpu_meshes_and_reused_node_ids() {
         node.params.insert("rings".into(), 24.);
     }
     let number = graph.add(NodeKind::Number, [300., 0.]).unwrap();
-    graph.node_mut(number).unwrap().params.insert("value".into(), 11.);
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 11.);
     persistence::save(&first, &Project::new("first", graph.clone())).unwrap();
-    graph.node_mut(number).unwrap().params.insert("value".into(), 29.);
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 29.);
     persistence::save(&second, &Project::new("second", graph)).unwrap();
 
     let ctx = egui::Context::default();
