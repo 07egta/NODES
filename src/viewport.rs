@@ -2799,14 +2799,11 @@ fn screen_geometry_selected(shape: &ScreenGeometry, rect: Rect, sense: BoxSelect
                 rect.right_bottom(),
                 rect.left_bottom(),
             ];
-            shape
-                .triangles
-                .iter()
-                .any(|triangle| {
-                    [a, b, c, d]
-                        .iter()
-                        .any(|p| box_triangle_contains(*p, *triangle))
-                })
+            shape.triangles.iter().any(|triangle| {
+                [a, b, c, d]
+                    .iter()
+                    .any(|p| box_triangle_contains(*p, *triangle))
+            })
         }
     }
 }
