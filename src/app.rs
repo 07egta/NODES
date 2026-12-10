@@ -4481,10 +4481,9 @@ impl NodesApp {
 impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
-        self.canvas
-            .allow_keyboard_zoom_once(
-                self.project_properties_name.is_none() && !ctx.wants_keyboard_input(),
-            );
+        self.canvas.allow_keyboard_zoom_once(
+            self.project_properties_name.is_none() && !ctx.wants_keyboard_input(),
+        );
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();

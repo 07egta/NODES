@@ -36,7 +36,9 @@ impl NodesApp {
             if let Some(path) = &self.file_path {
                 ui.label(format!(
                     "ファイル名: {}",
-                    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
                 ))
                 .on_hover_text(path.display().to_string());
             } else {
@@ -180,8 +182,8 @@ mod tests {
 
         fn click(&mut self, label: &str) {
             let output = self.run(vec![]);
-            let position = Self::position(&output, label)
-                .unwrap_or_else(|| panic!("missing label: {label}"));
+            let position =
+                Self::position(&output, label).unwrap_or_else(|| panic!("missing label: {label}"));
             self.run(vec![egui::Event::PointerMoved(position)]);
             for pressed in [true, false] {
                 self.run(vec![egui::Event::PointerButton {
@@ -278,7 +280,10 @@ mod tests {
             repeat: false,
         }]);
         assert!(h.app.project_properties_name.is_none());
-        assert!(h.app.find_open, "Escape must not close the underlying search");
+        assert!(
+            h.app.find_open,
+            "Escape must not close the underlying search"
+        );
         assert_eq!(h.app.project.name, "変更前");
         assert!(!h.app.dirty);
         h.app.find_open = false;
