@@ -4,11 +4,20 @@ use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::model::{MAX_ITEMS, MAX_TOTAL_WEIGHT, Node, NodeKind, Tree, Value};
 
-fn requested_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Vec<dt::Path>, String> {
+fn requested_paths(
+    tree: &Tree,
+    ignore_empty: bool,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<dt::Path>, String> {
     let mut paths = Vec::with_capacity(tree.branches.len());
     for components in tree.branches.values() {
         cancelled(cancel)?;
         if components.is_empty() {
+            // A zero-item selector branch does not encode a Path. Keep the
+            // previous Tree Branch behavior for empty neighbors only.
+            if ignore_empty {
+                continue;
+            }
             return Err("パスの指定が空です。".into());
         }
         if components.len() > dt::MAX_DEPTH {
@@ -88,7 +97,7 @@ pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
 
     let tree = inputs.first().ok_or("ツリーがありません。")?;
     let path_input = inputs.get(1).ok_or("パスを指定してください。")?;
-    let paths = requested_paths(path_input, cancel)?;
+    let paths = requested_paths(path_input, node.kind == NodeKind::TreeBranch, cancel)?;
     let mut output = Tree::default();
     let mut item_count = 0usize;
     let mut weight = 0usize;
@@ -97,7 +106,8 @@ pub(super) fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Re
         NodeKind::TreeBranch => {
             for path in &paths {
                 cancelled(cancel)?;
-                let branch = dt::branch(tree, path).ok_or("指定した枝がありません。")?;
+                let branch = dt::branch(tree, path)
+                    .ok_or_else(|| format!("指定した枝がありません。{}", dt::path_text(path)))?;
                 // Tree keys are unique. Repeated path requests therefore append
                 // the same branch again to that path, in selector order.
                 append_values(
