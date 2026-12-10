@@ -144,8 +144,7 @@ fn candidate(a: Pos2, b: Pos2, pointer: Pos2, to: NodeId) -> WireProbe<'static> 
         to,
         key: "a",
         distance: wire_probe_distance(a, b, wire_bounds(a, b), pointer).unwrap(),
-        at_midpoint: Rect::from_center_size(a.lerp(b, 0.5), egui::vec2(18., 18.))
-            .contains(pointer),
+        at_midpoint: Rect::from_center_size(a.lerp(b, 0.5), egui::vec2(18., 18.)).contains(pointer),
     }
 }
 
@@ -199,10 +198,7 @@ fn wire_hit_canvas_keeps_click_actions_at_midpoint() {
         let frame = |canvas: &mut GraphCanvas, project: &mut Project, events| {
             ctx.run(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(4200., 1800.),
-                    )),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(4200., 1800.))),
                     events,
                     ..Default::default()
                 },
