@@ -229,7 +229,7 @@ fn rigid_fit(pairs: &[(Point, Point)]) -> Result<RigidTransform, String> {
     if scale <= 1e-24 {
         return Err("ICPの対応点が一致しています。".into());
     }
-    let mut spread = 0.;
+    let mut spread = 0.0_f64;
     for &(p, _) in pairs.iter().skip(1) {
         let d = subtract(p, pa);
         let cross = [
