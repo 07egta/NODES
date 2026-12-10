@@ -5,18 +5,8 @@ use nodes::model::{Curve, Graph, Mesh, NodeKind, Tree, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const RECT: [[f64; 3]; 4] = [
-    [0., 0., 0.],
-    [12., 0., 0.],
-    [12., 8., 0.],
-    [0., 8., 0.],
-];
-const TILTED: [[f64; 3]; 4] = [
-    [0., 0., 0.],
-    [3., 0., 4.],
-    [3., 6., 4.],
-    [0., 6., 0.],
-];
+const RECT: [[f64; 3]; 4] = [[0., 0., 0.], [12., 0., 0.], [12., 8., 0.], [0., 8., 0.]];
+const TILTED: [[f64; 3]; 4] = [[0., 0., 0.], [3., 0., 4.], [3., 6., 4.], [0., 6., 0.]];
 const LINE: [[f64; 3]; 2] = [[0., 0., 0.], [12., 0., 0.]];
 
 fn curve(points: &[[f64; 3]], closed: bool) -> Value {
@@ -118,16 +108,11 @@ fn signed_volume(mesh: &Mesh) -> f64 {
 
 #[test]
 fn mesh_closed_rectangle_has_caps_dimensions_and_positive_volume() {
-    let Value::Mesh(mesh) = evaluate(NodeKind::Extrude, curve(&RECT, true), 5.).unwrap()
-    else {
+    let Value::Mesh(mesh) = evaluate(NodeKind::Extrude, curve(&RECT, true), 5.).unwrap() else {
         panic!("Extrude must return Mesh");
     };
     bounds(&mesh, [0., 0., 0.], [12., 8., 5.]);
-    assert!(
-        edge_incidence(&mesh)
-            .values()
-            .all(|edge| *edge == (2, 0))
-    );
+    assert!(edge_incidence(&mesh).values().all(|edge| *edge == (2, 0)));
     near(signed_volume(&mesh), 480., 1e-7);
 }
 
@@ -202,14 +187,12 @@ fn surface_graph_rejects_nonpositive_height_but_adapter_accepts_negative() {
     bounds(surface.preview(), [0., 0., -5.], [12., 0., 0.]);
     let zero = Value::Number(0.);
     assert!(
-        nodes::surface_nodes::run(NodeKind::SurfaceExtrude, &[&profile, &zero], &|| false)
-            .is_err()
+        nodes::surface_nodes::run(NodeKind::SurfaceExtrude, &[&profile, &zero], &|| false).is_err()
     );
 }
 
 fn exact(profile: &[[f64; 3]], height: f64, low: [f64; 3], high: [f64; 3], volume: f64) {
-    let Value::Brep(body) =
-        evaluate(NodeKind::ExactExtrude, curve(profile, true), height).unwrap()
+    let Value::Brep(body) = evaluate(NodeKind::ExactExtrude, curve(profile, true), height).unwrap()
     else {
         panic!("ExactExtrude must return Brep");
     };
@@ -244,7 +227,11 @@ fn exact_rejects_open_and_zero_length_extrusion() {
 
 #[test]
 fn no_existing_straight_extrude_node_has_an_arbitrary_direction_input() {
-    for kind in [NodeKind::Extrude, NodeKind::SurfaceExtrude, NodeKind::ExactExtrude] {
+    for kind in [
+        NodeKind::Extrude,
+        NodeKind::SurfaceExtrude,
+        NodeKind::ExactExtrude,
+    ] {
         let keys: Vec<_> = kind.spec().inputs.iter().map(|input| input.key).collect();
         if kind == NodeKind::Extrude {
             assert_eq!(keys, ["curve", "height", "layers"]);
