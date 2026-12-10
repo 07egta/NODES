@@ -24,8 +24,7 @@ fn fixture(total: usize, items: usize) -> (Graph, Vec<Range<usize>>) {
         let root = graph.nodes.len();
         let mut node = source.clone();
         node.id = root as NodeId;
-        node.params
-            .insert("start".into(), 10. * (group + 1) as f64);
+        node.params.insert("start".into(), 10. * (group + 1) as f64);
         graph.nodes.push(node);
         for i in root + 1..root + width {
             let mut node = child.clone();
@@ -154,7 +153,11 @@ fn exercise(total: usize, items: usize, threads: usize, pairs: usize) {
             full_ms.push(full.elapsed_ms);
             println!(
                 "sample nodes={total} items={items} thread_cap={threads} root={root} trial={trial} order={} delta_computed={} delta_cached={} full_computed={} full_cached={} delta_ms={:.6} full_ms={:.6}",
-                if delta_first { "delta-first" } else { "full-first" },
+                if delta_first {
+                    "delta-first"
+                } else {
+                    "full-first"
+                },
                 delta.computed,
                 delta.cached,
                 full.computed,
