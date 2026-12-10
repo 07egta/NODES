@@ -103,7 +103,9 @@ fn fixture(name: &str) -> Project {
     for i in 0..s.baked {
         let id = add(&mut graph, NodeKind::Sphere).id;
         let mesh = Arc::new(grid((i * SIDE) as f64));
-        graph.bake_node(id, &Tree::single(Value::Mesh(mesh))).unwrap();
+        graph
+            .bake_node(id, &Tree::single(Value::Mesh(mesh)))
+            .unwrap();
     }
     graph.nodes[0].name = "入力・memory".into();
     graph.nodes[0].preview = false;
@@ -189,10 +191,7 @@ fn check_evaluated(project: &Project, result: &Evaluation, name: &str) -> (usize
                     assert_eq!(mesh.triangles.len(), 2 * (SIDE - 1) * (SIDE - 1));
                     let offset = (kinds[3] * SIDE) as f64;
                     for (i, vertex) in mesh.vertices.iter().enumerate() {
-                        assert_eq!(
-                            *vertex,
-                            [offset + (i % SIDE) as f64, (i / SIDE) as f64, 0.]
-                        );
+                        assert_eq!(*vertex, [offset + (i % SIDE) as f64, (i / SIDE) as f64, 0.]);
                     }
                     for (i, pair) in mesh.triangles.chunks_exact(2).enumerate() {
                         let a = (i / (SIDE - 1) * SIDE + i % (SIDE - 1)) as u32;
@@ -469,10 +468,8 @@ fn mixed_project_memory_lifecycle() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let path = std::env::temp_dir().join(format!(
-        "nodes-mixed-memory-{}-{nonce}",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("nodes-mixed-memory-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&path).unwrap();
     let scratch = Scratch(path);
     for name in ["medium", "large"] {
