@@ -4011,8 +4011,10 @@ mod rendering_tests {
         use nodes::lighting::{LightMode, LightingSettings};
 
         let camera = camera(false);
-        let mut viewport = Viewport::default();
-        viewport.show_grid = false;
+        let mut viewport = Viewport {
+            show_grid: false,
+            ..Default::default()
+        };
         viewport.scene.triangles = vec![triangle(camera, [25.0; 3], 2)];
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
         let old_hash = viewport.projection_hash(rect, true, 1.0);
