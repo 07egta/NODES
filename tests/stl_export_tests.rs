@@ -395,7 +395,7 @@ mod print_export_face_bounds {
     fn binary_stl_bed_placement_uses_the_triangles_actually_written() {
         let source = mesh_with_unused_vertex();
         let options = ExportOptions::default();
-        let prepared = prepare_bodies(&[source.clone()], &options).unwrap();
+        let prepared = prepare_bodies(std::slice::from_ref(&source), &options).unwrap();
         let tmp = Temporary::new();
         let path = tmp.0.join("part.stl");
         write_bodies(OutputFormat::StlBinary, &path, &prepared, false).unwrap();
@@ -405,9 +405,9 @@ mod print_export_face_bounds {
         assert_eq!(bytes.len(), 84 + 50 * count as usize);
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
-        for tri in bytes[84..].chunks_exact(50) {
-            for corner in tri[12..48].chunks_exact(12) {
-                for (axis, coordinate) in corner.chunks_exact(4).enumerate() {
+        for tri in bytes[84..].as_chunks::<50>().0 {
+            for corner in tri[12..48].as_chunks::<12>().0 {
+                for (axis, coordinate) in corner.as_chunks::<4>().0.iter().enumerate() {
                     let v = f32::from_le_bytes(coordinate.try_into().unwrap());
                     lo[axis] = lo[axis].min(v);
                     hi[axis] = hi[axis].max(v);
