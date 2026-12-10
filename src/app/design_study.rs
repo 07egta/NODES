@@ -186,7 +186,10 @@ impl StudyWindow {
                 .clicked()
                 && let Some(evaluation) = evaluation
             {
-                let result = self.study.gallery.capture(project, evaluation, metrics, selected);
+                let result = self
+                    .study
+                    .gallery
+                    .capture(project, evaluation, metrics, selected);
                 self.status(result, "候補を記録しました");
             }
             if evaluation.is_none() {
@@ -332,8 +335,8 @@ impl StudyWindow {
                                 );
                                 let painter = ui.painter_at(rect);
                                 let x = |frame: u32| {
-                                    rect.left() + rect.width() * frame as f32
-                                        / timeline.end().max(1) as f32
+                                    rect.left()
+                                        + rect.width() * frame as f32 / timeline.end().max(1) as f32
                                 };
                                 let mid = rect.center().y;
                                 let color = ui.visuals().text_color();
@@ -367,7 +370,9 @@ impl StudyWindow {
         ui.horizontal(|ui| {
             ui.label("ノードID");
             ui.add(egui::DragValue::new(&mut self.target));
-            if ui.button("選択ノード").clicked() && let Some(id) = selected {
+            if ui.button("選択ノード").clicked()
+                && let Some(id) = selected
+            {
                 self.target = id;
             }
             ui.label("入力キー");
@@ -442,9 +447,11 @@ fn details(candidate: &Candidate) -> String {
         project.schema_version
     );
     let params = project.graph.nodes.iter().flat_map(|node| {
-        node.kind.spec().inputs.iter().filter_map(move |port| {
-            node.params.get(port.key).map(|v| (node.id, port.key, v))
-        })
+        node.kind
+            .spec()
+            .inputs
+            .iter()
+            .filter_map(move |port| node.params.get(port.key).map(|v| (node.id, port.key, v)))
     });
     for (id, key, value) in params.take(24) {
         let _ = writeln!(text, "#{id} {key} = {value}");

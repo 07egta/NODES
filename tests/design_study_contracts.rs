@@ -50,20 +50,44 @@ fn hundred_variants_sort_filter_duplicate_and_roundtrip_with_native_undo() {
     for index in 0..MAX_CANDIDATES {
         set(&mut project, number, "value", index as f64);
         let result = evaluator.evaluate(&project.graph, &|| false);
-        study.gallery.capture(&project, &result, metrics, Some(point)).unwrap();
+        study
+            .gallery
+            .capture(&project, &result, metrics, Some(point))
+            .unwrap();
     }
     let result = evaluator.evaluate(&project.graph, &|| false);
-    assert!(study.gallery.capture(&project, &result, metrics, Some(point)).is_err());
-    assert_eq!(study.gallery.order(false, false), (0..100).collect::<Vec<_>>());
-    assert_eq!(study.gallery.order(true, true), (0..50).rev().collect::<Vec<_>>());
+    assert!(
+        study
+            .gallery
+            .capture(&project, &result, metrics, Some(point))
+            .is_err()
+    );
+    assert_eq!(
+        study.gallery.order(false, false),
+        (0..100).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        study.gallery.order(true, true),
+        (0..50).rev().collect::<Vec<_>>()
+    );
     assert_eq!(study.gallery.candidates()[23].preview, vec![[23., 0.]]);
-    assert!(study.gallery.candidates().iter().all(|c| c.preview.len() <= MAX_PREVIEW_POINTS));
+    assert!(
+        study
+            .gallery
+            .candidates()
+            .iter()
+            .all(|c| c.preview.len() <= MAX_PREVIEW_POINTS)
+    );
     assert!(study.gallery.duplicate(0).is_err());
     study.gallery.remove(99).unwrap();
     study.gallery.duplicate(0).unwrap();
 
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let directory = std::env::temp_dir().join(format!("nodes-study-{}-{nonce}", std::process::id()));
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("nodes-study-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
@@ -80,7 +104,9 @@ fn hundred_variants_sort_filter_duplicate_and_roundtrip_with_native_undo() {
     let before = project.clone();
     let mut history = History::default();
     history.checkpoint(&project);
-    reopened.gallery.candidates()[23].adopt(&mut project).unwrap();
+    reopened.gallery.candidates()[23]
+        .adopt(&mut project)
+        .unwrap();
     assert_eq!(value(&project, number, "value"), 23.);
     persistence::save(&native, &project).unwrap();
     assert_eq!(persistence::load(&native).unwrap(), project);
@@ -88,8 +114,11 @@ fn hundred_variants_sort_filter_duplicate_and_roundtrip_with_native_undo() {
     assert_eq!(project, before);
     assert!(history.redo(&mut project));
     assert_eq!(value(&project, number, "value"), 23.);
-    println!("100 variants: snapshots={} bytes, roundtrip/adopt/undo fixture {:?}",
-        study.gallery.snapshot_bytes(), start.elapsed());
+    println!(
+        "100 variants: snapshots={} bytes, roundtrip/adopt/undo fixture {:?}",
+        study.gallery.snapshot_bytes(),
+        start.elapsed()
+    );
 }
 
 #[test]
@@ -104,16 +133,30 @@ fn failures_remain_visible_and_changed_graph_or_metric_contract_is_rejected() {
     };
     let mut engine = Evaluator::default();
     let result = engine.evaluate(&project.graph, &|| false);
-    study.gallery.capture(&project, &result, metrics, None).unwrap();
+    study
+        .gallery
+        .capture(&project, &result, metrics, None)
+        .unwrap();
     set(&mut project, division, "b", 0.);
     let failed = engine.evaluate(&project.graph, &|| false);
     assert!(failed.outputs[&division].is_err());
-    study.gallery.capture(&project, &failed, metrics, None).unwrap();
+    study
+        .gallery
+        .capture(&project, &failed, metrics, None)
+        .unwrap();
     assert!(!study.gallery.candidates()[1].complete());
-    assert_eq!(study.gallery.candidates()[1].constraint_violated(metrics), None);
+    assert_eq!(
+        study.gallery.candidates()[1].constraint_violated(metrics),
+        None
+    );
     assert_eq!(study.gallery.order(true, false), vec![0, 1]);
     assert_eq!(study.gallery.order(false, true), vec![0]);
-    assert!(study.gallery.capture(&project, &failed, Metrics::default(), None).is_err());
+    assert!(
+        study
+            .gallery
+            .capture(&project, &failed, Metrics::default(), None)
+            .is_err()
+    );
     project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
     let before = project.clone();
     assert!(study.gallery.candidates()[0].adopt(&mut project).is_err());
@@ -131,42 +174,70 @@ fn fixed_frames_and_timer_use_exact_source_without_mutating_the_document() {
     set(&mut project, timer, "interval", 0.5);
     let original = persistence::encode_normal_copy(&project).unwrap();
     let mut timeline = Timeline::new(&project, 2, 4).unwrap();
-    timeline.record(number, "value", 4, 9., Interpolation::Linear).unwrap();
-    timeline.record(number, "value", 0, 1., Interpolation::Linear).unwrap();
-    timeline.record(timer, "elapsed", 0, 0., Interpolation::Linear).unwrap();
-    timeline.record(timer, "elapsed", 4, 2., Interpolation::Linear).unwrap();
-    timeline.record(timer, "run", 0, 1., Interpolation::Hold).unwrap();
-    timeline.record(timer, "run", 3, 0., Interpolation::Hold).unwrap();
-    assert!(timeline.record(timer, "run", 2, 1., Interpolation::Linear).is_err());
-    assert!(timeline.record(number, "value", 2, f64::NAN, Interpolation::Hold).is_err());
+    timeline
+        .record(number, "value", 4, 9., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(number, "value", 0, 1., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(timer, "elapsed", 0, 0., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(timer, "elapsed", 4, 2., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(timer, "run", 0, 1., Interpolation::Hold)
+        .unwrap();
+    timeline
+        .record(timer, "run", 3, 0., Interpolation::Hold)
+        .unwrap();
+    assert!(
+        timeline
+            .record(timer, "run", 2, 1., Interpolation::Linear)
+            .is_err()
+    );
+    assert!(
+        timeline
+            .record(number, "value", 2, f64::NAN, Interpolation::Hold)
+            .is_err()
+    );
     assert!(timeline.snapshot(5).is_err());
     assert_eq!(timeline.frame_seconds(3).unwrap(), 1.5);
     let expected = [(1., 0.), (3., 1.), (5., 2.), (7., 0.), (9., 0.)];
     let mut first = Vec::new();
-    timeline.visit_frames(&|| false, |frame, snapshot, evaluation| {
-        assert_eq!(value(snapshot, number, "value"), expected[frame as usize].0);
-        assert_eq!(scalar(evaluation, timer), expected[frame as usize].1);
-        first.push(evaluation.outputs.clone());
-        Ok(())
-    }).unwrap();
+    timeline
+        .visit_frames(&|| false, |frame, snapshot, evaluation| {
+            assert_eq!(value(snapshot, number, "value"), expected[frame as usize].0);
+            assert_eq!(scalar(evaluation, timer), expected[frame as usize].1);
+            first.push(evaluation.outputs.clone());
+            Ok(())
+        })
+        .unwrap();
     let mut study = Study::default();
     study.timeline = Some(timeline);
     let bytes = study.encode().unwrap();
     let mut reopened = Study::decode(&bytes).unwrap();
     assert_eq!(bytes, reopened.encode().unwrap());
     let timeline = reopened.timeline.take().unwrap();
-    timeline.visit_frames(&|| false, |frame, _, evaluation| {
-        assert_eq!(evaluation.outputs, first[frame as usize]);
-        Ok(())
-    }).unwrap();
+    timeline
+        .visit_frames(&|| false, |frame, _, evaluation| {
+            assert_eq!(evaluation.outputs, first[frame as usize]);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(persistence::encode_normal_copy(&project).unwrap(), original);
     let cancelled = AtomicBool::new(false);
     let mut visited = 0;
-    assert!(timeline.visit_frames(&|| cancelled.load(Ordering::Relaxed), |_, _, _| {
-        visited += 1;
-        cancelled.store(true, Ordering::Relaxed);
-        Ok(())
-    }).is_err());
+    assert!(
+        timeline
+            .visit_frames(&|| cancelled.load(Ordering::Relaxed), |_, _, _| {
+                visited += 1;
+                cancelled.store(true, Ordering::Relaxed);
+                Ok(())
+            })
+            .is_err()
+    );
     assert_eq!(visited, 1);
     timeline.adopt(2, &mut project).unwrap();
     assert_eq!(value(&project, number, "value"), 5.);
@@ -184,11 +255,26 @@ fn connected_inputs_rejected_and_signed_zero_endpoints_roundtrip() {
     graph.connect(number, add, "a").unwrap();
     let project = Project::new("timeline", graph);
     let mut timeline = Timeline::new(&project, 24, 3).unwrap();
-    assert!(timeline.record(add, "a", 1, 4., Interpolation::Linear).is_err());
-    assert!(timeline.record(number, "value", 4, 4., Interpolation::Linear).is_err());
-    timeline.record(number, "value", 0, -0., Interpolation::Linear).unwrap();
-    timeline.record(number, "value", 3, 3., Interpolation::Linear).unwrap();
-    assert_eq!(value(&timeline.snapshot(0).unwrap(), number, "value").to_bits(), (-0_f64).to_bits());
+    assert!(
+        timeline
+            .record(add, "a", 1, 4., Interpolation::Linear)
+            .is_err()
+    );
+    assert!(
+        timeline
+            .record(number, "value", 4, 4., Interpolation::Linear)
+            .is_err()
+    );
+    timeline
+        .record(number, "value", 0, -0., Interpolation::Linear)
+        .unwrap();
+    timeline
+        .record(number, "value", 3, 3., Interpolation::Linear)
+        .unwrap();
+    assert_eq!(
+        value(&timeline.snapshot(0).unwrap(), number, "value").to_bits(),
+        (-0_f64).to_bits()
+    );
     assert_eq!(value(&timeline.snapshot(3).unwrap(), number, "value"), 3.);
 }
 
@@ -201,7 +287,10 @@ fn existing_seeded_optimizer_results_are_recorded_not_reimplemented() {
     set(&mut project, solver, "steps", 32.);
     set(&mut project, solver, "time_ms", 2000.);
     let mut study = Study::default();
-    let metrics = Metrics { objective: Some(solver), constraint: None };
+    let metrics = Metrics {
+        objective: Some(solver),
+        constraint: None,
+    };
     let a = Evaluator::default().evaluate(&project.graph, &|| false);
     assert!(a.outputs[&solver].is_ok());
     study.gallery.capture(&project, &a, metrics, None).unwrap();
@@ -210,7 +299,10 @@ fn existing_seeded_optimizer_results_are_recorded_not_reimplemented() {
     assert_eq!(value(&snapshot, solver, "seed"), 42.);
     let b = Evaluator::default().evaluate(&snapshot.graph, &|| false);
     assert_eq!(a.outputs[&solver], b.outputs[&solver]);
-    assert_eq!(saved.gallery.candidates()[0].objective, Some(scalar(&a, solver)));
+    assert_eq!(
+        saved.gallery.candidates()[0].objective,
+        Some(scalar(&a, solver))
+    );
 }
 
 #[test]

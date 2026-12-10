@@ -101,19 +101,16 @@ pub struct Metrics {
 }
 
 fn valid_metrics(metrics: Metrics) -> bool {
-    metrics.constraint.is_none_or(|(_, limit)| limit.is_finite())
+    metrics
+        .constraint
+        .is_none_or(|(_, limit)| limit.is_finite())
 }
 
 fn scalar(tree: &Tree) -> Option<f64> {
     if tree.item_count() != 1 {
         return None;
     }
-    tree.branches
-        .values()
-        .flatten()
-        .next()?
-        .number()
-        .ok()
+    tree.branches.values().flatten().next()?.number().ok()
 }
 
 fn output_scalar(evaluation: &Evaluation, id: NodeId) -> Option<f64> {
@@ -262,7 +259,9 @@ impl Gallery {
         self.metrics = metrics;
         self.candidates.push(Candidate {
             snapshot,
-            objective: metrics.objective.and_then(|id| output_scalar(evaluation, id)),
+            objective: metrics
+                .objective
+                .and_then(|id| output_scalar(evaluation, id)),
             constraint_value: metrics
                 .constraint
                 .and_then(|(id, _)| output_scalar(evaluation, id)),
@@ -277,7 +276,10 @@ impl Gallery {
     pub fn duplicate(&mut self, index: usize) -> Result<(), String> {
         let original = self.candidates.get(index).ok_or("候補がありません")?;
         if self.candidates.len() >= MAX_CANDIDATES
-            || self.snapshot_bytes().saturating_add(original.snapshot.len()) > MAX_SNAPSHOT_BYTES
+            || self
+                .snapshot_bytes()
+                .saturating_add(original.snapshot.len())
+                > MAX_SNAPSHOT_BYTES
         {
             return Err("候補の上限に達しました".into());
         }
@@ -462,7 +464,10 @@ impl Timeline {
             .map(|track| {
                 if track.keys.is_empty()
                     || track.keys.windows(2).any(|w| w[0].frame >= w[1].frame)
-                    || track.keys.iter().any(|k| k.frame > self.end || !k.value.is_finite())
+                    || track
+                        .keys
+                        .iter()
+                        .any(|k| k.frame > self.end || !k.value.is_finite())
                 {
                     return Err("無効なキーフレームです".into());
                 }
@@ -599,7 +604,10 @@ impl Timeline {
         let mut candidate = project.graph.clone();
         for track in &self.tracks {
             let value = track.sample(frame);
-            check_value(editable_input(&project.graph, track.node, &track.key)?, value)?;
+            check_value(
+                editable_input(&project.graph, track.node, &track.key)?,
+                value,
+            )?;
             candidate
                 .node_mut(track.node)
                 .ok_or("対象ノードがありません")?
@@ -682,7 +690,8 @@ impl Study {
         if bytes.len() > MAX_SIDECAR_BYTES {
             return Err("設計比較ファイルの容量上限を超えています".into());
         }
-        let study: Self = serde_json::from_slice(bytes).map_err(|_| "設計比較ファイルが無効です")?;
+        let study: Self =
+            serde_json::from_slice(bytes).map_err(|_| "設計比較ファイルが無効です")?;
         study.validate()?;
         Ok(study)
     }
@@ -699,7 +708,10 @@ impl Study {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        if !std::fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        if !std::fs::metadata(path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
             return Err("通常のファイルを選んでください".into());
         }
         let file = File::open(path).map_err(|e| e.to_string())?;
@@ -730,7 +742,11 @@ fn formula(kind: NodeKind) -> Option<&'static str> {
 /// The caller must pass current evaluation or None, never a stale result.
 /// No raw name, file path, script, error string, annotation or geometry is
 /// emitted. Numeric inputs/outputs require explicit opt-in. No AI is invoked.
-pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbers: bool) -> String {
+pub fn report_markdown(
+    project: &Project,
+    evaluation: Option<&Evaluation>,
+    numbers: bool,
+) -> String {
     const MAX_REPORT_NODES: usize = 512;
     let mut text = String::from("# NODES 設計グラフ解説\n\n");
     let mut nodes: Vec<_> = project.graph.nodes.iter().collect();
@@ -745,7 +761,10 @@ pub fn report_markdown(project: &Project, evaluation: Option<&Evaluation>, numbe
         project.schema_version
     );
     if count > nodes.len() {
-        let _ = writeln!(text, "先頭 {MAX_REPORT_NODES} ノードのみ記載（残り省略）。\n");
+        let _ = writeln!(
+            text,
+            "先頭 {MAX_REPORT_NODES} ノードのみ記載（残り省略）。\n"
+        );
     }
     text.push_str(
         "登録情報と明示接続を記載。単位が登録されていない値は不明。\
@@ -890,11 +909,7 @@ fn report_svg(project: &Project) -> String {
 
 /// Standalone HTML: an inert, actual SVG and escaped report text. No script,
 /// CDN, external rendering, network, user-provided name, or raw diagnostics.
-pub fn report_html(
-    project: &Project,
-    evaluation: Option<&Evaluation>,
-    numbers: bool,
-) -> String {
+pub fn report_html(project: &Project, evaluation: Option<&Evaluation>, numbers: bool) -> String {
     let report = escape_html(&report_markdown(project, evaluation, numbers));
     let diagram = report_svg(project);
     format!(
