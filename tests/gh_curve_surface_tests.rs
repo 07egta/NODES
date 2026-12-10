@@ -113,9 +113,8 @@ fn assert_segment_proximity(
 ) {
     let curve_a = poly(&a, false);
     let curve_b = poly(&b, false);
-    let distance = numbers(
-        &item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap(),
-    )[0];
+    let distance =
+        numbers(&item(K::CurveDistance, &[curve_a.clone(), curve_b.clone()]).unwrap())[0];
     assert!(
         (distance - expected_distance).abs() <= tolerance,
         "distance {distance} vs {expected_distance} (tol {tolerance})"

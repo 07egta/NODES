@@ -1011,12 +1011,7 @@ fn projected_segment_parameter(point: P, start: P, direction: P, length: f64) ->
     Ok(parameter.clamp(0., 1.))
 }
 
-fn project_point_to_segment(
-    point: P,
-    start: P,
-    end: P,
-    frame: Option<(P, f64)>,
-) -> R<P> {
+fn project_point_to_segment(point: P, start: P, end: P, frame: Option<(P, f64)>) -> R<P> {
     let Some((direction, length)) = frame else {
         return Ok(start);
     };
@@ -1105,10 +1100,8 @@ fn closest_segments_for_distance(p1: P, q1: P, p2: P, q2: P) -> R<(P, P, f64)> {
             // Signed distances along the two unit directions. Scaling the
             // normal and offset separately keeps the cross-product ratio
             // useful for shallow angles and very small coordinate ranges.
-            let alpha_coefficient =
-                dot(robust_cross(v, offset_unit), normal_unit) / normal_squared;
-            let beta_coefficient =
-                dot(robust_cross(u, offset_unit), normal_unit) / normal_squared;
+            let alpha_coefficient = dot(robust_cross(v, offset_unit), normal_unit) / normal_squared;
+            let beta_coefficient = dot(robust_cross(u, offset_unit), normal_unit) / normal_squared;
             let alpha = scaled_product_ratio(alpha_coefficient, offset_scale, normal_scale);
             let beta = scaled_product_ratio(beta_coefficient, offset_scale, normal_scale);
 
