@@ -95,7 +95,7 @@ fn saved_disjoint_set_checks_both_branches_even_after_an_overlap() {
     check_value(&run(&project), 0.);
 
     let other = project.graph.node_mut(2).unwrap();
-    other.kind = NodeKind::Number;
+    other.kind = K::Number;
     other.params.clear();
     other.params.insert("value".into(), 10.);
     project
