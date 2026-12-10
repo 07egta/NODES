@@ -12,9 +12,8 @@ fn profile(points: &[[f64; 3]], closed: bool, exact: bool) -> Value {
     Value::Curve(Arc::new(Curve {
         points: points.to_vec(),
         closed,
-        geometry: exact.then(|| {
-            CurveGeometry::nurbs(NurbsCurve::polyline(points.to_vec(), closed).unwrap())
-        }),
+        geometry: exact
+            .then(|| CurveGeometry::nurbs(NurbsCurve::polyline(points.to_vec(), closed).unwrap())),
     }))
 }
 
@@ -92,9 +91,9 @@ fn boundary_edges(mesh: &Mesh) -> usize {
         }
     }
     assert!(
-        edges.values().all(|&(n, sign)| {
-            (n == 1 && sign.abs() == 1) || (n == 2 && sign == 0)
-        }),
+        edges
+            .values()
+            .all(|&(n, sign)| { (n == 1 && sign.abs() == 1) || (n == 2 && sign == 0) }),
         "non-manifold or inconsistent winding"
     );
     edges.values().filter(|&&(n, _)| n == 1).count()
@@ -141,10 +140,7 @@ fn surface_open_and_closed_profiles_have_no_caps() {
         bounds(open.preview(), [1., 2., 3.], [5., 2., 8.]);
         assert!(boundary_edges(open.preview()) > 0);
         for (v, z) in [(0., 3.), (0.5, 5.5), (1., 8.)] {
-            near_point(
-                open.geometry().evaluate(0.5, v).unwrap().point,
-                [3., 2., z],
-            );
+            near_point(open.geometry().evaluate(0.5, v).unwrap().point, [3., 2., z]);
         }
 
         let Value::Surface(closed) =
@@ -194,8 +190,7 @@ fn inclined_profile_distinguishes_z_from_normal_extrusion() {
         false,
     );
     rejected(NodeKind::Extrude, tilted.clone(), 5.);
-    let Value::Surface(surface) =
-        evaluate(NodeKind::SurfaceExtrude, tilted.clone(), 5.).unwrap()
+    let Value::Surface(surface) = evaluate(NodeKind::SurfaceExtrude, tilted.clone(), 5.).unwrap()
     else {
         panic!("expected Surface");
     };
@@ -236,12 +231,8 @@ fn unsupported_open_negative_and_zero_inputs_are_explicit_errors() {
     // the public graph node rejects it. Do not advertise it as a UI feature.
     let curve = rectangle(false);
     let height = Value::Number(-5.);
-    let values = nodes::surface_nodes::run(
-        NodeKind::SurfaceExtrude,
-        &[&curve, &height],
-        &|| false,
-    )
-    .unwrap();
+    let values =
+        nodes::surface_nodes::run(NodeKind::SurfaceExtrude, &[&curve, &height], &|| false).unwrap();
     let [Value::Surface(surface)] = values.as_slice() else {
         panic!("expected one Surface");
     };
