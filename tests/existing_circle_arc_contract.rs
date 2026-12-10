@@ -156,10 +156,11 @@ fn legacy_xy_circle_uses_graph_evaluator_and_preserves_display_count() {
     let mut evaluator = Evaluator::default();
     let mut first = None;
     for segments in [8., 64.] {
-        graph.node_mut(id).unwrap().params.extend([
-            ("radius".into(), 5.),
-            ("segments".into(), segments),
-        ]);
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .extend([("radius".into(), 5.), ("segments".into(), segments)]);
         let evaluation = evaluator.evaluate(&graph, &|| false);
         let tree = evaluation.outputs[&id].as_ref().unwrap();
         assert_eq!(tree.item_count(), 1);
