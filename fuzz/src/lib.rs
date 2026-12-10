@@ -280,7 +280,11 @@ pub fn multi_port(data: &[u8]) {
         port: u32::MAX,
     };
     assert!(doc.connect(bad, sinks[0], "a").is_err());
-    assert_eq!(doc.encode().unwrap(), bytes, "failed wire edit changed data");
+    assert_eq!(
+        doc.encode().unwrap(),
+        bytes,
+        "failed wire edit changed data"
+    );
     let doc = PortProject::decode(&bytes).unwrap();
     let out = PortEvaluator::default()
         .evaluate(&doc, &[], &|| false)
