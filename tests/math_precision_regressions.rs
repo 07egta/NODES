@@ -416,7 +416,6 @@ mod golden_ratio_subnormal_graph {
             11.326_237_921_249_264
         );
     }
-
     #[test]
     fn saved_golden_ratio_uses_exact_rounding_near_half_a_subnormal_tick() {
         // Compose the input in three 18-bit chunks so graph parameters

@@ -846,6 +846,10 @@ pub fn run_list(
                 return Err("強さは 0〜1 にしてください。".into());
             }
             if strength == 0. {
+                // Preserve the original cancellation cadence without blending.
+                for _ in 0..rounds {
+                    cancelled(stop)?;
+                }
                 return many(v);
             }
             let count = v.len();
@@ -1226,6 +1230,28 @@ mod tests {
             &[-1., 7.],
         );
         assert_eq!(list(K::MathBounds, &[&[]]), Ok(vec![]));
+    }
+
+    #[test]
+    fn blur_finite_extremes_keep_zero_sign_and_cancellation() {
+        let high = f64::MAX;
+        for (s, expected) in [(0.5, f64::MAX / 2.), (1., high)] {
+            let out = list(K::MathBlur, &[&[high, 0., high], &[s], &[1.], &[1.]]).unwrap();
+            assert_eq!(out, vec![high, expected, high]);
+        }
+        let zero = list(K::MathBlur, &[&[high, -0., high], &[0.], &[1.], &[1.]]).unwrap();
+        assert_eq!(zero[1].to_bits(), (-0_f64).to_bits());
+        let vals = nums(&[high, -0., high]);
+        let strength = nums(&[0.]);
+        let rounds = nums(&[2.]);
+        let lock = nums(&[1.]);
+        let calls = std::cell::Cell::new(0);
+        let interrupted = run_list(K::MathBlur, &[&vals, &strength, &rounds, &lock], &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
