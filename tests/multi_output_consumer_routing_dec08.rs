@@ -129,10 +129,7 @@ fn xyz_routes_by_full_endpoint_and_consumer_input_not_wire_order() {
     assert_numbers(&rewired, PortRef::primary(relay), &[-7.]);
 
     // The removed input returns to its authored fallback; no stale Y or X.
-    assert!(
-        doc.replace_input_wire(Some(x), None, forward, "b")
-            .unwrap()
-    );
+    assert!(doc.replace_input_wire(Some(x), None, forward, "b").unwrap());
     let disconnected = evaluate(&mut evaluator, &doc, &[]);
     assert_numbers(&disconnected, PortRef::primary(forward), &[10.]);
     assert_numbers(&disconnected, PortRef::primary(reverse), &[-20.]);
@@ -159,7 +156,8 @@ fn dispatch_named_b_is_absent_until_requested_or_wired_and_releases_again() {
     let a = port(dispatch, DISPATCH_A_PORT);
     let b = port(dispatch, DISPATCH_B_PORT);
     let primary = PortRef::primary(dispatch);
-    let mut doc = PortProject::from_legacy(Project::new("Dispatch consumer routing", graph)).unwrap();
+    let mut doc =
+        PortProject::from_legacy(Project::new("Dispatch consumer routing", graph)).unwrap();
     for (source, target, input) in [
         (PortRef::primary(list), dispatch, "list"),
         (PortRef::primary(mask), dispatch, "pattern"),
@@ -204,10 +202,7 @@ fn dispatch_named_b_is_absent_until_requested_or_wired_and_releases_again() {
     assert_numbers(&one_b_wire, PortRef::primary(inverse), &[9., 16.]);
     assert_numbers(&one_b_wire, b, &[20., 47.]);
 
-    assert!(
-        doc.replace_input_wire(Some(b), None, inverse, "a")
-            .unwrap()
-    );
+    assert!(doc.replace_input_wire(Some(b), None, inverse, "a").unwrap());
     let released = evaluate(&mut evaluator, &doc, &[]);
     assert_absent(&released, b);
     assert_numbers(&released, primary, &[20., 47.]);
