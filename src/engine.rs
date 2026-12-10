@@ -218,15 +218,48 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-        let removed: Vec<_> = self
-            .cache
-            .keys()
-            .copied()
-            .filter(|id| !existing.contains(id))
-            .collect();
-        for id in removed {
-            self.remove_cached(id);
+        // The graph was validated above. Avoid building a membership tree and
+        // walking all cached IDs when the graph stores a contiguous ID range.
+        // Sparse ordered IDs can be merged with the ordered cache keys instead.
+        if !self.cache.is_empty() {
+            let removed: Vec<_> = if let (Some(first), Some(last)) =
+                (graph.nodes.first(), graph.nodes.last())
+                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            {
+                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
+                    self.cache
+                        .range(..first.id)
+                        .chain(self.cache.range((
+                            std::ops::Bound::Excluded(last.id),
+                            std::ops::Bound::Unbounded,
+                        )))
+                        .map(|(&id, _)| id)
+                        .collect()
+                } else {
+                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
+                    self.cache
+                        .keys()
+                        .copied()
+                        .filter(|&id| {
+                            while nodes.peek().is_some_and(|&current| current < id) {
+                                let _ = nodes.next();
+                            }
+                            nodes.peek().copied() != Some(id)
+                        })
+                        .collect()
+                }
+            } else {
+                // Empty or reordered imported graphs retain the exact old path.
+                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+                self.cache
+                    .keys()
+                    .copied()
+                    .filter(|id| !existing.contains(id))
+                    .collect()
+            };
+            for id in removed {
+                self.remove_cached(id);
+            }
         }
         self.cluster_keys.begin(graph);
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
@@ -1141,7 +1174,15 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    x.rem_euclid(y)
+                    let remainder = x.rem_euclid(y);
+                    let bound = y.abs();
+                    // A negative tiny remainder can round up to the divisor.
+                    // Keep the closest representable value inside [0, |B|).
+                    if remainder == bound {
+                        bound.next_down()
+                    } else {
+                        remainder
+                    }
                 }
                 _ => {
                     if x == 0. && y < 0. {
