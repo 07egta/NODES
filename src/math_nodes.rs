@@ -289,9 +289,34 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "中央値",
                 category: "数値",
-                description: "枝ごとに中央値。",
+                description: "枝ごとに中央値。偶数個は中央2値の平均、空枝は空出力。",
                 keywords: "median statistics",
                 inputs: &[g("values", "数値リスト", DataType::Number)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Quartiles => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "四分位数",
+                category: "数値",
+                description: "枝ごとに最小・Q1・中央値・Q3・最大の5値 (Type 7)。空枝は空出力。",
+                keywords: "quartile quartiles quantile statistics 四分位",
+                inputs: &[g("values", "数値リスト", DataType::Number)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Percentile => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "パーセンタイル",
+                category: "数値",
+                description: "枝ごとに0〜100の百分位数 (Type 7)。設定は枝の先頭値、空枝は空出力。",
+                keywords: "percentile quantile statistics 百分位",
+                inputs: &[
+                    g("values", "数値リスト", DataType::Number),
+                    n("percent", "百分位 (0〜100)", 50.0, 0.0, 100.0, 0.1),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1214,6 +1239,8 @@ pub fn is_list_kind(kind: NodeKind) -> bool {
             | Product
             | Average
             | Median
+            | Quartiles
+            | Percentile
             | Variance
             | StdDeviation
             | DomainEndpoint
@@ -1708,6 +1735,58 @@ fn eliminate(
     Ok(out)
 }
 
+/// Type 7 sample quantile, on a nonempty sorted finite list and p in [0, 1].
+/// The rank is computed in binary64; the existing affine interpolator rounds
+/// the value without overflowing on finite endpoints.
+fn quantile_sorted(data: &[f64], p: f64) -> f64 {
+    let last = data.len() - 1;
+    let rank = last as f64 * p;
+    let lower = rank.floor() as usize;
+    if lower == last || rank == lower as f64 {
+        data[lower]
+    } else {
+        lerp(data[lower], data[lower + 1], rank - lower as f64)
+    }
+}
+
+fn order_statistics(
+    kind: NodeKind,
+    input: &[Value],
+    settings: &[Value],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    use NodeKind::*;
+    if input.is_empty() {
+        return Ok(vec![]);
+    }
+    let probability = if kind == Percentile {
+        let Some(value) = settings.first() else {
+            return Ok(vec![]);
+        };
+        let percent = value.number()?;
+        if !(0.0..=100.0).contains(&percent) {
+            return Err("百分位は 0〜100 の範囲で指定してください。".into());
+        }
+        percent / 100.0
+    } else {
+        0.5
+    };
+    let mut data = Vec::with_capacity(input.len());
+    for value in input {
+        cancelled(stop)?;
+        data.push(value.number()?);
+    }
+    data.sort_by(f64::total_cmp);
+    cancelled(stop)?;
+    if kind == Quartiles {
+        Ok([0.0, 0.25, 0.5, 0.75, 1.0]
+            .map(|p| Value::Number(quantile_sorted(&data, p)))
+            .to_vec())
+    } else {
+        scalar(quantile_sorted(&data, probability))
+    }
+}
+
 pub fn run_list(
     kind: NodeKind,
     lists: &[&[Value]],
@@ -1913,7 +1992,8 @@ pub fn run_list(
             }
             values(out)
         }
-        Summation | Product | Average | Median | Variance | StdDeviation => {
+        Median | Quartiles | Percentile => order_statistics(kind, a, b, stop),
+        Summation | Product | Average | Variance | StdDeviation => {
             let mut data = Vec::with_capacity(a.len());
             for v in a {
                 cancelled(stop)?;
@@ -1928,15 +2008,6 @@ pub fn run_list(
                 } else {
                     Ok(vec![])
                 };
-            }
-            if kind == Median {
-                data.sort_by(f64::total_cmp);
-                let m = data.len() / 2;
-                return scalar(if data.len() % 2 == 1 {
-                    data[m]
-                } else {
-                    lerp(data[m - 1], data[m], 0.5)
-                });
             }
             if matches!(kind, Variance | StdDeviation) {
                 let sd = population_stddev(&mut data, stop)?;
