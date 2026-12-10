@@ -85,29 +85,13 @@ fn over_limit_and_invalid_setting_still_fail_before_padding() {
         .is_err()
     );
     assert!(
-        run_list(
-            NodeKind::SetMatchLength,
-            &[&[], &oversized, &mode],
-            &|| false
-        )
+        run_list(NodeKind::SetMatchLength, &[&[], &oversized, &mode], &|| {
+            false
+        })
         .is_err()
     );
-    assert!(
-        run_list(
-            NodeKind::SetMatchLength,
-            &[&first, &first, &[]],
-            &|| false
-        )
-        .is_err()
-    );
-    assert!(
-        run_list(
-            NodeKind::SetMatchLength,
-            &[&first, &first, &mode],
-            &|| true
-        )
-        .is_err()
-    );
+    assert!(run_list(NodeKind::SetMatchLength, &[&first, &first, &[]], &|| false).is_err());
+    assert!(run_list(NodeKind::SetMatchLength, &[&first, &first, &mode], &|| true).is_err());
 }
 
 fn tree(branches: &[(&[u32], &[f64])]) -> Tree {
