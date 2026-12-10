@@ -139,11 +139,7 @@ fn fixture(workload: Workload, count: usize, raster: bool) -> (Viewport, Vec<Que
             j * (cells - 1) / (samples - 1)
         };
         let (x, y) = origin(i);
-        let (hit, miss) = if is_face {
-            (0.5, 1.5)
-        } else {
-            (4.0, 14.0)
-        };
+        let (hit, miss) = if is_face { (0.5, 1.5) } else { (4.0, 14.0) };
         queries.push(Query {
             point: Pos2::new(x + hit, y + hit),
             expected: Some(owner(i)),
