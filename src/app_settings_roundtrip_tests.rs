@@ -124,7 +124,10 @@ fn isolated_phase(root: &Path, phase: &str) {
         TEST_NAME
     );
     let settings = profile_settings(root);
-    assert_eq!(ui_polish::settings_path().as_deref(), Some(settings.as_path()));
+    assert_eq!(
+        ui_polish::settings_path().as_deref(),
+        Some(settings.as_path())
+    );
     let before = fs::read_to_string(&settings).unwrap();
 
     let ctx = egui::Context::default();
