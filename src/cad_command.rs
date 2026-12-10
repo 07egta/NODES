@@ -49,23 +49,44 @@ impl CommandKind {
     }
 
     pub fn steps(self) -> &'static [Step] {
-        const fn step(label: &'static str, arg_type: ArgType) -> Step {
-            Step { label, arg_type }
-        }
         match self {
             Self::Line => &[
-                step("始点 X, Y, Z (mm)", ArgType::Point),
-                step("終点 X, Y, Z (mm)", ArgType::Point),
+                Step {
+                    label: "始点 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
+                Step {
+                    label: "終点 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
             ],
             Self::Box => &[
-                step("底面中心 X, Y, Z (mm)", ArgType::Point),
-                step("幅 (mm)", ArgType::Length),
-                step("奥行 (mm)", ArgType::Length),
-                step("高さ (mm)", ArgType::Length),
+                Step {
+                    label: "底面中心 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
+                Step {
+                    label: "幅 (mm)",
+                    arg_type: ArgType::Length,
+                },
+                Step {
+                    label: "奥行 (mm)",
+                    arg_type: ArgType::Length,
+                },
+                Step {
+                    label: "高さ (mm)",
+                    arg_type: ArgType::Length,
+                },
             ],
             Self::MoveBrep => &[
-                step("移動元の B-rep ノード", ArgType::BrepNode),
-                step("移動量 X, Y, Z (mm)", ArgType::Point),
+                Step {
+                    label: "移動元の B-rep ノード",
+                    arg_type: ArgType::BrepNode,
+                },
+                Step {
+                    label: "移動量 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
             ],
         }
     }
