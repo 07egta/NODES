@@ -739,11 +739,11 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
     });
     let mut tooltip = item.label_ja.to_owned();
     if let Some(shortcut) = item.shortcut {
-        tooltip.push_str("\n");
+        tooltip.push('\n');
         tooltip.push_str(shortcut);
     }
     if let Some(reason) = item.disabled_reason {
-        tooltip.push_str("\n");
+        tooltip.push('\n');
         tooltip.push_str(reason);
     }
     response.on_hover_text(tooltip)
