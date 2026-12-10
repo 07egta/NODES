@@ -94,9 +94,8 @@ fn check_mesh(label: &str, mesh: &Mesh, mm_per_unit: f64, tolerance: f64) {
 
 // XML authored from explicit source coordinates; zip_stored is only the container.
 fn package(mesh: &Mesh, unit: Option<&str>) -> Vec<u8> {
-    let mut xml = String::from(
-        r#"<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02""#,
-    );
+    let mut xml =
+        String::from(r#"<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02""#);
     if let Some(unit) = unit {
         write!(xml, r#" unit="{unit}""#).unwrap();
     }
@@ -318,7 +317,8 @@ fn check_ply(bytes: &[u8]) {
 
 #[test]
 fn normalized_3mf_input_exports_to_other_formats_without_rescaling() {
-    let path = std::env::temp_dir().join(format!("nodes-cross-format-units-{}", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("nodes-cross-format-units-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
     let dir = TempDir(path);
     // Metre-labelled input is converted to mm once, before any writer sees it.
