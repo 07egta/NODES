@@ -4,7 +4,7 @@ use nodes::gh_gaps;
 use nodes::gh_nodes;
 use nodes::model::{DataType, Graph, NodeKind as K, Value};
 use nodes::multi_port::{
-    declared_outputs, PortEvaluator, PortProject, PortRef, PRIMARY_PORT, X_PORT, Y_PORT, Z_PORT,
+    PRIMARY_PORT, PortEvaluator, PortProject, PortRef, X_PORT, Y_PORT, Z_PORT, declared_outputs,
 };
 use nodes::persistence::Project;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -79,12 +79,7 @@ fn cylindrical_point(angle_degrees: f64, radius: f64, height: f64) -> [f64; 3] {
 }
 
 fn to_polar(point: [f64; 3]) -> [f64; 3] {
-    let values = call_item(
-        gh_extra::run_item,
-        K::PointToPolar,
-        &[Value::Point(point)],
-    )
-    .unwrap();
+    let values = call_item(gh_extra::run_item, K::PointToPolar, &[Value::Point(point)]).unwrap();
     let numbers = numbers_from(values);
     [numbers[0], numbers[1], numbers[2]]
 }
@@ -195,15 +190,24 @@ fn deconstruct_point_component_rejects_invalid_axes_and_coordinates() {
     let point = Value::Point([1.25, -2.5, 3.75]);
     for (axis, expected) in [(0., 1.25), (1., -2.5), (2., 3.75)] {
         let axis = Value::Number(axis);
-        let result = call_item(gh_nodes::run_item, K::PointComponent, &[point.clone(), axis])
-            .unwrap();
+        let result = call_item(
+            gh_nodes::run_item,
+            K::PointComponent,
+            &[point.clone(), axis],
+        )
+        .unwrap();
         assert_eq!(numbers_from(result), vec![expected]);
     }
 
     for invalid_axis in [-1., 0.5, 3., f64::NAN, f64::INFINITY] {
         let axis = Value::Number(invalid_axis);
         assert!(
-            call_item(gh_nodes::run_item, K::PointComponent, &[point.clone(), axis]).is_err(),
+            call_item(
+                gh_nodes::run_item,
+                K::PointComponent,
+                &[point.clone(), axis]
+            )
+            .is_err(),
             "invalid axis {invalid_axis:?} was accepted"
         );
     }
@@ -211,7 +215,12 @@ fn deconstruct_point_component_rejects_invalid_axes_and_coordinates() {
     let invalid_point = Value::Point([1., f64::NAN, 3.]);
     let x_axis = Value::Number(0.);
     assert!(
-        call_item(gh_nodes::run_item, K::PointComponent, &[invalid_point, x_axis]).is_err(),
+        call_item(
+            gh_nodes::run_item,
+            K::PointComponent,
+            &[invalid_point, x_axis]
+        )
+        .is_err(),
         "a valid selected coordinate must not hide an invalid coordinate elsewhere"
     );
 }
@@ -243,9 +252,18 @@ fn construct_point_xyz_ports_preserve_axis_order_and_values() {
 
     let project = PortProject::from_legacy(Project::new("Point XYZ contract", graph)).unwrap();
     let requested = [
-        PortRef { node: point, port: X_PORT },
-        PortRef { node: point, port: Y_PORT },
-        PortRef { node: point, port: Z_PORT },
+        PortRef {
+            node: point,
+            port: X_PORT,
+        },
+        PortRef {
+            node: point,
+            port: Y_PORT,
+        },
+        PortRef {
+            node: point,
+            port: Z_PORT,
+        },
     ];
     let mut evaluator = PortEvaluator::default();
     let result = evaluator
