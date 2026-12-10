@@ -88,7 +88,9 @@ impl Pcm {
         }
         let count = (self.samples.len() - window) / hop + 1;
         if count > MAX_FEATURE_POINTS
-            || count.checked_mul(window).is_none_or(|n| n > MAX_WINDOW_WORK)
+            || count
+                .checked_mul(window)
+                .is_none_or(|n| n > MAX_WINDOW_WORK)
         {
             return Err("RMS の出力数または計算量が上限を超えます。".into());
         }
@@ -168,8 +170,12 @@ pub fn parse_wave(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Pcm, String> 
         }
         let size = u32_at(bytes, pos + 4) as usize;
         let start = pos + 8;
-        let end = start.checked_add(size).ok_or("WAV チャンクが大きすぎます。")?;
-        let next = end.checked_add(size % 2).ok_or("WAV パディングが無効です。")?;
+        let end = start
+            .checked_add(size)
+            .ok_or("WAV チャンクが大きすぎます。")?;
+        let next = end
+            .checked_add(size % 2)
+            .ok_or("WAV パディングが無効です。")?;
         if next > bytes.len() {
             return Err("WAV チャンクが途中で切れています。".into());
         }
@@ -226,9 +232,11 @@ pub fn parse_wave(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Pcm, String> 
                     let signed = i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) >> 8;
                     f64::from(signed) / 8388608.
                 }
-                32 => f64::from(i32::from_le_bytes([
-                    sample[0], sample[1], sample[2], sample[3],
-                ])) / 2147483648.,
+                32 => {
+                    f64::from(i32::from_le_bytes([
+                        sample[0], sample[1], sample[2], sample[3],
+                    ])) / 2147483648.
+                }
                 _ => unreachable!("validated integer PCM width"),
             };
             sum += value;

@@ -21,7 +21,9 @@ pub enum Projection {
     Orthographic,
     /// Eye at W=distance, image plane W=0. All points must be in front
     /// of the eye plane by a relative margin of at least 1e-12.
-    Perspective { distance: f64 },
+    Perspective {
+        distance: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,9 +181,10 @@ impl Wire4 {
         if self.vertices.is_empty()
             || self.vertices.len() > MAX_ITEMS
             || self.edges.len() > MAX_ITEMS
-            || self.edges.iter().any(|&[a, b]| {
-                a == b || a >= self.vertices.len() || b >= self.vertices.len()
-            })
+            || self
+                .edges
+                .iter()
+                .any(|&[a, b]| a == b || a >= self.vertices.len() || b >= self.vertices.len())
         {
             return Err("4D ワイヤの頂点・辺番号または容量が無効です。".into());
         }

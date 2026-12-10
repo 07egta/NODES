@@ -286,11 +286,7 @@ fn saved_koch_and_plant_graphs_have_analytic_counts_and_lengths() {
     assert_eq!(again.outputs[&plant], evaluated.outputs[&plant]);
 }
 
-fn science(
-    name: &str,
-    inputs: &[&[f64]],
-    stop: &dyn Fn() -> bool,
-) -> Result<Vec<f64>, String> {
+fn science(name: &str, inputs: &[&[f64]], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
     let kind: NodeKind = serde_json::from_value(serde_json::Value::String(name.into()))
         .map_err(|e| format!("requires the #1173 registry: {e}"))?;
     let owned: Vec<Vec<Value>> = inputs

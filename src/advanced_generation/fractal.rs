@@ -9,7 +9,9 @@ const MAX_RESOLUTION: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MandelbulbSample {
-    Escaped { estimate: f64 },
+    Escaped {
+        estimate: f64,
+    },
     /// The iteration budget was exhausted; actual interior is not certified.
     NotEscaped,
 }
