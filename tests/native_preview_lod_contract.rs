@@ -117,8 +117,10 @@ fn benchmark_native_preview_lod() {
                     )
                 } else {
                     let preview =
-                        native_adaptive_preview_mesh(&body, scale, 1.0, None, &mut budget, || false)
-                            .unwrap();
+                        native_adaptive_preview_mesh(&body, scale, 1.0, None, &mut budget, || {
+                            false
+                        })
+                        .unwrap();
                     (
                         preview.mesh,
                         preview.detail,
