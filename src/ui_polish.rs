@@ -1366,9 +1366,10 @@ mod tests {
             rank(&base, "　\t ", &recent, None),
             rank(&base, "", &recent, None)
         );
-        assert!(rank(&base, "ﾛﾌﾄ twist", &recent, None)
-            .iter()
-            .all(|kind| query_score(*kind, "ロフト twist").is_some()));
+        assert_eq!(
+            rank(&base, "ﾛﾌﾄ twist", &recent, None),
+            rank(&base, "ロフト twist", &recent, None)
+        );
         assert!(query_score(NodeKind::Loft, "ﾛﾌﾄ twist").is_none());
     }
 
