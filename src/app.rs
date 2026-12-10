@@ -3327,6 +3327,12 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            let current = interactions_are_current(self.stale());
+                            self.viewport.selected_camera_controls(
+                                ui,
+                                &self.canvas.selected,
+                                current,
+                            );
                         });
                         ui.horizontal_wrapped(|ui| {
                             if ui

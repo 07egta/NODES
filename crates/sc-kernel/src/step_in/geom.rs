@@ -193,8 +193,15 @@ pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
     let x = match rf {
         Some(d) => {
             let r = direction(cx, d)?;
-            let x = r - z * r.dot(z);
-            if x.magnitude() > 1e-9 { x / x.magnitude() } else { any_perpendicular(z) }
+            // A nonzero projected reference is meaningful even very close to
+            // the Z axis. Resolve the perpendicular via cross products instead
+            // of subtracting nearly equal vectors and guessing a fallback.
+            let n = z.cross(r);
+            let norm = n.x.hypot(n.y).hypot(n.z);
+            if norm == 0.0 {
+                return Err(format!("#{id}: parallel placement axis and reference direction"));
+            }
+            mt::Vector3::new(n.x / norm, n.y / norm, n.z / norm).cross(z)
         }
         None => default_placement_x(z),
     };

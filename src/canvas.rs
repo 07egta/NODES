@@ -415,6 +415,7 @@ enum WireStatus {
     Compatible,
     TypeMismatch,
     Cycle,
+    Fixed,
 }
 
 impl WireStatus {
@@ -423,6 +424,7 @@ impl WireStatus {
             Self::Compatible => "接続できます",
             Self::TypeMismatch => "入力と出力の型が合いません。",
             Self::Cycle => "循環する接続はできません。",
+            Self::Fixed => "固定中のノードには接続できません。先に「固定を解除」してください。",
         }
     }
 }
@@ -448,12 +450,35 @@ fn wire_status(
     node: NodeId,
     spec: &InputSpec,
 ) -> WireStatus {
-    if blocked.contains(&node) {
-        WireStatus::Cycle
-    } else if !spec.kind.accepts(source) {
+    if !spec.kind.accepts(source) {
         WireStatus::TypeMismatch
+    } else if blocked.contains(&node) {
+        WireStatus::Cycle
     } else {
         WireStatus::Compatible
+    }
+}
+
+/// Match the existing fixed-node guard before advertising a live input as
+/// connectable. Keep the established effective reroute type preflight.
+fn wire_target_status(
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+    node: &Node,
+    spec: &InputSpec,
+) -> WireStatus {
+    if node.baked.is_some() {
+        WireStatus::Fixed
+    } else {
+        wire_status(source, blocked, node.id, spec)
+    }
+}
+
+/// The final authority is the existing graph operation, including a target
+/// that became invalid after the input was identified.
+fn commit_wire(graph: &mut Graph, out: &mut CanvasOutcome, from: NodeId, to: NodeId, key: &str) {
+    if let Err(error) = graph.connect(from, to, key) {
+        out.error = Some(error);
     }
 }
 
@@ -501,7 +526,7 @@ fn nearest_wire_target(
                 node: node.id,
                 key: spec.key,
                 position,
-                status: wire_status(source, blocked, node.id, spec),
+                status: wire_target_status(source, blocked, node, spec),
                 linked: node.inputs.contains_key(spec.key),
             };
             if nearest.is_none_or(|(best, previous)| {
@@ -1608,7 +1633,10 @@ impl GraphCanvas {
                 }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
-                let can = active_source.map(|_| !blocked.contains(&n.id));
+                let status = active_source.map(|(_, source)| {
+                    wire_target_status(source, &blocked, n, &n.kind.spec().inputs[0])
+                });
+                let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = match can {
                     Some(true) => theme::teal(),
                     Some(false) => theme::muted(),
@@ -1628,14 +1656,27 @@ impl GraphCanvas {
                     Id::new(("in", n.id, "value")),
                     Sense::click_and_drag(),
                 );
-                if type_hints {
-                    pr.clone().on_hover_text("入力ポート · 中継点");
+                if type_hints || status.is_some() {
+                    let hint = status.map_or_else(
+                        || "入力ポート · 中継点".to_string(),
+                        |status| format!("入力ポート · 中継点\n{}", status.message()),
+                    );
+                    pr.clone().on_hover_text(hint);
                 }
                 if can == Some(true) {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
-                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
-                    to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                if !over_map
+                    && !self.wire_drag
+                    && pr.clicked()
+                    && let Some(status) = status
+                {
+                    if status == WireStatus::Compatible {
+                        to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                    } else {
+                        self.connecting = None;
+                        out.error = Some(status.message().into());
+                    }
                 }
                 if pr.secondary_clicked() && linked && !over_map {
                     to_disconnect = Some((n.id, "value"));
@@ -1932,7 +1973,7 @@ impl GraphCanvas {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
                 let status =
-                    active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
+                    active_source.map(|(_, source)| wire_target_status(source, &blocked, n, spec));
                 let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = if can == Some(false) {
                     theme::muted()
@@ -1997,6 +2038,7 @@ impl GraphCanvas {
                             Some(WireStatus::Compatible) => "\n接続できます",
                             Some(WireStatus::Cycle) => "\n循環する接続はできません。",
                             Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
+                            Some(WireStatus::Fixed) => "\n固定中のノードには接続できません。先に「固定を解除」してください。",
                             None => "",
                         },
                         if linked {
@@ -2333,10 +2375,8 @@ impl GraphCanvas {
                 }
             }
         }
-        if let Some((from, to, key)) = to_connect
-            && let Err(e) = p.graph.connect(from, to, key)
-        {
-            out.error = Some(e);
+        if let Some((from, to, key)) = to_connect {
+            commit_wire(&mut p.graph, &mut out, from, to, key);
         }
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
@@ -5377,6 +5417,131 @@ mod premium_tests {
                     ));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_fixed_input_preview_and_gesture_agree() {
+        for kind in [NodeKind::Add, NodeKind::Reroute] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+                let target = graph.add(kind, [560., 40.]).unwrap();
+                let key = kind.spec().inputs[0].key;
+                graph.connect(source, target, key).unwrap();
+                let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+                let tree = evaluation.outputs[&target].as_ref().unwrap();
+                graph.bake_node(target, tree).unwrap();
+                let before = graph.clone();
+                let expected = graph.connect(source, target, key).unwrap_err();
+                assert_eq!(graph, before);
+
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let saved = nodes::persistence::encode_normal_copy(&test.project).unwrap();
+                let at = test.input(0);
+                let hit = nearest_wire_target(
+                    &test.project,
+                    test.canvas.last_rect.unwrap(),
+                    at,
+                    DataType::Number,
+                    &BTreeSet::from([source]),
+                )
+                .unwrap();
+                assert_eq!(hit.status, WireStatus::Fixed);
+                assert_eq!(hit.status.message(), expected);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(expected.as_str()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+                assert_eq!(
+                    nodes::persistence::encode_normal_copy(&test.project).unwrap(),
+                    saved
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_self_and_reverse_edges_preserve_existing_input() {
+        for reverse in [false, true] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let original = graph.add(NodeKind::Number, [30., 250.]).unwrap();
+                let upstream = graph.add(NodeKind::Add, [30., 40.]).unwrap();
+                let downstream = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+                graph.connect(original, upstream, "a").unwrap();
+                graph.connect(upstream, downstream, "a").unwrap();
+                let source = if reverse { downstream } else { upstream };
+                let target = upstream;
+                let before = graph.clone();
+                assert!(graph.connect(source, target, "a").is_err());
+                assert_eq!(graph, before);
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let at = test.input(0);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(WireStatus::Cycle.message()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_repeat_same_edge_is_an_existing_noop_not_an_error() {
+        for by_drag in [false, true] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            graph.connect(source, target, "a").unwrap();
+            let before = graph.clone();
+            let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+            let at = test.input(0);
+            let out = if by_drag {
+                test.begin_drag();
+                test.release(at, egui::Event::PointerMoved(at))
+            } else {
+                test.click(test.output());
+                test.click(at)
+            };
+            assert!(out.error.is_none() && out.drop_wire.is_none());
+            assert!(test.canvas.connecting.is_none());
+            assert_eq!(test.project.graph, before);
+        }
+    }
+
+    #[test]
+    fn wire_rejection_missing_endpoint_reports_authoritative_error_at_commit() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        let missing = graph.add(NodeKind::Number, [30., 300.]).unwrap();
+        graph.remove(missing);
+        let before = graph.clone();
+        for (from, to, key, expected) in [
+            (source, target, "not-a-port", "入力が見つかりません。"),
+            (missing, target, "a", "接続元が見つかりません。"),
+            (source, missing, "a", "接続先が見つかりません。"),
+        ] {
+            let mut out = CanvasOutcome::default();
+            commit_wire(&mut graph, &mut out, from, to, key);
+            assert_eq!(out.error.as_deref(), Some(expected));
+            assert!(out.drop_wire.is_none());
+            assert_eq!(graph, before);
         }
     }
 

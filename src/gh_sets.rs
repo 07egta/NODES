@@ -332,15 +332,21 @@ fn weave(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
-    for v in pattern {
+    let mut selected = [false; 2];
+    for (index, v) in pattern.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
         let x = v.number()?;
-        if x == 0. {
-            order.push(0usize);
+        let side = if x == 0. {
+            0usize
         } else if x == 1. {
-            order.push(1usize);
+            1usize
         } else {
             return Err("パターンは 0（A）か 1（B）にしてください。".into());
-        }
+        };
+        order.push(side);
+        selected[side] = true;
     }
     if order.is_empty() {
         return Err("パターンが空です。".into());
@@ -349,37 +355,31 @@ fn weave(
     let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
     let mut step = 0usize;
-    let mut stalled = 0usize;
-    while taken_a < a.len() || taken_b < b.len() {
+    while taken_a < a.len() && taken_b < b.len() {
         if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
-        let side = order.get(step % order.len()).copied().unwrap_or(0);
+        let side = order[step % order.len()];
         step += 1;
-        let next = if side == 0 {
-            let v = a.get(taken_a);
-            if v.is_some() {
-                taken_a += 1;
-            }
-            v
+        if side == 0 {
+            out.push(a[taken_a].clone());
+            taken_a += 1;
         } else {
-            let v = b.get(taken_b);
-            if v.is_some() {
-                taken_b += 1;
-            }
-            v
-        };
-        match next {
-            Some(v) => {
-                out.push(v.clone());
-                stalled = 0;
-            }
-            None => {
-                // The pattern only names a list that has run out: nothing more can be taken.
-                stalled += 1;
-                if stalled > order.len() {
-                    break;
+            out.push(b[taken_b].clone());
+            taken_b += 1;
+        }
+    }
+
+    // Once one stream is exhausted, skipping its selectors cannot change the
+    // order of the surviving stream. Do not repeatedly scan a sparse pattern.
+    // A stream never named by the pattern must still remain unconsumed.
+    for (is_selected, rest) in [(selected[0], &a[taken_a..]), (selected[1], &b[taken_b..])] {
+        if is_selected {
+            for (index, value) in rest.iter().enumerate() {
+                if index.is_multiple_of(256) {
+                    cancelled(stop)?;
                 }
+                out.push(value.clone());
             }
         }
     }
