@@ -145,7 +145,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SetCrossA => node_spec!(
             "総当たり（A 側）",
-            "A と B のすべての組み合わせを作ったときの、A 側の並び。A の各要素が B の個数ぶん続きます。「総当たり（B 側）」と組み合わせて使います。",
+            "A と B のすべての組み合わせを作ったときの、A 側の並び。A 全体が B の個数ぶん繰り返されます。「総当たり（B 側）」と組み合わせて使います。",
             "cross reference combinations all pairs a 総当たり 組み合わせ",
             DataType::Any,
             [
@@ -155,7 +155,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SetCrossB => node_spec!(
             "総当たり（B 側）",
-            "A と B のすべての組み合わせを作ったときの、B 側の並び。B 全体が A の個数ぶん繰り返されます。「総当たり（A 側）」と組み合わせて使います。",
+            "A と B のすべての組み合わせを作ったときの、B 側の並び。B の各要素が A の個数ぶん続きます。「総当たり（A 側）」と組み合わせて使います。",
             "cross reference combinations all pairs b 総当たり 組み合わせ",
             DataType::Any,
             [
@@ -644,14 +644,14 @@ pub fn run_list(
                 .ok_or("組み合わせが多すぎます。リストを短くしてください。")?;
             let mut out = Vec::with_capacity(total);
             if kind == K::SetCrossA {
-                for item in first {
-                    for _ in second {
-                        out.push(item.clone());
-                    }
+                for _ in second {
+                    out.extend(first.iter().cloned());
                 }
             } else {
-                for _ in first {
-                    out.extend(second.iter().cloned());
+                for item in second {
+                    for _ in first {
+                        out.push(item.clone());
+                    }
                 }
             }
             Ok(out)
@@ -948,11 +948,11 @@ mod tests {
         let b = nums(&[7., 8., 9.]);
         assert_eq!(
             list(K::SetCrossA, &[&a, &b]),
-            Ok(nums(&[1., 1., 1., 2., 2., 2.]))
+            Ok(nums(&[1., 2., 1., 2., 1., 2.]))
         );
         assert_eq!(
             list(K::SetCrossB, &[&a, &b]),
-            Ok(nums(&[7., 8., 9., 7., 8., 9.]))
+            Ok(nums(&[7., 7., 8., 8., 9., 9.]))
         );
         let big = nums(&vec![0.; 200]);
         assert!(list(K::SetCrossA, &[&big, &big]).is_err());

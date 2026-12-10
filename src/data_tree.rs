@@ -529,7 +529,7 @@ pub(crate) fn branch_matches<'a>(inputs: &[&'a Tree]) -> Result<BranchMatches<'a
 }
 
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
-/// is materialised. For Cross, the last port varies fastest (NODES policy).
+/// is materialised. Holistic Cross varies the first port fastest (GH1 order).
 pub struct ItemMatches<'a> {
     lists: Vec<&'a [Value]>,
     mode: MatchMode,
@@ -579,11 +579,10 @@ impl<'a> ItemMatches<'a> {
         self.next += 1;
         if self.mode == MatchMode::Cross {
             let mut n = index;
-            for list in self.lists.iter().rev() {
+            for list in &self.lists {
                 args.push(&list[n % list.len()]);
                 n /= list.len();
             }
-            args.reverse();
         } else {
             args.extend(self.lists.iter().map(|l| &l[index.min(l.len() - 1)]));
         }
@@ -603,13 +602,14 @@ impl<'a> Iterator for ItemMatches<'a> {
 }
 
 /// Return one tree per input, preserving the same matched paths and item indices.
-/// The existing Cross Reference API retains its original behavior.
+/// Holistic Cross uses first-port-fastest order, keeping input stream identities.
 pub fn cross_reference(inputs: &[Tree]) -> Result<Vec<Tree>, String> {
     match_reference(inputs, MatchMode::Cross, &|| false)
 }
 
 /// Expand input streams using the same ordinal branch matching and item
-/// matching as graph evaluation. This is a NODES policy, not a GH oracle.
+/// matching as graph evaluation. Branch topology is a NODES policy; Holistic
+/// Cross item order follows GH1's published examples.
 /// Empty matched lists produce explicit empty output branches on every stream.
 /// All output streams share the combination and aggregate-weight budgets.
 /// Cancellation discards the entire result rather than returning partial trees.

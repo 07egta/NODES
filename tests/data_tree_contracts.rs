@@ -401,8 +401,8 @@ fn matching_reference_preserves_sparse_paths_empty_branches_and_reuses_last_bran
         ),
         (
             MatchMode::Cross,
-            values(&[1., 1., 1., 2., 2., 2.]),
-            values(&[10., 20., 30., 10., 20., 30.]),
+            values(&[1., 2., 1., 2., 1., 2.]),
+            values(&[10., 10., 20., 20., 30., 30.]),
             values(&[3., 3.]),
             values(&[40., 50.]),
         ),
@@ -453,9 +453,9 @@ fn matching_reference_three_ports_and_empty_tree_contract() {
     ];
     let got = data_tree::match_reference(&inputs, MatchMode::Cross, &|| false).unwrap();
     let expected = [
-        values(&[1., 1., 1., 1., 2., 2., 2., 2.]),
+        values(&[1., 2., 1., 2., 1., 2., 1., 2.]),
         values(&[10., 10., 20., 20., 10., 10., 20., 20.]),
-        values(&[100., 200., 100., 200., 100., 200., 100., 200.]),
+        values(&[100., 100., 100., 100., 200., 200., 200., 200.]),
     ];
     for (tree, items) in got.into_iter().zip(expected) {
         assert_eq!(tree.branches, [(vec![3, 9], items)].into());

@@ -13,7 +13,7 @@ fn reusable_buffer_preserves_order_and_bits() {
         (MatchMode::Shortest, vec![(0, 0), (1, 1)]),
         (
             MatchMode::Cross,
-            vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)],
+            vec![(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)],
         ),
     ] {
         let mut matches = ItemMatches::new(&lists, mode, 6).unwrap();

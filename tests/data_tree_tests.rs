@@ -211,10 +211,10 @@ fn shortest_longest_cross_and_empty() {
         tuples(&[&a, &b], MatchMode::Cross),
         vec![
             vec![1., 10.],
-            vec![1., 20.],
             vec![2., 10.],
-            vec![2., 20.],
             vec![3., 10.],
+            vec![1., 20.],
+            vec![2., 20.],
             vec![3., 20.]
         ]
     );
@@ -354,11 +354,11 @@ fn graph_math_and_geometry_share_matching() {
         .insert(MATCH_PARAM.into(), 2.);
     assert_eq!(
         eval(&graph, add),
-        numbers(&[(&[0], &[11., 21., 12., 22., 13., 23.])])
+        numbers(&[(&[0], &[11., 12., 13., 21., 22., 23.])])
     );
     let p = eval(&graph, point);
     assert_eq!(p.branches[&vec![0]].len(), 6);
-    assert_eq!(p.branches[&vec![0]][1], Value::Point([1., 20., 0.]));
+    assert_eq!(p.branches[&vec![0]][1], Value::Point([2., 10., 0.]));
 }
 #[test]
 fn graph_large_repeat_partition_save_load_and_undo_redo() {

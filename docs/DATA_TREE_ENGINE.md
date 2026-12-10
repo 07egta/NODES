@@ -71,8 +71,12 @@ not fully specified by the tutorial). Pair branches by sorted ordinal,
 repeating the final branch of a shorter tree. Empty tree or empty required
 branch produces no tuples, retaining the output branch. Longest repeats the
 last item; Shortest stops at the smallest length; Cross enumerates
-Cartesian tuples with the final port varying fastest. Cross operates per
-matched branch. Existing list nodes still receive branch lists and scalar
+Cartesian tuples with the first port varying fastest (GH1 Holistic order).
+Cross operates per matched branch. The former NODES last-port-fastest order
+was incompatible with the published CrossRef panels; existing Cross graphs
+may therefore change output indices without a file-format change. See
+[McNeel Chapter 2.4, Figure 49 and tutorial 2_4_1](https://developer.rhino3d.com/en/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/).
+Branch paths remain the existing NODES policy, not a native GH1 topology claim. Existing list nodes still receive branch lists and scalar
 settings; mode selection is not exposed for list/tree/custom nodes.
 
 Example:
@@ -80,7 +84,7 @@ Example:
 - B {8}: [10], {9}: [20]
 - Longest Add => {0;0}: [11,12], {0;1}: [], {1;0}: [23].
 - A [1,2,3], B [10,20]: Shortest [11,22], Longest [11,22,23],
-  Cross [11,21,12,22,13,23] for addition.
+  Cross [11,12,13,21,22,23] for addition.
 - Cross cardinality uses checked multiplication before emitting any tuple;
   output combination iterator stores borrowed slices, not a tuple matrix.
 - MAX_ITEMS = 16,384 branches/items; depth = 32; per-tree weight remains
@@ -120,7 +124,7 @@ manual/automated comparison against a licensed GH1 installation.
 | Member Index | set, member -> index data | new; exact equality, all indices; concatenated results |
 | Random Reduce | list, reduction, seed -> list | new; count 1, seed 1; stable survivors |
 | Jitter | list, strength, seed -> values, indices | new; strength 1, seed 1; value output only, own PRNG |
-| Cross Reference | multiple lists -> multiple streams | API + item-mode cross; no dedicated graph multi-output |
+| Cross Reference | multiple lists -> multiple streams | API + item-mode cross + split A/B nodes; no dedicated graph multi-output |
 | Flatten Tree | tree, target path -> tree | existing; target {0} fixed |
 | Graft Tree | tree -> tree | existing; child index, keep empty branches |
 | Simplify Tree | tree, front-only flag -> tree | new; all invariant columns at equal depth; common prefix for mixed depth; one branch becomes its final index (DataTree API policy, different from GH1 UI Simplify) |
