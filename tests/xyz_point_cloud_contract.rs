@@ -101,11 +101,9 @@ fn export_prevalidates_all_coordinates_and_honors_immediate_cancel() {
     for invalid in [f64::NAN, f64::INFINITY, -f64::INFINITY, 1e9 + 1.0] {
         let mut bytes = Vec::new();
         assert!(
-            write_xyz(
-                &[[1.0, 2.0, 3.0], [invalid, 0.0, 0.0]],
-                &mut bytes,
-                &|| false
-            )
+            write_xyz(&[[1.0, 2.0, 3.0], [invalid, 0.0, 0.0]], &mut bytes, &|| {
+                false
+            })
             .is_err()
         );
         assert!(bytes.is_empty());
