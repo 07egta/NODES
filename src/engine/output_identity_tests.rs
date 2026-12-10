@@ -90,7 +90,10 @@ fn data_tree_paths_empty_branches_and_item_order_remain_exact() {
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
-    b.branches.get_mut(&[4][..]).unwrap().push(Value::Number(0.));
+    b.branches
+        .get_mut(&[4][..])
+        .unwrap()
+        .push(Value::Number(0.));
     assert_equivalent(&a, &b, false);
 
     let mut b = a.clone();
@@ -114,7 +117,11 @@ fn exact_float_bits_variant_and_geometry_identity_are_preserved() {
         (Value::Number(0.), Value::Number(-0.), false),
         (Value::Number(nan), Value::Number(nan), true),
         (Value::Number(nan), Value::Number(other_nan), false),
-        (Value::Point([0., 1., 2.]), Value::Point([-0., 1., 2.]), false),
+        (
+            Value::Point([0., 1., 2.]),
+            Value::Point([-0., 1., 2.]),
+            false,
+        ),
         (Value::Number(1.), Value::Point([1., 0., 0.]), false),
     ] {
         let mut left = vec![Value::Number(8.); 64];

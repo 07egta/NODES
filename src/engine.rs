@@ -167,7 +167,10 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
         let (pb, vb) = b.branches.last_key_value().unwrap();
         if pa != pb
             || va.len() != vb.len()
-            || va.last().zip(vb.last()).is_some_and(|(a, b)| !same_value(a, b))
+            || va
+                .last()
+                .zip(vb.last())
+                .is_some_and(|(a, b)| !same_value(a, b))
         {
             return false;
         }
