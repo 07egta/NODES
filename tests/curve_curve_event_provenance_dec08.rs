@@ -72,16 +72,8 @@ fn ccx_returns_two_distinct_crossings_in_a_traversal_order() {
 fn ccx_returns_an_analytic_tangent_contact_as_an_untyped_point() {
     // Lower semicircle: C(t) = (cos(pi + pi*t), 1 + sin(pi + pi*t), 0).
     // It touches the x-axis at t=0.5, where the tangent is horizontal.
-    let arc = exact_curve(
-        CurveGeometry::arc(
-            [0., 1., 0.],
-            [1., 0., 0.],
-            [0., 1., 0.],
-            PI,
-            PI,
-        )
-        .unwrap(),
-    );
+    let arc =
+        exact_curve(CurveGeometry::arc([0., 1., 0.], [1., 0., 0.], [0., 1., 0.], PI, PI).unwrap());
     let tangent = line([-2., 0., 0.], [2., 0., 0.]);
 
     let hits = intersections(&arc, &tangent);
