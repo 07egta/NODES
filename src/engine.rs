@@ -373,7 +373,8 @@ impl Evaluator {
                                 (Ok(a), Ok(b)) if same_output(a, b) => Some(old.revision),
                                 (Err(a), Err(b))
                                     if a == b
-                                        && !b.contains(crate::optimization_nodes::TIMEOUT_ERROR) =>
+                                        && !b
+                                            .contains(crate::optimization_nodes::TIMEOUT_ERROR) =>
                                 {
                                     Some(old.revision)
                                 }
