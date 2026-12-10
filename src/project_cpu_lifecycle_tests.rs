@@ -16,9 +16,10 @@ fn repeated_document_replacements_release_cpu_preview_payload() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = Scratch(
-        std::env::temp_dir().join(format!("nodes-cpu-lifecycle-{}-{stamp}", std::process::id())),
-    );
+    let root = Scratch(std::env::temp_dir().join(format!(
+        "nodes-cpu-lifecycle-{}-{stamp}",
+        std::process::id()
+    )));
     std::fs::create_dir(&root.0).unwrap();
     let path = root.0.join("replacement.morph");
     let broken = root.0.join("broken.morph");
