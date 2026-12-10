@@ -65,9 +65,7 @@ fn straight_bezier(n: &NurbsCurve) -> Option<f64> {
         return None;
     }
     let chord = norm(sub(p(n.h.len() - 1), p(0)));
-    let polygon: f64 = (1..n.h.len())
-        .map(|i| norm(sub(p(i), p(i - 1))))
-        .sum();
+    let polygon: f64 = (1..n.h.len()).map(|i| norm(sub(p(i), p(i - 1)))).sum();
     if chord >= MIN_LENGTH && (polygon - chord).abs() <= REL_GAP * chord {
         Some(chord + (polygon - chord) * 0.5)
     } else {
@@ -122,12 +120,7 @@ fn circular_chain(n: &NurbsCurve) -> Option<f64> {
         let d = norm(half_chord);
         // Large world-coordinate offsets can obscure the middle-control
         // geometry in floating point. Leave them to the existing evaluator.
-        if d < MIN_LENGTH
-            || [p0, p1, p2]
-                .iter()
-                .flatten()
-                .any(|x| x.abs() > 16. * d)
-        {
+        if d < MIN_LENGTH || [p0, p1, p2].iter().flatten().any(|x| x.abs() > 16. * d) {
             return None;
         }
         let axis = half_chord.map(|x| x / d);
@@ -199,14 +192,7 @@ mod tests {
     }
 
     fn arc(radius: f64) -> CurveGeometry {
-        CurveGeometry::arc(
-            [0.; 3],
-            [radius, 0., 0.],
-            [0., radius, 0.],
-            0.,
-            FRAC_PI_2,
-        )
-        .unwrap()
+        CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., FRAC_PI_2).unwrap()
     }
 
     fn helix() -> CurveGeometry {
@@ -273,24 +259,15 @@ mod tests {
                 assert!(c.length_value(&|| true).is_err());
                 // The existing inverse continues to use the unchanged table.
                 assert_eq!(legacy.parameter(&c, 0., &|| false).unwrap(), 0.);
-                assert_eq!(
-                    legacy.parameter(&c, legacy.total(), &|| false).unwrap(),
-                    1.
-                );
+                assert_eq!(legacy.parameter(&c, legacy.total(), &|| false).unwrap(), 1.);
             }
         }
     }
 
     #[test]
     fn uncertain_geometry_preserves_legacy_path() {
-        let ellipse = CurveGeometry::arc(
-            [0.; 3],
-            [2., 0., 0.],
-            [0., 1., 0.],
-            0.,
-            FRAC_PI_2,
-        )
-        .unwrap();
+        let ellipse =
+            CurveGeometry::arc([0.; 3], [2., 0., 0.], [0., 1., 0.], 0., FRAC_PI_2).unwrap();
         let weak = CurveGeometry::nurbs(
             NurbsCurve::new(
                 2,
@@ -309,24 +286,11 @@ mod tests {
             )
             .unwrap(),
         );
-        let skew = CurveGeometry::helix(
-            [0.; 3],
-            [1., 0., 0.],
-            [0.1, 1., 0.],
-            [0., 0., 2.],
-            2.,
-            0.,
-        )
-        .unwrap();
-        let spiral = CurveGeometry::helix(
-            [0.; 3],
-            [1., 0., 0.],
-            [0., 1., 0.],
-            [0., 0., 2.],
-            2.,
-            0.25,
-        )
-        .unwrap();
+        let skew = CurveGeometry::helix([0.; 3], [1., 0., 0.], [0.1, 1., 0.], [0., 0., 2.], 2., 0.)
+            .unwrap();
+        let spiral =
+            CurveGeometry::helix([0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 2.], 2., 0.25)
+                .unwrap();
         for c in [
             ellipse,
             weak,
