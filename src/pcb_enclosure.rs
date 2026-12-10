@@ -51,10 +51,7 @@ pub struct Bounds {
 
 impl Bounds {
     fn valid(self) -> bool {
-        self.min
-            .into_iter()
-            .chain(self.max)
-            .all(coordinate)
+        self.min.into_iter().chain(self.max).all(coordinate)
             && self.min.into_iter().zip(self.max).all(|(a, b)| b - a > EPS)
     }
 
@@ -64,15 +61,11 @@ impl Bounds {
     }
 
     fn inside(self, outer: Self, gap: f64) -> bool {
-        (0..3).all(|i| {
-            self.min[i] - outer.min[i] >= gap && outer.max[i] - self.max[i] >= gap
-        })
+        (0..3).all(|i| self.min[i] - outer.min[i] >= gap && outer.max[i] - self.max[i] >= gap)
     }
 
     fn overlaps(self, other: Self, gap: f64) -> bool {
-        (0..3).all(|i| {
-            self.max[i] + gap >= other.min[i] && other.max[i] + gap >= self.min[i]
-        })
+        (0..3).all(|i| self.max[i] + gap >= other.min[i] && other.max[i] + gap >= self.min[i])
     }
 
     fn expanded(self, gap: f64) -> Self {
@@ -235,8 +228,8 @@ impl Pcb {
         if text.len() > MAX_BYTES {
             return Err("PCB JSON が入力容量上限を超えています。".into());
         }
-        let mut input: Input =
-            serde_json::from_str(text).map_err(|e| format!("未対応または不正な PCB JSON v1: {e}"))?;
+        let mut input: Input = serde_json::from_str(text)
+            .map_err(|e| format!("未対応または不正な PCB JSON v1: {e}"))?;
         if input.version != 1
             || !(3..=256).contains(&input.outline.len())
             || input.holes.len() > 64
@@ -299,7 +292,10 @@ impl Pcb {
                 || !positive(h.diameter)
                 || edge_distance(&input.outline, h.center) <= h.diameter / 2. + EPS
             {
-                return Err(format!("取付穴が基板輪郭の外または境界にあります: {}", h.id));
+                return Err(format!(
+                    "取付穴が基板輪郭の外または境界にあります: {}",
+                    h.id
+                ));
             }
             for other in &input.holes[..i] {
                 if distance2(h.center, other.center) <= (h.diameter + other.diameter) / 2. + EPS {
@@ -332,9 +328,10 @@ impl Pcb {
         let gap = e.clearance + EPS;
         let mut issues = Vec::new();
         let mut openings: Vec<Opening> = Vec::new();
-        if b.outline.iter().any(|p| {
-            (0..2).any(|i| p[i] - c.min[i] < gap || c.max[i] - p[i] < gap)
-        }) || c.max[2] - b.thickness < gap
+        if b.outline
+            .iter()
+            .any(|p| (0..2).any(|i| p[i] - c.min[i] < gap || c.max[i] - p[i] < gap))
+            || c.max[2] - b.thickness < gap
             || -c.min[2] < gap
         {
             issues.push("基板と筐体のクリアランス不足".into());
@@ -375,9 +372,7 @@ impl Pcb {
                 max: [h.center[0] + radius, h.center[1] + radius, 0.],
             };
             if edge_distance(&b.outline, h.center) < radius + gap
-                || (0..2).any(|j| {
-                    post.min[j] - c.min[j] < gap || c.max[j] - post.max[j] < gap
-                })
+                || (0..2).any(|j| post.min[j] - c.min[j] < gap || c.max[j] - post.max[j] < gap)
             {
                 issues.push(format!("取付柱の周囲余裕不足: {}", h.id));
             }
@@ -410,10 +405,15 @@ impl Pcb {
                     && cutter.min[axis] >= c.min[axis] + gap
             };
             // Keep a positive web at both ends and above/below the opening.
-            if !crosses || [other, 2].into_iter().any(|i| {
-                cutter.min[i] - c.min[i] <= EPS || c.max[i] - cutter.max[i] <= EPS
-            }) {
-                issues.push(format!("コネクタ開口が壁を横断しないか端部に接触: {}", connector.id));
+            if !crosses
+                || [other, 2]
+                    .into_iter()
+                    .any(|i| cutter.min[i] - c.min[i] <= EPS || c.max[i] - cutter.max[i] <= EPS)
+            {
+                issues.push(format!(
+                    "コネクタ開口が壁を横断しないか端部に接触: {}",
+                    connector.id
+                ));
                 continue;
             }
             let wall_face = if connector.side.low() {
@@ -441,7 +441,10 @@ impl Pcb {
                     max: [h.center[0] + r, h.center[1] + r, 0.],
                 };
                 if post.overlaps(connector.bounds, gap) {
-                    issues.push(format!("コネクタと取付柱の干渉候補: {} / {}", connector.id, h.id));
+                    issues.push(format!(
+                        "コネクタと取付柱の干渉候補: {} / {}",
+                        connector.id, h.id
+                    ));
                 }
             }
             openings.push(Opening {

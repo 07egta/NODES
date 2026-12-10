@@ -105,7 +105,11 @@ fn pcb_json_normalizes_inches_and_rejects_unsupported_fields() {
     let normalized: Value = serde_json::from_str(&board.normalized_json().unwrap()).unwrap();
     assert_eq!(normalized["units"], "mm");
     close(normalized["outline"][0][0].as_f64().unwrap(), 25.4, 1e-10);
-    close(normalized["holes"][0]["diameter"].as_f64().unwrap(), 3.175, 1e-10);
+    close(
+        normalized["holes"][0]["diameter"].as_f64().unwrap(),
+        3.175,
+        1e-10,
+    );
     close(normalized["thickness"].as_f64().unwrap(), 1.5875, 1e-10);
     assert_eq!(
         parse(&normalized).unwrap().normalized_json().unwrap(),
@@ -130,10 +134,10 @@ fn pcb_json_normalizes_inches_and_rejects_unsupported_fields() {
 #[test]
 fn pcb_bad_outline_holes_and_clearances_fail_closed() {
     let mut data = fixture();
-    data["outline"] = serde_json::json!([[10,20],[70,60],[70,20],[10,60]]);
+    data["outline"] = serde_json::json!([[10, 20], [70, 60], [70, 20], [10, 60]]);
     assert!(parse(&data).is_err());
     let mut data = fixture();
-    data["holes"][0]["center"] = serde_json::json!([10,20]);
+    data["holes"][0]["center"] = serde_json::json!([10, 20]);
     assert!(parse(&data).is_err());
     let mut data = fixture();
     data["holes"][1]["center"] = data["holes"][0]["center"].clone();
@@ -142,18 +146,29 @@ fn pcb_bad_outline_holes_and_clearances_fail_closed() {
     let mut data = fixture();
     data["components"][0]["bounds"]["max"][2] = Value::from(16);
     let pcb = parse(&data).unwrap();
-    assert!(pcb.report(STOP).unwrap().issues.iter().any(|s| s.contains("U1")));
+    assert!(
+        pcb.report(STOP)
+            .unwrap()
+            .issues
+            .iter()
+            .any(|s| s.contains("U1"))
+    );
     assert!(pcb.build(STOP).is_err());
 
     let mut data = fixture();
     data["connectors"][0]["bounds"]["max"][0] = Value::from(73.5);
     let pcb = parse(&data).unwrap();
-    assert!(pcb.report(STOP).unwrap().issues.iter().any(|s| s.contains("J1")));
+    assert!(
+        pcb.report(STOP)
+            .unwrap()
+            .issues
+            .iter()
+            .any(|s| s.contains("J1"))
+    );
     assert!(pcb.build(STOP).is_err());
 
     let mut data = fixture();
-    data["keepouts"][0]["bounds"] =
-        serde_json::json!({"min":[16,26,-3],"max":[18,28,-1]});
+    data["keepouts"][0]["bounds"] = serde_json::json!({"min":[16,26,-3],"max":[18,28,-1]});
     let pcb = parse(&data).unwrap();
     assert!(
         pcb.report(STOP)
@@ -164,8 +179,7 @@ fn pcb_bad_outline_holes_and_clearances_fail_closed() {
     );
 
     let mut data = fixture();
-    data["keepouts"][0]["bounds"] =
-        serde_json::json!({"min":[26,31,2],"max":[30,35,4]});
+    data["keepouts"][0]["bounds"] = serde_json::json!({"min":[26,31,2],"max":[30,35,4]});
     let pcb = parse(&data).unwrap();
     assert!(
         pcb.report(STOP)
@@ -178,9 +192,10 @@ fn pcb_bad_outline_holes_and_clearances_fail_closed() {
     // A concave outline is supported; a mounting hole in the removed
     // corner must be rejected even though it is inside the outer AABB.
     let mut data = fixture();
-    data["outline"] = serde_json::json!([[10,20],[70,20],[70,60],[40,60],[40,40],[10,40]]);
+    data["outline"] =
+        serde_json::json!([[10, 20], [70, 20], [70, 60], [40, 60], [40, 40], [10, 40]]);
     assert!(parse(&data).is_ok());
-    data["holes"][0]["center"] = serde_json::json!([20,50]);
+    data["holes"][0]["center"] = serde_json::json!([20, 50]);
     assert!(parse(&data).is_err());
 }
 
@@ -210,7 +225,11 @@ fn limited_ik_residual_branch_wrap_and_diagnostics() {
         STOP,
     )
     .unwrap();
-    close(negative.angles_deg[0], 2. * 30_f64.atan2(40.).to_degrees(), 1e-9);
+    close(
+        negative.angles_deg[0],
+        2. * 30_f64.atan2(40.).to_degrees(),
+        1e-9,
+    );
     close(negative.angles_deg[1], -90., 1e-9);
     let wrapped = limited_planar_ik(
         [40., 30.],
@@ -295,14 +314,7 @@ fn spatial_trajectory_never_certifies_unsampled_contact_as_clear() {
     // Invalid ordering, limit violation, nonfinite input, sample cap, cancellation.
     assert!(check_trajectory(arm(), &[path[1], path[0]], &[far], 3, STOP).is_err());
     assert!(
-        check_trajectory(
-            arm(),
-            &[path[0], wp(2., [181., 0., 90.])],
-            &[far],
-            3,
-            STOP,
-        )
-        .is_err()
+        check_trajectory(arm(), &[path[0], wp(2., [181., 0., 90.])], &[far], 3, STOP,).is_err()
     );
     let invalid = Sphere {
         center_mm: [f64::NAN, 0., 0.],

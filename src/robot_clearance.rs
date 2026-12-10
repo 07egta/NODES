@@ -256,13 +256,13 @@ pub fn check_trajectory(
         || !(1..=64).contains(&obstacles.len())
         || !(2..=512).contains(&samples_per_segment)
         || (waypoints.len() - 1) * samples_per_segment > 4096
-        || waypoints.iter().any(|w| {
-            !(0. ..=1e6).contains(&w.time_s) || !arm.accepts(w.angles_deg)
-        })
+        || waypoints
+            .iter()
+            .any(|w| !(0. ..=1e6).contains(&w.time_s) || !arm.accepts(w.angles_deg))
         || waypoints.windows(2).any(|p| p[0].time_s >= p[1].time_s)
-        || obstacles.iter().any(|s| {
-            !valid_coordinates(s.center_mm) || !(0. ..=1e5).contains(&s.radius_mm)
-        })
+        || obstacles
+            .iter()
+            .any(|s| !valid_coordinates(s.center_mm) || !(0. ..=1e5).contains(&s.radius_mm))
     {
         return Err("軌道・時刻・関節制限・障害物または計算量が対応範囲外です。".into());
     }
