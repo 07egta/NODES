@@ -19,8 +19,10 @@ impl TempDir {
     fn new() -> Self {
         loop {
             let id = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("nodes-native-reference-{}-{id}", std::process::id()));
+            let path = std::env::temp_dir().join(format!(
+                "nodes-native-reference-{}-{id}",
+                std::process::id()
+            ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -133,16 +135,22 @@ fn legacy_missing_duplicate_and_out_of_range_ids_fail_closed() {
 
     let mut value = parse(V1);
     value["graph"]["nodes"][1]["inputs"]["a"] = json!(u64::MAX);
-    assert_bad_v1(&dir, &serde_json::to_vec(&value).unwrap(), "存在しないノード");
+    assert_bad_v1(
+        &dir,
+        &serde_json::to_vec(&value).unwrap(),
+        "存在しないノード",
+    );
 
     // Keep the raw duplicate member; parsing through Value would discard it.
-    let duplicate = std::str::from_utf8(V1)
-        .unwrap()
-        .replacen("\"id\": 41", "\"id\": 999, \"id\": 41", 1);
+    let duplicate =
+        std::str::from_utf8(V1)
+            .unwrap()
+            .replacen("\"id\": 41", "\"id\": 999, \"id\": 41", 1);
     assert_bad_v1(&dir, duplicate.as_bytes(), "duplicate field");
-    let duplicate = std::str::from_utf8(V1)
-        .unwrap()
-        .replacen("\"a\": 41", "\"a\": 999, \"a\": 41", 1);
+    let duplicate =
+        std::str::from_utf8(V1)
+            .unwrap()
+            .replacen("\"a\": 41", "\"a\": 999, \"a\": 41", 1);
     assert_bad_v1(&dir, duplicate.as_bytes(), "duplicate node map key");
 }
 
@@ -204,13 +212,24 @@ fn frozen_restoration_references_are_not_silently_discarded() {
     let path = dir.write("frozen.morph", &good);
     let current: Project = persistence::load(&path).unwrap();
     assert_eq!(
-        current.graph.node(82).unwrap().baked.as_ref().unwrap().inputs["a"],
+        current
+            .graph
+            .node(82)
+            .unwrap()
+            .baked
+            .as_ref()
+            .unwrap()
+            .inputs["a"],
         41
     );
 
     let mut missing = value.clone();
     missing["graph"]["nodes"][1]["baked"]["inputs"]["a"] = json!(999);
-    assert_bad_v1(&dir, &serde_json::to_vec(&missing).unwrap(), "存在しないノード");
+    assert_bad_v1(
+        &dir,
+        &serde_json::to_vec(&missing).unwrap(),
+        "存在しないノード",
+    );
 
     value["graph"]["nodes"][1]["baked"]["inputs"] = json!({"invalid": 41});
     assert_bad_v1(&dir, &serde_json::to_vec(&value).unwrap(), "不明な入力");
@@ -246,9 +265,10 @@ fn tagged_source_target_and_port_ids_fail_all_tagged_readers() {
         }
         assert_bad_v2(&dir, &serde_json::to_vec(&value).unwrap(), expected);
     }
-    let duplicate = std::str::from_utf8(V2)
-        .unwrap()
-        .replacen("\"port\": 1", "\"port\": 999, \"port\": 1", 1);
+    let duplicate =
+        std::str::from_utf8(V2)
+            .unwrap()
+            .replacen("\"port\": 1", "\"port\": 999, \"port\": 1", 1);
     assert_bad_v2(&dir, duplicate.as_bytes(), "duplicate field");
 }
 
