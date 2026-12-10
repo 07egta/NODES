@@ -39,8 +39,8 @@ fn forward(a: Point3, b: Point3, c: Point3, d: Point3, frame: (Point3, f64)) -> 
 /// Adjacent edges are allowed to share their one endpoint, but not retrace.
 fn adjacent_overlap(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
     let axis = usize::from(a[0] == b[0]);
-    let same_ray = (a[axis] < b[axis] && c[axis] < b[axis])
-        || (a[axis] > b[axis] && c[axis] > b[axis]);
+    let same_ray =
+        (a[axis] < b[axis] && c[axis] < b[axis]) || (a[axis] > b[axis] && c[axis] > b[axis]);
     same_ray && orient2d(a, b, c).is_some_and(|s| s.sign == Ordering::Equal)
 }
 

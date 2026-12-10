@@ -15,11 +15,7 @@ fn preview(
         geometry: None,
     }));
     let distance = Value::Number(distance);
-    let result = curve_nodes::run_item(
-        NodeKind::CurveOffsetPreview,
-        &[&input, &distance],
-        cancel,
-    )?;
+    let result = curve_nodes::run_item(NodeKind::CurveOffsetPreview, &[&input, &distance], cancel)?;
     let [Value::Curve(curve)] = result.as_slice() else {
         panic!("expected one preview curve");
     };
