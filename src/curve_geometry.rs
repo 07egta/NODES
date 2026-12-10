@@ -352,7 +352,7 @@ impl NurbsCurve {
             }))
         };
         let mut h = [self.h[0], [0., 0., 0., 1.], [0., 0., 0., 1.], self.h[4]];
-        for axis in 0..3 {
+        for axis in [0, 1, 2] {
             let [p0, q1, q2, q3, p3] = std::array::from_fn(|i| self.h[i][axis]);
             let blend = |x, y| mix([x; 4], [y; 4], t)[0];
             let matches = |x, y, expected: f64| blend(x, y).to_bits() == expected.to_bits();
