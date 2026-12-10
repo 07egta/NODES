@@ -143,7 +143,11 @@ fn coordinate_planes_and_oblique_fixed_point() {
 #[test]
 fn exact_circle_samples_survive_reflection_and_double_reflection() {
     let mut g = Graph::default();
-    let circle = add(&mut g, NodeKind::Circle, &[("radius", 7.), ("segments", 16.)]);
+    let circle = add(
+        &mut g,
+        NodeKind::Circle,
+        &[("radius", 7.), ("segments", 16.)],
+    );
     let source = linked(
         &mut g,
         circle,
@@ -276,7 +280,10 @@ fn check_solid(b: &BrepValue, lo: P, hi: P) {
     for t in &mesh.triangles {
         let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
         let normal = cross(sub(b, a), sub(c, a));
-        assert!(dot(normal, sub(a, center)) > 0., "inward or degenerate face");
+        assert!(
+            dot(normal, sub(a, center)) > 0.,
+            "inward or degenerate face"
+        );
     }
 }
 
