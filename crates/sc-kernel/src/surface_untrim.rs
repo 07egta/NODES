@@ -157,7 +157,7 @@ fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f6
         vertices.push(same.unwrap_or_else(|| mt::Vertex::new(*p)));
     }
     let mut edges = Vec::with_capacity(4);
-    for i in 0..4 {
+    for (i, &is_collapsed) in collapsed.iter().enumerate() {
         let j = (i + 1) % 4;
         let (Some(&(ua, va)), Some(&(ub, vb)), Some(a), Some(b)) = (corners.get(i), corners.get(j), vertices.get(i), vertices.get(j)) else {
             continue;
@@ -165,7 +165,7 @@ fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f6
         let along_u = va == vb;
         let (w, from, to) = if along_u { (va, ua, ub) } else { (ua, va, vb) };
         if a.id() == b.id() {
-            if !collapsed[i] {
+            if !is_collapsed {
                 return Err(KernelError::TooLarge("a nonconstant boundary closes on itself within the face's bounds".into()));
             }
             continue;
