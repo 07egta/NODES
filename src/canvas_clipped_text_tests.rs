@@ -143,13 +143,7 @@ fn benchmark_canvas_clipped_text() {
             for index in 0..110 {
                 project.pan = [width + 4. + (index % 24) as f32 - edge_x * zoom, 16.];
                 let start = Instant::now();
-                let output = frame(
-                    &ctx,
-                    &mut canvas,
-                    &mut project,
-                    Some(&evaluation),
-                    vec![],
-                );
+                let output = frame(&ctx, &mut canvas, &mut project, Some(&evaluation), vec![]);
                 let count = output.shapes.len();
                 black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
                 if index >= 10 {

@@ -3315,8 +3315,7 @@ fn clipped_card_text_keeps_original_clip_for_partial_cards() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let clip = Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(200., 200.));
                 let painter = ui.painter().with_clip_rect(clip);
-                let partial =
-                    Rect::from_min_max(egui::pos2(180., 120.), egui::pos2(230., 150.));
+                let partial = Rect::from_min_max(egui::pos2(180., 120.), egui::pos2(230., 150.));
                 let outside = partial.translate(egui::vec2(100., 0.));
                 assert!(clipped_card_painter(&painter, outside).is_none());
                 assert_eq!(
