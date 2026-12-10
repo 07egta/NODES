@@ -318,7 +318,8 @@ fn to_world(screen: Pos2, rect: Rect, pan: [f32; 2], zoom: f32) -> [f32; 2] {
 }
 /// Check whether a sampled gesture point lies over a node card.
 fn point_over_card(p: &Project, rect: Rect, point: Pos2) -> bool {
-    p.graph.nodes
+    p.graph
+        .nodes
         .iter()
         .any(|n| card_contains(p, rect, point, n))
 }
@@ -1444,9 +1445,8 @@ impl GraphCanvas {
         });
         let wire_target = if !over_map && !pan_active {
             active_source.and_then(|(_, source)| {
-                wire_pointer.and_then(|pos| {
-                    self.hit_index.wire_target(p, rect, pos, source, &blocked)
-                })
+                wire_pointer
+                    .and_then(|pos| self.hit_index.wire_target(p, rect, pos, source, &blocked))
             })
         } else {
             None

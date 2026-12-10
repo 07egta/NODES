@@ -69,7 +69,13 @@ impl HitIndex {
     /// error). Positive zoom makes each sorted axis monotonic. The maximum
     /// card extent and original screen margin conservatively bound all cards.
     /// Choose the shorter slice; exact rectangle/port tests reject extras.
-    fn candidates(&mut self, p: &Project, rect: Rect, point: Pos2, margin: f32) -> Option<&[usize]> {
+    fn candidates(
+        &mut self,
+        p: &Project,
+        rect: Rect,
+        point: Pos2,
+        margin: f32,
+    ) -> Option<&[usize]> {
         self.refresh(&p.graph.nodes);
         let origin = [rect.min.x, rect.min.y];
         let point = [point.x, point.y];
@@ -92,8 +98,7 @@ impl HitIndex {
         let max_size = self.max_size;
         let range = |axis: usize| {
             let order = &orders[axis];
-            let screen =
-                |index: usize| origin[axis] + (layout[index].0[axis] * zoom + p.pan[axis]);
+            let screen = |index: usize| origin[axis] + (layout[index].0[axis] * zoom + p.pan[axis]);
             let extent = max_size[axis] * zoom;
             if !extent.is_finite()
                 || order.first().is_some_and(|&i| !screen(i).is_finite())
@@ -211,7 +216,10 @@ mod tests {
             for sample in 0..24 {
                 let i = (sample * 431 + 1) % p.graph.nodes.len();
                 let node = &p.graph.nodes[i];
-                p.pan = [200. - node.position[0] * zoom, 150. - node.position[1] * zoom];
+                p.pan = [
+                    200. - node.position[0] * zoom,
+                    150. - node.position[1] * zoom,
+                ];
                 index.begin_frame();
                 let corner = to_screen(node.position, rect, p.pan, zoom);
                 for point in [
@@ -342,7 +350,10 @@ mod tests {
                 let mut candidate_count = 0;
                 for sample in 0..220 {
                     let node = &p.graph.nodes[(sample * 431 + 1) % count];
-                    p.pan = [200. - node.position[0] * zoom, 150. - node.position[1] * zoom];
+                    p.pan = [
+                        200. - node.position[0] * zoom,
+                        150. - node.position[1] * zoom,
+                    ];
                     let point = input_pos(node, 0, rect, p.pan, zoom);
                     let point = if sample % 2 == 0 {
                         point
@@ -371,13 +382,8 @@ mod tests {
                     let new_time = started.elapsed();
                     assert_eq!(old, new);
                     let started = Instant::now();
-                    let _ = black_box(index.wire_target(
-                        &p,
-                        rect,
-                        point,
-                        DataType::Number,
-                        &blocked,
-                    ));
+                    let _ =
+                        black_box(index.wire_target(&p, rect, point, DataType::Number, &blocked));
                     let warm_time = started.elapsed();
 
                     let started = Instant::now();
