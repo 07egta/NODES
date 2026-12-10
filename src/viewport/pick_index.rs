@@ -295,7 +295,7 @@ mod tests {
         let x = (item % 400) as f32 * 10.0;
         let y = (item / 400) as f32 * 10.0;
         // Alternate known hits and empty space.
-        let offset = if i % 2 == 0 { 1.0 } else { 8.0 };
+        let offset = if i.is_multiple_of(2) { 1.0 } else { 8.0 };
         Pos2::new(x + offset, y + offset)
     }
 
