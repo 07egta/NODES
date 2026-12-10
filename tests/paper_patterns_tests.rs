@@ -85,7 +85,11 @@ fn hand_authored_cube_net_and_auto_net_reconstruct() {
     check_cube(&auto);
     assert_eq!(auto, unfold(&mesh, &[], 0.0).unwrap());
     assert_eq!(
-        explicit.lines().iter().filter(|l| l.kind == LineKind::Cut).count(),
+        explicit
+            .lines()
+            .iter()
+            .filter(|l| l.kind == LineKind::Cut)
+            .count(),
         14
     );
 }
@@ -107,7 +111,11 @@ fn tabs_have_paired_number_base_and_three_cut_sides() {
         }
     }
     for seam in pattern.seams() {
-        let expected = if seam.tab_panel.is_some() { (1, 4) } else { (0, 2) };
+        let expected = if seam.tab_panel.is_some() {
+            (1, 4)
+        } else {
+            (0, 2)
+        };
         assert_eq!(counts[&seam.number], expected);
     }
     for t in pattern.tabs() {
@@ -128,7 +136,10 @@ fn miura_analytic_vertices_have_both_fold_signs_and_preserve_area() {
         assert_eq!(pattern.lines().len(), 17);
         assert!(pattern.seams().is_empty());
         assert!(!pattern.metrics().closed_edge_incidence);
-        close(pattern.metrics().flat_area_mm2, 6.0 * 13.0 * 21.0 * 55_f64.to_radians().sin());
+        close(
+            pattern.metrics().flat_area_mm2,
+            6.0 * 13.0 * 21.0 * 55_f64.to_radians().sin(),
+        );
         close(pattern.metrics().max_distance_error_mm, 0.0);
         close(pattern.metrics().max_seam_gap_mm, 0.0);
         close(pattern.metrics().max_hinge_reconstruction_error_mm, 0.0);
@@ -159,16 +170,23 @@ fn kirigami_slit_changes_hinge_to_one_cut_without_a_tab() {
     assert_eq!(pattern.seams()[0].edge, [1, 4]);
     assert_eq!(pattern.seams()[0].tab_panel, None);
     assert!(pattern.seams()[0].coincident_slit);
-    assert!(!pattern
-        .assembly_steps()
-        .iter()
-        .any(|step| matches!(step, AssemblyStep::CloseSeam { .. })));
+    assert!(
+        !pattern
+            .assembly_steps()
+            .iter()
+            .any(|step| matches!(step, AssemblyStep::CloseSeam { .. }))
+    );
     assert!(pattern.tabs().is_empty());
     assert_eq!(
         pattern.lines().iter().filter(|l| l.seam == Some(1)).count(),
         1
     );
-    assert!(pattern.lines().iter().any(|l| l.seam == Some(1) && l.kind == LineKind::Cut));
+    assert!(
+        pattern
+            .lines()
+            .iter()
+            .any(|l| l.seam == Some(1) && l.kind == LineKind::Cut)
+    );
     assert!(miura([2.0, 2.0, 10.0, 10.0, 60.0, 0.5], &[[0, 1]], 0.0).is_err());
 }
 
@@ -201,7 +219,10 @@ fn faceted_cylinder_strip_preserves_chord_and_discrete_area() {
     }
     let pattern = from_layout(
         &PanelMesh { vertices, faces },
-        Layout { panels, cuts: vec![[0, n]] },
+        Layout {
+            panels,
+            cuts: vec![[0, n]],
+        },
         1.0,
     )
     .unwrap();
@@ -240,7 +261,10 @@ fn faceted_cone_fan_preserves_triangles_not_smooth_sector_area() {
         .collect();
     let pattern = from_layout(
         &PanelMesh { vertices, faces },
-        Layout { panels, cuts: vec![[0, n]] },
+        Layout {
+            panels,
+            cuts: vec![[0, n]],
+        },
         1.0,
     )
     .unwrap();
@@ -260,7 +284,10 @@ fn round_trip_and_rigid_layout_edit_keep_ids() {
     let json = serde_json::to_string(&(mesh.clone(), original)).unwrap();
     let (restored_mesh, mut layout): (PanelMesh, Layout) = serde_json::from_str(&json).unwrap();
     assert_eq!(restored_mesh, mesh);
-    assert_eq!(pattern, from_layout(&restored_mesh, layout.clone(), 2.0).unwrap());
+    assert_eq!(
+        pattern,
+        from_layout(&restored_mesh, layout.clone(), 2.0).unwrap()
+    );
     for p in layout.panels.iter_mut().flatten() {
         *p = p.perp() + Vec2::new(100.0, 100.0);
     }
@@ -323,7 +350,17 @@ fn independent_coincident_boundaries_are_not_silently_exported() {
         vertices,
         faces: vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]],
     };
-    assert!(from_layout(&mesh, Layout { panels, cuts: vec![] }, 0.0).is_err());
+    assert!(
+        from_layout(
+            &mesh,
+            Layout {
+                panels,
+                cuts: vec![]
+            },
+            0.0
+        )
+        .is_err()
+    );
     assert!(unfold(&mesh, &[], 1.0).is_ok());
 }
 
@@ -336,7 +373,10 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
     let mut lines = Vec::new();
     let mut text_count = 0;
     for event in EventReader::from_str(&svg) {
-        if let XmlEvent::StartElement { name, attributes, .. } = event.unwrap() {
+        if let XmlEvent::StartElement {
+            name, attributes, ..
+        } = event.unwrap()
+        {
             let attrs: BTreeMap<_, _> = attributes
                 .iter()
                 .map(|a| (a.name.local_name.as_str(), a.value.as_str()))
@@ -355,14 +395,23 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
             }
         }
     }
-    assert_eq!(lines, pattern.lines().iter().map(|l| l.points).collect::<Vec<_>>());
+    assert_eq!(
+        lines,
+        pattern.lines().iter().map(|l| l.points).collect::<Vec<_>>()
+    );
     assert_eq!(text_count, 6 + 2 * 7);
     let dxf = pattern.dxf();
     let raw: Vec<_> = dxf.lines().collect();
     assert_eq!(raw.len() % 2, 0);
     let tags: Vec<_> = raw.chunks_exact(2).map(|p| (p[0], p[1])).collect();
-    assert!(tags.windows(2).any(|w| w == [("9", "$INSUNITS"), ("70", "4")]));
-    let entities: Vec<_> = tags.split(|p| p.0 == "0").filter(|p| !p.is_empty()).collect();
+    assert!(
+        tags.windows(2)
+            .any(|w| w == [("9", "$INSUNITS"), ("70", "4")])
+    );
+    let entities: Vec<_> = tags
+        .split(|p| p.0 == "0")
+        .filter(|p| !p.is_empty())
+        .collect();
     let mut dxf_lines = Vec::new();
     for (i, tag) in tags.iter().enumerate() {
         if *tag == ("0", "LINE") {
@@ -373,7 +422,10 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
                 .collect();
             let num = |key| fields[key].parse::<f64>().unwrap();
             assert!(["CUT", "MOUNTAIN", "TAB_FOLD"].contains(&fields["8"]));
-            dxf_lines.push([Vec2::new(num("10"), num("20")), Vec2::new(num("11"), num("21"))]);
+            dxf_lines.push([
+                Vec2::new(num("10"), num("20")),
+                Vec2::new(num("11"), num("21")),
+            ]);
         }
     }
     assert!(!entities.is_empty());

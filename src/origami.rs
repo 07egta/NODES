@@ -166,7 +166,13 @@ pub(crate) fn run(
 /// Panel view of the existing analytic Miura node, without changing its saved ports.
 pub(crate) fn panel_layout(
     values: [f64; 6],
-) -> Result<(crate::paper_patterns::PanelMesh, Vec<Vec<solidcraft_geom::Vec2>>), String> {
+) -> Result<
+    (
+        crate::paper_patterns::PanelMesh,
+        Vec<Vec<solidcraft_geom::Vec2>>,
+    ),
+    String,
+> {
     use solidcraft_geom::{Vec2, Vec3};
 
     let values = values.map(Value::Number);
@@ -192,10 +198,7 @@ pub(crate) fn panel_layout(
             faces.push(ids);
         }
     }
-    Ok((
-        crate::paper_patterns::PanelMesh { vertices, faces },
-        panels,
-    ))
+    Ok((crate::paper_patterns::PanelMesh { vertices, faces }, panels))
 }
 
 #[cfg(test)]

@@ -277,9 +277,10 @@ fn prepare(mesh: &PanelMesh) -> Result<Prepared> {
     if mesh.faces.is_empty()
         || mesh.faces.len() > MAX_PANELS
         || mesh.vertices.len() > MAX_VERTICES
-        || mesh.vertices.iter().any(|v| {
-            !v.is_finite() || v.x.abs().max(v.y.abs()).max(v.z.abs()) > LIMIT
-        })
+        || mesh
+            .vertices
+            .iter()
+            .any(|v| !v.is_finite() || v.x.abs().max(v.y.abs()).max(v.z.abs()) > LIMIT)
     {
         return Err("パネル数・座標が範囲外です。".into());
     }
@@ -415,7 +416,10 @@ pub fn unfold(mesh: &PanelMesh, cuts: &[Edge], tab_width_mm: f64) -> Result<Patt
         if flat[root].is_some() {
             continue;
         }
-        let min_x = p.local[root].iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        let min_x = p.local[root]
+            .iter()
+            .map(|v| v.x)
+            .fold(f64::INFINITY, f64::min);
         let start = p.local[root]
             .iter()
             .map(|&v| v + Vec2::new(right - min_x, 0.0))
@@ -561,9 +565,9 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
             }
             let d = a - poly[0];
             let rebuilt = frame.origin + frame.x * axis.dot(d) + frame.y * axis.perp().dot(d);
-            metrics.max_reconstruction_error_mm = metrics.max_reconstruction_error_mm.max(
-                rebuilt.dist(mesh.vertices[mesh.faces[id][i]]),
-            );
+            metrics.max_reconstruction_error_mm = metrics
+                .max_reconstruction_error_mm
+                .max(rebuilt.dist(mesh.vertices[mesh.faces[id][i]]));
             restored_face.push(rebuilt);
         }
         restored.push(restored_face);
@@ -641,11 +645,13 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
                         && !layout.panels.iter().any(|q| overlaps(q, &poly))
                         && !tabs.iter().any(|t| overlaps(&t.polygon, &poly))
                         && !sides(&poly).skip(1).any(|(u, v)| {
-                            layout.panels.iter().any(|q| {
-                                sides(q).any(|(c, d)| shared_segment([u, v], [c, d]))
-                            }) || tabs.iter().any(|t| {
-                                sides(&t.polygon).any(|(c, d)| shared_segment([u, v], [c, d]))
-                            })
+                            layout
+                                .panels
+                                .iter()
+                                .any(|q| sides(q).any(|(c, d)| shared_segment([u, v], [c, d])))
+                                || tabs.iter().any(|t| {
+                                    sides(&t.polygon).any(|(c, d)| shared_segment([u, v], [c, d]))
+                                })
                         })
                     {
                         tab_panel = Some(side.face);
@@ -683,7 +689,10 @@ pub fn from_layout(mesh: &PanelMesh, mut layout: Layout, tab_width_mm: f64) -> R
     }
     // Detect overlapping tool paths after hinges and paired slit sides have been deduplicated.
     for (i, line) in lines.iter().enumerate() {
-        if lines[..i].iter().any(|other| shared_segment(line.points, other.points)) {
+        if lines[..i]
+            .iter()
+            .any(|other| shared_segment(line.points, other.points))
+        {
             return Err(format!("加工線 {i} が別の加工線と重複しています。"));
         }
     }
