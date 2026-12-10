@@ -99,8 +99,7 @@ fn twice_area(samples: &[[f64; 2]], indices: &[usize]) -> f64 {
         .map(|w| {
             let a = samples[w[0]];
             let b = samples[w[1]];
-            (a[0] - origin[0]) * (b[1] - origin[1])
-                - (a[1] - origin[1]) * (b[0] - origin[0])
+            (a[0] - origin[0]) * (b[1] - origin[1]) - (a[1] - origin[1]) * (b[0] - origin[0])
         })
         .sum()
 }

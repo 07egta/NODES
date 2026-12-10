@@ -102,8 +102,7 @@ fn grid_fit_residuals_and_missing_regions() {
         assert!(outside_tolerance.is_empty());
         assert_eq!(stats.count, samples.len());
         assert!(stats.max <= tolerance);
-        let ExactSurface::Nurbs { nu, nv, pu, pv, .. } =
-            surface.geometry().exact_form().unwrap()
+        let ExactSurface::Nurbs { nu, nv, pu, pv, .. } = surface.geometry().exact_form().unwrap()
         else {
             panic!("expected editable NURBS");
         };
@@ -115,7 +114,12 @@ fn grid_fit_residuals_and_missing_regions() {
                 .evaluate((i / 33) as f64 / 40., (i % 33) as f64 / 32.)
                 .unwrap()
                 .point;
-            let d = p.iter().zip(q).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            let d = p
+                .iter()
+                .zip(q)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
             assert!((d - residuals[i]).abs() < 1e-12);
         }
         println!(
@@ -155,7 +159,11 @@ fn reuse_point_cloud_preprocessing() {
     let result = prepare_unorganized_scan(&samples, Some(0.08), None, 8, &|| false).unwrap();
     assert_eq!(result.input_count, samples.len());
     assert_eq!(result.points.len(), result.normals.len());
-    let expected = [-2. / 6.0_f64.sqrt(), 1. / 6.0_f64.sqrt(), 1. / 6.0_f64.sqrt()];
+    let expected = [
+        -2. / 6.0_f64.sqrt(),
+        1. / 6.0_f64.sqrt(),
+        1. / 6.0_f64.sqrt(),
+    ];
     for normal in result.normals {
         let dot = normal.iter().zip(expected).map(|(a, b)| a * b).sum::<f64>();
         assert!((dot.abs() - 1.).abs() < 1e-10);
@@ -165,13 +173,9 @@ fn reuse_point_cloud_preprocessing() {
 
 #[test]
 fn native_curve_surface_bake_reload_and_control_edit_undo() {
-    let curve = fit_ordered_stroke(
-        &[[0., 0.], [1., 1.], [2., 0.]],
-        frame(),
-        0.,
-        false,
-        &|| false,
-    )
+    let curve = fit_ordered_stroke(&[[0., 0.], [1., 1.], [2., 0.]], frame(), 0., false, &|| {
+        false
+    })
     .unwrap()
     .curve;
     let GridRecovery::Candidate { surface, .. } =
