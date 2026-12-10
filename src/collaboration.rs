@@ -111,9 +111,7 @@ fn revision(bytes: &[u8]) -> String {
 fn equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => {
-            x.is_f64()
-                && y.is_f64()
-                && x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
+            x.is_f64() && y.is_f64() && x.as_f64().map(f64::to_bits) == y.as_f64().map(f64::to_bits)
         }
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(x, y)| equal(x, y))
@@ -296,7 +294,11 @@ impl Merge<'_> {
         else {
             return Err("共同設計のレコード構造が無効です。".into());
         };
-        let keys: BTreeSet<_> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
+        let keys: BTreeSet<_> = base
+            .keys()
+            .chain(ours.keys())
+            .chain(theirs.keys())
+            .collect();
         let mut result = Map::new();
         for key in keys {
             let p = path(parent, key);
@@ -356,7 +358,11 @@ impl Merge<'_> {
         for id in ids {
             let p = path(parent, &id.to_string());
             self.check(&p)?;
-            let (b, o, t) = (b.get(&id).copied(), o.get(&id).copied(), t.get(&id).copied());
+            let (b, o, t) = (
+                b.get(&id).copied(),
+                o.get(&id).copied(),
+                t.get(&id).copied(),
+            );
             let value = match (b, o, t) {
                 // Sequential allocators can assign one ID to unrelated objects.
                 // Even identical concurrent additions require explicit selection.
@@ -512,7 +518,9 @@ pub fn prepare(
         }
         for decision in &resolutions.decisions {
             if decision.path.len() > MAX_PATH
-                || choices.insert(decision.path.as_str(), decision.take).is_some()
+                || choices
+                    .insert(decision.path.as_str(), decision.take)
+                    .is_some()
             {
                 return Err("解決指定のパスが長すぎるか、重複しています。".into());
             }
@@ -526,7 +534,11 @@ pub fn prepare(
         cancel,
     };
     let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string());
-    let (b, o, t) = (parse(&base_bytes)?, parse(&ours_bytes)?, parse(&theirs_bytes)?);
+    let (b, o, t) = (
+        parse(&base_bytes)?,
+        parse(&ours_bytes)?,
+        parse(&theirs_bytes)?,
+    );
     let result = merge.object("", &b, &o, &t, Scope::Project)?;
     if merge.used.len() != merge.choices.len() {
         return Err("実際の競合に対応しない解決指定があります。".into());
