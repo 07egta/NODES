@@ -12,9 +12,7 @@ impl Drop for Scratch {
 fn find_text(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
     fn find(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
         match shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
-                Some(t.pos + t.galley.size() * 0.5)
-            }
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label)),
             _ => None,
         }
