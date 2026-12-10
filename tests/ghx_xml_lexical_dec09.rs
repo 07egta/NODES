@@ -52,7 +52,10 @@ fn indexed_graph_and_decoded_text_keep_distinct_archive_and_native_meaning() {
     assert_eq!(add.inputs[0].sources, [guid(1)]);
     assert_eq!(add.inputs[1].sources, [guid(2), guid(1)]);
     for (wire, (source, input, order)) in
-        report.connections.iter().zip([(0, 0, 0), (1, 1, 0), (0, 1, 1)])
+        report
+            .connections
+            .iter()
+            .zip([(0, 0, 0), (1, 1, 0), (0, 1, 1)])
     {
         assert_eq!(wire.source_object, Some(source));
         assert_eq!(wire.source_port, None);
@@ -144,10 +147,7 @@ fn opaque_text_is_inspectable_but_unknown_component_cannot_convert() {
 #[test]
 fn malformed_xml_and_ambiguous_fields_fail_before_conversion() {
     let cases = [
-        (
-            XML.replace("&#x1F680;", "&undefined;"),
-            "invalid GHX XML",
-        ),
+        (XML.replace("&#x1F680;", "&undefined;"), "invalid GHX XML"),
         (
             XML.replace(
                 "<item name=\"Hidden\">true</item>",
@@ -178,7 +178,10 @@ fn malformed_xml_and_ambiguous_fields_fail_before_conversion() {
 #[test]
 fn preserved_settings_do_not_imply_successful_native_conversion() {
     let cases = [
-        (XML.replace(">-1.25</item>", ">NaN</item>"), "non-finite GHX number"),
+        (
+            XML.replace(">-1.25</item>", ">NaN</item>"),
+            "non-finite GHX number",
+        ),
         (
             XML.replace(
                 "<item name=\"NickName\">  入力&#66;  </item>",
