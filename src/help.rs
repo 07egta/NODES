@@ -281,6 +281,18 @@ const TIPS: &[(NodeKind, &str)] = &[
         NodeKind::RevolvePoints,
         "点のリストを輪郭として Z 軸のまわりに回します。輪郭の両端を Z 軸上（X・Y が 0）に置くと、閉じた器になります。",
     ),
+    (
+        NodeKind::MeshVertexValenceAt,
+        "頂点番号は0始まりです。次数は異なる隣接頂点の数で、孤立頂点は0になります。同じ座標でも頂点番号が異なれば別に扱います。",
+    ),
+    (
+        NodeKind::MeshFaceComponentIds,
+        "開始面番号と最大取得数で元の面順の成分番号を取得します。共有辺で連結する面を同じ番号にし、頂点だけの接触は別成分です。",
+    ),
+    (
+        NodeKind::MeshBoundaryLoopIndices,
+        "ループ番号と開始位置は0始まりです。面の向きに沿った元の頂点番号を取得します。閉じるための最初の番号は繰り返しません。",
+    ),
 ];
 
 pub fn tip(kind: NodeKind) -> &'static str {

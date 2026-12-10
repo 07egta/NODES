@@ -113,6 +113,9 @@ pub fn permitted(kind: NodeKind) -> bool {
             | MeshVertexFacets
             | MeshEdgeFacets
             | MeshFacetNeighbours
+            | MeshVertexValenceAt
+            | MeshFaceComponentIds
+            | MeshBoundaryLoopIndices
             | MeshContactPairs
             | MeshSplitPlane
             | MeshOrthogonalUnion
