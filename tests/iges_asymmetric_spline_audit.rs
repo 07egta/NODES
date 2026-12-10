@@ -71,7 +71,7 @@ fn asymmetric_sheet_import_retains_degree_knots_weights_and_control_points() {
     let (rows, _) = surface.split_once(")),.UNSPECIFIED.").unwrap();
     let ids: Vec<_> = rows.split("),(").flat_map(|row| row.split(',')).collect();
     assert_eq!(ids.len(), 8);
-    for (i, pair) in ids.chunks_exact(2).enumerate() {
+    for (i, pair) in ids.as_chunks::<2>().0.iter().enumerate() {
         for (j, id) in pair.iter().enumerate() {
             let prefix = format!("{id}=CARTESIAN_POINT('',(");
             let (_, after) = translated.split_once(prefix.as_str()).unwrap();
@@ -161,7 +161,7 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         let count = nu * nv;
         let weights = &p[base..base + count];
         let pts = &p[base + count..base + 4 * count];
-        if !pts.chunks_exact(3).all(|q| q[2] >= 3. - 1e-8) {
+        if !pts.as_chunks::<3>().0.iter().all(|q| q[2] >= 3. - 1e-8) {
             continue;
         }
         roofs += 1;
@@ -180,7 +180,7 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         assert!(min_weight > 0.);
         let mut matched = [false; 8];
         let mut indices = Vec::new();
-        for (q, &weight) in pts.chunks_exact(3).zip(weights) {
+        for (q, &weight) in pts.as_chunks::<3>().0.iter().zip(weights) {
             let i = X.iter().position(|x| (q[0] - x).abs() < 1e-8).unwrap();
             let j = usize::from(q[1] > 2.);
             close(q[1], j as f64 * 4., 1e-8);
@@ -221,8 +221,8 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         let nk = n + degree + 1;
         let start = 7 + nk + n;
         let pts = &p[start..start + 3 * n];
-        if !pts.chunks_exact(3).all(|q| q[2] >= 3. - 1e-8)
-            || !pts.chunks_exact(3).any(|q| q[2] > 7.)
+        if !pts.as_chunks::<3>().0.iter().all(|q| q[2] >= 3. - 1e-8)
+            || !pts.as_chunks::<3>().0.iter().any(|q| q[2] > 7.)
         {
             continue;
         }
@@ -236,7 +236,7 @@ fn asymmetric_solid_retains_spline_representation_after_iges_export() {
         let j = usize::from(pts[1] > 2.);
         let mut found = [false; 4];
         let mut indices = Vec::new();
-        for q in pts.chunks_exact(3) {
+        for q in pts.as_chunks::<3>().0 {
             let i = X.iter().position(|x| (q[0] - x).abs() < 1e-8).unwrap();
             close(q[1], 4. * j as f64, 1e-8);
             close(q[2], Z[i], 1e-8);
