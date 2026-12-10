@@ -11,7 +11,8 @@ fn det3(a: [i128; 3], b: [i128; 3], c: [i128; 3], d: [i128; 3]) -> Ordering {
     let u: [i128; 3] = std::array::from_fn(|i| b[i] - a[i]);
     let v: [i128; 3] = std::array::from_fn(|i| c[i] - a[i]);
     let w: [i128; 3] = std::array::from_fn(|i| d[i] - a[i]);
-    (u[0] * (v[1] * w[2] - v[2] * w[1]) + u[1] * (v[2] * w[0] - v[0] * w[2])
+    (u[0] * (v[1] * w[2] - v[2] * w[1])
+        + u[1] * (v[2] * w[0] - v[0] * w[2])
         + u[2] * (v[0] * w[1] - v[1] * w[0]))
         .cmp(&0)
 }

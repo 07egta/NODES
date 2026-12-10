@@ -11,12 +11,9 @@ fn point_box(x: f64) -> Aabb3 {
 #[test]
 fn ray_broad_phase_does_not_drop_extreme_valid_candidates() {
     let tiny = f64::from_bits(1);
-    for (o, d, x, expected) in [
-        (0., tiny, tiny, 1.),
-        (0., -tiny, -tiny, 1.),
-        (-f64::MAX, f64::MAX, f64::MAX, 2.),
-        (f64::MAX, -f64::MAX, -f64::MAX, 2.),
-    ] {
+    for (o, d, x, expected) in
+        [(0., tiny, tiny, 1.), (0., -tiny, -tiny, 1.), (-f64::MAX, f64::MAX, f64::MAX, 2.), (f64::MAX, -f64::MAX, -f64::MAX, 2.)]
+    {
         let index = Bvh::new(&[point_box(x)]);
         assert_eq!(index.nearest(Vec3::new(o, 0., 0.), Vec3::new(d, 0., 0.), |_| Some(expected)), Some((expected, 0)));
     }
@@ -55,15 +52,11 @@ fn box_distance2(b: &Aabb3, p: Vec3) -> f64 {
 
 fn run_queries(mesh: &Mesh, n: u32, samples: usize, fixture: &str) {
     let boxes = bounds(mesh);
-    let rays: Vec<_> = (0..16)
-        .map(|i| Vec3::new(f64::from((i * 17) % n) + 0.25, f64::from((i * 31) % n) + 0.75, 10.))
-        .chain([Vec3::new(-1., -1., 10.)])
-        .collect();
+    let rays: Vec<_> =
+        (0..16).map(|i| Vec3::new(f64::from((i * 17) % n) + 0.25, f64::from((i * 31) % n) + 0.75, 10.)).chain([Vec3::new(-1., -1., 10.)]).collect();
     let dir = Vec3::new(0., 0., -1.);
-    let regions: Vec<_> = rays
-        .iter()
-        .map(|p| Aabb3 { min: Vec3::new(p.x - 0.5, p.y - 0.5, -1.), max: Vec3::new(p.x + 0.5, p.y + 0.5, 1.) })
-        .collect();
+    let regions: Vec<_> =
+        rays.iter().map(|p| Aabb3 { min: Vec3::new(p.x - 0.5, p.y - 0.5, -1.), max: Vec3::new(p.x + 0.5, p.y + 0.5, 1.) }).collect();
     let mut build = Vec::new();
     let mut ray = Vec::new();
     let mut scan = Vec::new();
