@@ -788,15 +788,17 @@ impl Builder {
                 .collect(),
         };
         // A loop that passes a vertex twice runs along a surface seam; a single open sheet on a
-        // periodic surface legitimately repeats its seam edge, so `strict_open` cannot reject it
-        // on truck's wire check alone.
-        let periodic_seam = wires.iter().any(|w| {
-            let mut fronts: HashMap<_, usize> = HashMap::new();
-            for e in w.edge_iter() {
-                *fronts.entry(e.front().id()).or_default() += 1;
-            }
-            fronts.values().any(|n| *n > 1)
-        });
+        // periodic B-spline surface legitimately repeats its seam edge, so `strict_open` cannot
+        // reject it on truck's wire check alone. Cylinders and other revolved surfaces keep the
+        // authored-seam certificate below: without it, malformed cylinder seams would be accepted.
+        let periodic_seam = matches!(&surface, &mt::Surface::NurbsSurface(_) | &mt::Surface::BSplineSurface(_))
+            && wires.iter().any(|w| {
+                let mut fronts: HashMap<_, usize> = HashMap::new();
+                for e in w.edge_iter() {
+                    *fronts.entry(e.front().id()).or_default() += 1;
+                }
+                fronts.values().any(|n| *n > 1)
+            });
         match mt::Face::try_new(wires.clone(), surface.clone()) {
             Ok(f) => Ok(f),
             // Faces on periodic surfaces run along a seam edge twice: valid in STEP.
