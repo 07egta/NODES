@@ -194,7 +194,11 @@ fn exact_degree_one_and_general_curve_fallback() {
         geometry: Some(g),
     }));
     assert!(try_join(&[smooth], 0.001, &|| false).unwrap().is_none());
-    assert!(try_join(&exact_line, f64::NAN, &|| false).unwrap().is_none());
+    assert!(
+        try_join(&exact_line, f64::NAN, &|| false)
+            .unwrap()
+            .is_none()
+    );
     let invalid = line(p(0., 0.), p(f64::NAN, 0.));
     assert!(try_join(&[invalid], 0.001, &|| false).unwrap().is_none());
     assert!(try_join(&[], 0.001, &|| false).unwrap().unwrap().is_empty());
