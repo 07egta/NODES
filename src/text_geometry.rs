@@ -466,13 +466,7 @@ fn winding_step(p: P, a: P, b: P) -> i32 {
     }
 }
 
-fn boundary_direction(
-    a: P,
-    b: P,
-    segments: &[Edge],
-    budget: &mut usize,
-    stop: Stop,
-) -> R<i32> {
+fn boundary_direction(a: P, b: P, segments: &[Edge], budget: &mut usize, stop: Stop) -> R<i32> {
     let length = dist(a, b);
     let center = mid(a, b);
     let delta = sub(b, a);
@@ -653,7 +647,11 @@ impl Baseline {
         if points.len() < 2 || points.len() > 4096 {
             return Err("基線は2〜4096点で指定してください。".into());
         }
-        if points.iter().flatten().any(|v| !v.is_finite() || v.abs() > 1e6) {
+        if points
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1e6)
+        {
             return Err("基線の座標が無効です。".into());
         }
         let mut lengths = vec![0.];
@@ -712,7 +710,11 @@ fn supported(c: char) -> bool {
 }
 
 fn transform(region: &mut Region, offset: P, anchor: P, direction: P) -> R<()> {
-    for point in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
+    for point in region
+        .outer
+        .iter_mut()
+        .chain(region.holes.iter_mut().flatten())
+    {
         let [x, y] = [point[0] + offset[0], point[1] + offset[1]];
         *point = [
             anchor[0] + x * direction[0] - y * direction[1],
@@ -798,8 +800,10 @@ pub fn layout(spec: &TextSpec, local_bytes: Option<&[u8]>, stop: Stop) -> R<Text
             .ok_or_else(|| format!("フォントに字形がありません: U+{:04X}", u32::from(c)))?;
         let advance = match spec.direction {
             Direction::Horizontal => {
-                f64::from(face.glyph_hor_advance(id).ok_or("横方向の字幅がありません。")?)
-                    * scale
+                f64::from(
+                    face.glyph_hor_advance(id)
+                        .ok_or("横方向の字幅がありません。")?,
+                ) * scale
             }
             Direction::Vertical => match face.glyph_ver_advance(id) {
                 Some(v) => f64::from(v) * scale,
@@ -891,7 +895,11 @@ mod tests {
     fn nested_hole_and_island_have_literal_area_and_winding() {
         let mut budget = MAX_PAIRS;
         let regions = classify(
-            vec![square(0., 10., true), square(2., 8., false), square(4., 6., true)],
+            vec![
+                square(0., 10., true),
+                square(2., 8., false),
+                square(4., 6., true),
+            ],
             &mut budget,
             &|| false,
         )

@@ -59,7 +59,11 @@ fn missing_font_and_invalid_layout_are_explicit_errors() {
         text: "\u{2fa1f}".into(),
         ..TextSpec::default()
     };
-    assert!(layout(&spec, None, &|| false).unwrap_err().contains("U+2FA1F"));
+    assert!(
+        layout(&spec, None, &|| false)
+            .unwrap_err()
+            .contains("U+2FA1F")
+    );
     spec.text = "A".into();
     spec.font = FontChoice::Local {
         label: "test".into(),
@@ -108,6 +112,10 @@ fn original_font_quadratic_area_matches_independent_integral() {
     // Font blob 2ba38277c07f94b6e7b870e2b0f6f05d48768de9, UPEM 1000.
     for (glyph, exact) in text.glyphs.iter().zip([17.2897916667, 15.2995791667]) {
         let actual: f64 = glyph.regions.iter().map(|region| region.area()).sum();
-        assert!((actual - exact).abs() < 0.15, "{}: {actual}", glyph.character);
+        assert!(
+            (actual - exact).abs() < 0.15,
+            "{}: {actual}",
+            glyph.character
+        );
     }
 }
