@@ -47,7 +47,8 @@ fn late_publication_and_coalesced_request_use_real_mailboxes() {
     let (advance, gate) = mpsc::channel();
     let latest = Arc::new(AtomicU64::new(1));
     let revision = Arc::clone(&latest);
-    tx.send((1, graph(1.))).unwrap_or_else(|_| panic!("initial send"));
+    tx.send((1, graph(1.)))
+        .unwrap_or_else(|_| panic!("initial send"));
     let worker = std::thread::spawn(move || {
         let mut evaluator = Evaluator::default();
         evaluator.set_max_threads(4);
@@ -113,9 +114,8 @@ fn one_shot_cancelled_parallel_cache_recovers_after_edit() {
             let first = evaluator.evaluate(&before, &|| false);
             assert!(!first.cancelled);
             let polls = AtomicUsize::new(0);
-            let stopped = evaluator.evaluate(&after, &|| {
-                polls.fetch_add(1, Ordering::Relaxed) == cutoff
-            });
+            let stopped =
+                evaluator.evaluate(&after, &|| polls.fetch_add(1, Ordering::Relaxed) == cutoff);
             assert!(stopped.cancelled, "threads={threads}, cutoff={cutoff}");
             let resumed = evaluator.evaluate(&after, &|| false);
             assert!(!resumed.cancelled);
@@ -165,9 +165,7 @@ fn duplicate_port_demands_and_cancelled_revision_keep_axes_independent() {
         .unwrap()
         .params
         .insert("x".into(), 19.);
-    let cancelled = evaluator
-        .evaluate_safe(&doc, &requested, &|| true)
-        .unwrap();
+    let cancelled = evaluator.evaluate_safe(&doc, &requested, &|| true).unwrap();
     assert!(cancelled.cancelled);
     let resumed = evaluator
         .evaluate_safe(&doc, &requested, &|| false)
@@ -178,7 +176,10 @@ fn duplicate_port_demands_and_cancelled_revision_keep_axes_independent() {
     assert!(!resumed.cancelled);
     assert_eq!(resumed.outputs, cold.outputs);
     for (port, value) in axes.into_iter().zip([19., 7., 11.]) {
-        assert_eq!(resumed.outputs[&port], Ok(Tree::single(Value::Number(value))));
+        assert_eq!(
+            resumed.outputs[&port],
+            Ok(Tree::single(Value::Number(value)))
+        );
     }
     for (sink, value) in sinks.into_iter().zip([119., 119., 107., 111.]) {
         assert_eq!(
