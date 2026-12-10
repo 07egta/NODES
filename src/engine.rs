@@ -1221,7 +1221,19 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                     if i + 1 == count {
                         Value::Number(end)
                     } else {
-                        Value::Number(start + span * i as f64 / (count - 1) as f64)
+                        let offset = span * i as f64 / (count - 1) as f64;
+                        // An underflowed offset can lose the correct rounding of
+                        // the final value. Keep the legacy formula elsewhere.
+                        let value = if i != 0 && span != 0. && offset.abs() < f64::MIN_POSITIVE {
+                            crate::number_interpolation::lerp(
+                                start,
+                                end,
+                                i as f64 / (count - 1) as f64,
+                            )
+                        } else {
+                            start + offset
+                        };
+                        Value::Number(value)
                     }
                 })
                 .collect())
@@ -1231,7 +1243,17 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let step = num(a, 1)?;
             let count = num(a, 2)? as usize;
             Ok((0..count)
-                .map(|i| Value::Number(start + step * i as f64))
+                .map(|i| {
+                    // A subnormal step may round when its product becomes normal,
+                    // before cancellation by start. Fuse only that exceptional
+                    // path; ordinary Series results retain their old rounding.
+                    let value = if step.is_subnormal() {
+                        step.mul_add(i as f64, start)
+                    } else {
+                        start + step * i as f64
+                    };
+                    Value::Number(value)
+                })
                 .collect())
         }
         Point => Ok(vec![Value::Point([num(a, 0)?, num(a, 1)?, num(a, 2)?])]),
