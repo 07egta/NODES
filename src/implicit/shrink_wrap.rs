@@ -781,7 +781,7 @@ mod tests {
     fn cropped_panels(gap: f64) -> Mesh {
         let original = cube(1., [0.; 3]);
         let mut damaged = Mesh::default();
-        for pair in original.triangles.chunks_exact(2) {
+        for pair in original.triangles.as_chunks::<2>().0 {
             let mut ids: Vec<_> = pair.iter().flatten().copied().collect();
             ids.sort_unstable();
             ids.dedup();
