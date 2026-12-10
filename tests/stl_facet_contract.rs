@@ -83,7 +83,9 @@ fn binary_facets(bytes: &[u8]) -> Vec<Facet> {
     assert_eq!(count, 4);
     assert_eq!(bytes.len(), 84 + count * 50);
     bytes[84..]
-        .chunks_exact(50)
+        .as_chunks::<50>()
+        .0
+        .iter()
         .map(|record| {
             let point = |offset: usize| {
                 std::array::from_fn(|i| {
