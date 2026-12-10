@@ -972,13 +972,7 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
         if !point.iter().all(|coordinate| coordinate.is_finite()) {
             return Err("凸包の入力点に非有限値があります。".into());
         }
-        points.push(point.map(|coordinate| {
-            if coordinate == 0. {
-                0.
-            } else {
-                coordinate
-            }
-        }));
+        points.push(point.map(|coordinate| if coordinate == 0. { 0. } else { coordinate }));
     }
     points.sort_by(|a, b| {
         a[0].total_cmp(&b[0])
@@ -993,9 +987,7 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
     // Find a non-collinear triple and a cyclic coordinate projection with a
     // nonzero projected area. Such a projection is one-to-one on that plane.
     // The cyclic axis pairs preserve a right-handed orientation convention.
-    let project = |point: [f64; 3], axes: (usize, usize)| {
-        [point[axes.0], point[axes.1]]
-    };
+    let project = |point: [f64; 3], axes: (usize, usize)| [point[axes.0], point[axes.1]];
     let a = points[0];
     let b = points[1];
     let mut plane = None;
@@ -1052,11 +1044,7 @@ fn hull(input: &[[f64; 3]], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, Str
         .into_iter()
         .map(|point| (project(point, axes), point))
         .collect();
-    projected.sort_by(|a, b| {
-        a.0[0]
-            .total_cmp(&b.0[0])
-            .then(a.0[1].total_cmp(&b.0[1]))
-    });
+    projected.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])));
 
     // Andrew's monotone chain with certified orientation signs. Collinear
     // points on an edge are removed; shallow genuine corners are retained.
@@ -1566,8 +1554,7 @@ mod tests {
         for &vertex in &ring[1..] {
             let projected = hull_project(vertex, axes);
             assert!(
-                first[0] < projected[0]
-                    || (first[0] == projected[0] && first[1] <= projected[1])
+                first[0] < projected[0] || (first[0] == projected[0] && first[1] <= projected[1])
             );
         }
 
@@ -1625,7 +1612,10 @@ mod tests {
             if current == start {
                 break;
             }
-            assert!(hull.len() <= points.len(), "gift-wrapping oracle did not close");
+            assert!(
+                hull.len() <= points.len(),
+                "gift-wrapping oracle did not close"
+            );
         }
         hull
     }
@@ -1664,12 +1654,7 @@ mod tests {
         let values = hull(&points, &|| false).unwrap();
         assert_eq!(
             c(&values[0]).points,
-            vec![
-                [0., 0., 0.],
-                [4., 0., -4.],
-                [4., 4., -8.],
-                [0., 4., -4.]
-            ]
+            vec![[0., 0., 0.], [4., 0., -4.], [4., 4., -8.], [0., 4., -4.]]
         );
         assert_hull_contract(&points, (0, 1), &values[0]);
     }
@@ -1699,16 +1684,20 @@ mod tests {
 
     #[test]
     fn hull_rejects_non_coplanar_and_non_finite_inputs() {
-        assert!(hull(
-            &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-            &|| false
-        )
-        .is_err());
-        assert!(hull(
-            &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [f64::NAN, 0., 0.]],
-            &|| false
-        )
-        .is_err());
+        assert!(
+            hull(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(
+            hull(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [f64::NAN, 0., 0.]],
+                &|| false
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1751,9 +1740,13 @@ mod tests {
         for _ in 0..96 {
             let mut fixture = Vec::with_capacity(32);
             for _ in 0..32 {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let x = ((seed >> 32) % 81) as i64 - 40;
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let y = ((seed >> 32) % 81) as i64 - 40;
                 fixture.push([x, y]);
             }
@@ -1775,7 +1768,10 @@ mod tests {
             assert_hull_contract(&input, (0, 1), &values[0]);
             checked += 1;
         }
-        assert!(checked >= 64, "too few non-degenerate oracle fixtures: {checked}");
+        assert!(
+            checked >= 64,
+            "too few non-degenerate oracle fixtures: {checked}"
+        );
     }
 
     #[test]
