@@ -3118,13 +3118,18 @@ impl NodesApp {
         {
             let reset = n.params.get("reset").copied().unwrap_or(0.);
             if ui
-                .add_enabled(!n.inputs.contains_key("reset"), egui::Button::new("記録をリセット"))
+                .add_enabled(
+                    !n.inputs.contains_key("reset"),
+                    egui::Button::new("記録をリセット"),
+                )
                 .clicked()
             {
                 let next = if reset >= 1_000_000. { 0. } else { reset + 1. };
                 n.params.insert("reset".into(), next);
             }
-            ui.label(theme::small("記録はセッション内のみ。再読込時には初期化されます。"));
+            ui.label(theme::small(
+                "記録はセッション内のみ。再読込時には初期化されます。",
+            ));
         }
         if node.kind == NodeKind::Script {
             crate::script_ui::script_editor(ui, &mut self.project.graph, id);

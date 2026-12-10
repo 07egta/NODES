@@ -102,13 +102,9 @@ fn parse_xml(bytes: &[u8]) -> Res<Element> {
 }
 
 fn part(bytes: &[u8], name: &str, remaining: &mut usize) -> Res<Element> {
-    let data = crate::threemf_import::zip_part(
-        bytes,
-        name,
-        (*remaining).min(MAX_TABLE_BYTES),
-        &|| false,
-    )
-    .map_err(|e| format!("XLSX ZIP: {e}"))?;
+    let data =
+        crate::threemf_import::zip_part(bytes, name, (*remaining).min(MAX_TABLE_BYTES), &|| false)
+            .map_err(|e| format!("XLSX ZIP: {e}"))?;
     *remaining = remaining.checked_sub(data.len()).ok_or(LIMIT)?;
     parse_xml(&data)
 }
@@ -121,9 +117,9 @@ fn target_path(target: &str) -> Res<String> {
             p.is_empty()
                 || p == "."
                 || p == ".."
-                || !p.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-                })
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
         })
     {
         return Err(BAD.into());
@@ -134,8 +130,7 @@ fn target_path(target: &str) -> Res<String> {
 // OOXML's special escaped UTF-16 spelling needs a separate text codec.
 fn checked_xstring(s: &str) -> Res<()> {
     if s.as_bytes().windows(7).any(|w| {
-        w[0] == b'_' && w[1] == b'x' && w[6] == b'_'
-            && w[2..6].iter().all(u8::is_ascii_hexdigit)
+        w[0] == b'_' && w[1] == b'x' && w[6] == b'_' && w[2..6].iter().all(u8::is_ascii_hexdigit)
     }) {
         return Err("XLSX の特殊文字エスケープは未対応です。".into());
     }
@@ -462,7 +457,10 @@ pub(crate) fn encode(book: &Workbook) -> Res<Vec<u8>> {
                         format!("<c r=\"{reference}\" t=\"e\"><v>{}</v></c>", escape(s)?)
                     }
                     Cell::Formula { .. } => {
-                        return Err("数式を実行可能な XLSX へ書き出しません。JSON を使用してください。".into());
+                        return Err(
+                            "数式を実行可能な XLSX へ書き出しません。JSON を使用してください。"
+                                .into(),
+                        );
                     }
                 };
                 xml.push_str(&element);
@@ -481,7 +479,9 @@ pub(crate) fn encode(book: &Workbook) -> Res<Vec<u8>> {
     }
     parts.push((
         "xl/workbook.xml".into(),
-        format!("<workbook xmlns=\"{SS}\" xmlns:r=\"{REL}\"><sheets>{sheets_xml}</sheets></workbook>"),
+        format!(
+            "<workbook xmlns=\"{SS}\" xmlns:r=\"{REL}\"><sheets>{sheets_xml}</sheets></workbook>"
+        ),
     ));
     parts.push((
         "xl/_rels/workbook.xml.rels".into(),

@@ -2,7 +2,9 @@
 //! Only callers that have adopted an evaluation may pass its serial here.
 use crate::data_tree::{MAX_DEPTH, validate_topology};
 use crate::engine::Evaluation;
-use crate::model::{DataType, Graph, MAX_ITEMS, Node, NodeId, NodeKind, NodeSpec, Tree, Value, g, i};
+use crate::model::{
+    DataType, Graph, MAX_ITEMS, Node, NodeId, NodeKind, NodeSpec, Tree, Value, g, i,
+};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -34,26 +36,29 @@ fn record_weight(tree: &Tree) -> usize {
 
 fn same_tree(a: &Tree, b: &Tree) -> bool {
     a.branches.len() == b.branches.len()
-        && a.branches.iter().zip(&b.branches).all(|((pa, va), (pb, vb))| {
-            pa == pb
-                && va.len() == vb.len()
-                && va.iter().zip(vb).all(|(a, b)| match (a, b) {
-                    (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                    (Value::Point(a), Value::Point(b)) => {
-                        a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
-                    }
-                    // Shared geometry is immutable. Pointer identity avoids
-                    // unbounded deep comparisons and approximate equality.
-                    (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
-                    (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
-                    (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
-                    (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
-                    (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
-                    (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
-                    (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                })
-        })
+        && a.branches
+            .iter()
+            .zip(&b.branches)
+            .all(|((pa, va), (pb, vb))| {
+                pa == pb
+                    && va.len() == vb.len()
+                    && va.iter().zip(vb).all(|(a, b)| match (a, b) {
+                        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+                        (Value::Point(a), Value::Point(b)) => {
+                            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                        }
+                        // Shared geometry is immutable. Pointer identity avoids
+                        // unbounded deep comparisons and approximate equality.
+                        (Value::Curve(a), Value::Curve(b)) => Arc::ptr_eq(a, b),
+                        (Value::Mesh(a), Value::Mesh(b)) => Arc::ptr_eq(a, b),
+                        (Value::Surface(a), Value::Surface(b)) => Arc::ptr_eq(a, b),
+                        (Value::Solid(a), Value::Solid(b)) => Arc::ptr_eq(a, b),
+                        (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
+                        (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
+                        (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        _ => false,
+                    })
+            })
 }
 
 impl Recorder {
@@ -229,9 +234,7 @@ impl ReleaseClock {
         now_ms: u64,
         manual_counter: u64,
     ) -> Result<(Self, bool), String> {
-        if self.last_now.is_some_and(|last| now_ms < last)
-            || manual_counter < self.last_manual
-        {
+        if self.last_now.is_some_and(|last| now_ms < last) || manual_counter < self.last_manual {
             return Err("時刻または更新カウンターが逆行しました。".into());
         }
         let changed = self.mode != Some(mode);
@@ -243,7 +246,9 @@ impl ReleaseClock {
                     return Err("自動更新間隔は 1 ms 以上にしてください。".into());
                 }
                 changed
-                    || self.last_release.is_none_or(|last| now_ms - last >= interval_ms)
+                    || self
+                        .last_release
+                        .is_none_or(|last| now_ms - last >= interval_ms)
             }
         };
         let release = pressed || automatic;
@@ -251,12 +256,15 @@ impl ReleaseClock {
             last_now: Some(now_ms),
             last_manual: manual_counter,
             mode: Some(mode),
-            last_release: if release { Some(now_ms) } else { self.last_release },
+            last_release: if release {
+                Some(now_ms)
+            } else {
+                self.last_release
+            },
         };
         Ok((next, release))
     }
 }
-
 
 pub(crate) const MAX_ACTIVE_RECORDERS: usize = 16;
 
@@ -303,15 +311,16 @@ pub(crate) fn evaluate_recorder(
     let capacity = scalar(inputs.get(1).ok_or("記録件数がありません。")?)? as usize;
     let reset = scalar(inputs.get(2).ok_or("リセット番号がありません。")?)? as u64;
     let source = node.inputs.get("data").copied();
-    let mut state = if let Some(previous) = previous.filter(|p| p.reset == reset && p.source == source) {
-        previous.clone()
-    } else {
-        GraphRecorder {
-            recorder: Recorder::new(capacity)?,
-            reset,
-            source,
-        }
-    };
+    let mut state =
+        if let Some(previous) = previous.filter(|p| p.reset == reset && p.source == source) {
+            previous.clone()
+        } else {
+            GraphRecorder {
+                recorder: Recorder::new(capacity)?,
+                reset,
+                source,
+            }
+        };
     state.recorder.set_capacity(capacity)?;
     crate::engine::cancelled(cancel)?;
     state.recorder.record_tree(data)?;

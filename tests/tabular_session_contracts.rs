@@ -52,7 +52,11 @@ fn malformed_and_large_delimited_input_is_rejected() {
     }
     assert!(Format::Csv.decode(&vec![b'a'; MAX_CELL_BYTES + 1]).is_err());
     assert!(Format::Csv.decode(&vec![b','; MAX_ITEMS]).is_err());
-    assert!(Format::Json.decode(&vec![b' '; MAX_TABLE_BYTES + 1]).is_err());
+    assert!(
+        Format::Json
+            .decode(&vec![b' '; MAX_TABLE_BYTES + 1])
+            .is_err()
+    );
     let huge = Format::Csv.decode(b"9007199254740993\n").unwrap();
     assert_eq!(huge.sheets[0].rows[0][0], num("9007199254740993"));
     assert!(huge.project_numbers(true).is_err());
@@ -60,8 +64,18 @@ fn malformed_and_large_delimited_input_is_rejected() {
     assert!(underflow.project_numbers(false).is_err());
     let formula = Format::Csv.decode(b"\"=1+1\"\n").unwrap();
     assert!(Format::Csv.encode(&formula).is_err());
-    assert_eq!(Format::Json.decode(&Format::Json.encode(&formula).unwrap()).unwrap(), formula);
-    assert_eq!(Format::Xlsx.decode(&Format::Xlsx.encode(&formula).unwrap()).unwrap(), formula);
+    assert_eq!(
+        Format::Json
+            .decode(&Format::Json.encode(&formula).unwrap())
+            .unwrap(),
+        formula
+    );
+    assert_eq!(
+        Format::Xlsx
+            .decode(&Format::Xlsx.encode(&formula).unwrap())
+            .unwrap(),
+        formula
+    );
 }
 
 #[test]
@@ -72,7 +86,11 @@ fn multiple_sheets_and_sparse_cells_roundtrip_xlsx() {
             Sheet {
                 name: "設計".into(),
                 rows: vec![
-                    vec![num("3.141592653589793"), Cell::Missing, text("東京 & <佐賀>")],
+                    vec![
+                        num("3.141592653589793"),
+                        Cell::Missing,
+                        text("東京 & <佐賀>"),
+                    ],
                     vec![],
                     vec![Cell::Boolean(true), Cell::Error("#DIV/0!".into()), text("")],
                 ],
@@ -87,7 +105,9 @@ fn multiple_sheets_and_sparse_cells_roundtrip_xlsx() {
     assert_eq!(Format::Xlsx.decode(&bytes).unwrap(), book);
     assert!(Format::Csv.encode(&book).is_err());
     assert_eq!(
-        Format::Json.decode(&Format::Json.encode(&book).unwrap()).unwrap(),
+        Format::Json
+            .decode(&Format::Json.encode(&book).unwrap())
+            .unwrap(),
         book
     );
 }
@@ -104,7 +124,8 @@ fn workbook_fixture(target: &str, sheet_data: &str, extra_rel: &str) -> Vec<u8> 
         "<Relationships xmlns=\"{PKG}\"><Relationship Id=\"sheet\" Type=\"{REL}/worksheet\" Target=\"{target}\"/><Relationship Id=\"strings\" Type=\"{REL}/sharedStrings\" Target=\"sharedStrings.xml\"/>{extra_rel}</Relationships>"
     );
     let strings = format!("<sst xmlns=\"{SS}\"><si><t>日本語</t></si></sst>");
-    let sheet = format!("<worksheet xmlns=\"{SS}\"><sheetData>{sheet_data}</sheetData></worksheet>");
+    let sheet =
+        format!("<worksheet xmlns=\"{SS}\"><sheetData>{sheet_data}</sheetData></worksheet>");
     nodes::stl_export::zip_stored(&[
         ("xl/workbook.xml", book.as_bytes()),
         ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
@@ -147,20 +168,34 @@ fn xlsx_formula_and_cache_are_inert_and_distinct() {
     let projected = book.project_numbers(true).unwrap();
     assert_eq!(projected.skipped.len(), 4);
     assert_eq!(
-        Format::Json.decode(&Format::Json.encode(&book).unwrap()).unwrap(),
+        Format::Json
+            .decode(&Format::Json.encode(&book).unwrap())
+            .unwrap(),
         book
     );
 }
 
 #[test]
 fn xlsx_rejects_traversal_external_links_sparse_bombs_and_broken_zip() {
-    assert!(Format::Xlsx.decode(&workbook_fixture("../sheet.xml", "", "")).is_err());
+    assert!(
+        Format::Xlsx
+            .decode(&workbook_fixture("../sheet.xml", "", ""))
+            .is_err()
+    );
     let external = format!(
         "<Relationship Id=\"external\" Type=\"{REL}/worksheet\" Target=\"https://invalid.example/sheet\" TargetMode=\"External\"/>"
     );
-    assert!(Format::Xlsx.decode(&workbook_fixture("worksheets/sheet1.xml", "", &external)).is_err());
+    assert!(
+        Format::Xlsx
+            .decode(&workbook_fixture("worksheets/sheet1.xml", "", &external))
+            .is_err()
+    );
     let sparse = r#"<row r="16384"><c r="A16384"><v>1</v></c></row>"#;
-    assert!(Format::Xlsx.decode(&workbook_fixture("worksheets/sheet1.xml", sparse, "")).is_err());
+    assert!(
+        Format::Xlsx
+            .decode(&workbook_fixture("worksheets/sheet1.xml", sparse, ""))
+            .is_err()
+    );
     assert!(Format::Xlsx.decode(b"not a ZIP").is_err());
 }
 
@@ -175,19 +210,40 @@ fn fixed_import_reuses_native_graph_codec_and_numeric_tree_json() {
     let evaluated = Evaluator::default().evaluate(&loaded.graph, &|| false);
     let tree = evaluated.outputs[&id].as_ref().unwrap();
     assert_eq!(tree, &projected.tree);
-    assert_eq!(tree.branches[&vec![0, 1, 0]][0].number().unwrap().to_bits(), (-0.0f64).to_bits());
+    assert_eq!(
+        tree.branches[&vec![0, 1, 0]][0].number().unwrap().to_bits(),
+        (-0.0f64).to_bits()
+    );
 
     let exact = Tree {
         branches: BTreeMap::from([
-            (vec![0, 9], vec![Value::Number(-0.), Value::Number(f64::MAX), Value::Number(f64::from_bits(1))]),
+            (
+                vec![0, 9],
+                vec![
+                    Value::Number(-0.),
+                    Value::Number(f64::MAX),
+                    Value::Number(f64::from_bits(1)),
+                ],
+            ),
             (vec![7], vec![]),
         ]),
     };
     let bytes = tabular::encode_tree_json(&exact).unwrap();
     let restored = tabular::decode_tree_json(&bytes).unwrap();
     assert_eq!(tabular::encode_tree_json(&restored).unwrap(), bytes);
-    assert_eq!(restored.branches[&vec![0, 9]][0].number().unwrap().to_bits(), (-0.0f64).to_bits());
-    assert!(tabular::decode_tree_json(br#"{"version":1,"branches":[{"path":[0],"numbers":[]},{"path":[0],"numbers":[]}]}"#).is_err());
+    assert_eq!(
+        restored.branches[&vec![0, 9]][0]
+            .number()
+            .unwrap()
+            .to_bits(),
+        (-0.0f64).to_bits()
+    );
+    assert!(
+        tabular::decode_tree_json(
+            br#"{"version":1,"branches":[{"path":[0],"numbers":[]},{"path":[0],"numbers":[]}]}"#
+        )
+        .is_err()
+    );
     assert!(tabular::encode_tree_json(&Tree::single(Value::Point([0.; 3]))).is_err());
     let bad = Format::Csv.decode("日本語\n".as_bytes()).unwrap();
     let mut graph = loaded.graph;
@@ -220,13 +276,21 @@ fn adopted_recorder_change_only_eviction_reset_and_topology() {
     assert!(!recorder.observe(4, &cancelled, 7).unwrap());
     assert!(recorder.observe(4, &output(7, Tree::default()), 7).unwrap());
     let snapshot = recorder.snapshot().unwrap();
-    assert_eq!(snapshot.branches[&vec![0, 0, 2]][0].number().unwrap().to_bits(), (-0.0f64).to_bits());
+    assert_eq!(
+        snapshot.branches[&vec![0, 0, 2]][0]
+            .number()
+            .unwrap()
+            .to_bits(),
+        (-0.0f64).to_bits()
+    );
     assert!(snapshot.branches[&vec![0, 9]].is_empty());
     assert!(snapshot.branches[&vec![1]].is_empty());
     let mut graph = Graph::default();
     let fixed = recorder.publish_fixed(&mut graph, [0., 0.]).unwrap();
     assert_eq!(
-        Evaluator::default().evaluate(&graph, &|| false).outputs[&fixed].as_ref().unwrap(),
+        Evaluator::default().evaluate(&graph, &|| false).outputs[&fixed]
+            .as_ref()
+            .unwrap(),
         &snapshot
     );
     recorder.reset();
@@ -276,23 +340,47 @@ fn graph_recorder_records_changes_not_cache_hits_and_rolls_back_abandoned_evalua
     set(&mut graph, recorder, "capacity", 2.);
     set(&mut graph, source, "value", 1.);
     let mut evaluator = Evaluator::default();
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [1.]);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [1.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [1.]
+    );
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [1.]
+    );
     set(&mut graph, source, "value", 2.);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [1., 2.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [1., 2.]
+    );
     let checkpoint = evaluator.recorder_checkpoint();
     set(&mut graph, source, "value", 3.);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [2., 3.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [2., 3.]
+    );
     evaluator.restore_recorders(checkpoint);
     set(&mut graph, source, "value", 4.);
     assert!(evaluator.evaluate(&graph, &|| true).cancelled);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [2., 4.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [2., 4.]
+    );
     set(&mut graph, recorder, "reset", 1.);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [4.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [4.]
+    );
     set(&mut graph, source, "value", 5.);
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [4., 5.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [4., 5.]
+    );
     evaluator.reset_recorders();
-    assert_eq!(recorded(&evaluator.evaluate(&graph, &|| false), recorder), [5.]);
+    assert_eq!(
+        recorded(&evaluator.evaluate(&graph, &|| false), recorder),
+        [5.]
+    );
 }
 
 #[test]
@@ -318,7 +406,11 @@ fn manual_automatic_release_clock_has_exact_boundaries_and_no_wall_clock() {
     assert!(!release);
     assert!(state.plan(auto, 1102, 2).unwrap().1);
     assert!(state.plan(auto, 1000, 1).is_err());
-    assert!(state.plan(ReleaseMode::Automatic { interval_ms: 0 }, 1102, 1).is_err());
+    assert!(
+        state
+            .plan(ReleaseMode::Automatic { interval_ms: 0 }, 1102, 1)
+            .is_err()
+    );
 }
 
 #[test]

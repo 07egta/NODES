@@ -469,7 +469,9 @@ impl Evaluator {
                     continue;
                 }
                 retained = retained.saturating_add(weight);
-                if result.is_ok() && let Some(state) = pending_recorders.remove(&id) {
+                if result.is_ok()
+                    && let Some(state) = pending_recorders.remove(&id)
+                {
                     staged_recorders.insert(id, state);
                 }
                 if result

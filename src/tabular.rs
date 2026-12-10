@@ -13,7 +13,12 @@ const LIMIT: &str = "表データの容量上限を超えました。";
 type Res<T> = Result<T, String>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Cell {
     Missing,
     Text(String),
@@ -123,8 +128,9 @@ impl Workbook {
 
     pub fn from_json(bytes: &[u8]) -> Res<Self> {
         check_bytes(bytes)?;
-        let result: Self = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-            .map_err(|e| e.to_string())?;
+        let result: Self =
+            serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+                .map_err(|e| e.to_string())?;
         result.validate()?;
         Ok(result)
     }
@@ -406,7 +412,9 @@ fn write_delimited(book: &Workbook, delimiter: char) -> Res<Vec<u8>> {
                     out.push('"');
                 }
                 _ => {
-                    return Err("CSV/TSV に安全に保持できないセルです。JSON を使用してください。".into());
+                    return Err(
+                        "CSV/TSV に安全に保持できないセルです。JSON を使用してください。".into(),
+                    );
                 }
             }
             if out.len() > MAX_TABLE_BYTES {
@@ -484,7 +492,6 @@ pub fn decode_tree_json(bytes: &[u8]) -> Res<Tree> {
     validate_topology(&tree)?;
     Ok(tree)
 }
-
 
 /// Export one row per original Data Tree branch: path, followed by numbers.
 /// Use the separate tree JSON codec for an exact graph round trip.

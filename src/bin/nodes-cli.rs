@@ -633,8 +633,12 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         ));
     }
     match command {
-        "table-convert" | "table-import" | "table-import-skip-text" | "tree-import"
-        | "table-export" | "tree-export" => table_command(command, arguments),
+        "table-convert"
+        | "table-import"
+        | "table-import-skip-text"
+        | "tree-import"
+        | "table-export"
+        | "tree-export" => table_command(command, arguments),
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
