@@ -719,8 +719,11 @@ pub fn run_list(
                 return Ok(Vec::new());
             }
             let mut sum = [0.; 3];
-            for v in vectors {
-                sum = add(sum, v);
+            let mut coordinates = Vec::with_capacity(vectors.len());
+            for (axis, total) in sum.iter_mut().enumerate() {
+                coordinates.extend(vectors.iter().map(|v| v[axis]));
+                *total = crate::number_aggregates::sum_divided(&coordinates, 1, stop)?;
+                coordinates.clear();
             }
             point(sum)
         }

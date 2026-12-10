@@ -513,7 +513,7 @@ fn eigen_symmetric(mut a: [[f64; 3]; 3]) -> Result<([f64; 3], [[f64; 3]; 3]), St
         a[q][q] = sin * sin * app + 2. * sin * cos * apq + cos * cos * aqq;
         a[p][q] = 0.;
         a[q][p] = 0.;
-        for k in 0..3 {
+        for k in [0, 1, 2] {
             if k != p && k != q {
                 let (akp, akq) = (a[k][p], a[k][q]);
                 a[k][p] = cos * akp - sin * akq;
