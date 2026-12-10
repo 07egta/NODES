@@ -982,7 +982,14 @@ mod reference_stream_tests {
         // never enter that loop, despite having thousands of valid tuples.
         assert!(calls.get() <= 4, "unexpected tuple expansion");
 
-        assert!(inputs[0].branches.get_mut(&[3][..]).unwrap().pop().is_some());
+        assert!(
+            inputs[0]
+                .branches
+                .get_mut(&[3][..])
+                .unwrap()
+                .pop()
+                .is_some()
+        );
         let aligned = cross_reference(&inputs).unwrap();
         assert_eq!(aligned[0].item_count(), MAX_ITEMS);
         assert_eq!(aligned[1].item_count(), MAX_ITEMS);
