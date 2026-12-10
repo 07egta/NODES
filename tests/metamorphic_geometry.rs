@@ -187,10 +187,20 @@ fn seeded_curve_similarity_and_parameter_clock() {
                 audit.point("curve base", curve.point(t).unwrap(), p, radius);
                 for g in [&transformed, &normalized] {
                     audit.point("curve point", g.point(t).unwrap(), expected, r);
-                    audit.point("curve tangent", g.tangent(t).unwrap(), tr.orthogonal(tangent), 1.);
+                    audit.point(
+                        "curve tangent",
+                        g.tangent(t).unwrap(),
+                        tr.orthogonal(tangent),
+                        1.,
+                    );
                     audit.scalar("curve curvature", g.curvature(t).unwrap(), 1. / r, 1. / r);
                 }
-                audit.point("curve reverse", reversed.point(1. - t).unwrap(), expected, r);
+                audit.point(
+                    "curve reverse",
+                    reversed.point(1. - t).unwrap(),
+                    expected,
+                    r,
+                );
                 audit.point(
                     "curve reverse tangent",
                     reversed.tangent(1. - t).unwrap(),
@@ -211,7 +221,12 @@ fn seeded_curve_similarity_and_parameter_clock() {
                 );
             }
             for g in [&transformed, &normalized, &reversed] {
-                audit.scalar("arc length", g.length_value(&|| false).unwrap(), PI * r / 2., r);
+                audit.scalar(
+                    "arc length",
+                    g.length_value(&|| false).unwrap(),
+                    PI * r / 2.,
+                    r,
+                );
             }
         }
     }
@@ -265,11 +280,15 @@ fn seeded_surface_orientation_and_curvature_laws() {
                 let normal = mul([-2. * a * u, -2. * b * v, 1.], 1. / d.sqrt());
                 let mean = (a * g + b * e) / d.powf(1.5);
                 let gaussian = 4. * a * b / d.powi(2);
-                for (g, a, b, orientation) in [
-                    (&surface, u, v, tr.det),
-                    (&transpose, v, u, -tr.det),
-                ] {
-                    audit.point("surface point", g.evaluate(a, b).unwrap().point, tr.point(p), s);
+                for (g, a, b, orientation) in
+                    [(&surface, u, v, tr.det), (&transpose, v, u, -tr.det)]
+                {
+                    audit.point(
+                        "surface point",
+                        g.evaluate(a, b).unwrap().point,
+                        tr.point(p),
+                        s,
+                    );
                     let k = g.curvature(a, b, &|| false).unwrap();
                     audit.point(
                         "surface normal",
@@ -364,7 +383,12 @@ fn seeded_intersection_line_and_mesh_mass_laws() {
                 audit.scalar("mesh unsigned volume", mass.volume, volume, volume);
                 audit.point("mesh centroid", xyz(mass.centroid), center, s);
                 audit.scalar("mesh area", mesh.measure().area, area, area);
-                audit.scalar("mesh signed volume", mesh.measure().volume, tr.det * volume, volume);
+                audit.scalar(
+                    "mesh signed volume",
+                    mesh.measure().volume,
+                    tr.det * volume,
+                    volume,
+                );
                 let (distance, face) = mesh
                     .raycast(vec3(tr.point([0.4, 0.5, -2.])), vec3(axis))
                     .unwrap();
@@ -374,7 +398,12 @@ fn seeded_intersection_line_and_mesh_mass_laws() {
             for face in &mut mesh.triangles {
                 face.swap(1, 2);
             }
-            audit.scalar("mesh reversed volume", mesh.measure().volume, -tr.det * volume, volume);
+            audit.scalar(
+                "mesh reversed volume",
+                mesh.measure().volume,
+                -tr.det * volume,
+                volume,
+            );
             audit.scalar(
                 "mesh reversed mass",
                 mesh.mass_properties().unwrap().volume,
@@ -424,7 +453,12 @@ fn box_boolean_order_and_scaling_on_supported_domain() {
                     40. * s.powi(3),
                     40. * s.powi(3),
                 );
-                audit.scalar("box intersection area", i.area(), 76. * s.powi(2), 76. * s.powi(2));
+                audit.scalar(
+                    "box intersection area",
+                    i.area(),
+                    76. * s.powi(2),
+                    76. * s.powi(2),
+                );
                 let brep = i.brep();
                 assert_eq!(brep.vertices().len(), 8);
                 assert_eq!(brep.edges().len(), 12);
@@ -444,7 +478,12 @@ fn box_boolean_order_and_scaling_on_supported_domain() {
                 corners.sort_unstable();
                 assert_eq!(corners, (0..8).collect::<Vec<_>>());
                 let union = left.union_box(right).unwrap();
-                audit.scalar("box union", union.volume(), 100. * s.powi(3), 100. * s.powi(3));
+                audit.scalar(
+                    "box union",
+                    union.volume(),
+                    100. * s.powi(3),
+                    100. * s.powi(3),
+                );
             }
             audit.scalar(
                 "cut A-B",
@@ -500,21 +539,25 @@ fn dispatch_pairs_geometry_by_port_path_and_input_order() {
             };
             let mut doc =
                 PortProject::from_legacy(Project::new("Metamorphic dispatch", graph)).unwrap();
-            doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
-            doc.connect(PortRef::primary(mask), dispatch, "pattern").unwrap();
+            doc.connect(PortRef::primary(list), dispatch, "list")
+                .unwrap();
+            doc.connect(PortRef::primary(mask), dispatch, "pattern")
+                .unwrap();
             let mut evaluator = PortEvaluator::default();
             for request in [[a, b], [b, a]] {
                 let e = evaluator.evaluate_safe(&doc, &request, &|| false).unwrap();
                 assert!(!e.cancelled);
                 for (port, indices) in [(a, [0, 2]), (b, [1, 3])] {
-                    let mut expected = indices
-                        .map(|i| Value::Point(tr.point(points[i])))
-                        .to_vec();
+                    let mut expected = indices.map(|i| Value::Point(tr.point(points[i]))).to_vec();
                     if reverse {
                         expected.reverse();
                     }
                     let out = e.outputs[&port].as_ref().unwrap();
-                    assert_eq!(out, &tree(expected), "{tr:?} reverse={reverse} port={port:?}");
+                    assert_eq!(
+                        out,
+                        &tree(expected),
+                        "{tr:?} reverse={reverse} port={port:?}"
+                    );
                 }
             }
         }
@@ -556,12 +599,9 @@ fn radius_parameter_a_b_a_matches_fresh_evaluation() {
 
 #[test]
 fn minimal_degenerate_and_oracle_mutation_examples() {
-    assert!(
-        CurveGeometry::arc([0.; 3], [1., 0., 0.], [2., 0., 0.], 0., PI / 2.).is_err()
-    );
-    let singular = Surface::nurbs(
-        NurbsSurface::bilinear([0.; 3], [0.; 3], [0.; 3], [0.; 3]).unwrap(),
-    );
+    assert!(CurveGeometry::arc([0.; 3], [1., 0., 0.], [2., 0., 0.], 0., PI / 2.).is_err());
+    let singular =
+        Surface::nurbs(NurbsSurface::bilinear([0.; 3], [0.; 3], [0.; 3], [0.; 3]).unwrap());
     assert!(singular.curvature(0.5, 0.5, &|| false).is_err());
 
     // Negative controls: deliberately substitute the wrong scale power,
@@ -625,14 +665,8 @@ fn native_kernel_box_boolean_similarity() {
 fn actual_geometry_evaluation_rejects_injected_transform_defects() {
     let tr = cases(0)[4];
     let radius = 2.;
-    let curve = CurveGeometry::arc(
-        [0.; 3],
-        [radius, 0., 0.],
-        [0., radius, 0.],
-        0.,
-        PI / 2.,
-    )
-    .unwrap();
+    let curve =
+        CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., PI / 2.).unwrap();
     let t = 0.375;
     let p = quarter_point(radius, t);
     let expected = tr.point(p);
