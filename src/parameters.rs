@@ -285,9 +285,9 @@ pub struct WireUnitDiagnostic {
 fn require_exact_unit(source: Unit, target: Unit) -> Result<(), String> {
     match check_wire_units(Some(source), Some(target)) {
         WireUnitStatus::Exact => Ok(()),
-        WireUnitStatus::RequiresConversion => {
-            Err(format!("単位 {source:?} → {target:?} は明示変換が必要です。"))
-        }
+        WireUnitStatus::RequiresConversion => Err(format!(
+            "単位 {source:?} → {target:?} は明示変換が必要です。"
+        )),
         _ => Err(format!("単位 {source:?} → {target:?} は次元が異なります。")),
     }
 }
@@ -662,7 +662,10 @@ impl ParameterTable {
                 return Err(format!("ノード {} の単位割り当てが無効です。", node.id));
             }
             if sources.insert(node.id, binding.unit).is_some() {
-                return Err(format!("ノード {} の単位割り当てが重複しています。", node.id));
+                return Err(format!(
+                    "ノード {} の単位割り当てが重複しています。",
+                    node.id
+                ));
             }
         }
         for (id, key) in expected.keys() {

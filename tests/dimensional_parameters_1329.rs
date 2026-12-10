@@ -173,7 +173,9 @@ fn named_parameters_propagate_dimensions_and_roundtrip() {
     assert!(values["force"].in_unit(Unit::Kg).is_err());
 
     let mut wrong = input;
-    wrong.parameters.push(formula("wrong", Unit::Mm, "$mass+$width"));
+    wrong
+        .parameters
+        .push(formula("wrong", Unit::Mm, "$mass+$width"));
     assert!(wrong.evaluate(&|| false).is_err());
 }
 
@@ -308,8 +310,10 @@ fn old_parameter_json_and_native_projects_keep_their_semantics() {
     );
     close(values["ratio"].value, 2.0);
 
-    let original =
-        decode_project(include_bytes!("../examples/reality/12-precision-block.morph")).unwrap();
+    let original = decode_project(include_bytes!(
+        "../examples/reality/12-precision-block.morph"
+    ))
+    .unwrap();
     let encoded = encode_normal_copy(&original).unwrap();
     assert_eq!(decode_project(&encoded).unwrap(), original);
 
