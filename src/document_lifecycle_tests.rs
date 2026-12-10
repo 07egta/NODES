@@ -16,9 +16,10 @@ fn repeated_open_new_and_recovery_release_departing_preview_payloads() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = Scratch(
-        std::env::temp_dir().join(format!("nodes-doc-lifecycle-{}-{nonce}", std::process::id())),
-    );
+    let root = Scratch(std::env::temp_dir().join(format!(
+        "nodes-doc-lifecycle-{}-{nonce}",
+        std::process::id()
+    )));
     std::fs::create_dir(&root.0).unwrap();
     let large = root.0.join("large.morph");
     let small = root.0.join("small.morph");
