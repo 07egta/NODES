@@ -55,11 +55,7 @@ struct Snapshot {
 }
 
 fn require(ok: bool, message: &str) -> Result<(), String> {
-    if ok {
-        Ok(())
-    } else {
-        Err(message.to_owned())
-    }
+    if ok { Ok(()) } else { Err(message.to_owned()) }
 }
 
 fn hex(value: &str, len: usize) -> bool {
@@ -133,7 +129,10 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
                 && node.automation_id.len() <= 16_384
                 && node.name.len() <= 16_384
                 && node.help_text.len() <= 16_384
-                && node.value.as_ref().is_none_or(|value| value.len() <= 16_384),
+                && node
+                    .value
+                    .as_ref()
+                    .is_none_or(|value| value.len() <= 16_384),
             "oversized text",
         )?;
     }
@@ -201,7 +200,11 @@ fn verify_snapshot(snapshot: &Snapshot, expected_stage: &str) -> Result<(), Stri
     }
 }
 
-fn verify_run(snapshots: &[Snapshot], expected_sha: &str, expected_exe: &str) -> Result<(), String> {
+fn verify_run(
+    snapshots: &[Snapshot],
+    expected_sha: &str,
+    expected_exe: &str,
+) -> Result<(), String> {
     require(hex(expected_sha, 40), "invalid expected SHA")?;
     require(hex(expected_exe, 64), "invalid expected executable hash")?;
     require(snapshots.len() == STAGES.len(), "missing stages")?;
@@ -244,7 +247,11 @@ fn fixture() -> Vec<Snapshot> {
             root["parent"] = serde_json::Value::Null;
             let (name, role, value) = match *stage {
                 "add" => ("箱", "ControlType.Button", None),
-                "wire" => ("移動、形状の入力、Mesh、接続済み", "ControlType.Button", None),
+                "wire" => (
+                    "移動、形状の入力、Mesh、接続済み",
+                    "ControlType.Button",
+                    None,
+                ),
                 "value" => ("X", "ControlType.Edit", Some("20")),
                 "error" => ("式 エラー", "ControlType.Button", None),
                 "save" => ("ファイル名", "ControlType.Edit", None),
@@ -362,7 +369,10 @@ fn verify_interactive_windows_evidence() {
                 .take(MAX_EVIDENCE_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .unwrap_or_else(|error| panic!("{path:?}: {error}"));
-            assert!(bytes.len() as u64 <= MAX_EVIDENCE_BYTES, "{path:?}: oversized");
+            assert!(
+                bytes.len() as u64 <= MAX_EVIDENCE_BYTES,
+                "{path:?}: oversized"
+            );
             serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{path:?}: {error}"))
         })
         .collect();
