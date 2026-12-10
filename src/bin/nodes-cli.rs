@@ -36,6 +36,7 @@ Usage:
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
+  nodes-cli manufacturing-check PROJECT.morph
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
@@ -46,7 +47,7 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+manufacturing-check or convert-ghx to limit cooperative evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
@@ -55,7 +56,9 @@ diff compares native files without evaluating them; diff-content ignores present
 Evaluation failures also include error.diagnostics; exit code remains 1.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
-export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
+export-stl and manufacturing-check require explicit, enabled, nonempty mesh Output nodes.
+manufacturing-check returns read-only JSON and text, using the default 180 mm bed profile.
+It does not certify printability or modify the project.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
 GHX migration reports retain unsupported objects and unverified replacement candidates.
@@ -388,31 +391,11 @@ fn save_evaluated(
     }))
 }
 
-fn export_stl(
+// Shared selection rules for export and read-only manufacturing inspection.
+fn mesh_outputs(
     project_path: &Path,
-    destination: &Path,
     budget: Option<Duration>,
-) -> Result<Json, CliError> {
-    if project_path == destination
-        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
-            (Ok(source), Ok(target)) if source == target)
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output must differ from the input project.",
-        ));
-    }
-    // Keep extensionless output for existing automation, but never write
-    // binary STL to a filename that explicitly advertises another format.
-    if destination
-        .extension()
-        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
-    {
-        return Err(problem(
-            "invalid_destination",
-            "STL output extension must be .stl if specified.",
-        ));
-    }
+) -> Result<(Project, Vec<Tree>, Vec<u64>), CliError> {
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
@@ -480,6 +463,62 @@ fn export_stl(
         output_ids.push(node.id);
         trees.push(tree);
     }
+    Ok((project, trees, output_ids))
+}
+
+fn manufacturing_check(project_path: &Path, budget: Option<Duration>) -> Result<Json, CliError> {
+    let start = Instant::now();
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
+    let stop = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let meshes: Vec<_> = trees
+        .iter()
+        .flat_map(|tree| tree.branches.values().flatten())
+        .filter_map(|value| match value {
+            Value::Mesh(mesh) => Some(mesh.as_ref()),
+            _ => None,
+        })
+        .take(17)
+        .collect();
+    let report = nodes::manufacturing_report::inspect(
+        &meshes,
+        nodes::manufacturing_report::Settings::default(),
+        &stop,
+    )
+    .map_err(|message| problem("manufacturing_check_failed", message))?;
+    Ok(json!({
+        "project": project_summary(&project),
+        "output_node_ids": output_ids,
+        "report": report,
+        "text": report.to_text()
+    }))
+}
+
+fn export_stl(
+    project_path: &Path,
+    destination: &Path,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    if project_path == destination
+        || matches!((fs::canonicalize(project_path), fs::canonicalize(destination)),
+            (Ok(source), Ok(target)) if source == target)
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output must differ from the input project.",
+        ));
+    }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
+    let (project, trees, output_ids) = mesh_outputs(project_path, budget)?;
     // Every selected value was checked before any write. The shared exporter
     // validates indices, coordinates, degeneracy and f32 STL precision, then
     // uses persistence::atomic_write; no intermediate graph output is exported.
@@ -511,7 +550,7 @@ fn export_stl(
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
         "catalog" => 0,
-        "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
+        "validate" | "evaluate" | "diagnose" | "inspect-package" | "manufacturing-check" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
@@ -519,7 +558,13 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "manufacturing-check"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -673,6 +718,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             Ok(json!({"package": package.info()}))
         }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
+        "manufacturing-check" => manufacturing_check(Path::new(&arguments[0]), budget),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),
     }
