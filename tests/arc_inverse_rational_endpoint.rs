@@ -66,7 +66,9 @@ fn closed_weighted_triangle_has_ordered_join_and_exact_seam() {
     assert!(curve.closed().unwrap());
     let table = curve.length_table(&|| false).unwrap();
     assert_eq!(table.total(), 12.);
-    let before = table.parameter(&curve, 3_f64.next_down(), &|| false).unwrap();
+    let before = table
+        .parameter(&curve, 3_f64.next_down(), &|| false)
+        .unwrap();
     let join = table.parameter(&curve, 3., &|| false).unwrap();
     let after = table.parameter(&curve, 3_f64.next_up(), &|| false).unwrap();
     assert!((before - 0.25 * 0.999851992172943).abs() <= f64::EPSILON);
