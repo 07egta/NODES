@@ -1849,7 +1849,8 @@ mod tests {
         for i in 0..count {
             let x = 2. * i as f64;
             let base = mesh.vertices.len() as u32;
-            mesh.vertices.extend([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]]);
+            mesh.vertices
+                .extend([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]]);
             mesh.triangles.push([base, base + 1, base + 2]);
         }
         mesh
