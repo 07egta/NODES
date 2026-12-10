@@ -7373,9 +7373,8 @@ mod selected_export_scope_fixtures {
         assert_eq!(bytes.len(), 84 + 50 * count);
         let mut actual = Vec::new();
         for facet in bytes[84..].chunks_exact(50) {
-            let x = |offset: usize| {
-                f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap())
-            };
+            let x =
+                |offset: usize| f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap());
             let left = x(12).min(x(24)).min(x(36));
             let right = x(12).max(x(24)).max(x(36));
             assert_eq!(right, left + 1.);
@@ -7441,8 +7440,16 @@ mod selected_export_scope_fixtures {
         app.canvas.selected = BTreeSet::from([b, a]);
         let sources = app.stl_sources();
         assert!(sources.output_follows_selection);
-        assert_exported_facets(&sources.selected.unwrap(), &dir.0.join("selected.stl"), &[10, 30]);
-        assert_exported_facets(&sources.output.unwrap(), &dir.0.join("fallback.stl"), &[10, 30]);
+        assert_exported_facets(
+            &sources.selected.unwrap(),
+            &dir.0.join("selected.stl"),
+            &[10, 30],
+        );
+        assert_exported_facets(
+            &sources.output.unwrap(),
+            &dir.0.join("fallback.stl"),
+            &[10, 30],
+        );
     }
 
     #[test]
