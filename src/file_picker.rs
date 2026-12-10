@@ -1586,7 +1586,10 @@ mod directory_listing_tests {
             assert!(!has_label(&output, "開く（入力待ち）"));
             assert!(has_label(&output, "選択中: a.morph"));
             assert!(!has_label(&output, "選択中: b.morph"));
-            assert!(!has_label(&output, "エラー: ファイル名を入力してください。"));
+            assert!(!has_label(
+                &output,
+                "エラー: ファイル名を入力してください。"
+            ));
             assert!(has_label(
                 &output,
                 "警告: 一覧を一部だけ表示しています（最大 2,000 件）。場所欄へ直接入力できます。"
