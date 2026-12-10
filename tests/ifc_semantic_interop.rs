@@ -23,7 +23,10 @@ fn ifc4_independent_dimensions_placement_hierarchy_and_properties() {
     assert_eq!(prism.corners_mm[0], [900., 100., 3000.]);
     assert_eq!(prism.corners_mm[6], [700., 4100., 5500.]);
     assert_eq!(wall.property_sets, vec![61]);
-    let nominal = doc.property_sets[&61].properties[&60].nominal.as_ref().unwrap();
+    let nominal = doc.property_sets[&61].properties[&60]
+        .nominal
+        .as_ref()
+        .unwrap();
     assert!(
         matches!(nominal, PropertyValue::Typed(kind, value) if kind == "IFCLABEL" && matches!(value.as_ref(), PropertyValue::Text(text) if text == "EI60"))
     );
@@ -135,7 +138,10 @@ fn ifc4_invalid_axis_pair_and_unresolved_context_are_diagnosed() {
     );
     let doc = parse_ifc4(&invalid_axis).unwrap();
     assert!(doc.objects[&15].frame.is_none());
-    let invalid_context = IFC.replace("#52=IFCSHAPEREPRESENTATION(#5,", "#52=IFCSHAPEREPRESENTATION(#999,");
+    let invalid_context = IFC.replace(
+        "#52=IFCSHAPEREPRESENTATION(#5,",
+        "#52=IFCSHAPEREPRESENTATION(#999,",
+    );
     let doc = parse_ifc4(&invalid_context).unwrap();
     assert!(doc.objects[&15].rectangular_extrusion.is_none());
 }
@@ -154,6 +160,9 @@ fn ifc4_cli_emits_machine_readable_inspection() {
     assert!(result.status.success());
     let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(json["objects"]["15"]["global_id"], "0000000000000000000006");
-    assert_eq!(json["objects"]["15"]["rectangular_extrusion"]["context_ref"], 5);
+    assert_eq!(
+        json["objects"]["15"]["rectangular_extrusion"]["context_ref"],
+        5
+    );
     assert!(json.get("source").is_none());
 }

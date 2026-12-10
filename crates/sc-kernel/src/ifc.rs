@@ -140,7 +140,16 @@ fn text(p: Option<&Param>) -> Option<String> {
 fn supported_object(class: &str) -> bool {
     matches!(
         class,
-        "IFCPROJECT" | "IFCSITE" | "IFCBUILDING" | "IFCBUILDINGSTOREY" | "IFCSPACE" | "IFCWALL" | "IFCWALLSTANDARDCASE" | "IFCCOLUMN" | "IFCBEAM" | "IFCSLAB"
+        "IFCPROJECT"
+            | "IFCSITE"
+            | "IFCBUILDING"
+            | "IFCBUILDINGSTOREY"
+            | "IFCSPACE"
+            | "IFCWALL"
+            | "IFCWALLSTANDARDCASE"
+            | "IFCCOLUMN"
+            | "IFCBEAM"
+            | "IFCSLAB"
     )
 }
 
@@ -458,11 +467,8 @@ pub fn parse_ifc4(input: &str) -> Result<IfcDocument, String> {
         let p = e.params();
         match e.name() {
             "IFCRELAGGREGATES" | "IFCRELCONTAINEDINSPATIALSTRUCTURE" => {
-                let (parent, children) = if e.name() == "IFCRELAGGREGATES" {
-                    (reference(p.get(4))?, refs(p.get(5))?)
-                } else {
-                    (reference(p.get(5))?, refs(p.get(4))?)
-                };
+                let (parent, children) =
+                    if e.name() == "IFCRELAGGREGATES" { (reference(p.get(4))?, refs(p.get(5))?) } else { (reference(p.get(5))?, refs(p.get(4))?) };
                 if ex.get(parent).is_none() || children.iter().any(|id| ex.get(*id).is_none()) {
                     return Err(format!("#{id}: 階層関係の参照先がありません。"));
                 }
