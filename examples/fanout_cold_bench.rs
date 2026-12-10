@@ -168,7 +168,12 @@ fn measure(
     );
     assert_eq!(evaluation.outputs.len(), sinks.len() + 1);
     assert_eq!(evaluation.node_timings.len(), sinks.len() + 1);
-    assert!(evaluation.node_timings.values().all(|timing| !timing.cached));
+    assert!(
+        evaluation
+            .node_timings
+            .values()
+            .all(|timing| !timing.cached)
+    );
     verify_tree(&evaluation, root, items, 0);
     for (index, &id) in sinks.iter().enumerate() {
         verify_tree(&evaluation, id, items, index + 1);
