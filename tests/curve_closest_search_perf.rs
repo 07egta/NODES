@@ -99,8 +99,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             name: "open arc endpoint neighborhood",
-            curve: CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU / 4.)
-                .unwrap(),
+            curve: CurveGeometry::arc([0.; 3], [3., 0., 0.], [0., 3., 0.], 0., TAU / 4.).unwrap(),
             query: [3. * angle.cos(), 3. * angle.sin(), 0.],
             expected: 0.,
             tolerance: 1e-7,
