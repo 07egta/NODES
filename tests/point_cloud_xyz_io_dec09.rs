@@ -83,10 +83,7 @@ fn empty_cloud_and_single_sample_remain_distinct() {
     let mut out = Vec::new();
     write_xyz(&[], &mut out, &|| false).unwrap();
     assert!(out.is_empty());
-    assert_points(
-        &parse_xyz(b"0 0 0", &|| false).unwrap(),
-        &[[0.0; 3]],
-    );
+    assert_points(&parse_xyz(b"0 0 0", &|| false).unwrap(), &[[0.0; 3]]);
     write_xyz(&[[0.0; 3]], &mut out, &|| false).unwrap();
     assert_points(&parse_xyz(&out, &|| false).unwrap(), &[[0.0; 3]]);
 }
