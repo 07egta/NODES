@@ -822,7 +822,7 @@ fn exact_pipe_rejects_the_multi_turn_polyline_before_sweeping() {
     assert!(failure.err().unwrap().contains("自己交差"));
 }
 
-fn subd_extrude_subd_extrude_test_box() -> Cage {
+fn subd_extrude_test_box() -> Cage {
     Cage::box_cage(2_f64.powi(-6), 2_f64.powi(-6), 1., &go).unwrap()
 }
 
