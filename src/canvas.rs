@@ -5745,12 +5745,11 @@ mod minimap_cache_tests {
                 .eq(project.graph.nodes.iter().map(MinimapNode::from))
         );
         assert!(
-            canvas
-                .node_indices
-                .order
+            canvas.node_indices.order.iter().copied().eq(project
+                .graph
+                .nodes
                 .iter()
-                .copied()
-                .eq(project.graph.nodes.iter().map(|node| node.id))
+                .map(|node| node.id))
         );
     }
 
@@ -5860,7 +5859,10 @@ mod minimap_cache_tests {
                 order.len() == nodes.len()
                     && order.iter().copied().eq(nodes.iter().map(|node| node.id))
                     && cached.len() == nodes.len()
-                    && nodes.iter().map(MinimapNode::from).eq(cached.iter().copied())
+                    && nodes
+                        .iter()
+                        .map(MinimapNode::from)
+                        .eq(cached.iter().copied())
             };
             let fused = || {
                 black_box(&drawing).matches_indexed_nodes(
