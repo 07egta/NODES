@@ -130,7 +130,10 @@ fn retained_geometry_is_shared_and_unused_geometry_is_skipped() {
         }
     };
     assert!(Arc::ptr_eq(&first(&before, ids[1]), &first(&after, ids[1])));
-    assert!(!Arc::ptr_eq(&first(&before, ids[0]), &first(&after, ids[0])));
+    assert!(!Arc::ptr_eq(
+        &first(&before, ids[0]),
+        &first(&after, ids[0])
+    ));
 }
 
 #[test]
@@ -235,9 +238,7 @@ fn local_normals_are_bit_exact_and_transactional() {
 }
 
 fn curve_fixture() -> (Vec<Point3>, Vec<f64>, Vec<f64>, Vec<f64>) {
-    let controls = (0..7)
-        .map(|i| [i as f64, (i * i) as f64, 0.])
-        .collect();
+    let controls = (0..7).map(|i| [i as f64, (i * i) as f64, 0.]).collect();
     let weights = vec![1., 2., 1., 3., 2., 1., 1.];
     let knots = vec![0., 0., 0., 0.25, 0.5, 0.5, 0.75, 1., 1., 1.];
     let parameters = (0..=400).map(|i| i as f64 / 400.).collect();
@@ -286,7 +287,11 @@ fn rational_curve_samples_match_scalar_at_repeated_knots_and_after_undo() {
         polls.set(polls.get() + 1);
         polls.get() >= 4
     };
-    assert!(cache.update_control_points(controls.clone(), &stop).is_err());
+    assert!(
+        cache
+            .update_control_points(controls.clone(), &stop)
+            .is_err()
+    );
     assert_eq!(cache.samples(), saved);
     cache.update_control_points(controls, &|| false).unwrap();
     for (a, b) in cache.samples().iter().zip(original) {
@@ -399,7 +404,10 @@ fn delta_release_timings() {
             local_ms.push(start.elapsed().as_secs_f64() * 1000.);
             let start = Instant::now();
             let curve = NurbsCurve::new(2, edited, weights.clone(), knots.clone()).unwrap();
-            let full: Vec<_> = parameters.iter().map(|&t| curve.point(t).unwrap()).collect();
+            let full: Vec<_> = parameters
+                .iter()
+                .map(|&t| curve.point(t).unwrap())
+                .collect();
             full_ms.push(start.elapsed().as_secs_f64() * 1000.);
             for (a, b) in full.iter().zip(cache.samples()) {
                 assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));

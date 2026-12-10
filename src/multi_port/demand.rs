@@ -102,7 +102,10 @@ fn retain_upstream(
         let id = if endpoint.port == PRIMARY_PORT {
             endpoint.node
         } else {
-            *lowered.adapters.get(endpoint).ok_or("missing requested adapter")?
+            *lowered
+                .adapters
+                .get(endpoint)
+                .ok_or("missing requested adapter")?
         };
         pending.push(id);
     }
