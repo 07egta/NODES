@@ -75,7 +75,10 @@ fn fixture() -> PortProject {
         ..Graph::default()
     };
     assert_eq!(graph.add(NodeKind::Point, [0., 0.]).unwrap(), POINT);
-    assert_eq!(graph.add(NodeKind::Subtract, [800., 0.]).unwrap(), DIFFERENCE);
+    assert_eq!(
+        graph.add(NodeKind::Subtract, [800., 0.]).unwrap(),
+        DIFFERENCE
+    );
     assert_eq!(graph.add(NodeKind::Add, [800., 240.]).unwrap(), FANOUT);
     for (id, key, value) in [
         (POINT, "x", 11.),
