@@ -111,10 +111,7 @@ fn weld_preserves_saturation_and_error_paths() {
         weld(&bad, 0.01, &|| false),
         weld_reference(&bad, 0.01, &|| false)
     );
-    assert_eq!(
-        weld(&m, 0.01, &|| true),
-        weld_reference(&m, 0.01, &|| true)
-    );
+    assert_eq!(weld(&m, 0.01, &|| true), weld_reference(&m, 0.01, &|| true));
     assert_same(&Mesh::default(), 0.01);
 }
 
@@ -154,7 +151,8 @@ fn unique_triangles(n: usize) -> Mesh {
     for i in 0..n {
         let x = i as f64 * 3.;
         let base = m.vertices.len() as u32;
-        m.vertices.extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+        m.vertices
+            .extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
         m.triangles.push([base, base + 1, base + 2]);
     }
     m
