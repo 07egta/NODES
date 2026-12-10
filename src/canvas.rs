@@ -5002,8 +5002,10 @@ mod premium_tests {
 
     #[test]
     fn context_action_preserves_an_existing_multi_selection() {
-        let mut canvas = GraphCanvas::default();
-        canvas.selected = BTreeSet::from([1, 2]);
+        let mut canvas = GraphCanvas {
+            selected: BTreeSet::from([1, 2]),
+            ..Default::default()
+        };
         canvas.select_for_action(2);
         assert_eq!(canvas.selected, BTreeSet::from([1, 2]));
         canvas.select_for_action(3);
