@@ -1979,8 +1979,10 @@ mod tests {
                         let mut grid = scalar_test_grid(extent, res);
                         if legacy {
                             for z in 0..side {
-                                fill_scalar_plane_reference(&mut grid, extent, z, &field, &|| false)
-                                    .unwrap();
+                                fill_scalar_plane_reference(&mut grid, extent, z, &field, &|| {
+                                    false
+                                })
+                                .unwrap();
                                 black_box(&grid.values);
                             }
                         } else {
