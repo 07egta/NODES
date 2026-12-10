@@ -39,15 +39,40 @@ fn run(k: K, values: &[Value]) -> Result<Arc<Curve>, String> {
 }
 
 fn cnr(c: P, n: P, r: f64, seg: f64) -> Result<Arc<Curve>, String> {
-    run(K::CurveCircleCnr, &[Value::Point(c), Value::Point(n), Value::Number(r), Value::Number(seg)])
+    run(
+        K::CurveCircleCnr,
+        &[
+            Value::Point(c),
+            Value::Point(n),
+            Value::Number(r),
+            Value::Number(seg),
+        ],
+    )
 }
 
 fn three(k: K, a: P, b: P, c: P) -> Result<Arc<Curve>, String> {
-    run(k, &[Value::Point(a), Value::Point(b), Value::Point(c), Value::Number(24.)])
+    run(
+        k,
+        &[
+            Value::Point(a),
+            Value::Point(b),
+            Value::Point(c),
+            Value::Number(24.),
+        ],
+    )
 }
 
 fn xy(r: f64, start: f64, sweep: f64, seg: f64) -> Result<Arc<Curve>, String> {
-    run(K::CurveArc, &[Value::Point(CENTER), Value::Number(r), Value::Number(start), Value::Number(sweep), Value::Number(seg)])
+    run(
+        K::CurveArc,
+        &[
+            Value::Point(CENTER),
+            Value::Number(r),
+            Value::Number(start),
+            Value::Number(sweep),
+            Value::Number(seg),
+        ],
+    )
 }
 
 fn legacy(r: f64, start: f64, end: f64, seg: f64) -> Result<Arc<Curve>, String> {
@@ -107,7 +132,11 @@ fn locus(c: &Curve, center: P, normal: P, r: f64, closed: bool) {
     point_near(c.points[0], g.point(0.).unwrap());
     if closed {
         point_near(g.point(0.).unwrap(), g.point(1.).unwrap());
-        assert_ne!(c.points.first(), c.points.last(), "closed preview omits the seam");
+        assert_ne!(
+            c.points.first(),
+            c.points.last(),
+            "closed preview omits the seam"
+        );
     } else {
         point_near(*c.points.last().unwrap(), g.point(1.).unwrap());
     }
@@ -119,7 +148,11 @@ fn length(c: &Curve, expected: f64) {
 
 fn xy_point(center: P, radius: f64, degrees: f64) -> P {
     let a = degrees.to_radians();
-    [center[0] + radius * a.cos(), center[1] + radius * a.sin(), center[2]]
+    [
+        center[0] + radius * a.cos(),
+        center[1] + radius * a.sin(),
+        center[2],
+    ]
 }
 
 #[test]
@@ -162,9 +195,7 @@ fn three_point_circle_and_arc_in_vertical_plane() {
         let g = exact(&major);
         let t0 = (a[2] - CENTER[2]).atan2(a[1] - CENTER[1]);
         let tangent = g.tangent(0.).unwrap();
-        let sign = ((a[1] - CENTER[1]) * tangent[2]
-            - (a[2] - CENTER[2]) * tangent[1])
-            .signum();
+        let sign = ((a[1] - CENTER[1]) * tangent[2] - (a[2] - CENTER[2]) * tangent[1]).signum();
         let angle = |p: P| {
             let theta = (p[2] - CENTER[2]).atan2(p[1] - CENTER[1]);
             ((theta - t0) * sign).rem_euclid(TAU)
@@ -187,12 +218,22 @@ fn three_point_circle_and_arc_in_vertical_plane() {
 
 #[test]
 fn xy_exact_arc_degrees_start_sweep_and_full_turn() {
-    for (start, sweep) in [(30., 120.), (90., -90.), (350., 35.), (-30., -270.), (30., 360.), (30., -360.)] {
+    for (start, sweep) in [
+        (30., 120.),
+        (90., -90.),
+        (350., 35.),
+        (-30., -270.),
+        (30., 360.),
+        (30., -360.),
+    ] {
         let arc = xy(3., start, sweep, 24.).unwrap();
         let closed = f64::abs(sweep) == 360.;
         locus(&arc, CENTER, [0., 0., 1.], 3., closed);
         for t in [0., 0.5, 1.] {
-            point_near(exact(&arc).point(t).unwrap(), xy_point(CENTER, 3., start + sweep * t));
+            point_near(
+                exact(&arc).point(t).unwrap(),
+                xy_point(CENTER, 3., start + sweep * t),
+            );
         }
         length(&arc, 3. * f64::abs(sweep).to_radians());
     }
