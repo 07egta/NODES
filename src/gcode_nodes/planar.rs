@@ -389,7 +389,7 @@ pub(super) fn scan_lines(
             Ok(())
         };
         let mut next = 0;
-        for c in crossings.chunks_exact(2) {
+        for c in crossings.as_chunks::<2>().0.iter() {
             budget.tick()?;
             let mut x = c[0];
             while next < merged.len() && merged[next][1] <= x {

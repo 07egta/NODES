@@ -1810,7 +1810,7 @@ mod tests {
             let paths = contour_paths(&job, cfg, &never).unwrap();
             assert_eq!(paths, contour_paths(&job, cfg, &never).unwrap());
             assert_eq!(paths.len(), 8);
-            for layer in paths.chunks_exact(2) {
+            for layer in paths.as_chunks::<2>().0.iter() {
                 let expected = if inner_first {
                     PathKind::Inner
                 } else {
