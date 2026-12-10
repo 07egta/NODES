@@ -1759,6 +1759,15 @@ pub fn run_list(
         }
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
+            if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {
+                // Explicitly empty interval data has no intersection, but a
+                // nonempty operand must still describe a valid interval.
+                let other = if a.is_empty() { b } else { a };
+                if !other.is_empty() {
+                    domain(other)?;
+                }
+                return Ok(vec![]);
+            }
             if a.is_empty() {
                 return Ok(vec![]);
             }
@@ -2136,7 +2145,16 @@ pub fn run_item(
                 return Err("標準偏差は正です。".into());
             }
             let z = (x()? - y()?) / sigma;
-            (-0.5 * z * z).exp() / (TAU.sqrt() * sigma)
+            let log_kernel = -0.5 * z * z;
+            let kernel = log_kernel.exp();
+            let scale = TAU.sqrt() * sigma;
+            if kernel.is_normal() {
+                kernel / scale
+            } else {
+                // The final density can be representable even when the
+                // unscaled Gaussian numerator underflows to zero.
+                (log_kernel - scale.ln()).exp()
+            }
         }
         PlaneIntersectionDirection => {
             let d = cross(unit(v()?)?, unit(w()?)?);

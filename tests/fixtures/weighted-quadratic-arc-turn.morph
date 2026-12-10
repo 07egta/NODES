@@ -1,0 +1,447 @@
+{
+  "schema_version": 1,
+  "name": "out-and-back rational quadratic",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "point",
+        "name": "point",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "point",
+        "name": "point",
+        "position": [
+          200,
+          0
+        ],
+        "params": {
+          "x": 12,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "point",
+        "name": "point",
+        "position": [
+          400,
+          0
+        ],
+        "params": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          600,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          800,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 3,
+          "b": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          1000,
+          0
+        ],
+        "params": {
+          "value": 3.637978807091713e-12
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 6,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          1200,
+          0
+        ],
+        "params": {
+          "value": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 7,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          0,
+          110
+        ],
+        "params": {
+          "value": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 8,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          200,
+          110
+        ],
+        "params": {},
+        "inputs": {
+          "a": 5,
+          "b": 6
+        },
+        "preview": false
+      },
+      {
+        "id": 9,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          400,
+          110
+        ],
+        "params": {},
+        "inputs": {
+          "a": 8,
+          "b": 7
+        },
+        "preview": false
+      },
+      {
+        "id": 10,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          600,
+          110
+        ],
+        "params": {
+          "value": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 11,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          800,
+          110
+        ],
+        "params": {
+          "value": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 12,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          1000,
+          110
+        ],
+        "params": {
+          "value": 0
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 13,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          1200,
+          110
+        ],
+        "params": {
+          "value": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 14,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          0,
+          220
+        ],
+        "params": {
+          "value": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 15,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          200,
+          220
+        ],
+        "params": {
+          "value": 1
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 16,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          400,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "a": 10,
+          "b": 11
+        },
+        "preview": false
+      },
+      {
+        "id": 17,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          600,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "a": 16,
+          "b": 12
+        },
+        "preview": false
+      },
+      {
+        "id": 18,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          800,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "a": 17,
+          "b": 13
+        },
+        "preview": false
+      },
+      {
+        "id": 19,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          1000,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "a": 18,
+          "b": 14
+        },
+        "preview": false
+      },
+      {
+        "id": 20,
+        "kind": "concat_list",
+        "name": "concat_list",
+        "position": [
+          1200,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "a": 19,
+          "b": 15
+        },
+        "preview": false
+      },
+      {
+        "id": 21,
+        "kind": "curve_weighted_nurbs",
+        "name": "curve_weighted_nurbs",
+        "position": [
+          0,
+          330
+        ],
+        "params": {
+          "degree": 2,
+          "segments": 32
+        },
+        "inputs": {
+          "points": 4,
+          "weights": 9,
+          "knots": 20
+        },
+        "preview": false
+      },
+      {
+        "id": 22,
+        "kind": "curve_length",
+        "name": "curve_length",
+        "position": [
+          1200,
+          220
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 21
+        },
+        "preview": false
+      },
+      {
+        "id": 23,
+        "kind": "number",
+        "name": "number",
+        "position": [
+          1400,
+          220
+        ],
+        "params": {
+          "value": 0.5
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 24,
+        "kind": "multiply",
+        "name": "multiply",
+        "position": [
+          0,
+          330
+        ],
+        "params": {},
+        "inputs": {
+          "a": 22,
+          "b": 23
+        },
+        "preview": false
+      },
+      {
+        "id": 25,
+        "kind": "curve_evaluate_length",
+        "name": "curve_evaluate_length",
+        "position": [
+          200,
+          330
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 21,
+          "length": 24
+        },
+        "preview": false
+      },
+      {
+        "id": 26,
+        "kind": "curve_evaluate_length",
+        "name": "curve_evaluate_length",
+        "position": [
+          400,
+          330
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 21,
+          "length": 22
+        },
+        "preview": false
+      },
+      {
+        "id": 27,
+        "kind": "curve_evaluate",
+        "name": "exact normalized midpoint sample",
+        "position": [
+          0,
+          440
+        ],
+        "params": {
+          "t": 0.5
+        },
+        "inputs": {
+          "curve": 21
+        },
+        "preview": false
+      },
+      {
+        "id": 28,
+        "kind": "curve_evaluate",
+        "name": "near-stationary turn sample",
+        "position": [
+          220,
+          440
+        ],
+        "params": {
+          "t": 1.9073449948406318e-06
+        },
+        "inputs": {
+          "curve": 21
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 29
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}
