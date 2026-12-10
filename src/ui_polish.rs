@@ -30,6 +30,44 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// Expand half-width Japanese kana only for node discovery. Keep the shared
+/// command-palette normalization unchanged and retain its existing ASCII,
+/// whitespace and katakana-to-hiragana rules for node search.
+fn normalize_node_search(text: &str) -> String {
+    if !text.chars().any(|c| ('\u{ff61}'..='\u{ff9d}').contains(&c)) {
+        return normalize(text);
+    }
+    // U+FF61 through U+FF9D, in code point order. Standalone marks are
+    // preserved; only valid adjacent voiced/semi-voiced pairs are composed.
+    const WIDE: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン";
+    let mut chars = text.chars().peekable();
+    let mut expanded = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        if !('\u{ff61}'..='\u{ff9d}').contains(&c) {
+            expanded.push(c);
+            continue;
+        }
+        let wide = WIDE.chars().nth((c as u32 - 0xff61) as usize).unwrap_or(c);
+        let voiced = match (wide, chars.peek().copied()) {
+            ('ウ', Some('ﾞ')) => Some('ヴ'),
+            ('ワ', Some('ﾞ')) => Some('ヷ'),
+            ('ヲ', Some('ﾞ')) => Some('ヺ'),
+            (kana, Some('ﾞ')) if "カキクケコサシスセソタチツテトハヒフヘホ".contains(kana) => {
+                char::from_u32(kana as u32 + 1)
+            }
+            (kana, Some('ﾟ')) if "ハヒフヘホ".contains(kana) => char::from_u32(kana as u32 + 2),
+            _ => None,
+        };
+        if let Some(voiced) = voiced {
+            let _ = chars.next();
+            expanded.push(voiced);
+        } else {
+            expanded.push(wide);
+        }
+    }
+    normalize(&expanded)
+}
+
 /// Short words people type for a node whose label is different.
 fn alias(token: &str) -> &str {
     match token {
@@ -271,12 +309,12 @@ impl SearchEntry {
             english.push(c.to_ascii_lowercase());
         }
         Self {
-            label: normalize(spec.label),
-            keywords: normalize(spec.keywords),
-            category: normalize(spec.category),
-            gh: normalize(gh_name(kind)),
+            label: normalize_node_search(spec.label),
+            keywords: normalize_node_search(spec.keywords),
+            category: normalize_node_search(spec.category),
+            gh: normalize_node_search(gh_name(kind)),
             english,
-            discovery: normalize(crate::node_shelf::LibraryPurpose::of(kind).label()),
+            discovery: normalize_node_search(crate::node_shelf::LibraryPurpose::of(kind).label()),
         }
     }
 
@@ -325,7 +363,7 @@ enum SearchQuery {
 
 impl SearchQuery {
     fn new(query: &str) -> Self {
-        let normalized = normalize(query);
+        let normalized = normalize_node_search(query);
         let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
         if let Some(kinds) = intent(&compact) {
             return Self::Intent(kinds);
@@ -1269,6 +1307,69 @@ mod tests {
         assert_eq!(normalize("マル"), normalize("まる"));
         assert!(query_score(NodeKind::Circle, "マル").is_some());
         assert!(query_score(NodeKind::Circle, "まる").is_some());
+    }
+
+    #[test]
+    fn node_search_halfwidth_kana_matches_registered_names() {
+        let base = NodeKind::library();
+        let recent = Recent::default();
+        for (kind, full, half) in [
+            (NodeKind::Loft, "ロフト", "ﾛﾌﾄ"),
+            (NodeKind::Torus, "ドーナツ", "ﾄﾞｰﾅﾂ"),
+            (NodeKind::Cylinder, "シリンダー", "ｼﾘﾝﾀﾞｰ"),
+            (NodeKind::Mirror, "ミラー", "ﾐﾗｰ"),
+            (NodeKind::Circle, "マル", "ﾏﾙ"),
+            (NodeKind::Vase, "プリント", "ﾌﾟﾘﾝﾄ"),
+            (NodeKind::Number, "数値スライダー", "数値ｽﾗｲﾀﾞｰ"),
+        ] {
+            let expected = rank(&base, full, &recent, None);
+            assert!(expected.contains(&kind), "{full}");
+            let padded = format!(" \u{3000}{half}\t ");
+            for query in [half, padded.as_str()] {
+                assert_eq!(query_score(kind, query), query_score(kind, full), "{query}");
+                assert_eq!(rank(&base, query, &recent, None), expected, "{query}");
+                for wire in [DataType::Number, DataType::Curve] {
+                    assert_eq!(
+                        rank(&base, query, &recent, Some(wire)),
+                        rank(&base, full, &recent, Some(wire)),
+                        "{query}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn node_search_halfwidth_kana_preserves_other_input_rules() {
+        assert_eq!(
+            normalize_node_search("ｳﾞ ｶﾞ ﾊﾟ ﾜﾞ ｦﾞ ｶﾀｶﾅ･ｰ"),
+            normalize("ヴ ガ パ ヷ ヺ カタカナ・ー")
+        );
+        assert_eq!(normalize_node_search("ﾅﾞ ﾞ ﾟ"), "なﾞ ﾞ ﾟ");
+        // Shared normalization is still used by the command palette.
+        assert_eq!(normalize("ﾏﾙ"), "ﾏﾙ");
+
+        let base = NodeKind::library();
+        let recent = Recent::default();
+        for (kind, canonical, variants) in [
+            (NodeKind::Circle, "circle", [" CiRcLe ", "　ＣＩＲＣＬＥ　"]),
+            (NodeKind::Circle, "円", [" 円 ", "　円　"]),
+            (NodeKind::Loft, "ロフト", ["ろふと", " ロﾌﾄ "]),
+        ] {
+            let expected = rank(&base, canonical, &recent, None);
+            assert!(expected.contains(&kind), "{canonical}");
+            for query in variants {
+                assert_eq!(rank(&base, query, &recent, None), expected, "{query}");
+            }
+        }
+        assert_eq!(
+            rank(&base, "　\t ", &recent, None),
+            rank(&base, "", &recent, None)
+        );
+        assert!(rank(&base, "ﾛﾌﾄ twist", &recent, None)
+            .iter()
+            .all(|kind| query_score(*kind, "ロフト twist").is_some()));
+        assert!(query_score(NodeKind::Loft, "ﾛﾌﾄ twist").is_none());
     }
 
     #[test]
