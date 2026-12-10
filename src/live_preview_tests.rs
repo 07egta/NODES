@@ -94,7 +94,6 @@ fn export_and_interaction_wait_for_the_latest_revision() {
     assert!(stale_state(true, 5, 5, false));
 }
 
-
 // Geometry import runs through the ordinary evaluator, not the file picker.
 // Keep the fixtures here so they can exercise the real app/worker boundary
 // without adding a new production scheduler or changing any codec.
