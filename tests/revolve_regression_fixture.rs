@@ -19,13 +19,8 @@ fn xyz(p: Vec3) -> [f64; 3] {
 }
 
 fn rect(origin: Vec3, radial: Vec3, axis: Vec3, inner: f64, closed: bool) -> Curve {
-    let points = [
-        (inner, 0.0),
-        (OUTER, 0.0),
-        (OUTER, HEIGHT),
-        (inner, HEIGHT),
-    ]
-    .map(|(r, z)| xyz(origin + radial * r + axis * z));
+    let points = [(inner, 0.0), (OUTER, 0.0), (OUTER, HEIGHT), (inner, HEIGHT)]
+        .map(|(r, z)| xyz(origin + radial * r + axis * z));
     Curve {
         points: points.to_vec(),
         closed,
@@ -113,18 +108,17 @@ fn check_body(body: &BrepValue, origin: Vec3, radial: Vec3, axis: Vec3, inner: f
     } else {
         2.0 * (OUTER - inner) * HEIGHT
     };
-    near(cap_area, expected_cap_area, 0.05, "radial closure-face area");
+    near(
+        cap_area,
+        expected_cap_area,
+        0.05,
+        "radial closure-face area",
+    );
 }
 
 #[test]
 fn exact_revolve_node_quarter_and_full_annular_sector() {
-    let profile = Value::Curve(Arc::new(rect(
-        Vec3::ZERO,
-        Vec3::X,
-        Vec3::Z,
-        2.0,
-        true,
-    )));
+    let profile = Value::Curve(Arc::new(rect(Vec3::ZERO, Vec3::X, Vec3::Z, 2.0, true)));
     for (degrees, radians) in [(90.0, FRAC_PI_2), (360.0, TAU)] {
         let angle = Value::Number(degrees);
         let values = nurbs_nodes::run(NodeKind::ExactRevolve, &[&profile, &angle], &|| false)
