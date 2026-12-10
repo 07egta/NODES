@@ -1394,7 +1394,7 @@ impl GraphCanvas {
                 &painter,
                 a,
                 b,
-                Stroke::new(7., theme::teal().gamma_multiply(0.25)),
+                Stroke::new(7_f32, theme::teal().gamma_multiply(0.25)),
             );
             // One hover-only response for the nearest visible wire. It never
             // acts as a click or drag target and cannot insert a reroute.
@@ -3058,11 +3058,15 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
 }
 
 fn highlight_wire_port(painter: &egui::Painter, center: Pos2, zoom: f32) {
-    painter.circle_stroke(center, 9. * zoom.max(0.65), Stroke::new(1.5, theme::teal()));
+    painter.circle_stroke(
+        center,
+        9. * zoom.max(0.65),
+        Stroke::new(1.5_f32, theme::teal()),
+    );
 }
 
 fn draw_invalid_wire_target(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(2., color);
+    let stroke = Stroke::new(2_f32, color);
     for delta in [egui::vec2(4., 4.), egui::vec2(4., -4.)] {
         painter.line_segment([center - delta, center + delta], stroke);
     }
