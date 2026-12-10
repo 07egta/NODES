@@ -853,7 +853,9 @@ impl NodesApp {
     }
     fn save_picked_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         let action = self.after_save.take();
-        if self.save_to(path) && let Some(action) = action {
+        if self.save_to(path)
+            && let Some(action) = action
+        {
             self.perform(action, ctx);
         }
     }

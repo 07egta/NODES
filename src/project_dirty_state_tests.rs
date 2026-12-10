@@ -25,10 +25,9 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = Scratch(std::env::temp_dir().join(format!(
-            "nodes-dirty-{}-{nonce}",
-            std::process::id()
-        )));
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-dirty-{}-{nonce}", std::process::id())),
+        );
         std::fs::create_dir(&root.0).unwrap();
         let source = root.0.join("source.morph");
         persistence::save(&source, project).unwrap();
@@ -105,7 +104,11 @@ impl Fixture {
     }
 
     fn confirm_save(&mut self) {
-        let action = self.app.confirm_action.clone().expect("pending confirmation");
+        let action = self
+            .app
+            .confirm_action
+            .clone()
+            .expect("pending confirmation");
         let _ = self.ctx.run(egui::RawInput::default(), |ctx| {
             self.app.save_before_action(action.clone(), ctx);
         });
