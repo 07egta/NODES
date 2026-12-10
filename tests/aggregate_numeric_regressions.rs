@@ -151,14 +151,14 @@ mod weighted_uniform_tiny_graph {
     }
 }
 
-
 /// Grasshopper public-component contract fixtures for scalar extrema and Clamp.
 /// The public index identifies Min/Max as two-item extrema, Bounds as a list
 /// domain, and Larger/Smaller as inclusive comparisons. Unspecified edge cases
 /// are recorded as explicit NODES policies rather than runtime-parity claims.
 mod scalar_extrema_compatibility {
     use nodes::{
-        engine::Evaluator, gh_maths, gh_nodes, math_nodes,
+        engine::Evaluator,
+        gh_maths, gh_nodes, math_nodes,
         model::{Graph, NodeKind, Value},
     };
 
@@ -290,10 +290,7 @@ mod scalar_extrema_compatibility {
 
         for kind in [Bounds, MathBounds] {
             assert!(bounds(kind, &[]).unwrap().is_empty());
-            assert_eq!(
-                numbers(&bounds(kind, &[4.0]).unwrap()),
-                vec![4.0, 4.0]
-            );
+            assert_eq!(numbers(&bounds(kind, &[4.0]).unwrap()), vec![4.0, 4.0]);
             assert_eq!(
                 numbers(&bounds(kind, &[4.0, 4.0, 4.0]).unwrap()),
                 vec![4.0, 4.0]
