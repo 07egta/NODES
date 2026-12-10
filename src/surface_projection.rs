@@ -400,8 +400,7 @@ mod tests {
         let y = 371_234_567.890_123_4;
         check_closest(&surface, [0., y, 3.], [0., y, 0.], 1e-5);
         let collinear = Surface::nurbs(
-            NurbsSurface::bilinear([0.; 3], [10., 0., 0.], [10., 0., 0.], [20., 0., 0.])
-                .unwrap(),
+            NurbsSurface::bilinear([0.; 3], [10., 0., 0.], [10., 0., 0.], [20., 0., 0.]).unwrap(),
         );
         check_closest(
             &collinear,
@@ -422,8 +421,7 @@ mod tests {
         );
         check_closest(&surface, [0., -2., 1.], [0.; 3], 1e-8);
         let skew = Surface::nurbs(
-            NurbsSurface::bilinear([0.; 3], [-2., 0.1, 0.], [1., 0., 0.], [-1., 0.1, 0.])
-                .unwrap(),
+            NurbsSurface::bilinear([0.; 3], [-2., 0.1, 0.], [1., 0., 0.], [-1., 0.1, 0.]).unwrap(),
         );
         // The unconstrained UV is outside both axes at the origin;
         // the feasible solution moves along the v=0 edge.
