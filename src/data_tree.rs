@@ -1341,8 +1341,10 @@ mod branch_storage_tests {
         assert_eq!(branch(&full.tree, &[3]), Some(items.as_slice()));
         assert_eq!(validated_weight(&full.tree), legacy_weight(&full.tree));
 
-        let mut weighted = Builder::default();
-        weighted.weight = MAX_TOTAL_WEIGHT / 2;
+        let mut weighted = Builder {
+            weight: MAX_TOTAL_WEIGHT / 2,
+            ..Default::default()
+        };
         assert!(weighted.append(&[5], &[]).is_err());
         assert!(weighted.tree.branches.is_empty());
         assert_eq!(weighted.weight, MAX_TOTAL_WEIGHT / 2);
@@ -1419,7 +1421,7 @@ mod branch_storage_tests {
             let i = i as u32;
             assert_eq!(path.as_slice(), &[i / 100, i % 100]);
             assert_eq!(branch(&tree, path), Some(values.as_slice()));
-            if i % 3 == 0 {
+            if i.is_multiple_of(3) {
                 assert!(item(&tree, path, 0).is_none());
             } else {
                 assert_eq!(item(&tree, path, 0), Some(&Value::Number(f64::from(i))));
