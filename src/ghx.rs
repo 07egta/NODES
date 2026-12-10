@@ -378,10 +378,10 @@ fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>, bool)> {
     let has_component_layout = input == "InputParam" || !inputs.is_empty() || !outputs.is_empty();
     if input == "InputParam" {
         for (key, len) in [("InputCount", inputs.len()), ("OutputCount", outputs.len())] {
-            if let Some(value) = parent.field(key)? {
-                if value.parse::<usize>().ok() != Some(len) {
-                    return Err(format!("inconsistent {key}"));
-                }
+            if let Some(value) = parent.field(key)?
+                && value.parse::<usize>().ok() != Some(len)
+            {
+                return Err(format!("inconsistent {key}"));
             }
         }
     }
