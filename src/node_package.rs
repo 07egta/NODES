@@ -2,7 +2,7 @@
 //! Parsing or inspecting a package never runs its graph or loads external code.
 //! This is a restricted format, not a general-purpose plugin sandbox.
 use crate::cluster::{self, PartFile};
-use crate::model::{Graph, NodeKind};
+use crate::model::Graph;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Write};
