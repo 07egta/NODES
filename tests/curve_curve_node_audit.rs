@@ -234,10 +234,7 @@ fn tilted_circle_offset_chord_and_finite_misses_match_point_projection() {
     // This finite segment is wholly inside the circle, although its supporting
     // infinite line meets the circle twice. The second segment is displaced
     // by 0.25 along the plane normal (0,-0.8,0.6).
-    for miss in [
-        line(9.5, 10.5, 20.6, 30.8),
-        line(8.0, 12.0, 20.4, 30.95),
-    ] {
+    for miss in [line(9.5, 10.5, 20.6, 30.8), line(8.0, 12.0, 20.4, 30.95)] {
         let b = value_from_geometry(CurveGeometry::nurbs(miss));
         assert!(intersect(&a, &b).is_empty());
         assert!(intersect(&b, &a).is_empty());
