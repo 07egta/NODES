@@ -83,7 +83,7 @@ impl NurbsSurface {
         validate_points(self.homogeneous())?;
         let d = dir.pick(0, 1);
         let len = dir.pick(nu, nv);
-        let Some(plan) = Plan::new(degree[d], &self.knots()[d], len, knot)? else {
+        let Some(plan) = Plan::for_knot(degree[d], &self.knots()[d], len, knot)? else {
             return Ok(None);
         };
         self.apply_reduction(dir, plan, degree, tolerance)
