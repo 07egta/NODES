@@ -64,9 +64,7 @@ fn evaluate_point_node(kind: NodeKind, params: &[(&str, f64)]) -> [f64; 3] {
 fn evaluate_component(point: [f64; 3], axis: usize) -> f64 {
     let mut graph = Graph::default();
     let source = add_point(&mut graph, point, [0.0, 0.0]);
-    let component = graph
-        .add(NodeKind::PointComponent, [300.0, 0.0])
-        .unwrap();
+    let component = graph.add(NodeKind::PointComponent, [300.0, 0.0]).unwrap();
     set_params(&mut graph, component, &[("axis", axis as f64)]);
     graph.connect(source, component, "point").unwrap();
 
@@ -79,9 +77,7 @@ fn evaluate_component(point: [f64; 3], axis: usize) -> f64 {
 fn evaluate_point_to_polar(point: [f64; 3]) -> [f64; 3] {
     let mut graph = Graph::default();
     let source = add_point(&mut graph, point, [0.0, 0.0]);
-    let converter = graph
-        .add(NodeKind::PointToPolar, [300.0, 0.0])
-        .unwrap();
+    let converter = graph.add(NodeKind::PointToPolar, [300.0, 0.0]).unwrap();
     graph.connect(source, converter, "point").unwrap();
     numbers_from_values(&output_values(&graph, converter))
 }
@@ -134,17 +130,11 @@ fn construct_point_maps_xyz_without_reordering_and_preserves_signed_zero() {
     assert!(spec.description.contains("mm"));
 
     assert_eq!(
-        evaluate_point_node(
-            NodeKind::Point,
-            &[("x", -12.5), ("y", 0.125), ("z", 42.0)],
-        ),
+        evaluate_point_node(NodeKind::Point, &[("x", -12.5), ("y", 0.125), ("z", 42.0)],),
         [-12.5, 0.125, 42.0]
     );
 
-    let signed_zero = evaluate_point_node(
-        NodeKind::Point,
-        &[("x", -0.0), ("y", 0.0), ("z", -0.0)],
-    );
+    let signed_zero = evaluate_point_node(NodeKind::Point, &[("x", -0.0), ("y", 0.0), ("z", -0.0)]);
     for (actual, expected) in signed_zero.into_iter().zip([-0.0_f64, 0.0, -0.0]) {
         assert_eq!(actual.to_bits(), expected.to_bits());
     }
@@ -181,9 +171,11 @@ fn spherical_constructor_uses_degree_azimuth_and_elevation() {
 
 #[test]
 fn cylindrical_constructor_uses_xy_radius_and_world_z() {
-    assert!(NodeKind::PointCylindrical.spec().inputs[0]
-        .label
-        .contains("度"));
+    assert!(
+        NodeKind::PointCylindrical.spec().inputs[0]
+            .label
+            .contains("度")
+    );
 
     let cases = [
         (0.0, 2.0, 5.0, [2.0, 0.0, 5.0]),
