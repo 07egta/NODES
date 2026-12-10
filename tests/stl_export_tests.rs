@@ -408,7 +408,7 @@ mod print_export_face_bounds {
         for tri in bytes[84..].as_chunks::<50>().0 {
             for corner in tri[12..48].as_chunks::<12>().0 {
                 for (axis, coordinate) in corner.as_chunks::<4>().0.iter().enumerate() {
-                    let v = f32::from_le_bytes(coordinate.try_into().unwrap());
+                    let v = f32::from_le_bytes(*coordinate);
                     lo[axis] = lo[axis].min(v);
                     hi[axis] = hi[axis].max(v);
                 }
