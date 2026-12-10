@@ -2923,7 +2923,7 @@ mod grid_evaluation_tests {
         );
         assert!(n.derivatives2_grid(&us, &vs, &|| false).is_err());
         let samples = n.evaluate_grid(&[0., 1.], &vs, &|| false).unwrap();
-        for pair in samples.chunks_exact(2) {
+        for pair in samples.as_chunks::<2>().0 {
             close(pair[0].point, pair[1].point, 1e-12);
         }
     }
