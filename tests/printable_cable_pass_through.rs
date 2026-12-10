@@ -17,10 +17,8 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-cable-frame-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-cable-frame-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -168,14 +166,17 @@ fn inspect_stl(path: &Path, dims: [i64; 5], reported_triangles: u64) {
     assert_eq!(twice_caps, 4 * section);
     assert_eq!(twice_inner, 4 * (hole_w + hole_d) * h);
     assert_eq!(twice_area, 4 * section + 4 * (w + d + hole_w + hole_d) * h);
-    println!("{dims:?}: {count} triangles, volume={} mm^3", six_volume / 6);
+    println!(
+        "{dims:?}: {count} triangles, volume={} mm^3",
+        six_volume / 6
+    );
 }
 
 #[test]
 fn parameterized_cable_pass_through_exports_closed_stl() {
     let temp = TempDir::new();
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/printable-cable-pass-through");
+    let directory =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/printable-cable-pass-through");
     let source = directory.join("cable-pass-through.morph");
     let original = fs::read(&source).unwrap();
     let cases = [
