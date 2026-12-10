@@ -96,7 +96,9 @@ fn capability_report(
     requested.check_limits_with_fail_fn(limits, false, |name, required, offered| {
         missing.push(json!({"limit": name, "requested": required, "reported": offered}));
     });
-    let compute_shaders = downlevel.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
+    let compute_shaders = downlevel
+        .flags
+        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
     let adapter_ceiling = vector_ceiling(limits, compute_shaders);
     let requested_ceiling = if missing.is_empty() {
         vector_ceiling(&requested, compute_shaders).min(adapter_ceiling)
@@ -190,13 +192,14 @@ fn runtime_report() -> Value {
             .iter()
             .map(adapter_report)
             .collect();
-        let selection = match wait_for(
-            instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
-        ) {
-            Some(Ok(adapter)) => json!({"status": "selected", "adapter": adapter_report(&adapter)}),
-            Some(Err(error)) => json!({"status": "unavailable", "detail": error.to_string()}),
-            None => json!({"status": "timeout"}),
-        };
+        let selection =
+            match wait_for(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+                Some(Ok(adapter)) => {
+                    json!({"status": "selected", "adapter": adapter_report(&adapter)})
+                }
+                Some(Err(error)) => json!({"status": "unavailable", "detail": error.to_string()}),
+                None => json!({"status": "timeout"}),
+            };
         (inventory, selection)
     } else {
         (Vec::new(), json!({"status": "backend_not_compiled"}))
@@ -475,10 +478,7 @@ mod tests {
                 .is_empty()
         );
         let software = &adapters["software_fixture"];
-        assert_eq!(
-            software["identity"]["device_class"],
-            "cpu_adapter_reported"
-        );
+        assert_eq!(software["identity"]["device_class"], "cpu_adapter_reported");
         assert!(software["identity"]["driver"].is_null());
         assert!(software["identity"]["driver_info"].is_null());
         assert_eq!(software["capabilities"]["adapter_vector_ceiling"], 0);
@@ -518,7 +518,10 @@ mod tests {
             assert_eq!(case["result"]["values"], json!([[5.0, 7.0, 9.0]]));
             assert_eq!(case["accelerator_calls"], 1);
         }
-        assert_eq!(report["policy_cases"]["auto_without_profile"], "CpuUnmeasured");
+        assert_eq!(
+            report["policy_cases"]["auto_without_profile"],
+            "CpuUnmeasured"
+        );
         assert_eq!(report["policy_cases"]["exact_cad"], "CpuPrecision");
     }
 }
