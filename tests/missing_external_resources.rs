@@ -45,7 +45,9 @@ fn result<'a>(outputs: &'a nodes::engine::Evaluation, id: NodeId) -> &'a Result<
 }
 
 fn assert_number(outputs: &nodes::engine::Evaluation, id: NodeId, expected: f64) {
-    let value = result(outputs, id).as_ref().expect("independent number survives");
+    let value = result(outputs, id)
+        .as_ref()
+        .expect("independent number survives");
     let number = value
         .branches
         .values()
@@ -74,17 +76,31 @@ fn absent_mesh_step_and_3dm_sources_preserve_native_project_and_unrelated_nodes(
         let dependent = graph.add(NodeKind::Output, [200., 0.]).unwrap();
         graph.connect(source, dependent, "geometry").unwrap();
         let independent = graph.add(NodeKind::Number, [0., 200.]).unwrap();
-        graph.node_mut(independent).unwrap().params.insert("value".into(), 42.0);
+        graph
+            .node_mut(independent)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.0);
         let project = Project::new("欠落参照と正常データ", graph);
         let saved = fixture.path(&format!("{filename}.morph"));
         persistence::save(&saved, &project).unwrap();
-        let reopened = persistence::load(&saved).expect("missing input must not invalidate project");
-        assert_eq!(reopened, project, "missing resource path must remain editable");
+        let reopened =
+            persistence::load(&saved).expect("missing input must not invalidate project");
+        assert_eq!(
+            reopened, project,
+            "missing resource path must remain editable"
+        );
 
         let evaluated = Evaluator::default().evaluate(&reopened.graph, &|| false);
         assert!(!evaluated.cancelled);
-        assert!(result(&evaluated, source).is_err(), "missing {filename} must be diagnosed");
-        assert!(result(&evaluated, dependent).is_err(), "dependent output must not invent geometry");
+        assert!(
+            result(&evaluated, source).is_err(),
+            "missing {filename} must be diagnosed"
+        );
+        assert!(
+            result(&evaluated, dependent).is_err(),
+            "dependent output must not invent geometry"
+        );
         assert_number(&evaluated, independent, 42.0);
         assert_eq!(evaluated.outputs.len(), 3);
     }
@@ -97,7 +113,11 @@ fn repaired_mesh_source_recovers_without_rewriting_project_or_breaking_other_nod
     let mut graph = Graph::default();
     let imported = add_reference(&mut graph, NodeKind::ImportMesh, &referenced);
     let independent = graph.add(NodeKind::Number, [0., 200.]).unwrap();
-    graph.node_mut(independent).unwrap().params.insert("value".into(), 9.0);
+    graph
+        .node_mut(independent)
+        .unwrap()
+        .params
+        .insert("value".into(), 9.0);
     let project_path = fixture.path("scene.morph");
     persistence::save(&project_path, &Project::new("recover", graph)).unwrap();
     let initial_bytes = fs::read(&project_path).unwrap();
@@ -111,7 +131,11 @@ fn repaired_mesh_source_recovers_without_rewriting_project_or_breaking_other_nod
     // automatic path search/relink is involved: the original path becomes valid.
     fs::write(&referenced, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
     let repaired = Evaluator::default().evaluate(&loaded.graph, &|| false);
-    assert!(result(&repaired, imported).is_ok(), "{:?}", result(&repaired, imported));
+    assert!(
+        result(&repaired, imported).is_ok(),
+        "{:?}",
+        result(&repaired, imported)
+    );
     assert_number(&repaired, independent, 9.0);
     assert_eq!(fs::read(&project_path).unwrap(), initial_bytes);
 }
