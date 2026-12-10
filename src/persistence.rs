@@ -652,7 +652,9 @@ pub struct ExportReport {
     pub duplicate_faces: usize,
     pub degenerate_triangles: usize,
     pub mesh_count: usize,
+    /// Algebraic volume of the source mesh; not a measurement of encoded STL.
     pub signed_volume_mm3: f64,
+    /// Binary STL bounds use emitted f32 vertices; other reports use model vertices.
     pub bounds: Option<[[f64; 3]; 2]>,
     pub skipped_values: usize,
 }
@@ -831,9 +833,8 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
             {
                 return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
             }
-            for axis in 0..3 {
-                minimum[axis] = minimum[axis].min(point[axis]);
-                maximum[axis] = maximum[axis].max(point[axis]);
+            if !binary_stl {
+                expand_bounds(point, &mut minimum, &mut maximum);
             }
             let key = weld_key(if binary_stl {
                 binary_stl_point(point)
@@ -874,6 +875,11 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
                     collapsed_stl_face = true;
                     continue;
                 }
+                // These f32 vertices are what the writer actually emits;
+                // unreferenced source vertices do not exist in the STL.
+                for point in [a, b, c] {
+                    expand_bounds(point, &mut minimum, &mut maximum);
+                }
             }
             if (!binary_stl && area_squared <= 1.0e-24) || collapsed_weld {
                 report.degenerate_triangles += 1;
@@ -908,6 +914,13 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
         report.bounds = Some([minimum, maximum]);
     }
     Ok(report)
+}
+
+fn expand_bounds(point: [f64; 3], minimum: &mut [f64; 3], maximum: &mut [f64; 3]) {
+    for axis in 0..3 {
+        minimum[axis] = minimum[axis].min(point[axis]);
+        maximum[axis] = maximum[axis].max(point[axis]);
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -1048,6 +1061,52 @@ mod mesh_stats_reference {
                 assert_same(&[*mesh]);
             }
         }
+    }
+
+    #[test]
+    fn binary_stl_report_bounds_match_emitted_vertices() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-stl-bounds-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let file = directory.join("bounds.stl");
+        let x = 65536. + 1. / 256.;
+        let body = Mesh {
+            vertices: vec![
+                [x, 0., 0.],
+                [x + 2., 0., 0.],
+                [x, 3., 0.],
+                [x, 0., 4.],
+                [x - 100., 30., 40.],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let tree = Tree::single(Value::Mesh(std::sync::Arc::new(body)));
+        let model = mesh_stats(std::slice::from_ref(&tree)).unwrap();
+        assert_eq!(model.bounds.unwrap()[0][0], x - 100.);
+        let report = export_stl(&file, &[tree]).unwrap();
+        let raw = fs::read(&file).unwrap();
+        assert_eq!(raw.len(), 84 + 4 * 50);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for facet in raw[84..].chunks_exact(50) {
+            for vertex in facet[12..48].chunks_exact(12) {
+                for (axis, bytes) in vertex.chunks_exact(4).enumerate() {
+                    let value = f64::from(f32::from_le_bytes(bytes.try_into().unwrap()));
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+        }
+        assert_eq!(report.bounds, Some([min, max]));
+        assert_eq!(min[0], 65536.);
+        assert_eq!(max[2], 4.);
+        assert_ne!(report.bounds, model.bounds);
+        assert_eq!(report.signed_volume_mm3, model.signed_volume_mm3);
+        assert!(report.is_closed());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
