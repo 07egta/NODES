@@ -109,7 +109,10 @@ fn dark_canvas_source_anchors() {
         "ifn.off{theme::muted()}else{theme::ink()}",
         "Stroke::new(1_f32,theme::line())",
     ] {
-        assert!(canvas.contains(anchor), "review changed paint path: {anchor}");
+        assert!(
+            canvas.contains(anchor),
+            "review changed paint path: {anchor}"
+        );
     }
     let app = compact(APP);
     for token in ["toolbar_bg", "panel_bg", "status_bg", "workspace_bg"] {
