@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn text_editor_keeps_utf8_and_removes_nul_with_existing_limits() {
-        let mut name = "名前\0".to_owned() + "あ".repeat(MAX_GROUP_NAME_BYTES);
+        let mut name = "名前\0".to_owned() + "あ".repeat(MAX_GROUP_NAME_BYTES).as_str();
         bound_text(&mut name, MAX_GROUP_NAME_BYTES);
         assert!(name.starts_with("名前"));
         assert!(name.len() <= MAX_GROUP_NAME_BYTES);
