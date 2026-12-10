@@ -169,8 +169,8 @@ mod tests {
         let points = points.into_inner();
         assert_eq!(points.len(), plane);
         for (i, point) in points.iter().enumerate() {
-            let expected = [i % side, i / side, 3]
-                .map(|j| (-extent + (j as f64 - 0.5) * step).to_bits());
+            let expected =
+                [i % side, i / side, 3].map(|j| (-extent + (j as f64 - 0.5) * step).to_bits());
             assert_eq!(*point, expected);
         }
         assert!(values[..plane].iter().all(|&v| v == -123.));
@@ -184,7 +184,15 @@ mod tests {
         for res in [0, 1, 7, 65, usize::MAX] {
             assert!(ScalarGrid::new(1., res).is_err());
         }
-        for extent in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1., 0., 0.09, 1000.01] {
+        for extent in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.,
+            0.,
+            0.09,
+            1000.01,
+        ] {
             assert!(ScalarGrid::new(extent, 8).is_err());
         }
         assert!(ScalarGrid::new(0.1, 8).is_ok());
@@ -211,7 +219,8 @@ mod tests {
             }
         };
         assert_eq!(
-            grid.fill_plane(&mut values, 0, &field, &cancel).unwrap_err(),
+            grid.fill_plane(&mut values, 0, &field, &cancel)
+                .unwrap_err(),
             "cancel"
         );
         assert_eq!(calls.get(), 2 * side);
@@ -227,11 +236,18 @@ mod tests {
             }
         };
         assert_eq!(
-            grid.fill_plane(&mut values, 1, &field, &|| Ok(())).unwrap_err(),
+            grid.fill_plane(&mut values, 1, &field, &|| Ok(()))
+                .unwrap_err(),
             "first field error"
         );
         assert_eq!(calls.get(), 4);
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.01e100, -1.01e100] {
+        for value in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.01e100,
+            -1.01e100,
+        ] {
             let err = grid
                 .fill_plane(&mut values, 0, &|_| Ok(value), &|| Ok(()))
                 .unwrap_err();
