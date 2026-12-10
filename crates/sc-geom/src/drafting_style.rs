@@ -411,7 +411,7 @@ fn hatch_family(
         }
         xs.sort_by(f64::total_cmp);
         require(xs.len().is_multiple_of(2), "ハッチの交差数が不正です。")?;
-        for pair in xs.chunks_exact(2) {
+        for pair in xs.as_chunks::<2>().0 {
             dash.walk(pair[0], pair[1], work, |a, b| {
                 let p = origin + u * a + v * y;
                 let q = origin + u * b + v * y;
