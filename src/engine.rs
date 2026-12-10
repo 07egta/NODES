@@ -2667,7 +2667,7 @@ mod tests {
             }
             let mut edges = BTreeMap::<(u32, u32), usize>::new();
             let mut area = 0.;
-            for (i, pair) in m.triangles.chunks_exact(2).enumerate() {
+            for (i, pair) in m.triangles.as_chunks::<2>().0.iter().enumerate() {
                 let a = ((i / divisions) * side + i % divisions) as u32;
                 let b = a + 1;
                 let c = a + side as u32;
