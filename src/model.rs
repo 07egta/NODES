@@ -1038,6 +1038,8 @@ pub enum NodeKind {
     ExactTrimByCurve,
     // Stateful data barrier, appended for stable legacy registry order.
     DataDam,
+    // Read-only preview of the existing B-rep repair operation, appended.
+    ExactHealReport,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1895,6 +1897,7 @@ impl NodeKind {
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
             Self::DataDam,
+            Self::ExactHealReport,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

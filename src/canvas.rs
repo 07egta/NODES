@@ -244,6 +244,51 @@ fn note_fill() -> Color32 {
     theme::note_fill()
 }
 
+/// Keep the existing inline note editor inside the visible canvas. TextEdit
+/// grows to fit multiline text; a bounded scroll area keeps the caret reachable
+/// even when a Japanese paragraph is taller than the window.
+fn note_text_editor(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    text_id: Id,
+    viewport: Rect,
+    zoom: f32,
+    reset_scroll: bool,
+) -> egui::scroll_area::ScrollAreaOutput<egui::Response> {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id(("note_editor", text_id))
+            .max_rect(viewport)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("note_body")
+                .max_height(viewport.height())
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..Default::default()
+                });
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .id(text_id)
+                        .font(FontId::proportional(12. * zoom))
+                        .frame(false)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                )
+            })
+        },
+    )
+    .inner
+}
+
 fn height(node: &Node) -> f32 {
     if node.kind == NodeKind::Reroute {
         return DOT_H;
@@ -370,6 +415,7 @@ enum WireStatus {
     Compatible,
     TypeMismatch,
     Cycle,
+    Fixed,
 }
 
 impl WireStatus {
@@ -378,6 +424,7 @@ impl WireStatus {
             Self::Compatible => "接続できます",
             Self::TypeMismatch => "入力と出力の型が合いません。",
             Self::Cycle => "循環する接続はできません。",
+            Self::Fixed => "固定中のノードには接続できません。先に「固定を解除」してください。",
         }
     }
 }
@@ -403,12 +450,35 @@ fn wire_status(
     node: NodeId,
     spec: &InputSpec,
 ) -> WireStatus {
-    if blocked.contains(&node) {
-        WireStatus::Cycle
-    } else if !spec.kind.accepts(source) {
+    if !spec.kind.accepts(source) {
         WireStatus::TypeMismatch
+    } else if blocked.contains(&node) {
+        WireStatus::Cycle
     } else {
         WireStatus::Compatible
+    }
+}
+
+/// Match the existing fixed-node guard before advertising a live input as
+/// connectable. Keep the established effective reroute type preflight.
+fn wire_target_status(
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+    node: &Node,
+    spec: &InputSpec,
+) -> WireStatus {
+    if node.baked.is_some() {
+        WireStatus::Fixed
+    } else {
+        wire_status(source, blocked, node.id, spec)
+    }
+}
+
+/// The final authority is the existing graph operation, including a target
+/// that became invalid after the input was identified.
+fn commit_wire(graph: &mut Graph, out: &mut CanvasOutcome, from: NodeId, to: NodeId, key: &str) {
+    if let Err(error) = graph.connect(from, to, key) {
+        out.error = Some(error);
     }
 }
 
@@ -456,7 +526,7 @@ fn nearest_wire_target(
                 node: node.id,
                 key: spec.key,
                 position,
-                status: wire_status(source, blocked, node.id, spec),
+                status: wire_target_status(source, blocked, node, spec),
                 linked: node.inputs.contains_key(spec.key),
             };
             if nearest.is_none_or(|(best, previous)| {
@@ -1563,7 +1633,10 @@ impl GraphCanvas {
                 }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
-                let can = active_source.map(|_| !blocked.contains(&n.id));
+                let status = active_source.map(|(_, source)| {
+                    wire_target_status(source, &blocked, n, &n.kind.spec().inputs[0])
+                });
+                let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = match can {
                     Some(true) => theme::teal(),
                     Some(false) => theme::muted(),
@@ -1583,14 +1656,27 @@ impl GraphCanvas {
                     Id::new(("in", n.id, "value")),
                     Sense::click_and_drag(),
                 );
-                if type_hints {
-                    pr.clone().on_hover_text("入力ポート · 中継点");
+                if type_hints || status.is_some() {
+                    let hint = status.map_or_else(
+                        || "入力ポート · 中継点".to_string(),
+                        |status| format!("入力ポート · 中継点\n{}", status.message()),
+                    );
+                    pr.clone().on_hover_text(hint);
                 }
                 if can == Some(true) {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
-                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
-                    to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                if !over_map
+                    && !self.wire_drag
+                    && pr.clicked()
+                    && let Some(status) = status
+                {
+                    if status == WireStatus::Compatible {
+                        to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                    } else {
+                        self.connecting = None;
+                        out.error = Some(status.message().into());
+                    }
                 }
                 if pr.secondary_clicked() && linked && !over_map {
                     to_disconnect = Some((n.id, "value"));
@@ -1887,7 +1973,7 @@ impl GraphCanvas {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
                 let status =
-                    active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
+                    active_source.map(|(_, source)| wire_target_status(source, &blocked, n, spec));
                 let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = if can == Some(false) {
                     theme::muted()
@@ -1952,6 +2038,7 @@ impl GraphCanvas {
                             Some(WireStatus::Compatible) => "\n接続できます",
                             Some(WireStatus::Cycle) => "\n循環する接続はできません。",
                             Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
+                            Some(WireStatus::Fixed) => "\n固定中のノードには接続できません。先に「固定を解除」してください。",
                             None => "",
                         },
                         if linked {
@@ -2288,10 +2375,8 @@ impl GraphCanvas {
                 }
             }
         }
-        if let Some((from, to, key)) = to_connect
-            && let Err(e) = p.graph.connect(from, to, key)
-        {
-            out.error = Some(e);
+        if let Some((from, to, key)) = to_connect {
+            commit_wire(&mut p.graph, &mut out, from, to, key);
         }
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
@@ -2700,7 +2785,8 @@ impl GraphCanvas {
                 (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
             let text_id = ui.make_persistent_id(("note_text", ni));
-            if editing && !rect.intersects(nr) {
+            let editor_rect = nr.shrink(6. * p.zoom).intersect(rect);
+            if editing && !editor_rect.is_positive() {
                 // Hidden text widgets must not hold focus or return in edit mode.
                 ui.memory_mut(|memory| memory.surrender_focus(text_id));
                 self.editing_note = None;
@@ -2724,14 +2810,15 @@ impl GraphCanvas {
             );
             if editing {
                 if let Some(n) = p.graph.notes.get_mut(ni) {
-                    let te = ui.put(
-                        nr.shrink(6. * p.zoom),
-                        egui::TextEdit::multiline(&mut n.text)
-                            .id(text_id)
-                            .font(FontId::proportional(12. * p.zoom))
-                            .frame(false)
-                            .desired_width(width - 12. * p.zoom),
-                    );
+                    let te = note_text_editor(
+                        ui,
+                        &mut n.text,
+                        text_id,
+                        editor_rect,
+                        p.zoom,
+                        self.note_focus,
+                    )
+                    .inner;
                     if n.text.len() > MAX_NOTE_BYTES {
                         n.text = annotations::truncate_bytes(&n.text, MAX_NOTE_BYTES);
                     }
@@ -2739,7 +2826,20 @@ impl GraphCanvas {
                         te.request_focus();
                         self.note_focus = false;
                     } else if te.lost_focus() {
-                        self.editing_note = None;
+                        // Clicking/dragging the scrollbar is part of editing,
+                        // not an instruction to close the editor.
+                        let inside_press = ui.input(|i| {
+                            i.raw.focused
+                                && i.pointer.any_down()
+                                && i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|pos| editor_rect.contains(pos))
+                        });
+                        if inside_press {
+                            te.request_focus();
+                        } else {
+                            self.editing_note = None;
+                        }
                     }
                 }
                 continue;
@@ -4333,6 +4433,106 @@ mod premium_tests {
         assert_eq!(f.canvas.editing_note, Some(0));
     }
 
+    fn note_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn japanese_note_can_be_created_edited_cleared_and_moved() {
+        let mut f = NoteFixture::new();
+        f.project.graph.notes.clear();
+        let index = annotations::add_note(&mut f.project.graph, "", [620., 100.]).unwrap();
+        assert_eq!(index, 0);
+        f.canvas.edit_note(index);
+        f.frame(vec![]);
+        f.frame(vec![]);
+        assert!(f.ctx.wants_keyboard_input());
+
+        let text = "日本語の説明とメモ\n".repeat(100);
+        assert!(text.len() < MAX_NOTE_BYTES);
+        f.frame(vec![egui::Event::Paste(text.clone())]);
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        assert_eq!(f.project.graph.notes[0].text, text);
+        assert_eq!(f.canvas.editing_note, Some(0));
+
+        f.frame(vec![
+            note_key(egui::Key::A, egui::Modifiers::COMMAND),
+            note_key(egui::Key::Backspace, egui::Modifiers::NONE),
+        ]);
+        f.frame(vec![]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+        assert!(f.project.graph.validate().is_ok());
+
+        // Clicking away ends editing; the empty placeholder remains draggable.
+        let outside = f.canvas.last_rect.unwrap().left_top() + egui::vec2(20., 20.);
+        f.frame(vec![egui::Event::PointerMoved(outside)]);
+        f.button(outside, true);
+        f.button(outside, false);
+        f.frame(vec![]);
+        assert_eq!(f.canvas.editing_note, None);
+        let pos = f.point();
+        f.frame(vec![egui::Event::PointerMoved(pos)]);
+        f.button(pos, true);
+        let end = pos + egui::vec2(50., 20.);
+        f.frame(vec![egui::Event::PointerMoved(end)]);
+        f.button(end, false);
+        assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+    }
+
+    #[test]
+    fn long_note_editor_has_scrollable_content_inside_visible_canvas() {
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(egui::pos2(24., 36.), egui::vec2(190., 100.));
+        let mut text = "日本語の説明\n".repeat(100);
+        let mut scrolled = false;
+        for frame in 0..8 {
+            let events = match frame {
+                2 => vec![egui::Event::PointerMoved(viewport.center())],
+                3 => vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out = note_text_editor(
+                            ui,
+                            &mut text,
+                            Id::new("long_note_fixture"),
+                            viewport,
+                            1.,
+                            frame == 0,
+                        );
+                        assert!(out.inner_rect.height() <= viewport.height() + 1.);
+                        assert!(viewport.contains(out.inner_rect.min));
+                        assert!(viewport.expand(1.).contains(out.inner_rect.max));
+                        assert!(out.content_size.y > out.inner_rect.height() * 2.);
+                        scrolled |= out.state.offset.y > 0.;
+                    });
+                },
+            );
+        }
+        assert!(scrolled, "the wheel must scroll the note body");
+        assert_eq!(text, "日本語の説明\n".repeat(100));
+    }
+
     #[test]
     fn canvas_node_lookup_follows_reordered_and_replaced_graphs() {
         let mut graph = nodes::model::Graph::default();
@@ -4999,7 +5199,8 @@ mod premium_tests {
         let fresh = detail_probe_frame(false, 1);
         assert!(fresh.iter().any(|s| s.contains("接続元の出力")));
         assert!(fresh.iter().any(|s| s.contains("{32}")), "{fresh:?}");
-        assert!(fresh.iter().any(|s| s.contains("2 / 2")), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s == "ページ 2"), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s == "/ 2"), "{fresh:?}");
         let stale = detail_probe_frame(true, 1);
         assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
         assert!(!stale.iter().any(|s| s.contains("{32}")));
@@ -5232,6 +5433,131 @@ mod premium_tests {
                     ));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_fixed_input_preview_and_gesture_agree() {
+        for kind in [NodeKind::Add, NodeKind::Reroute] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+                let target = graph.add(kind, [560., 40.]).unwrap();
+                let key = kind.spec().inputs[0].key;
+                graph.connect(source, target, key).unwrap();
+                let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+                let tree = evaluation.outputs[&target].as_ref().unwrap();
+                graph.bake_node(target, tree).unwrap();
+                let before = graph.clone();
+                let expected = graph.connect(source, target, key).unwrap_err();
+                assert_eq!(graph, before);
+
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let saved = nodes::persistence::encode_normal_copy(&test.project).unwrap();
+                let at = test.input(0);
+                let hit = nearest_wire_target(
+                    &test.project,
+                    test.canvas.last_rect.unwrap(),
+                    at,
+                    DataType::Number,
+                    &BTreeSet::from([source]),
+                )
+                .unwrap();
+                assert_eq!(hit.status, WireStatus::Fixed);
+                assert_eq!(hit.status.message(), expected);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(expected.as_str()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+                assert_eq!(
+                    nodes::persistence::encode_normal_copy(&test.project).unwrap(),
+                    saved
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_self_and_reverse_edges_preserve_existing_input() {
+        for reverse in [false, true] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let original = graph.add(NodeKind::Number, [30., 250.]).unwrap();
+                let upstream = graph.add(NodeKind::Add, [30., 40.]).unwrap();
+                let downstream = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+                graph.connect(original, upstream, "a").unwrap();
+                graph.connect(upstream, downstream, "a").unwrap();
+                let source = if reverse { downstream } else { upstream };
+                let target = upstream;
+                let before = graph.clone();
+                assert!(graph.connect(source, target, "a").is_err());
+                assert_eq!(graph, before);
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let at = test.input(0);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(WireStatus::Cycle.message()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_repeat_same_edge_is_an_existing_noop_not_an_error() {
+        for by_drag in [false, true] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            graph.connect(source, target, "a").unwrap();
+            let before = graph.clone();
+            let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+            let at = test.input(0);
+            let out = if by_drag {
+                test.begin_drag();
+                test.release(at, egui::Event::PointerMoved(at))
+            } else {
+                test.click(test.output());
+                test.click(at)
+            };
+            assert!(out.error.is_none() && out.drop_wire.is_none());
+            assert!(test.canvas.connecting.is_none());
+            assert_eq!(test.project.graph, before);
+        }
+    }
+
+    #[test]
+    fn wire_rejection_missing_endpoint_reports_authoritative_error_at_commit() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        let missing = graph.add(NodeKind::Number, [30., 300.]).unwrap();
+        graph.remove(missing);
+        let before = graph.clone();
+        for (from, to, key, expected) in [
+            (source, target, "not-a-port", "入力が見つかりません。"),
+            (missing, target, "a", "接続元が見つかりません。"),
+            (source, missing, "a", "接続先が見つかりません。"),
+        ] {
+            let mut out = CanvasOutcome::default();
+            commit_wire(&mut graph, &mut out, from, to, key);
+            assert_eq!(out.error.as_deref(), Some(expected));
+            assert!(out.drop_wire.is_none());
+            assert_eq!(graph, before);
         }
     }
 
