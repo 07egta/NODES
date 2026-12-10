@@ -8,11 +8,7 @@ use std::sync::Arc;
 fn add(graph: &mut Graph, kind: NodeKind, params: &[(&str, f64)]) -> NodeId {
     let id = graph.add(kind, [0., 0.]).unwrap();
     for &(key, value) in params {
-        graph
-            .node_mut(id)
-            .unwrap()
-            .params
-            .insert(key.into(), value);
+        graph.node_mut(id).unwrap().params.insert(key.into(), value);
     }
     id
 }
@@ -107,11 +103,7 @@ fn bounds(m: &Mesh) -> ([f64; 3], [f64; 3]) {
 fn origin_world_axes_and_reciprocal_scale() {
     let mut g = Graph::default();
     let origin = add(&mut g, NodeKind::Point, &[]);
-    let p = add(
-        &mut g,
-        NodeKind::Point,
-        &[("x", -4.), ("y", 6.), ("z", 8.)],
-    );
+    let p = add(&mut g, NodeKind::Point, &[("x", -4.), ("y", 6.), ("z", 8.)]);
     let fixed = scale(&mut g, origin, [2., 0.5, 3.]);
     let transformed = scale(&mut g, p, [2., 0.5, 3.]);
     let recovered = scale(&mut g, transformed, [0.5, 2., 1. / 3.]);
@@ -132,16 +124,11 @@ fn translated_rational_circle_becomes_analytic_ellipse() {
         NodeKind::Circle,
         &[("radius", 2.), ("segments", 16.)],
     );
-    let moved = add(
-        &mut g,
-        NodeKind::Move,
-        &[("x", 3.), ("y", -4.), ("z", 5.)],
-    );
+    let moved = add(&mut g, NodeKind::Move, &[("x", 3.), ("y", -4.), ("z", 5.)]);
     g.connect(c, moved, "geometry").unwrap();
     let scaled = scale(&mut g, moved, [2., 3., 0.5]);
     let e = Evaluator::default().evaluate(&g, &|| false);
-    let (Value::Curve(before), Value::Curve(after)) =
-        (output(&e, moved), output(&e, scaled))
+    let (Value::Curve(before), Value::Curve(after)) = (output(&e, moved), output(&e, scaled))
     else {
         panic!("curves expected");
     };
@@ -171,11 +158,7 @@ fn closed_box_dimensions_volume_and_positive_winding() {
         NodeKind::Box,
         &[("width", 4.), ("depth", 6.), ("height", 8.)],
     );
-    let moved = add(
-        &mut g,
-        NodeKind::Move,
-        &[("x", -3.), ("y", 5.), ("z", -2.)],
-    );
+    let moved = add(&mut g, NodeKind::Move, &[("x", -3.), ("y", 5.), ("z", -2.)]);
     g.connect(source, moved, "geometry").unwrap();
     let scaled = scale(&mut g, moved, [2., 0.5, 3.]);
     let thin = scale(&mut g, moved, [0.01, 1., 1.]);
@@ -204,8 +187,11 @@ fn oblique_face_normal_matches_inverse_transpose_and_orientation() {
         vertices: vec![[1., -2., 3.], [3., -1., 3.], [1., 0., 4.]],
         triangles: vec![[0, 1, 2]],
     };
-    g.bake_node(source, &Tree::single(Value::Mesh(Arc::new(initial.clone()))))
-        .unwrap();
+    g.bake_node(
+        source,
+        &Tree::single(Value::Mesh(Arc::new(initial.clone()))),
+    )
+    .unwrap();
     let signed = NodeKind::ScaleXyz.spec().inputs[1].min < 0.;
     let mut cases = Vec::new();
     for sx in [-2., 2.] {
@@ -220,7 +206,10 @@ fn oblique_face_normal_matches_inverse_transpose_and_orientation() {
     assert_eq!(mesh(&e, source), &initial);
     for (id, f) in cases {
         if !signed && f.iter().any(|x| *x < 0.) {
-            assert!(e.outputs[&id].is_err(), "signed factor unexpectedly accepted");
+            assert!(
+                e.outputs[&id].is_err(),
+                "signed factor unexpectedly accepted"
+            );
             continue;
         }
         let m = mesh(&e, id);
