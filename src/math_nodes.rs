@@ -1985,14 +1985,13 @@ fn positive_dyadic(value: f64) -> (u64, i32) {
 /// Compare two nonnegative dyadic rationals without first rounding either one.
 /// When their top bit positions agree, the alignment shift is bounded by the
 /// difference in significand widths (at most 127), so u128 is sufficient.
-fn compare_dyadic(
-    left: u128,
-    left_exponent: i32,
-    right: u128,
-    right_exponent: i32,
-) -> Ordering {
+fn compare_dyadic(left: u128, left_exponent: i32, right: u128, right_exponent: i32) -> Ordering {
     if left == 0 {
-        return if right == 0 { Ordering::Equal } else { Ordering::Less };
+        return if right == 0 {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        };
     }
     if right == 0 {
         return Ordering::Greater;
@@ -2068,17 +2067,12 @@ fn round_to_multiple(x: f64, step: f64) -> Result<f64, String> {
     // selecting the upper magnitude implements ties away from zero.
     let twice_x = 2 * (x_significand as u128);
     let midpoint_product = (2 * (lower as u128) + 1) * (step_significand as u128);
-    let rounded_index = if compare_dyadic(
-        twice_x,
-        x_exponent,
-        midpoint_product,
-        step_exponent,
-    ) == Ordering::Less
-    {
-        lower
-    } else {
-        lower + 1
-    };
+    let rounded_index =
+        if compare_dyadic(twice_x, x_exponent, midpoint_product, step_exponent) == Ordering::Less {
+            lower
+        } else {
+            lower + 1
+        };
 
     let rounded = (rounded_index as f64) * step;
     if !rounded.is_finite() {
