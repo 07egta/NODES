@@ -179,7 +179,10 @@ fn deletion_reuse_disable_rewire_and_cancel_keep_revisions_correct() {
         assert!(interrupted.cancelled);
         let recovered = engine.evaluate(&graph, &|| false);
         same_as_fresh(&graph, &recovered);
-        assert_eq!(scalar(&recovered, layout.id(2)).to_bits(), 7.0_f64.to_bits());
+        assert_eq!(
+            scalar(&recovered, layout.id(2)).to_bits(),
+            7.0_f64.to_bits()
+        );
         let warm = engine.evaluate(&graph, &|| false);
         assert_eq!((warm.computed, warm.cached), (0, 100));
         assert_eq!(warm.outputs, recovered.outputs);
