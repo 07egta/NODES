@@ -95,8 +95,7 @@ impl DragFixture {
     }
 
     fn positions(&self) -> [[f32; 2]; 3] {
-        [self.a, self.b, self.outside]
-            .map(|id| self.app.project.graph.node(id).unwrap().position)
+        [self.a, self.b, self.outside].map(|id| self.app.project.graph.node(id).unwrap().position)
     }
 
     fn finish_restore(&mut self) {
