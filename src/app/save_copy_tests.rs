@@ -9,10 +9,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "nodes-save-copy-{}-{nonce}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("nodes-save-copy-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         Self(root)
     }

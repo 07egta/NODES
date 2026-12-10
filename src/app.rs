@@ -830,7 +830,10 @@ impl NodesApp {
         // timer, history or recovery slot.
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
-                self.notify("作品コピーを保存しました。編集中の作品は変更されません。", false);
+                self.notify(
+                    "作品コピーを保存しました。編集中の作品は変更されません。",
+                    false,
+                );
                 true
             }
             Err(error) => {
@@ -5265,13 +5268,13 @@ fn same_project_path(a: &Path, b: &Path) -> bool {
         #[cfg(windows)]
         {
             // Conservative for a case-sensitive Windows directory as well.
-            a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+            a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy())
         }
         #[cfg(not(windows))]
         false
     }
-    equal(a, b)
-        || matches!((resolved(a), resolved(b)), (Some(a), Some(b)) if equal(&a, &b))
+    equal(a, b) || matches!((resolved(a), resolved(b)), (Some(a), Some(b)) if equal(&a, &b))
 }
 
 fn safe_name(name: &str) -> String {

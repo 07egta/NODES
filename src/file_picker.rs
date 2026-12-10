@@ -947,7 +947,10 @@ mod directory_listing_tests {
             assert!(!directory.0.join("new-copy.morph").exists());
         }
         assert_ne!(FileTask::Save.title(), FileTask::SaveCopy.title());
-        assert_ne!(FileTask::Save.action_label(), FileTask::SaveCopy.action_label());
+        assert_ne!(
+            FileTask::Save.action_label(),
+            FileTask::SaveCopy.action_label()
+        );
     }
 
     #[test]
