@@ -213,7 +213,7 @@ fn verify(case: Case, bytes: &[u8], result: Result<ghx::Report, String>) {
     assert_eq!(report.summary.connections, wires);
     assert_eq!(report.summary.resolved_connections, wires);
     assert_eq!(report.connections.len(), wires);
-    for (i, pair) in report.connections.chunks_exact(2).enumerate() {
+    for (i, pair) in report.connections.as_chunks::<2>().0.iter().enumerate() {
         for (order, wire) in pair.iter().enumerate() {
             assert_eq!(wire.source_object, Some(i));
             assert_eq!(wire.source_port, Some(1 - order));
