@@ -50,18 +50,14 @@ fn zoom_boundary_never_drops_a_covered_small_node() {
         show_grid: false,
         ..Viewport::default()
     };
-    let far = [
-        [5000.0, 0.0, 0.0],
-        [5001.0, 0.0, 0.0],
-        [5000.0, 1.0, 0.0],
-    ];
-    view.scene.triangles = (0..LOD_MIN_TRIANGLES + 1)
-        .map(|_| face(far, 1))
-        .collect();
+    let far = [[5000.0, 0.0, 0.0], [5001.0, 0.0, 0.0], [5000.0, 1.0, 0.0]];
+    view.scene.triangles = (0..LOD_MIN_TRIANGLES + 1).map(|_| face(far, 1)).collect();
     // The old every-fourth rule omitted this entire node below 1 logical pixel.
     let index = view.scene.triangles.len();
     assert_ne!(index % 4, 0);
-    view.scene.triangles.push(face(target_vertices(0.0), TARGET));
+    view.scene
+        .triangles
+        .push(face(target_vertices(0.0), TARGET));
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
 
     for perspective in [false, true] {

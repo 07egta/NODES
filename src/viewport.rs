@@ -4845,11 +4845,7 @@ mod lod_motion_oracle_tests {
         let offset = sample - center;
         // At scale 1.25 the face's 0.8-unit extent is exactly one
         // logical pixel. Keep the sample inside the face on both sides.
-        view.target = [
-            0.0,
-            -f64::from(offset.x) / 1.25,
-            f64::from(offset.y) / 1.25,
-        ];
+        view.target = [0.0, -f64::from(offset.x) / 1.25, f64::from(offset.y) / 1.25];
         view.span = f64::from(rect.width().min(rect.height())) / 1.20;
         let mut reference = Viewport {
             show_grid: false,
@@ -4862,13 +4858,15 @@ mod lod_motion_oracle_tests {
         }
         reference.scene.triangles.push(face([0.0; 3], SUBJECT));
         if dense {
-            view.scene.triangles.push(face([0.0, 10_000.0, 10_000.0], 7));
+            view.scene
+                .triangles
+                .push(face([0.0, 10_000.0, 10_000.0], 7));
         }
         view.scene.triangles.push(face([0.0; 3], SUBJECT));
         if dense {
-            view.scene.triangles.extend(
-                (1..LOD_MIN_TRIANGLES).map(|_| face([0.0, 10_000.0, 10_000.0], 7)),
-            );
+            view.scene
+                .triangles
+                .extend((1..LOD_MIN_TRIANGLES).map(|_| face([0.0, 10_000.0, 10_000.0], 7)));
             assert_eq!(view.scene.triangles.len(), LOD_MIN_TRIANGLES + 1);
         }
         view.generation = view.generation.wrapping_add(1);
@@ -4903,7 +4901,11 @@ mod lod_motion_oracle_tests {
                     modifiers,
                 }]
             };
-            let time = if i < 7 { (i + 1) as f64 * 0.016 } else { i as f64 };
+            let time = if i < 7 {
+                (i + 1) as f64 * 0.016
+            } else {
+                i as f64
+            };
             let _ = frame(&mut view, time, events, pending);
             let projection = view.projected.as_ref().expect("painted projection");
             assert_eq!(projection.rect, rect);
