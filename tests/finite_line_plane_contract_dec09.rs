@@ -53,7 +53,10 @@ fn assert_hit(a: P, b: P, origin: P, normal: P, tol: f64, expected: (P, f64)) {
     assert!((t - expected.1).abs() <= 1e-12);
     assert!(norm(sub(*p, reconstructed)) <= 1e-12);
     let residual = dot(normal, sub(*p, origin)).abs() / norm(normal);
-    assert!(residual <= tol, "plane residual: {residual}, tolerance: {tol}");
+    assert!(
+        residual <= tol,
+        "plane residual: {residual}, tolerance: {tol}"
+    );
 }
 
 #[test]
