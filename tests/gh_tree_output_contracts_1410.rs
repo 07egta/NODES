@@ -156,7 +156,7 @@ fn absence_empty_and_invalid_topology_are_distinct() {
     assert!(set.branches.is_empty() && map.branches.is_empty());
     assert!(explode_tree_outputs(&absent, &|| false).unwrap().is_empty());
     assert_eq!(
-        tree_statistics_outputs(&absent, &|| false).unwrap().count,
+        tree_statistics_outputs(&absent, &|| false).unwrap().item_count,
         0
     );
     let empty = Tree {
