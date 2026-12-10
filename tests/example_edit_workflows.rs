@@ -591,7 +591,10 @@ fn beginner_proportion_plinth_analytic_dimensions() {
         };
         assert_eq!(
             triangle_bounds(&[mesh.as_ref()]),
-            [[-width / 2., -depth / 2., 0.], [width / 2., depth / 2., height]]
+            [
+                [-width / 2., -depth / 2., 0.],
+                [width / 2., depth / 2., height]
+            ]
         );
         let report = persistence::mesh_stats(std::slice::from_ref(terminal)).unwrap();
         assert_eq!(report.mesh_count, 1);
