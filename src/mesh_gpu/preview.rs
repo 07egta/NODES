@@ -292,8 +292,8 @@ mod tests {
 
     #[test]
     fn sampling_matches_integer_oracle_including_overflow_boundary() {
-        for len in 0..=256 {
-            for cap in 0..=256 {
+        for len in 0..=256usize {
+            for cap in 0..=256usize {
                 let count = len.min(cap);
                 let expected: Vec<_> = (0..count)
                     .map(|i| i * len.saturating_sub(1) / count.saturating_sub(1).max(1))
