@@ -23,11 +23,7 @@ fn chain(depth: usize) -> Graph {
     add.params.insert("b".into(), 1.);
     graph.nodes = (0..depth)
         .map(|i| {
-            let mut node = if i == 0 {
-                source.clone()
-            } else {
-                add.clone()
-            };
+            let mut node = if i == 0 { source.clone() } else { add.clone() };
             node.id = i as NodeId;
             if i > 0 {
                 node.inputs.insert("a".into(), (i - 1) as NodeId);
