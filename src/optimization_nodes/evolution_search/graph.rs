@@ -1,6 +1,7 @@
 //! Native graph snapshot adapter. The original project is never mutated.
 use super::{
-    Candidate, GenerationSummary, Observation, SearchConfig, SearchReport, observed, search_observed,
+    Candidate, GenerationSummary, Observation, SearchConfig, SearchReport, observed,
+    search_observed,
 };
 use crate::engine::{Evaluation, Evaluator};
 use crate::model::{Graph, NodeId, NodeKind};
@@ -176,8 +177,13 @@ pub fn apply_graph_candidate(
     let mut staged = graph.clone();
     let mut evaluator = Evaluator::default();
     evaluator.set_max_threads(1);
-    let observation =
-        evaluate_candidate(&mut staged, &mut evaluator, problem, &candidate.genes, cancel)?;
+    let observation = evaluate_candidate(
+        &mut staged,
+        &mut evaluator,
+        problem,
+        &candidate.genes,
+        cancel,
+    )?;
     let verified = observed(config, candidate.id, candidate.genes.clone(), observation)?;
     if verified.violation != 0.
         || verified.objectives != candidate.objectives

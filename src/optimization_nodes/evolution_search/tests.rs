@@ -395,16 +395,14 @@ fn observed_graph_progress_and_verified_atomic_adoption() {
     );
     assert_eq!(graph, expected);
     assert!(
-        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| true)
-            .is_err()
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| true).is_err()
     );
     assert_eq!(graph, expected);
     apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| false).unwrap();
     assert_eq!(graph.node(x).unwrap().params["value"], 0.5);
     let applied = graph.clone();
     assert!(
-        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| false)
-            .is_err()
+        apply_graph_candidate(&mut graph, &expected, &problem, &config, best, &|| false).is_err()
     );
     assert_eq!(graph, applied);
 }
