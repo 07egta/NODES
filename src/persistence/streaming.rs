@@ -149,8 +149,8 @@ impl Read for ExactReader<'_> {
             return Ok(0);
         }
         // Allow one sentinel byte to distinguish exact EOF from growing input.
-        let limit = (buffer.len() as u64)
-            .min((self.expected - self.seen).saturating_add(1)) as usize;
+        let limit =
+            (buffer.len() as u64).min((self.expected - self.seen).saturating_add(1)) as usize;
         let n = loop {
             match self.inner.read(&mut buffer[..limit]) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => check_cancel(self.cancel)?,
@@ -158,7 +158,9 @@ impl Read for ExactReader<'_> {
             }
         };
         if n as u64 > self.expected - self.seen || (n == 0 && self.seen != self.expected) {
-            return Err(io::Error::other("読み込み中にファイルの長さが変わりました。"));
+            return Err(io::Error::other(
+                "読み込み中にファイルの長さが変わりました。",
+            ));
         }
         self.seen += n as u64;
         if n != 0 {
@@ -203,7 +205,8 @@ pub fn load_project(
 ) -> Result<Project, String> {
     let io_error = |e: io::Error| e.to_string();
     check_cancel(cancel).map_err(io_error)?;
-    let (mut file, stamp) = SourceStamp::open(path, budget.project_cap() as u64).map_err(io_error)?;
+    let (mut file, stamp) =
+        SourceStamp::open(path, budget.project_cap() as u64).map_err(io_error)?;
     #[derive(Deserialize)]
     struct Header {
         schema_version: u32,
@@ -360,7 +363,9 @@ fn scan_stl(
     let count = u32::from_le_bytes([header[80], header[81], header[82], header[83]]);
     let expected = STL_HEADER as u64 + STL_RECORD as u64 * u64::from(count);
     if count == 0 || expected != stamp.len {
-        return Err(io::Error::other("Binary STL の面数またはファイル長が不正です。"));
+        return Err(io::Error::other(
+            "Binary STL の面数またはファイル長が不正です。",
+        ));
     }
     // The buffer never grows with the input; each iteration processes whole
     // records. No per-facet allocation or retained point/mesh array.
@@ -386,9 +391,8 @@ fn scan_stl(
         for record in chunk.chunks_exact(STL_RECORD) {
             for vertex in record[12..48].chunks_exact(12) {
                 for (axis, bytes) in vertex.chunks_exact(4).enumerate() {
-                    let value = f64::from(f32::from_le_bytes([
-                        bytes[0], bytes[1], bytes[2], bytes[3],
-                    ]));
+                    let value =
+                        f64::from(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
                     if !value.is_finite() || value.abs() > MAX_STL_COORDINATE {
                         return Err(io::Error::other("Binary STL の座標が不正です。"));
                     }
@@ -522,7 +526,9 @@ fn scan_xyz_to(
             break;
         }
         if n > budget.chunk_bytes {
-            return Err(io::Error::other("XYZ の行が I/O チャンク予算を超えています。"));
+            return Err(io::Error::other(
+                "XYZ の行が I/O チャンク予算を超えています。",
+            ));
         }
         line_number += 1;
         let text = std::str::from_utf8(&line)
@@ -610,7 +616,9 @@ mod tests {
             if self.remaining == 0 {
                 return Err(io::Error::other("injected storage failure"));
             }
-            let n = self.inner.write(&bytes[..bytes.len().min(self.remaining)])?;
+            let n = self
+                .inner
+                .write(&bytes[..bytes.len().min(self.remaining)])?;
             self.remaining -= n;
             Ok(n)
         }

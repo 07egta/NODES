@@ -1,8 +1,6 @@
 //! Independent contracts for bounded inspection and ordinary v1 streaming.
 use nodes::model::{Graph, NodeKind};
-use nodes::persistence::streaming::{
-    self, IoBudget, Phase, RawStlSummary, RawXyzSummary,
-};
+use nodes::persistence::streaming::{self, IoBudget, Phase, RawStlSummary, RawXyzSummary};
 use nodes::persistence::{self, Project};
 use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
@@ -109,7 +107,10 @@ fn ordinary_project_bytes_roundtrip_and_stock_parity() {
     assert_eq!(fs::read(&path).unwrap(), expected);
     let actual = streaming::load_project(&path, budget(53), &never, &quiet).unwrap();
     assert_eq!(actual, persistence::load(&path).unwrap());
-    assert!(persistence::same_parameter_bits(&actual.graph, &authored.graph));
+    assert!(persistence::same_parameter_bits(
+        &actual.graph,
+        &authored.graph
+    ));
 
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
     let mut checked = 0;
@@ -156,15 +157,7 @@ fn malformed_and_future_project_never_publish() {
         persistence::load(&path).unwrap_err()
     );
     fs::write(&path, original).unwrap();
-    assert!(
-        streaming::load_project(
-            &path,
-            IoBudget::new(50, 1).unwrap(),
-            &never,
-            &quiet
-        )
-        .is_err()
-    );
+    assert!(streaming::load_project(&path, IoBudget::new(50, 1).unwrap(), &never, &quiet).is_err());
     let stop = Cell::new(false);
     assert!(
         streaming::load_project(&path, budget(50), &|| stop.get(), &|p| {
@@ -185,31 +178,19 @@ fn project_cancel_before_commit_and_byte_cap_keep_old_file() {
     let new = project(100);
     for phase in [Phase::WritingProject, Phase::Staged] {
         let stop = Cell::new(false);
-        let result = streaming::save_project(
-            &path,
-            &new,
-            budget(50),
-            &|| stop.get(),
-            &|p| {
-                if p.phase == phase && p.bytes > 0 {
-                    stop.set(true);
-                }
-            },
-        );
+        let result = streaming::save_project(&path, &new, budget(50), &|| stop.get(), &|p| {
+            if p.phase == phase && p.bytes > 0 {
+                stop.set(true);
+            }
+        });
         assert!(result.is_err());
         assert!(stop.get());
         assert_eq!(fs::read(&path).unwrap(), previous);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
     assert!(
-        streaming::save_project(
-            &path,
-            &new,
-            IoBudget::new(50, 100).unwrap(),
-            &never,
-            &quiet,
-        )
-        .is_err()
+        streaming::save_project(&path, &new, IoBudget::new(50, 100).unwrap(), &never, &quiet,)
+            .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), previous);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
@@ -255,17 +236,11 @@ fn stl_errors_and_cancellation_never_replace_destination() {
     for phase in [Phase::ScanningBinaryStl, Phase::Staged] {
         let stop = Cell::new(false);
         assert!(
-            streaming::copy_binary_stl(
-                &source,
-                &destination,
-                budget(127),
-                &|| stop.get(),
-                &|p| {
-                    if p.phase == phase && p.bytes > 0 {
-                        stop.set(true);
-                    }
-                },
-            )
+            streaming::copy_binary_stl(&source, &destination, budget(127), &|| stop.get(), &|p| {
+                if p.phase == phase && p.bytes > 0 {
+                    stop.set(true);
+                }
+            },)
             .is_err()
         );
         assert!(stop.get());
@@ -282,21 +257,15 @@ fn stl_errors_and_cancellation_never_replace_destination() {
     ] {
         fs::write(&source, malformed).unwrap();
         assert!(
-            streaming::copy_binary_stl(&source, &destination, budget(127), &never, &quiet)
-                .is_err()
+            streaming::copy_binary_stl(&source, &destination, budget(127), &never, &quiet).is_err()
         );
         assert_eq!(fs::read(&destination).unwrap(), b"old destination");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
     }
     fs::write(&source, valid).unwrap();
     assert!(
-        streaming::scan_binary_stl(
-            &source,
-            IoBudget::new(50, 100).unwrap(),
-            &never,
-            &quiet
-        )
-        .is_err()
+        streaming::scan_binary_stl(&source, IoBudget::new(50, 100).unwrap(), &never, &quiet)
+            .is_err()
     );
     streaming::copy_binary_stl(&source, &destination, budget(127), &never, &quiet).unwrap();
     assert_eq!(fs::read(&source).unwrap(), fs::read(&destination).unwrap());
@@ -340,9 +309,7 @@ fn xyz_bad_lines_invalid_utf8_and_cancel_keep_old_file() {
         vec![b' '; 51],
     ] {
         fs::write(&source, bad).unwrap();
-        assert!(
-            streaming::copy_xyz(&source, &destination, budget(50), &never, &quiet).is_err()
-        );
+        assert!(streaming::copy_xyz(&source, &destination, budget(50), &never, &quiet).is_err());
         assert_eq!(fs::read(&destination).unwrap(), b"old destination");
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
     }
@@ -391,15 +358,14 @@ fn growing_source_is_rejected_before_publication() {
         };
         match phase {
             Phase::ScanningBinaryStl => assert!(
-                streaming::copy_binary_stl(path, &destination, budget(50), &never, &grow)
-                    .is_err()
+                streaming::copy_binary_stl(path, &destination, budget(50), &never, &grow).is_err()
             ),
-            Phase::ScanningXyz => assert!(
-                streaming::copy_xyz(path, &destination, budget(50), &never, &grow).is_err()
-            ),
-            Phase::ReadingProject => assert!(
-                streaming::load_project(path, budget(50), &never, &grow).is_err()
-            ),
+            Phase::ScanningXyz => {
+                assert!(streaming::copy_xyz(path, &destination, budget(50), &never, &grow).is_err())
+            }
+            Phase::ReadingProject => {
+                assert!(streaming::load_project(path, budget(50), &never, &grow).is_err())
+            }
             _ => unreachable!(),
         }
         assert!(modified.get());
@@ -492,7 +458,14 @@ fn peak_kib() -> Option<u64> {
     if !output.status.success() {
         return None;
     }
-    Some(String::from_utf8(output.stdout).ok()?.trim().parse::<u64>().ok()? / 1024)
+    Some(
+        String::from_utf8(output.stdout)
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()?
+            / 1024,
+    )
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -517,14 +490,16 @@ fn sample(mode: &str, input: &Path, output: &Path) -> serde_json::Value {
             peak = peak_kib();
             let expected = persistence::load(input).unwrap();
             assert_eq!(actual, expected);
-            assert!(persistence::same_parameter_bits(&actual.graph, &expected.graph));
+            assert!(persistence::same_parameter_bits(
+                &actual.graph,
+                &expected.graph
+            ));
         }
         "project_save_reference" | "project_save_stream" => {
             let document = persistence::load(input).unwrap();
             started = Instant::now();
             if mode.ends_with("stream") {
-                streaming::save_project(output, &document, budget(65_536), &never, &quiet)
-                    .unwrap();
+                streaming::save_project(output, &document, budget(65_536), &never, &quiet).unwrap();
             } else {
                 persistence::save(output, &document).unwrap();
             }
@@ -607,7 +582,10 @@ fn measure_pair(label: &str, modes: [&str; 2], input: &Path, output: &Path) {
             );
             let data = stdout
                 .lines()
-                .find_map(|line| line.split_once("NODES_STREAM_SAMPLE ").map(|(_, data)| data))
+                .find_map(|line| {
+                    line.split_once("NODES_STREAM_SAMPLE ")
+                        .map(|(_, data)| data)
+                })
                 .expect("child sample");
             let value: serde_json::Value = serde_json::from_str(data).unwrap();
             println!("NODES_STREAM_RAW {label} {value}");
