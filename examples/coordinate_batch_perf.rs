@@ -68,8 +68,15 @@ unsafe impl GlobalAlloc for Counting {
 #[cfg(target_os = "linux")]
 fn peak_rss_bytes() -> Option<usize> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let value = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?;
-    value.split_whitespace().next()?.parse::<usize>().ok()?.checked_mul(1024)
+    let value = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?;
+    value
+        .split_whitespace()
+        .next()?
+        .parse::<usize>()
+        .ok()?
+        .checked_mul(1024)
 }
 
 #[cfg(windows)]
@@ -97,11 +104,7 @@ fn peak_rss_bytes() -> Option<usize> {
     #[link(name = "psapi")]
     unsafe extern "system" {
         #[link_name = "GetProcessMemoryInfo"]
-        fn get_process_memory_info(
-            process: *mut c_void,
-            counters: *mut Counters,
-            cb: u32,
-        ) -> i32;
+        fn get_process_memory_info(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
     }
     let cb = u32::try_from(std::mem::size_of::<Counters>()).ok()?;
     let mut counters = Counters {
@@ -169,7 +172,10 @@ fn main() {
     TRACK.store(false, Relaxed);
     let measured = measured.unwrap();
     assert_eq!(assert_bits(&measured, &expected), hash);
-    assert_eq!(LIVE.load(Relaxed), measured.capacity() * std::mem::size_of::<f64>());
+    assert_eq!(
+        LIVE.load(Relaxed),
+        measured.capacity() * std::mem::size_of::<f64>()
+    );
     let peak_rss = peak_rss_bytes();
 
     #[cfg(target_arch = "x86_64")]
