@@ -18,11 +18,7 @@ fn assert_tool_copy(tool: &str, label: &str, tip: &str) {
 fn japanese_toolbar_distinguishes_canvas_grid_and_minimap() {
     assert_tool_copy("Grid", "グリッド", "キャンバスのグリッドを切り替える");
     assert_tool_copy("Map", "ミニマップ", "キャンバスのミニマップを切り替える");
-    assert_tool_copy(
-        "Cube",
-        "3D",
-        "3D プレビューと設定パネルの表示を切り替える",
-    );
+    assert_tool_copy("Cube", "3D", "3D プレビューと設定パネルの表示を切り替える");
     assert_tool_copy(
         "Library",
         "ライブラリ",
