@@ -82,11 +82,7 @@ fn equal_formulas_on_different_nodes_share_no_variable_state() {
         evaluation.outputs[&second].as_ref().unwrap().branches[&vec![0]][0],
         Value::Number(25.)
     );
-    graph
-        .node_mut(first)
-        .unwrap()
-        .params
-        .insert("x".into(), 7.);
+    graph.node_mut(first).unwrap().params.insert("x".into(), 7.);
     let evaluation = evaluator.evaluate(&graph, &|| false);
     assert_eq!(
         evaluation.outputs[&first].as_ref().unwrap().branches[&vec![0]][0],
