@@ -93,7 +93,9 @@ fn fixture(branches: usize, total: usize) -> Result<Tree, String> {
         branches: (0..branches)
             .map(|b| {
                 let len = branch_len(b, branches, total);
-                let values = (next..next + len).map(|n| Value::Number(n as f64)).collect();
+                let values = (next..next + len)
+                    .map(|n| Value::Number(n as f64))
+                    .collect();
                 next += len;
                 (vec![7, b as u32], values)
             })
@@ -277,7 +279,9 @@ fn main() -> Result<(), String> {
                 ("duplicate_data", NodeKind::DuplicateData),
                 ("repeat_data", NodeKind::RepeatData),
             ] {
-                measure(name, branches, total, 1, || duplicate(black_box(&tree), kind))?;
+                measure(name, branches, total, 1, || {
+                    duplicate(black_box(&tree), kind)
+                })?;
             }
         }
     }
