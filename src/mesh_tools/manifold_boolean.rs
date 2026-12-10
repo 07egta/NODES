@@ -1,4 +1,6 @@
 //! Strict f64 triangle-mesh booleans using manifold-rust.
+//! A canonical empty result (no vertices or triangles) can be used as an
+//! operand of a later Boolean.
 use crate::engine::{cancelled, validate_mesh};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 use manifold_rust::manifold::Manifold;
@@ -24,13 +26,41 @@ pub(crate) fn apply(
     {
         return Err("メッシュを簡略化して、合計の三角形を8,192以下にしてください。".into());
     }
-    let origin = *left.vertices.first().ok_or("入力Aのメッシュが空です。")?;
-    let left = import(left, origin, "A", cancel)?;
-    let right = import(right, origin, "B", cancel)?;
-    cancelled(cancel)?;
-    // Strict mode admits closed, consistently oriented meshes. An invalid
-    // operand receives an error above instead of being reinterpreted as soup.
-    let result = left.boolean_with_engine(&right, op, BooleanEngine::Exact);
+    let left_empty = left.vertices.is_empty() && left.triangles.is_empty();
+    let right_empty = right.vertices.is_empty() && right.triangles.is_empty();
+    let (result, origin) = if left_empty || right_empty {
+        if left_empty && right_empty {
+            return Ok(Mesh::default());
+        }
+        // Validate the other operand even if the identity returns empty.
+        // A point-only mesh is not a canonical empty solid.
+        let (other, name) = if left_empty {
+            (right, "B")
+        } else {
+            (left, "A")
+        };
+        let origin = *other
+            .vertices
+            .first()
+            .ok_or_else(|| format!("入力{name}のメッシュが空です。"))?;
+        let other = import(other, origin, name, cancel)?;
+        if matches!(op, OpType::Intersect) || left_empty && matches!(op, OpType::Subtract) {
+            cancelled(cancel)?;
+            return Ok(Mesh::default());
+        }
+        // Keep the existing native mesh decoder, even for a set identity.
+        (other, origin)
+    } else {
+        let origin = *left.vertices.first().ok_or("入力Aのメッシュが空です。")?;
+        let left = import(left, origin, "A", cancel)?;
+        let right = import(right, origin, "B", cancel)?;
+        cancelled(cancel)?;
+        // Strict mode validates each closed operand before computing a result.
+        (
+            left.boolean_with_engine(&right, op, BooleanEngine::Exact),
+            origin,
+        )
+    };
     cancelled(cancel)?;
     if result.status() != Error::NoError {
         return Err(format!(
@@ -98,4 +128,84 @@ fn import(
         ));
     }
     Ok(solid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tetrahedron(x: f64) -> Mesh {
+        Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        }
+    }
+
+    #[test]
+    fn empty_intersection_composes_with_later_boolean_operations() {
+        let (a, disjoint) = (tetrahedron(0.), tetrahedron(4.));
+        let stop = &|| false;
+        let empty = apply(&a, &disjoint, 2., stop).unwrap();
+        assert_eq!(empty, Mesh::default());
+
+        for (left, right, op) in [(&empty, &a, 0.), (&a, &empty, 0.), (&a, &empty, 1.)] {
+            let unchanged = apply(left, right, op, stop).unwrap();
+            assert_eq!(unchanged.triangles.len(), a.triangles.len());
+            assert_eq!(unchanged.vertices.len(), a.vertices.len());
+            assert!(a.vertices.iter().all(|p| unchanged.vertices.contains(p)));
+            for face in unchanged.triangles {
+                let mapped = face.map(|i| {
+                    a.vertices
+                        .iter()
+                        .position(|p| *p == unchanged.vertices[i as usize])
+                        .unwrap() as u32
+                });
+                assert!(a.triangles.iter().any(|t| {
+                    mapped == *t || mapped == [t[1], t[2], t[0]] || mapped == [t[2], t[0], t[1]]
+                }));
+            }
+        }
+        assert_eq!(apply(&empty, &a, 1., stop), Ok(empty.clone()));
+        assert_eq!(apply(&empty, &a, 2., stop), Ok(empty.clone()));
+        assert_eq!(apply(&a, &empty, 2., stop), Ok(empty.clone()));
+        for op in [0., 1., 2.] {
+            assert_eq!(apply(&empty, &empty, op, stop), Ok(empty.clone()));
+        }
+    }
+
+    #[test]
+    fn empty_operand_does_not_hide_other_invalid_input_or_cancellation() {
+        let empty = Mesh::default();
+        let valid = tetrahedron(0.);
+        let mut open = valid.clone();
+        open.triangles.pop();
+        let mut mismatched = valid.clone();
+        mismatched.triangles[0].swap(1, 2);
+        let points = Mesh {
+            vertices: vec![[0.; 3]],
+            triangles: Vec::new(),
+        };
+        let no_vertices = Mesh {
+            vertices: Vec::new(),
+            triangles: vec![[0, 1, 2]],
+        };
+        let too_large = Mesh {
+            vertices: valid.vertices.clone(),
+            triangles: vec![[0, 2, 1]; MAX_OPERAND_TRIANGLES + 1],
+        };
+        for bad in [open, mismatched, points, no_vertices] {
+            for op in [0., 1., 2.] {
+                assert!(apply(&bad, &empty, op, &|| false).is_err());
+                assert!(apply(&empty, &bad, op, &|| false).is_err());
+            }
+        }
+        assert!(
+            apply(&empty, &too_large, 0., &|| false)
+                .unwrap_err()
+                .contains("8,192")
+        );
+        assert!(apply(&empty, &valid, 0., &|| true).is_err());
+        assert!(apply(&empty, &empty, 0., &|| true).is_err());
+        assert!(apply(&empty, &empty, 3., &|| false).is_err());
+    }
 }

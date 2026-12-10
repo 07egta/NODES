@@ -1017,6 +1017,25 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Support candidates for overhangs (`gh_params_mesh`), appended.
+    MeshSupportColumns,
+    // Curve torsion and surface U/V transpose, appended.
+    CurveTorsion,
+    SurfaceTranspose,
+    // Trim by another B-rep's face (extended surface), appended.
+    ExactTrimByFace,
+    // Hollow a solid while opening several faces, appended.
+    ExactShellMulti,
+    // Trim two one-face sheets by each other, appended.
+    ExactMutualTrim,
+    // Woven ribbon surfaces (Loom), appended.
+    Weave,
+    // Planar B-rep import from Rhino `.3dm`, appended.
+    Exact3dmImport,
+    // Trim by another B-rep's face while keeping several picked regions, appended.
+    ExactTrimRegions,
+    // Trim by a planar curve swept along a direction (its plane normal by default), appended.
+    ExactTrimByCurve,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1028,6 +1047,30 @@ impl NodeKind {
             (Self::ClosestPoint, "targets") => "queries",
             _ => key,
         }
+    }
+
+    /// Legacy names of kinds that the library now offers under one canonical node.
+    /// They stay in the enum (and keep computing as before) so saved `.morph` files
+    /// load unchanged, but the shelf, search and suggestions no longer offer them.
+    /// Canonical targets: TPMS lattice (Schwarz P/D), Implicit blend (smooth union),
+    /// Scientific Pareto indices (2 or more objectives).
+    pub fn is_library_alias(self) -> bool {
+        matches!(
+            self,
+            Self::ImplicitSchwarzP
+                | Self::ImplicitSchwarzD
+                | Self::ImplicitSmoothUnion
+                | Self::OptParetoIndices
+        )
+    }
+
+    /// The node kinds offered in the library, in `all()` order without the aliases.
+    pub fn library() -> Vec<Self> {
+        Self::all()
+            .iter()
+            .copied()
+            .filter(|kind| !kind.is_library_alias())
+            .collect()
     }
 
     pub fn all() -> &'static [Self] {
@@ -1839,6 +1882,16 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::MeshSupportColumns,
+            Self::CurveTorsion,
+            Self::SurfaceTranspose,
+            Self::ExactTrimByFace,
+            Self::ExactShellMulti,
+            Self::ExactMutualTrim,
+            Self::Weave,
+            Self::Exact3dmImport,
+            Self::ExactTrimRegions,
+            Self::ExactTrimByCurve,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2436,6 +2489,24 @@ impl NodeKind {
                 };
                 &SPEC
             }
+            Self::Weave => {
+                static SPEC: NodeSpec = NodeSpec {
+                    label: "曲面編み",
+                    category: "立体",
+                    description: "帯を編み込んだ曲面を生成します。形: 1 花器、2 シェル、3 リング。",
+                    keywords: "weave woven 曲面編み 編み 編み目",
+                    inputs: &[
+                        i("form", "形 (1:花器 2:シェル 3:リング)", 1., 1., 3.),
+                        i("pairs", "帯の組数", 7., 4., 10.),
+                        i("twist", "ねじり", 61., -140., 140.),
+                        n("opening", "開口", 0.43, 0.22, 0.73, 0.01),
+                        i("seed", "シード", 17., 1., 999.),
+                        i("family", "帯の方向 (0:縦 1:横)", 0., 0., 1.),
+                    ],
+                    output: DataType::Mesh,
+                };
+                &SPEC
+            }
             Self::Output => {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "出力",
@@ -2700,6 +2771,94 @@ impl Graph {
             }
         }
     }
+    /// Remove a canvas selection atomically. Deletion normally only removes
+    /// edges, but removing a duplicate named sender can expose a hidden edge.
+    pub fn remove_nodes_checked(&mut self, ids: &BTreeSet<NodeId>) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if !self
+            .nodes
+            .iter()
+            .any(|node| node.kind == NodeKind::RemoteSend && ids.contains(&node.id))
+        {
+            self.nodes.retain(|node| !ids.contains(&node.id));
+            for node in &mut self.nodes {
+                node.inputs.retain(|_, source| !ids.contains(source));
+                if let Some(baked) = &mut node.baked {
+                    baked.inputs.retain(|_, source| !ids.contains(source));
+                }
+            }
+            return Ok(());
+        }
+
+        fn take_links(
+            links: &mut BTreeMap<String, NodeId>,
+            ids: &BTreeSet<NodeId>,
+        ) -> Vec<(String, NodeId)> {
+            let mut removed = Vec::new();
+            links.retain(|key, source| {
+                if ids.contains(source) {
+                    removed.push((key.clone(), *source));
+                    false
+                } else {
+                    true
+                }
+            });
+            removed
+        }
+
+        // Move removed nodes rather than cloning them (a baked node can be large).
+        // Journal only links that are actually disconnected from surviving nodes.
+        let mut removed = Vec::new();
+        let mut links = Vec::new();
+        let mut surviving = Vec::with_capacity(self.nodes.len());
+        for (index, mut node) in std::mem::take(&mut self.nodes).into_iter().enumerate() {
+            if ids.contains(&node.id) {
+                removed.push((index, node));
+                continue;
+            }
+            let normal = take_links(&mut node.inputs, ids);
+            let baked = node
+                .baked
+                .as_mut()
+                .map_or_else(Vec::new, |baked| take_links(&mut baked.inputs, ids));
+            if !normal.is_empty() || !baked.is_empty() {
+                links.push((surviving.len(), normal, baked));
+            }
+            surviving.push(node);
+        }
+        self.nodes = surviving;
+        let Err(error) = self.topological_order() else {
+            return Ok(());
+        };
+
+        for (index, normal, baked) in links {
+            let node = &mut self.nodes[index];
+            node.inputs.extend(normal);
+            if let Some(value) = &mut node.baked {
+                value.inputs.extend(baked);
+            }
+        }
+        let mut surviving = std::mem::take(&mut self.nodes).into_iter();
+        let mut removed = removed.into_iter().peekable();
+        let old_len = surviving.len() + removed.len();
+        self.nodes.reserve(old_len);
+        for index in 0..old_len {
+            if removed
+                .peek()
+                .is_some_and(|(old_index, _)| *old_index == index)
+            {
+                if let Some((_, node)) = removed.next() {
+                    self.nodes.push(node);
+                }
+            } else if let Some(node) = surviving.next() {
+                self.nodes.push(node);
+            }
+        }
+        Err(error)
+    }
+
     pub fn connect(&mut self, from: NodeId, to: NodeId, input: &str) -> Result<(), String> {
         let source = self
             .node(from)
@@ -2773,10 +2932,74 @@ impl Graph {
             .map(|n| n.id)
             .collect()
     }
+    /// The numeric contract a Number node should use while the user edits it.
+    ///
+    /// Every wire leaving `number_id` must end at a static Number input with
+    /// a scalar default. All those inputs must agree on `(min, max, step, integer)`.
+    /// The agreed `(min, max, step, integer)` is copied onto the Number's own
+    /// `value` spec, so callers keep reading and writing `params["value"]`.
+    /// Definitions with instance-dependent ports, ambiguous fanout and
+    /// unconnected Numbers keep the Number's generic range. This only
+    /// constrains edits; loaded values are left untouched.
+    pub fn number_control_spec(&self, number_id: NodeId) -> Option<InputSpec> {
+        let number = self.node(number_id)?;
+        if number.kind != NodeKind::Number {
+            return None;
+        }
+        let own = number
+            .kind
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "value")?;
+        let mut agreed: Option<InputSpec> = None;
+        for node in &self.nodes {
+            for (key, source) in &node.inputs {
+                if *source != number_id {
+                    continue;
+                }
+                // Cluster ports and Script inputs depend on the instance
+                // definition, not on `NodeKind::spec()`.
+                if matches!(node.kind, NodeKind::Cluster | NodeKind::Script) {
+                    return None;
+                }
+                let key = node.kind.canonical_input_key(key);
+                let spec = node.kind.spec().inputs.iter().find(|s| s.key == key)?;
+                // Required connected lists have no scalar default: their
+                // placeholder zero bounds are not an editable Number range.
+                if spec.kind != DataType::Number || spec.default.is_none() {
+                    return None;
+                }
+                match agreed {
+                    Some(previous)
+                        if previous.min != spec.min
+                            || previous.max != spec.max
+                            || previous.step != spec.step
+                            || previous.integer != spec.integer =>
+                    {
+                        return None;
+                    }
+                    Some(_) => {}
+                    None => agreed = Some(*spec),
+                }
+            }
+        }
+        agreed.map(|contract| InputSpec {
+            min: contract.min,
+            max: contract.max,
+            step: contract.step,
+            integer: contract.integer,
+            ..*own
+        })
+    }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_cancel(&|| false)
+    }
+
+    pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         self.topological_order()?;
         crate::annotations::validate(self)?;
-        crate::baked::validate(self)?;
+        crate::baked::validate(self, cancel)?;
         crate::cluster::validate_graph(self)
     }
     pub fn topological_order(&self) -> Result<Vec<NodeId>, String> {
@@ -3061,6 +3284,27 @@ mod tests {
         assert!(g.validate().is_err());
     }
     #[test]
+    fn merged_legacy_kinds_load_from_saved_names_but_leave_the_library() {
+        let merged = [
+            ("implicit_schwarz_p", NodeKind::TpmsLattice),
+            ("implicit_schwarz_d", NodeKind::TpmsLattice),
+            ("implicit_smooth_union", NodeKind::ImplicitBlend),
+            ("opt_pareto_indices", NodeKind::ScientificParetoIndices),
+        ];
+        let library = NodeKind::library();
+        for (saved, canonical) in merged {
+            let kind: NodeKind = serde_json::from_str(&format!("\"{saved}\"")).unwrap();
+            assert!(kind.is_library_alias(), "{saved}");
+            assert!(!library.contains(&kind), "{saved}");
+            assert!(library.contains(&canonical), "{saved}");
+            assert_eq!(
+                serde_json::to_string(&kind).unwrap(),
+                format!("\"{saved}\"")
+            );
+        }
+        assert_eq!(library.len() + merged.len(), NodeKind::all().len());
+    }
+    #[test]
     fn metadata_and_defaults_cover_every_node() {
         let mut g = Graph::default();
         for kind in NodeKind::all() {
@@ -3074,5 +3318,188 @@ mod tests {
             }
         }
         assert!(g.validate().is_ok());
+    }
+    #[test]
+    fn number_control_spec_uses_one_unambiguous_numeric_consumer() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        g.connect(number, shell, "wall").unwrap();
+        let wall = NodeKind::BioCoiledShell
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "wall")
+            .unwrap();
+        let own = NodeKind::Number
+            .spec()
+            .inputs
+            .iter()
+            .find(|spec| spec.key == "value")
+            .unwrap();
+        let control = g.number_control_spec(number).unwrap();
+        assert_eq!(control.key, "value");
+        assert_eq!(control.label, own.label);
+        assert_eq!(control.kind, own.kind);
+        assert_eq!(control.default, own.default);
+        assert_eq!(
+            (control.min, control.max, control.step, control.integer),
+            (wall.min, wall.max, wall.step, wall.integer)
+        );
+    }
+    #[test]
+    fn number_control_spec_accepts_identical_contracts_from_two_consumers() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let first = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        let second = g.add(NodeKind::BioCoiledShell, [520., 0.]).unwrap();
+        g.connect(number, first, "wall").unwrap();
+        g.connect(number, second, "wall").unwrap();
+        assert_eq!(
+            g.number_control_spec(number).map(|spec| spec.key),
+            Some("value")
+        );
+    }
+    #[test]
+    fn number_control_spec_rejects_conflicting_numeric_contracts() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::BioCoiledShell, [260., 0.]).unwrap();
+        g.connect(number, shell, "wall").unwrap();
+        g.connect(number, shell, "turns").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+        // Integer and non-integer ports are a conflict even when ranges overlap.
+        let other = g.add(NodeKind::BioCoiledShell, [520., 0.]).unwrap();
+        g.connect(number, other, "ribs").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+    }
+    #[test]
+    fn number_control_ignores_placeholder_bounds_of_required_number_lists() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let shell = g.add(NodeKind::ExactShellMulti, [240., 0.]).unwrap();
+        let trim = g.add(NodeKind::ExactTrimRegions, [480., 0.]).unwrap();
+
+        g.connect(number, trim, "face").unwrap();
+        let trim_control = g.number_control_spec(number).unwrap();
+        assert_eq!(trim_control.min, 0.);
+        assert_eq!(trim_control.max, 100_000.);
+        assert!(trim_control.integer);
+
+        g.connect(number, shell, "faces").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let list_number = g.add(NodeKind::Number, [0., 120.]).unwrap();
+        g.connect(list_number, shell, "faces").unwrap();
+        assert!(g.number_control_spec(list_number).is_none());
+        assert_eq!(g.number_control_spec(number).unwrap().max, 100_000.);
+    }
+
+    #[test]
+    fn number_control_spec_requires_a_consumer() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let unrelated = g.add(NodeKind::Sphere, [260., 0.]).unwrap();
+        assert!(g.number_control_spec(number).is_none());
+        assert!(g.number_control_spec(unrelated).is_none());
+    }
+    #[test]
+    fn number_control_spec_rejects_dynamic_or_unknown_input_ports() {
+        let mut g = Graph::default();
+        let number = g.add(NodeKind::Number, [0., 0.]).unwrap();
+        let cluster = g.add(NodeKind::Cluster, [260., 0.]).unwrap();
+        g.connect(number, cluster, "in0").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let script = g.add(NodeKind::Script, [520., 0.]).unwrap();
+        g.connect(number, script, "a").unwrap();
+        assert!(g.number_control_spec(number).is_none());
+
+        let mut unknown = Graph::default();
+        let number = unknown.add(NodeKind::Number, [0., 0.]).unwrap();
+        let sphere = unknown.add(NodeKind::Sphere, [260., 0.]).unwrap();
+        unknown
+            .node_mut(sphere)
+            .unwrap()
+            .inputs
+            .insert("missing".into(), number);
+        assert!(unknown.number_control_spec(number).is_none());
+    }
+}
+
+#[cfg(test)]
+mod checked_delete_tests {
+    use super::*;
+
+    #[test]
+    fn revealing_a_hidden_cycle_rolls_back_the_whole_deletion() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let sender = graph.add(NodeKind::RemoteSend, [0., 0.])?;
+        let duplicate = graph.add(NodeKind::RemoteSend, [200., 0.])?;
+        let receiver = graph.add(NodeKind::RemoteReceive, [0., 100.])?;
+        let add = graph.add(NodeKind::Add, [200., 100.])?;
+        let source = graph.add(NodeKind::Number, [0., 200.])?;
+        let baked = graph.add(NodeKind::Add, [200., 200.])?;
+        for id in [sender, duplicate, receiver] {
+            graph
+                .node_mut(id)
+                .ok_or("無線ノードが見つかりません。")?
+                .script = "測定".into();
+        }
+        graph.connect(receiver, add, "a")?;
+        graph.connect(add, sender, "value")?;
+        graph.connect(source, add, "b")?;
+        graph.connect(source, baked, "a")?;
+        graph.bake_node(baked, &Tree::single(Value::Number(3.)))?;
+        graph.nodes.reverse();
+        let before = graph.clone();
+        let ids = BTreeSet::from([source, duplicate]);
+        let rejected = graph.remove_nodes_checked(&ids);
+        assert!(rejected.is_err_and(|error| error.contains("循環")));
+        assert_eq!(
+            graph, before,
+            "removed nodes, order and normal/baked edges must be restored"
+        );
+        graph.validate()?;
+
+        // Valid as one batch: deleting the receiver removes both the visible
+        // feedback path and the hidden edge that would otherwise become active.
+        graph.remove_nodes_checked(&BTreeSet::from([source, duplicate, receiver]))?;
+        assert!(
+            [source, duplicate, receiver]
+                .iter()
+                .all(|&id| graph.node(id).is_none())
+        );
+        let add = graph.node(add).ok_or("加算ノードが見つかりません。")?;
+        assert!(add.inputs.is_empty());
+        let baked = graph
+            .node(baked)
+            .and_then(|node| node.baked.as_ref())
+            .ok_or("固定値が見つかりません。")?;
+        assert!(baked.inputs.is_empty());
+        graph.validate()
+    }
+
+    #[test]
+    fn ordinary_batch_removal_keeps_unrelated_nodes_and_edges_in_order() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.])?;
+        let deleted = graph.add(NodeKind::Number, [0., 100.])?;
+        let last = graph.add(NodeKind::Add, [200., 0.])?;
+        graph.connect(first, last, "a")?;
+        graph.connect(deleted, last, "b")?;
+        graph.remove_nodes_checked(&BTreeSet::from([deleted, graph.next_id]))?;
+        assert_eq!(
+            graph.nodes.iter().map(|node| node.id).collect::<Vec<_>>(),
+            [first, last]
+        );
+        assert_eq!(
+            graph
+                .node(last)
+                .ok_or("加算ノードが見つかりません。")?
+                .inputs,
+            BTreeMap::from([("a".into(), first)])
+        );
+        graph.validate()
     }
 }

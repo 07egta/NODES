@@ -35,16 +35,20 @@ impl GuiArgs {
                 Some("--software-rendering") => result.software = true,
                 Some("--compact-window") => result.compact = true,
                 Some("--screenshot") => {
-                    result.screenshot = Some(PathBuf::from(
-                        args.next().ok_or("--screenshot requires a path")?,
-                    ));
+                    let path = args
+                        .next()
+                        .filter(|path| {
+                            !path.is_empty() && !path.as_encoded_bytes().starts_with(b"--")
+                        })
+                        .ok_or("--screenshot requires an output path")?;
+                    result.screenshot = Some(PathBuf::from(path));
                 }
                 _ if Path::new(arg)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("morph")) =>
                 {
-                    if result.open_file.is_none() {
-                        result.open_file = Some(PathBuf::from(arg));
+                    if result.open_file.replace(PathBuf::from(arg)).is_some() {
+                        return Err("Only one .morph project may be opened at launch".into());
                     }
                 }
                 _ => return Err(format!("Unknown GUI argument: {}", arg.to_string_lossy())),
@@ -326,6 +330,35 @@ mod tests {
     }
 
     #[test]
+    fn explorer_launch_argument_fixtures() {
+        // Each element is an OS argument, not a shell-joined or whitespace-split command.
+        for path in [
+            r"C:\Users\Taro\Documents\日本語 作品.morph",
+            r"C:\Users\Taro\Documents\space in name.MORPH",
+            r"\\server\共有 フォルダー\作品.morph",
+            "存在しない 作品.morph",
+        ] {
+            let parsed = GuiArgs::parse(&args(&[path])).unwrap();
+            assert_eq!(parsed.open_file.as_deref(), Some(Path::new(path)));
+        }
+        let parsed = GuiArgs::parse(&args(&[
+            "--compact-window",
+            r"C:\作品 フォルダー\サンプル.morph",
+            "--software-rendering",
+        ]))
+        .unwrap();
+        assert!(parsed.compact && parsed.software);
+        assert_eq!(
+            parsed.open_file.as_deref(),
+            Some(Path::new(r"C:\作品 フォルダー\サンプル.morph"))
+        );
+        assert!(GuiArgs::parse(&args(&["first.morph", "second.morph"])).is_err());
+        assert!(GuiArgs::parse(&args(&["first.morph", "unsupported.step"])).is_err());
+        assert!(GuiArgs::parse(&args(&["--unknown-option", "first.morph"])).is_err());
+        assert!(GuiArgs::parse(&args(&[""])).is_err());
+    }
+
+    #[test]
     fn screenshot_argument_is_not_a_project() {
         let options = GuiArgs::parse(&args(&["--screenshot", "output.morph"])).unwrap();
         assert!(options.open_file.is_none());
@@ -335,6 +368,32 @@ mod tests {
         );
         assert!(GuiArgs::parse(&args(&["--screenshot"])).is_err());
         assert!(GuiArgs::parse(&args(&["--unknown"])).is_err());
+    }
+
+    #[test]
+    fn screenshot_does_not_consume_a_following_option_as_its_path() {
+        for invalid in [
+            ["--screenshot", "--software-rendering"],
+            ["--screenshot", "--compact-window"],
+            ["--screenshot", ""],
+        ] {
+            assert!(GuiArgs::parse(&args(&invalid)).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn screenshot_path_keeps_software_and_compact_options() {
+        for path in ["保存 画像.png", "./--proof.png"] {
+            let options = GuiArgs::parse(&args(&[
+                "--screenshot",
+                path,
+                "--software-rendering",
+                "--compact-window",
+            ]))
+            .unwrap();
+            assert_eq!(options.screenshot.as_deref(), Some(Path::new(path)));
+            assert!(options.software && options.compact);
+        }
     }
 
     #[test]

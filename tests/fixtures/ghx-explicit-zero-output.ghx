@@ -1,0 +1,87 @@
+<?xml version='1.0' encoding='utf-8'?>
+<Archive name="Root">
+  <chunks count="1">
+    <chunk name="Definition">
+      <items count="0" />
+      <chunks count="1">
+        <chunk name="DefinitionObjects">
+          <items count="1">
+            <item name="ObjectCount">2</item>
+          </items>
+          <chunks count="2">
+            <chunk name="Object" index="0">
+              <items count="2">
+                <item name="GUID">abcdef01-9217-4af0-b120-000000000065</item>
+                <item name="Name">Original sink without outputs</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="1">
+                    <item name="InstanceGuid">abcdef01-9217-4af0-b120-000000000014</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="ParameterData">
+                      <items count="2">
+                        <item name="InputCount">0</item>
+                        <item name="OutputCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+            <chunk name="Object" index="1">
+              <items count="2">
+                <item name="GUID">3581f42a-9592-4549-bd6b-1c0fc39d067b</item>
+                <item name="Name">Point</item>
+              </items>
+              <chunks count="1">
+                <chunk name="Container">
+                  <items count="1">
+                    <item name="InstanceGuid">abcdef01-9217-4af0-b120-000000000004</item>
+                  </items>
+                  <chunks count="4">
+                    <chunk name="param_input" index="0">
+                      <items count="4">
+                        <item name="InstanceGuid">abcdef01-9217-4af0-b120-00000000000a</item>
+                        <item name="Name">X</item>
+                        <item name="SourceCount">1</item>
+                        <item name="Source" index="0">abcdef01-9217-4af0-b120-000000000014</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>
+                    <chunk name="param_input" index="1">
+                      <items count="3">
+                        <item name="InstanceGuid">abcdef01-9217-4af0-b120-00000000000b</item>
+                        <item name="Name">Y</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>
+                    <chunk name="param_input" index="2">
+                      <items count="3">
+                        <item name="InstanceGuid">abcdef01-9217-4af0-b120-00000000000c</item>
+                        <item name="Name">Z</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>
+                    <chunk name="param_output" index="0">
+                      <items count="3">
+                        <item name="InstanceGuid">abcdef01-9217-4af0-b120-00000000000f</item>
+                        <item name="Name">Point</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="0" />
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+          </chunks>
+        </chunk>
+      </chunks>
+    </chunk>
+  </chunks>
+</Archive>

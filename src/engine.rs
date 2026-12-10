@@ -218,15 +218,48 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-        let removed: Vec<_> = self
-            .cache
-            .keys()
-            .copied()
-            .filter(|id| !existing.contains(id))
-            .collect();
-        for id in removed {
-            self.remove_cached(id);
+        // The graph was validated above. Avoid building a membership tree and
+        // walking all cached IDs when the graph stores a contiguous ID range.
+        // Sparse ordered IDs can be merged with the ordered cache keys instead.
+        if !self.cache.is_empty() {
+            let removed: Vec<_> = if let (Some(first), Some(last)) =
+                (graph.nodes.first(), graph.nodes.last())
+                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            {
+                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
+                    self.cache
+                        .range(..first.id)
+                        .chain(self.cache.range((
+                            std::ops::Bound::Excluded(last.id),
+                            std::ops::Bound::Unbounded,
+                        )))
+                        .map(|(&id, _)| id)
+                        .collect()
+                } else {
+                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
+                    self.cache
+                        .keys()
+                        .copied()
+                        .filter(|&id| {
+                            while nodes.peek().is_some_and(|&current| current < id) {
+                                let _ = nodes.next();
+                            }
+                            nodes.peek().copied() != Some(id)
+                        })
+                        .collect()
+                }
+            } else {
+                // Empty or reordered imported graphs retain the exact old path.
+                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+                self.cache
+                    .keys()
+                    .copied()
+                    .filter(|id| !existing.contains(id))
+                    .collect()
+            };
+            for id in removed {
+                self.remove_cached(id);
+            }
         }
         self.cluster_keys.begin(graph);
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
@@ -589,6 +622,16 @@ pub(crate) fn evaluate_node(
         return crate::baked::decode_tree(&baked.data, cancel);
     }
     let inputs = node_inputs(node, outputs, cancel)?;
+    if node.kind == NodeKind::PointComponent
+        && inputs
+            .first()
+            .is_some_and(|points| points.branches.is_empty())
+    {
+        // A coordinate projection cannot gain paths from the axis setting.
+        // Explicit empty point branches still follow ordinary branch matching.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
     if crate::optimization_nodes::is_kind(node.kind) {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
         return checked_tree(
@@ -628,6 +671,12 @@ pub(crate) fn evaluate_node(
     }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
+    }
+    if node.kind == NodeKind::Exact3dmImport {
+        return checked_tree(
+            crate::nurbs_nodes::read_3dm_breps(&node.script, cancel)?,
+            cancel,
+        );
     }
     if node.kind == NodeKind::ExactStepExport {
         let inputs: Vec<_> = inputs.into_iter().map(Cow::into_owned).collect();
@@ -699,9 +748,13 @@ pub(crate) fn evaluate_node(
     // accidental extra root branch when one of the inputs has been grafted.
     // Old .morph files omit MATCH_PARAM and keep the original exact-path behaviour.
     // When a matching mode is selected, use ordinal branch matching instead.
-    let matched = if matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind) {
+    let use_ordinal = matching.is_some() || crate::node_access::uses_ordinal_matching(node.kind);
+    let mut ordinal;
+    let mut legacy;
+    let matched: &mut dyn Iterator<Item = dt::BranchMatch<'_>> = if use_ordinal {
         let borrowed: Vec<_> = inputs.iter().map(|tree| tree.as_ref()).collect();
-        dt::match_borrowed_branches(&borrowed)?
+        ordinal = dt::branch_matches(&borrowed)?;
+        &mut ordinal
     } else {
         let mut paths = BTreeSet::new();
         for tree in inputs
@@ -715,7 +768,7 @@ pub(crate) fn evaluate_node(
                 paths.extend(tree.branches.keys().cloned());
             }
         }
-        paths
+        legacy = paths
             .into_iter()
             .map(|path| {
                 let lists: Vec<&[Value]> = inputs
@@ -736,7 +789,9 @@ pub(crate) fn evaluate_node(
                     .collect();
                 dt::BranchMatch { path, lists }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into_iter();
+        &mut legacy
     };
     let mut result = Tree::default();
     let mut total_items = 0usize;
@@ -943,8 +998,18 @@ fn preflight_run(
         | NodeKind::BoxMapAxisAligned
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
-        // A mirror that keeps the original can double the shape.
-        NodeKind::Mirror => (shape(args)?.weight().saturating_mul(2), 1),
+        NodeKind::Mirror => {
+            let source = shape(args)?;
+            let copies = if num(args, 2)? == 0. { 1 } else { 2 };
+            // Mesh copies are merged into one value; point and curve copies
+            // remain separate items. Reflect-only needs exactly one copy.
+            let items = if matches!(source, Value::Mesh(_)) {
+                1
+            } else {
+                copies
+            };
+            (source.weight().saturating_mul(copies), items)
+        }
         NodeKind::BoxArray => {
             let count = (num(args, 1)? * num(args, 2)? * num(args, 3)?).clamp(0., 1024.) as usize;
             (shape(args)?.weight().saturating_mul(count), count)
@@ -1273,6 +1338,18 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?,
             cancel,
         ),
+        Weave => as_mesh(
+            crate::weave::generate(
+                num(a, 0)? as usize,
+                num(a, 1)? as usize,
+                num(a, 2)?,
+                num(a, 3)?,
+                num(a, 4)? as u32,
+                num(a, 5)? as usize,
+                cancel,
+            )?,
+            cancel,
+        ),
         Sphere => as_mesh(
             sphere(num(a, 0)?, num(a, 1)? as usize, num(a, 2)? as usize, cancel)?,
             cancel,
@@ -1451,7 +1528,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfacePrincipalLines
         | SurfaceNormalCurvature
         | SurfaceUvCondition
-        | SurfaceInsertKnot => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceInsertKnot
+        | SurfaceTranspose => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
@@ -1492,10 +1570,10 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         MeshConstruct | Loft | Merge | Flatten | Graft | Output | Reroute | Script | Cluster
         | ListItem | ListLength | ReverseList | SortList | CullPattern | ShiftList | ConcatList
-        | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | SimplifyTree
-        | TrimTree | PruneTree | MergeTree | EntwineTree | FlipMatrix | UnflattenTree
-        | PathMapper | PartitionList | TreeBranch | TreeItem | TreeStatistics | CullNth
-        | CullIndex | DuplicateData | RepeatData | MassAddition | MassMultiplication
+        | SubList | Bounds | Remap | Expression | GraphProfile | ImportMesh | Exact3dmImport
+        | SimplifyTree | TrimTree | PruneTree | MergeTree | EntwineTree | FlipMatrix
+        | UnflattenTree | PathMapper | PartitionList | TreeBranch | TreeItem | TreeStatistics
+        | CullNth | CullIndex | DuplicateData | RepeatData | MassAddition | MassMultiplication
         | ReplaceItems | InsertItems | MemberIndex | RandomReduce | Jitter => {
             Err("このノードはリスト評価が必要です。".into())
         }

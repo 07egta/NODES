@@ -342,13 +342,23 @@ fn contours(
                     continue;
                 }
                 let key = (p.min(q), p.max(q));
-                let s = (level - dp) / (dq - dp);
                 let (a, b) = (mesh.vertices[p as usize], mesh.vertices[q as usize]);
-                points.entry(key).or_insert([
-                    a[0] + (b[0] - a[0]) * s,
-                    a[1] + (b[1] - a[1]) * s,
-                    a[2] + (b[2] - a[2]) * s,
-                ]);
+                // Interpolation exactly at an endpoint must retain that vertex's
+                // coordinates, even when evaluating the edge in the opposite order.
+                points.entry(key).or_insert_with(|| {
+                    if dp == level {
+                        a
+                    } else if dq == level {
+                        b
+                    } else {
+                        let s = (level - dp) / (dq - dp);
+                        [
+                            a[0] + (b[0] - a[0]) * s,
+                            a[1] + (b[1] - a[1]) * s,
+                            a[2] + (b[2] - a[2]) * s,
+                        ]
+                    }
+                });
                 hits.push(key);
             }
             if hits.len() == 2 {
@@ -386,11 +396,19 @@ fn contours(
             }
             let closed =
                 chain.len() > 2 && adjacent.get(&cur).is_some_and(|list| list.contains(&first));
-            let pts: Vec<[f64; 3]> = chain
+            let mut pts: Vec<[f64; 3]> = chain
                 .iter()
                 .filter_map(|key| points.get(key).copied())
                 .collect();
+            // Keep crossings distinct while chaining: a zero-length link may
+            // connect two real segments at a level vertex. Only remove the
+            // repeated positions after building the full chain.
+            pts.dedup();
+            if closed && pts.len() > 1 && pts.first() == pts.last() {
+                pts.pop();
+            }
             if pts.len() >= 2 {
+                let closed = closed && pts.len() > 2;
                 out.push(curve(pts, closed)?);
             }
             if out.len() > 4096 {
@@ -470,6 +488,75 @@ mod tests {
             };
             assert!(c.points.len() >= 2);
         }
+    }
+
+    #[test]
+    fn exact_maximum_vertex_does_not_emit_a_zero_length_curve() {
+        let mesh = Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 2., 0.]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let seed = Value::Point(mesh.vertices[0]);
+        let mesh = Value::Mesh(Arc::new(mesh));
+        let contours = |spacing, count| {
+            run(
+                NodeKind::MeshGeodesicContours,
+                &[&mesh, &seed, &Value::Number(spacing), &Value::Number(count)],
+                &|| false,
+            )
+        };
+        let curves = contours(1., 2.).unwrap();
+        assert_eq!(curves.len(), 1);
+        let Value::Curve(c) = &curves[0] else {
+            panic!("curve expected")
+        };
+        assert_eq!(c.points, [[1., 0., 0.], [0., 1., 0.]]);
+        assert!(!c.closed);
+        assert!(contours(2., 1.).is_err());
+    }
+
+    #[test]
+    fn exact_level_vertex_still_connects_two_real_segments() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [-1., 0., 0.],
+                [0., -1., 0.],
+                [1., 0., 0.],
+                [0., 1., 0.],
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]],
+        };
+        let values = contours(&mesh, &[1., 0., 0., 2., 2.], 1., 1, &|| false).unwrap();
+        let [Value::Curve(c)] = values.as_slice() else {
+            panic!("one curve expected")
+        };
+        assert_eq!(c.points.len(), 3);
+        assert_eq!(c.points[1], mesh.vertices[0]);
+        assert!(c.points.contains(&[0.5, -0.5, 0.]));
+        assert!(c.points.contains(&[-0.5, 0.5, 0.]));
+        assert!(!c.closed);
+    }
+
+    #[test]
+    fn exact_level_boundary_edges_still_make_a_closed_ring() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [-1., 0., 0.],
+                [0., -1., 0.],
+                [1., 0., 0.],
+                [0., 1., 0.],
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]],
+        };
+        let values = contours(&mesh, &[0., 1., 1., 1., 1.], 1., 1, &|| false).unwrap();
+        let [Value::Curve(c)] = values.as_slice() else {
+            panic!("one curve expected")
+        };
+        assert!(c.closed);
+        assert_eq!(c.points.len(), 4);
+        assert!(mesh.vertices[1..].iter().all(|v| c.points.contains(v)));
     }
 
     #[test]

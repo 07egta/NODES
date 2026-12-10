@@ -9,6 +9,7 @@
 
 mod brep;
 pub(crate) mod geom;
+mod numeric_linewrap;
 pub(crate) mod p21;
 mod parallel;
 pub(crate) mod split;
@@ -53,8 +54,8 @@ pub struct ImportedBody {
     /// Product names from the root to the part that holds the body (the last is the part's own
     /// name; empty for a solid outside any product).
     pub path: Vec<String>,
-    /// The name of the assembly occurrence (instance) that holds the body: the usage's name in
-    /// the file, else its id. `None` for a body of a root product or outside any product.
+    /// Label of the assembly occurrence containing the body: usage name, reference designator,
+    /// then identifier. `None` for a root product or a body outside any product.
     pub instance: Option<String>,
     /// The body is a closed solid (false: faces were left out, or the file had a surface model).
     pub closed: bool,
@@ -129,9 +130,11 @@ struct Units {
     ang: f64,
     tol: f64,
     snap: f64,
+    dimension_conflict: bool,
+    uncertainty_dimension_conflict: bool,
 }
 
-const DEFAULT_UNITS: Units = Units { len: 1.0, ang: 1.0, tol: 0.01, snap: 0.01 };
+const DEFAULT_UNITS: Units = Units { len: 1.0, ang: 1.0, tol: 0.01, snap: 0.01, dimension_conflict: false, uncertainty_dimension_conflict: false };
 
 /// Largest tolerance a file can ask for (mm), however coarse the accuracy it declares.
 const MAX_TOL: f64 = 1.0;
@@ -206,6 +209,48 @@ fn unit_factor(ex: &Exchange, id: u64, depth: usize) -> Option<(&'static str, f6
     Some((kind, 1.0))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StepDimension {
+    Length,
+    Angle,
+}
+
+fn tagged_dimension(tag: &str) -> Option<StepDimension> {
+    match tag {
+        "LENGTH_MEASURE" | "POSITIVE_LENGTH_MEASURE" | "LENGTH_MEASURE_WITH_UNIT" => Some(StepDimension::Length),
+        "PLANE_ANGLE_MEASURE" | "POSITIVE_PLANE_ANGLE_MEASURE" | "PLANE_ANGLE_MEASURE_WITH_UNIT" => Some(StepDimension::Angle),
+        _ => None,
+    }
+}
+
+// Only explicit length/angle contradictions invalidate a representation.
+// Missing and unfamiliar units keep their existing fallback behavior.
+fn unit_dimension_conflict(ex: &Exchange, id: u64, expected: StepDimension, depth: usize) -> bool {
+    if depth > 4 {
+        return false; // Bound the walk as in unit_factor; not a dimension claim.
+    }
+    let Some(unit) = ex.get(id) else { return false };
+    if (unit.has("LENGTH_UNIT") && expected != StepDimension::Length) || (unit.has("PLANE_ANGLE_UNIT") && expected != StepDimension::Angle) {
+        return true;
+    }
+    if let Some(si) = unit.record("SI_UNIT") {
+        return match si.get(1).and_then(Param::as_enum) {
+            Some("METRE") => expected != StepDimension::Length,
+            Some("RADIAN") => expected != StepDimension::Angle,
+            _ => false,
+        };
+    }
+    let Some(measure_id) = unit.record("CONVERSION_BASED_UNIT").and_then(|cb| cb.get(1)).and_then(Param::as_ref_id) else { return false };
+    let Some(m) = ex.get(measure_id) else { return false };
+    let p = m.params();
+    if tagged_dimension(m.name()).is_some_and(|k| k != expected)
+        || matches!(p.first(), Some(Param::Typed(tag, _)) if tagged_dimension(tag).is_some_and(|k| k != expected))
+    {
+        return true;
+    }
+    p.get(1).and_then(Param::as_ref_id).is_some_and(|base| unit_dimension_conflict(ex, base, expected, depth + 1))
+}
+
 /// Units of a representation context (GLOBAL_UNIT_ASSIGNED_CONTEXT, uncertainty).
 fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units>) -> Units {
     let Some(id) = ctx else { return DEFAULT_UNITS };
@@ -214,9 +259,24 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
     }
     let mut u = DEFAULT_UNITS;
     let mut tol_file = None;
+    let mut typed_linear_min: Option<f64> = None;
+    let mut multiple_typed_linear = false;
     if let Some(e) = ex.get(id) {
         if let Some(units) = e.record("GLOBAL_UNIT_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in units.iter().filter_map(Param::as_ref_id) {
+                if let Some(e) = ex.get(uid) {
+                    let expected = if e.has("LENGTH_UNIT") {
+                        Some(StepDimension::Length)
+                    } else if e.has("PLANE_ANGLE_UNIT") {
+                        Some(StepDimension::Angle)
+                    } else {
+                        None
+                    };
+                    if expected.is_some_and(|d| unit_dimension_conflict(ex, uid, d, 0)) {
+                        u.dimension_conflict = true;
+                        continue;
+                    }
+                }
                 match unit_factor(ex, uid, 0) {
                     Some(("length", f)) if f.is_finite() && f > 0.0 => u.len = f,
                     Some(("angle", f)) if f.is_finite() && f > 0.0 => u.ang = f,
@@ -226,14 +286,41 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
         }
         if let Some(unc) = e.record("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT").and_then(|r| r.first()).and_then(Param::as_list) {
             for uid in unc.iter().filter_map(Param::as_ref_id) {
-                if let Some(m) = ex.get(uid)
-                    && let Some(v) = m.params().first().and_then(Param::as_f64)
+                let Some(m) = ex.get(uid) else { continue };
+                let params = m.params();
+                let Some(unit) = params.get(1).and_then(Param::as_ref_id) else { continue };
+                let declared_dimension = match params.first() {
+                    Some(Param::Typed(tag, _)) => tagged_dimension(tag),
+                    _ => None,
+                };
+                if let Some(dimension) = declared_dimension {
+                    if unit_dimension_conflict(ex, unit, dimension, 0) {
+                        u.uncertainty_dimension_conflict = true;
+                        continue;
+                    }
+                    // Valid angular uncertainty does not specify a repair distance.
+                    if dimension == StepDimension::Angle {
+                        continue;
+                    }
+                }
+                if let Some(v) = params.first().and_then(Param::as_f64)
+                    && let Some(("length", factor)) = unit_factor(ex, unit, 0)
                 {
-                    let f = m.params().get(1).and_then(Param::as_ref_id).and_then(|x| unit_factor(ex, x, 0)).map(|x| x.1);
-                    tol_file = Some(v * f.unwrap_or(u.len));
+                    let mm = v * factor;
+                    tol_file = Some(mm);
+                    if declared_dimension == Some(StepDimension::Length) && mm.is_finite() && mm > 0.0 {
+                        multiple_typed_linear |= typed_linear_min.is_some();
+                        typed_linear_min = Some(typed_linear_min.map_or(mm, |old| old.min(mm)));
+                    }
                 }
             }
         }
+    }
+    // A context's uncertainty entries are unordered. If it declares several usable
+    // typed length bounds, derive the repair tolerance from the tightest one.
+    // Singleton/untyped handling and the existing repair clamps are unchanged.
+    if multiple_typed_linear {
+        tol_file = typed_linear_min;
     }
     u.tol = tol_file.filter(|t| t.is_finite() && *t > 0.0).map(|t| (t * 10.0).max(1e-3)).unwrap_or(u.len * 1e-2).clamp(1e-4, MAX_TOL);
     u.snap = snap_limit(u.tol, ex.vertex_extent() * u.len);
@@ -242,7 +329,7 @@ fn context_units(ex: &Exchange, ctx: Option<u64>, cache: &mut HashMap<u64, Units
 }
 
 /// Items and context of a representation entity.
-fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
+fn representation_params(e: &Entity) -> Option<&[Param]> {
     let p = if e.is_complex() {
         e.record("REPRESENTATION")
             .or_else(|| e.records.iter().find(|r| r.name.ends_with("REPRESENTATION") && r.params.len() >= 3).map(|r| r.params.as_slice()))?
@@ -251,6 +338,11 @@ fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
     } else {
         return None;
     };
+    Some(p)
+}
+
+fn representation(e: &Entity) -> Option<(Vec<u64>, Option<u64>)> {
+    let p = representation_params(e)?;
     let items = p.get(1)?.as_list()?.iter().filter_map(Param::as_ref_id).collect();
     Some((items, p.get(2).and_then(Param::as_ref_id)))
 }
@@ -397,11 +489,31 @@ impl Reader {
         ids.sort();
         for &id in ids {
             let Some(e) = ex.get(id) else { continue };
-            if let Some(r) = representation(e) {
+            // Record malformed whole lists too: representation() would
+            // otherwise silently omit that part before the strict reader sees it.
+            let is_shape = e.records.iter().any(|record| {
+                record.name.ends_with("SHAPE_REPRESENTATION")
+                    // This name is a relationship, not a shape item container.
+                    && record.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION"
+            });
+            let rep = representation(e);
+            if is_shape && unsupported_items < 16 {
+                let list = representation_params(e).and_then(|p| p.get(1)).and_then(Param::as_list);
+                let warning = match (list, &rep) {
+                    (None, _) => Some("invalid or missing shape item list"),
+                    (Some(list), Some((items, _))) if list.len() != items.len() => Some("shape list contains a non-reference item"),
+                    _ => None,
+                };
+                if let Some(warning) = warning {
+                    unsupported_items += 1;
+                    self.warn(format!("representation #{id}: {warning}"));
+                }
+            }
+            if let Some(r) = rep {
                 // Only inspect shape representations, not presentation/style representations.
                 // A valid solid alongside a wireframe or another unsupported shape must not
                 // silently make the entire import appear complete.
-                if e.records.iter().any(|record| record.name.ends_with("SHAPE_REPRESENTATION")) {
+                if is_shape {
                     for item in &r.0 {
                         let kind = ex.get(*item).map(|entity| entity.name());
                         if !matches!(
@@ -617,15 +729,21 @@ impl Reader {
     }
 
     fn placement_matrix(&mut self, item: u64, u: Units) -> R<mt::Matrix4> {
+        if u.dimension_conflict {
+            return Err("conflicting STEP length and angle units".into());
+        }
+        if u.uncertainty_dimension_conflict {
+            return Err("conflicting STEP length and angle units in geometry uncertainty".into());
+        }
         let cx = Ctx { ex: &self.ex, len: u.len, ang: u.ang, tol: u.tol, snap: u.snap };
         let e = geom::entity(&cx, item)?;
         if matches!(e.name(), "CARTESIAN_TRANSFORMATION_OPERATOR_3D" | "CARTESIAN_TRANSFORMATION_OPERATOR_3D_NON_UNIFORM") {
             let p = e.params();
             let o = geom::point(&cx, p.get(4).and_then(Param::as_ref_id).ok_or("transformation without origin")?)?;
-            let direction = |i: usize, fallback: mt::Vector3| -> R<mt::Vector3> {
+            let direction = |i: usize| -> R<Option<mt::Vector3>> {
                 match p.get(i) {
-                    None | Some(Param::Null) => Ok(fallback),
-                    Some(Param::Ref(id)) => geom::direction(&cx, *id),
+                    None | Some(Param::Null) => Ok(None),
+                    Some(Param::Ref(id)) => geom::direction(&cx, *id).map(Some),
                     _ => Err("invalid transformation direction".into()),
                 }
             };
@@ -637,12 +755,8 @@ impl Reader {
             };
             let sx = scale(5, 1.0)?;
             let (sy, sz) = (scale(7, sx)?, scale(8, sx)?);
-            let m = mt::Matrix4::from_cols(
-                (direction(2, mt::Vector3::unit_x())? * sx).extend(0.0),
-                (direction(3, mt::Vector3::unit_y())? * sy).extend(0.0),
-                (direction(6, mt::Vector3::unit_z())? * sz).extend(0.0),
-                o.to_homogeneous(),
-            );
+            let (x, y, z) = geom::transformation_basis(direction(2)?, direction(3)?, direction(6)?)?;
+            let m = mt::Matrix4::from_cols((x * sx).extend(0.0), (y * sy).extend(0.0), (z * sz).extend(0.0), o.to_homogeneous());
             if !to_array(&m).iter().flatten().all(|x| x.is_finite()) {
                 return Err("invalid transformation scale".into());
             }
@@ -713,6 +827,14 @@ impl Reader {
             return;
         }
         let u = self.units_of(rep);
+        if u.dimension_conflict {
+            self.warn(format!("representation #{rep}: conflicting STEP length and angle units"));
+            return;
+        }
+        if u.uncertainty_dimension_conflict {
+            self.warn(format!("representation #{rep}: conflicting STEP length and angle units in geometry uncertainty"));
+            return;
+        }
         let mut items = self.reps.get(&rep).map(|r| r.0.clone()).unwrap_or_default().into_iter().peekable();
         while let Some(item) = items.next() {
             if self.stop() {
@@ -868,7 +990,7 @@ impl Reader {
                         for f in &failed {
                             self.warn(format!("{label}: {f}"));
                         }
-                        if !part.closed {
+                        if !part.closed && !part.intentional_open {
                             self.warn(format!("{label}: imported as an open body (the shell is not closed)"));
                         }
                     }
@@ -951,11 +1073,15 @@ impl Reader {
         }
     }
 
-    /// The name of an assembly occurrence: the usage's name, else its id.
+    /// Display name of an assembly occurrence: authored name, designator, then id.
     fn occurrence_name(&self, nauo: u64) -> Option<String> {
         let p = self.ex.get(nauo)?.params();
-        let name = p.get(1).and_then(Param::as_str).filter(|s| !s.trim().is_empty()).or_else(|| p.first().and_then(Param::as_str))?;
-        Some(name.trim().to_string()).filter(|n| !n.is_empty())
+        // The assembly_component_usage reference designator names this placement
+        // (for example a numbered bracket station), not the shared part.
+        [1, 5, 0].into_iter().find_map(|i| {
+            let name = p.get(i)?.as_str()?.trim();
+            (!name.is_empty()).then(|| name.to_string())
+        })
     }
 
     fn product_name(&self, pd: u64) -> String {
@@ -1150,7 +1276,9 @@ pub fn step_orientation_errors(text: &str) -> std::result::Result<Vec<String>, S
 }
 
 pub fn step_validate(text: &str) -> std::result::Result<usize, String> {
-    let ex = p21::parse(text)?;
+    let watch = crate::watch::current();
+    let cancelled = || watch.as_ref().is_some_and(|w| w.cancelled());
+    let ex = numeric_linewrap::parse(text, &cancelled)?;
     if let Some(d) = ex.duplicates.first() {
         return Err(format!("{} duplicate entity ids (first #{d})", ex.duplicates.len()));
     }
@@ -1300,7 +1428,7 @@ impl StepReading {
         let key = text_key(text);
         let watch = crate::watch::current();
         let cancelled = || watch.as_ref().is_some_and(|w| w.cancelled());
-        let ex = match p21::parse(text) {
+        let ex = match numeric_linewrap::parse(text, &cancelled) {
             Ok(ex) => Arc::new(ex),
             Err(_) if cancelled() => return Err(crate::watch::cancelled_error("STEP import")),
             Err(e) => return Err(KernelError::Invalid(e)),

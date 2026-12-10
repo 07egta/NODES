@@ -8,6 +8,7 @@ use eframe::egui::{
     StrokeKind, Ui,
 };
 use nodes::model::{DataType, Graph, NodeId};
+use std::collections::BTreeMap;
 
 /// Port outline per data type, so the type is readable without colour alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,28 +87,84 @@ pub fn wire_width(selected: bool) -> f32 {
     if selected { 3.2 } else { 1.8 }
 }
 
+/// A node is blocked by its real, active wired or named dependency.
+pub fn failed_input(
+    graph: &Graph,
+    node: &nodes::model::Node,
+    is_failed: &dyn Fn(NodeId) -> bool,
+    remote_inputs: &BTreeMap<NodeId, NodeId>,
+) -> Option<NodeId> {
+    if node.off || node.baked.is_some() {
+        return None;
+    }
+    node.kind
+        .spec()
+        .inputs
+        .iter()
+        .take(nodes::cluster::real_input_count(graph, node))
+        .filter_map(|spec| node.inputs.get(spec.key).copied())
+        .find(|&source| source != node.id && is_failed(source))
+        .or_else(|| remote_inputs.get(&node.id).copied())
+}
+
 /// Follows failed inputs upstream until a node whose own inputs are all fine: the root cause.
-/// Bounded, so a malformed graph cannot loop.
-pub fn root_cause(graph: &Graph, is_failed: &dyn Fn(NodeId) -> bool, start: NodeId) -> NodeId {
+/// A malformed dependency cycle has no root; in that case keep the hovered node.
+pub fn root_cause(
+    graph: &Graph,
+    is_failed: &dyn Fn(NodeId) -> bool,
+    remote_inputs: &BTreeMap<NodeId, NodeId>,
+    start: NodeId,
+) -> NodeId {
     let mut current = start;
-    for _ in 0..256 {
-        let Some(node) = graph.node(current) else {
+    let mut by_id = None;
+    for step in 0..graph.nodes.len() {
+        // Shallow tooltips need no allocation. Deep walks must not linearly rescan the
+        // entire graph at each hop.
+        let node = if step < 32 {
+            graph.node(current)
+        } else {
+            by_id
+                .get_or_insert_with(|| {
+                    let mut index = BTreeMap::new();
+                    for node in &graph.nodes {
+                        index.entry(node.id).or_insert(node);
+                    }
+                    index
+                })
+                .get(&current)
+                .copied()
+        };
+        let Some(node) = node else {
             return current;
         };
-        match node.inputs.values().copied().find(|id| is_failed(*id)) {
-            Some(next) if next != current => current = next,
+        match failed_input(graph, node, is_failed, remote_inputs) {
+            Some(next) => current = next,
             _ => return current,
         }
     }
-    current
+    // After as many hops as there are nodes, a remaining in-graph ID was already
+    // visited. A missing source still produces the same dangling-source fallback.
+    if graph.node(current).is_some() {
+        start
+    } else {
+        current
+    }
 }
 
-/// Red dot at the top-right corner of a card.
-pub fn error_badge(painter: &Painter, card: Rect, zoom: f32) -> Rect {
+/// Root errors are red; blocked downstream nodes use the muted theme token.
+pub fn error_badge(painter: &Painter, card: Rect, zoom: f32, blocked: bool) -> Rect {
     let center = card.right_top() + egui::vec2(-3.0, 3.0) * zoom;
     let r = (5.5 * zoom).max(3.5);
     painter.circle_filled(center, r + 1.5, theme::canvas_bg());
-    painter.circle_filled(center, r, theme::error());
+    painter.circle_filled(
+        center,
+        r,
+        if blocked {
+            theme::muted()
+        } else {
+            theme::error()
+        },
+    );
     Rect::from_center_size(center, egui::vec2(r * 2.0 + 6.0, r * 2.0 + 6.0))
 }
 
@@ -348,6 +405,14 @@ pub fn tool_button(
         Stroke::new(1.0_f32, edge),
         StrokeKind::Inside,
     );
+    if enabled && resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(1.0),
+            5,
+            Stroke::new(2.0_f32, theme::MELT_FOCUS),
+            StrokeKind::Inside,
+        );
+    }
     let ink = if !enabled {
         theme::MELT_DIM.gamma_multiply(0.5)
     } else if on {
@@ -394,21 +459,351 @@ mod tests {
         assert_eq!(down, theme::BTN_DOWN);
     }
 
+    fn paint_tools(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        enabled: bool,
+    ) -> ([Response; 2], egui::FullOutput) {
+        let mut controls = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(720.0, 440.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("tools").show(ctx, |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            controls = Some([
+                                tool_button(ui, Tool::Open, "開く", "開く", false, false),
+                                tool_button(ui, Tool::Save, "保存", "保存", false, true),
+                            ]);
+                        });
+                    });
+                });
+            },
+        );
+        (controls.unwrap(), out)
+    }
+
+    fn button_rect(output: &egui::FullOutput, target: Rect) -> Option<&egui::epaint::RectShape> {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(printed) if printed.rect == target => Some(printed),
+            _ => None,
+        })
+    }
+
+    fn focus_ring(output: &egui::FullOutput, button: &Response) -> bool {
+        button_rect(output, button.rect.shrink(1.0)).is_some_and(|shape| {
+            shape.stroke == Stroke::new(2.0_f32, theme::MELT_FOCUS)
+                && shape.fill == Color32::TRANSPARENT
+        })
+    }
+
+    fn key_press(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn melt_toolbar_marks_keyboard_focus_and_keeps_enter_activation() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        paint_tools(&ctx, 0.0, vec![], true);
+        let ([open, save], idle) = paint_tools(&ctx, 0.5, vec![], true);
+        assert!(!focus_ring(&idle, &open) && !focus_ring(&idle, &save));
+
+        let ([open, save], first) = paint_tools(&ctx, 1.0, vec![key_press(egui::Key::Tab)], true);
+        assert!(open.has_focus() && !save.has_focus());
+        assert!(focus_ring(&first, &open) && !focus_ring(&first, &save));
+
+        let ([open, save], second) = paint_tools(&ctx, 1.5, vec![key_press(egui::Key::Tab)], true);
+        assert!(!open.has_focus() && save.has_focus());
+        assert!(!focus_ring(&second, &open) && focus_ring(&second, &save));
+
+        let ([open, save], _) = paint_tools(&ctx, 2.0, vec![key_press(egui::Key::Enter)], true);
+        assert!(!open.clicked() && save.clicked());
+    }
+
+    #[test]
+    fn melt_toolbar_preserves_idle_and_pressed_paint_without_a_disabled_ring() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        paint_tools(&ctx, 0.0, vec![], true);
+        let ([open, _], idle) = paint_tools(&ctx, 0.5, vec![], true);
+        let base = button_rect(&idle, open.rect).unwrap();
+        assert_eq!(
+            (base.fill, base.stroke.color),
+            (theme::BTN_FILL, theme::BTN_EDGE)
+        );
+
+        let pos = open.rect.center();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ([open, _], pressed) = paint_tools(
+            &ctx,
+            1.0,
+            vec![egui::Event::PointerMoved(pos), pointer(true)],
+            true,
+        );
+        assert!(open.is_pointer_button_down_on());
+        assert_eq!(
+            button_rect(&pressed, open.rect).unwrap().fill,
+            theme::BTN_DOWN
+        );
+
+        let ([open, _], released) = paint_tools(&ctx, 1.5, vec![pointer(false)], true);
+        assert!(open.clicked());
+        open.request_focus();
+        let ([open, _], focused) = paint_tools(&ctx, 2.0, vec![], true);
+        assert!(open.has_focus());
+        assert!(focus_ring(&focused, &open));
+        let ([open, save], disabled) =
+            paint_tools(&ctx, 2.5, vec![key_press(egui::Key::Enter)], false);
+        assert!(!open.clicked() && !save.clicked());
+        assert!(!focus_ring(&disabled, &open) && !focus_ring(&disabled, &save));
+        assert!(button_rect(&released, open.rect).is_some());
+    }
+
     use nodes::model::NodeKind;
 
     #[test]
     fn root_cause_walks_to_the_first_failed_node() {
         let mut graph = Graph::default();
-        let kind = NodeKind::all()[0];
+        let kind = NodeKind::Reroute;
         let a = graph.add(kind, [0.0, 0.0]).expect("add");
         let b = graph.add(kind, [10.0, 0.0]).expect("add");
         let c = graph.add(kind, [20.0, 0.0]).expect("add");
-        graph.nodes[1].inputs.insert("x".into(), a);
-        graph.nodes[2].inputs.insert("x".into(), b);
+        graph.connect(a, b, "value").unwrap();
+        graph.connect(b, c, "value").unwrap();
         let failed = |id: NodeId| id == a || id == b || id == c;
-        assert_eq!(root_cause(&graph, &failed, c), a);
+        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), c), a);
         let only_c = |id: NodeId| id == c;
-        assert_eq!(root_cause(&graph, &only_c, c), c);
+        assert_eq!(root_cause(&graph, &only_c, &BTreeMap::new(), c), c);
+    }
+
+    fn long_failure_chain(hops: NodeId) -> (Graph, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let root = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
+        graph.node_mut(root).unwrap().name = "実際の原因".into();
+        graph.node_mut(root).unwrap().params.insert("b".into(), 0.);
+        let first = graph.add(NodeKind::Reroute, [1., 0.]).unwrap();
+        let prototype = graph.node(first).unwrap().clone();
+        graph.nodes.pop();
+        let mut upstream = root;
+        for hop in 1..=hops {
+            let mut node = prototype.clone();
+            // Sparse IDs keep this fixture independent of Vec indices.
+            node.id = hop * 3;
+            node.position = [hop as f32, 0.];
+            node.inputs.insert("value".into(), upstream);
+            upstream = node.id;
+            graph.nodes.push(node);
+        }
+        graph.next_id = upstream + 1;
+        graph.nodes.reverse();
+        graph.validate().unwrap();
+        (graph, root, upstream)
+    }
+
+    #[test]
+    fn root_cause_reaches_the_real_evaluator_error_beyond_256_hops() {
+        let (graph, root, end) = long_failure_chain(260);
+        let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let failed = |id| evaluation.outputs.get(&id).is_some_and(Result::is_err);
+        assert!(graph.nodes.iter().all(|node| failed(node.id)));
+        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
+    }
+
+    #[test]
+    fn root_cause_walk_is_bounded_on_large_chains_and_malformed_cycles() {
+        let (mut graph, root, end) = long_failure_chain(8_192);
+        let lookups = std::cell::Cell::new(0);
+        let failed = |_| {
+            lookups.set(lookups.get() + 1);
+            true
+        };
+        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
+        assert_eq!(lookups.get(), 8_192);
+
+        graph.node_mut(root).unwrap().inputs.insert("a".into(), end);
+        assert!(graph.validate().is_err());
+        lookups.set(0);
+        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), end);
+        assert_eq!(lookups.get(), graph.nodes.len());
+    }
+
+    #[test]
+    fn failed_input_ignores_inactive_and_undeclared_edges() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Reroute, [1., 0.]).unwrap();
+        graph
+            .node_mut(target)
+            .unwrap()
+            .inputs
+            .insert("unused".into(), source);
+        assert_eq!(
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
+            None
+        );
+        graph.node_mut(target).unwrap().inputs.remove("unused");
+        graph.connect(source, target, "value").unwrap();
+        assert_eq!(
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
+            Some(source)
+        );
+        graph.node_mut(target).unwrap().off = true;
+        assert_eq!(
+            failed_input(
+                &graph,
+                graph.node(target).unwrap(),
+                &|_| true,
+                &BTreeMap::new()
+            ),
+            None
+        );
+    }
+
+    fn remote_failure_graph() -> (Graph, NodeId, NodeId, NodeId, NodeId) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
+        let sender = graph.add(NodeKind::RemoteSend, [200., 0.]).unwrap();
+        let receiver = graph.add(NodeKind::RemoteReceive, [400., 0.]).unwrap();
+        let downstream = graph.add(NodeKind::Add, [600., 0.]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("b".into(), 0.);
+        for id in [sender, receiver] {
+            graph.node_mut(id).unwrap().script = "測定".into();
+        }
+        graph.connect(source, sender, "value").unwrap();
+        graph.connect(receiver, downstream, "a").unwrap();
+        (graph, source, sender, receiver, downstream)
+    }
+
+    #[test]
+    fn live_remote_failure_leads_to_its_real_failed_source() {
+        let (graph, source, sender, receiver, downstream) = remote_failure_graph();
+        let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let failed = |id| eval.outputs.get(&id).is_some_and(Result::is_err);
+        assert!(
+            [source, sender, receiver, downstream]
+                .into_iter()
+                .all(failed)
+        );
+        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
+        assert_eq!(remote, BTreeMap::from([(receiver, source)]));
+        assert_eq!(
+            failed_input(&graph, graph.node(receiver).unwrap(), &failed, &remote),
+            Some(source)
+        );
+        assert_eq!(root_cause(&graph, &failed, &remote, downstream), source);
+    }
+
+    #[test]
+    fn a_deep_chain_preserves_the_live_remote_root_and_clears_on_recovery() {
+        let (mut graph, source, _, receiver, mut end) = remote_failure_graph();
+        graph.node_mut(source).unwrap().name = "実際の原因".into();
+        for i in 0..260 {
+            let next = graph
+                .add(NodeKind::Reroute, [800. + 8. * i as f32, 0.])
+                .unwrap();
+            graph.connect(end, next, "value").unwrap();
+            end = next;
+        }
+        let view = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let failed = |id| view.outputs.get(&id).is_some_and(Result::is_err);
+        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
+        assert!(failed(end));
+        assert_eq!(remote.get(&receiver), Some(&source));
+        assert_eq!(root_cause(&graph, &failed, &remote, end), source);
+
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("b".into(), 2.);
+        let recovered = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+        let failed = |id| recovered.outputs.get(&id).is_some_and(Result::is_err);
+        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
+        assert!(recovered.outputs.get(&end).is_some_and(Result::is_ok));
+        assert!(!failed(end));
+        assert!(remote.is_empty());
+    }
+
+    #[test]
+    fn remote_input_diagnostics_do_not_reclassify_local_or_fixed_states() {
+        use nodes::model::{Tree, Value};
+        let (base, source, sender, receiver, _) = remote_failure_graph();
+        for mode in [
+            "blank",
+            "missing",
+            "duplicate",
+            "no input",
+            "disabled",
+            "fixed sender",
+            "fixed receiver",
+        ] {
+            let mut graph = base.clone();
+            match mode {
+                "blank" => graph.node_mut(receiver).unwrap().script.clear(),
+                "missing" => graph.node_mut(receiver).unwrap().script = "別".into(),
+                "duplicate" => {
+                    let duplicate = graph.add(NodeKind::RemoteSend, [200., 100.]).unwrap();
+                    let node = graph.node_mut(duplicate).unwrap();
+                    node.script = "測定".into();
+                    // It still makes the name ambiguous even though it is disabled.
+                    node.off = true;
+                }
+                "no input" => graph.disconnect(sender, "value"),
+                "disabled" => graph.node_mut(sender).unwrap().off = true,
+                "fixed sender" => graph
+                    .bake_node(sender, &Tree::single(Value::Number(7.)))
+                    .unwrap(),
+                "fixed receiver" => graph
+                    .bake_node(receiver, &Tree::single(Value::Number(7.)))
+                    .unwrap(),
+                _ => unreachable!(),
+            }
+            let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+            let failed = |id| eval.outputs.get(&id).is_some_and(Result::is_err);
+            assert!(failed(source), "{mode}");
+            assert!(
+                nodes::remote_nodes::failed_live_inputs(&graph, &failed).is_empty(),
+                "{mode}"
+            );
+            let state = &eval.outputs[&receiver];
+            if matches!(mode, "disabled" | "fixed sender" | "fixed receiver") {
+                assert!(state.is_ok(), "{mode}: {state:?}");
+            } else {
+                assert!(state.is_err(), "{mode}: {state:?}");
+            }
+        }
     }
 
     #[test]
