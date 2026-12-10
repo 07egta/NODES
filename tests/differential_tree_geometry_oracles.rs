@@ -86,12 +86,11 @@ fn signed_shift_to_named_dispatch_and_cull_across_saved_branches() {
         for wrap in [false, true] {
             let node = project.project.graph.node_mut(shift).unwrap();
             node.params.insert("offset".into(), f64::from(offset));
-            node.params.insert("wrap".into(), if wrap { 1. } else { 0. });
+            node.params
+                .insert("wrap".into(), if wrap { 1. } else { 0. });
             let bytes = project.encode().unwrap();
             project = PortProject::decode(&bytes).unwrap();
-            let actual = evaluator
-                .evaluate(&project, &[a, b, c], &|| false)
-                .unwrap();
+            let actual = evaluator.evaluate(&project, &[a, b, c], &|| false).unwrap();
             let expected = |side: bool| Tree {
                 branches: input
                     .iter()
@@ -106,7 +105,11 @@ fn signed_shift_to_named_dispatch_and_cull_across_saved_branches() {
                     })
                     .collect(),
             };
-            for (port, want) in [(a, expected(true)), (b, expected(false)), (c, expected(true))] {
+            for (port, want) in [
+                (a, expected(true)),
+                (b, expected(false)),
+                (c, expected(true)),
+            ] {
                 assert_eq!(
                     actual.outputs[&port],
                     Ok(want),
@@ -166,7 +169,10 @@ fn unequal_item_streams_against_padding_zip_and_nested_loops() {
                         .unwrap()
                         .map(|tuple| tuple.iter().map(|value| value.number().unwrap()).collect())
                         .collect();
-                    assert_eq!(actual, expected, "mode={mode:?}, lengths={a_len}/{b_len}/{c_len}");
+                    assert_eq!(
+                        actual, expected,
+                        "mode={mode:?}, lengths={a_len}/{b_len}/{c_len}"
+                    );
                 }
             }
         }
