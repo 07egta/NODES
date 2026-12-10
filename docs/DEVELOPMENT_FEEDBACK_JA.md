@@ -1846,3 +1846,9 @@
 - 入出力修正直後のLinux版 `5ac440be` で、同じ切断面上の基準点だけを変え、X・Y・Z法線と斜めの切断64条件を保存・再読込まで確認。部品近くの32件は期待した体積・残す側に一致。遠い32件では6件が正しく、12件が保存せず拒否、14件は切られていない形が保存された。軸と一致する法線の場合だけ、切断座標と向きを一切変えずに基準点を部品へ寄せるRust差分を用意。斜めの自動修正やRustビルドは未実施。
 - [#2076のLinuxチェック](https://github.com/07egta/NODES/actions/runs/48504829660) は署名付き候補 `68cd51de` で2,364件成功・失敗0、診断8件成功。[Linux配布ZIP](https://github.com/07egta/NODES/actions/runs/48504829660/artifacts/16386926185) のハッシュと同梱CLIを照合。候補の親は古い `da777638` で、現行main向けの検証ではない。また、このCheckはカーネル単体テストを代用しない。#2073は別の統合候補で検証中。
 - 同じ `68cd51de` のCLIで曲面の最近点を18条件比較。円柱と円錐台の継ぎ目近くで、最近点の座標は正しいのにUVから復元した点がそれぞれ約0.314／0.377 mmずれた。既存の[#1001](https://github.com/07egta/NODES/pull/1001)の改善範囲であり、重複するPRは作らない。
+
+### 2026-12-10 18:24 JST — #2073と現mainのLinux検証
+- [#2073](https://github.com/07egta/NODES/pull/2073) の最新main向け署名付き候補 `d435fbb6` は [Linux Check](https://github.com/07egta/NODES/actions/runs/48509671142) で2,390件成功・失敗0・30件スキップ、診断8件成功。実際にそのSHAをチェックアウトしたログ、[候補名付きアーカイブ](https://github.com/07egta/NODES/actions/runs/48509671142/artifacts/16386707331)のハッシュと同梱CLI起動を照合。Windowsは同じCheckで実行中。マージは未実施。
+- 実際の現main `45899d58` も別の [Linux Check](https://github.com/07egta/NODES/actions/runs/48505003671) で2,365件成功・失敗0・30件スキップ、診断8件成功。[現mainのアーカイブ](https://github.com/07egta/NODES/actions/runs/48505003671/artifacts/16387258028)もハッシュ、ビルド情報、同梱CLI起動を確認。Windowsは実行中。確認時にmain向けの公開中PRは935件（Draft 906、Draftでないもの29）。候補なしの競合が17件、署名付き候補12件のうち最新mainと正しく組み合わせた候補は#2073だけ。古い候補や保留中のPRは統合していない。
+- [#820](https://github.com/07egta/NODES/pull/820) を含む `d435fbb6` の実際のLinux CLIで、直角レールのFlowを旧 `5ac440be` と比較。曲線は期待値あり12件が6→12件成功、三角形メッシュは頂点・面・面積の12件が0→12件成功。保存・再読込後も同じ。人工的な非常に長いレールの末端丸めは別問題として残る。Windows GUI、Grasshopper全体の互換性、性能はこの試験の対象外。
+- 任意平面の基準点64条件は `d435fbb6` でも旧版と同じ結果で、遠い点の既知の失敗は#2073と別のまま。周期STEPはOpen CASCADEで縫合した継ぎ目の逆向き2使用と、別の境界2本を持つ未縫合面を区別できた。STEP読み込み時の補修と元トポロジーの正しさは区別し、[#2074](https://github.com/07egta/NODES/pull/2074) の緩和や統合は行っていない。
