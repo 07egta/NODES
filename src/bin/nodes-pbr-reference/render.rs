@@ -755,8 +755,14 @@ mod tests {
         };
         let image = render(&scene, opt, || false).unwrap();
         assert_eq!(image.len(), 32 * 24 * 4);
-        assert!(image.chunks_exact(4).all(|p| p[3] == 255));
-        assert!(image.chunks_exact(4).any(|p| p[..3] != image[..3]));
+        assert!(image.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert!(
+            image
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] != image[..3])
+        );
         assert_eq!(image, render(&scene, opt, || false).unwrap());
         let polls = Cell::new(0);
         assert!(
