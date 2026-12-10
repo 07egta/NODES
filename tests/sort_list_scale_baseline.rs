@@ -40,8 +40,7 @@ fn direct_adapters_handle_empty_and_extreme_finite_keys() {
 
     // NODES' keyed numeric comparator treats both signs of zero as equal.
     // Do not freeze the historical key-only sign-bit order: #1003 owns it.
-    let keys = [0., f64::MAX, -0., -f64::MAX, 0., -f64::MIN_POSITIVE]
-        .map(Value::Number);
+    let keys = [0., f64::MAX, -0., -f64::MAX, 0., -f64::MIN_POSITIVE].map(Value::Number);
     let values = [10., 11., 12., 13., 14., 15.].map(Value::Number);
     let expected = [-f64::MAX, -f64::MIN_POSITIVE, 0., 0., 0., f64::MAX].map(Value::Number);
     assert_eq!(key_only(&keys).unwrap(), expected);
