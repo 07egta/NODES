@@ -6,19 +6,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn synthetic_site_exports_a_closed_stl() {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let dir = std::env::temp_dir().join(format!("nodes-site-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let request = dir.join("plane.json");
     let output = dir.join("plane.stl");
-    fs::write(&request, include_str!("../examples/site_analysis/plane.json")).unwrap();
+    fs::write(
+        &request,
+        include_str!("../examples/site_analysis/plane.json"),
+    )
+    .unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
         .arg("site-analysis")
         .arg(&request)
         .arg(&output)
         .output()
         .unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
     let json: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(json["result"]["triangles"], 20);
     assert_eq!(json["result"]["missing_cells"], 0);
@@ -33,8 +44,14 @@ fn synthetic_site_exports_a_closed_stl() {
     assert!((volume - 5000.).abs() < 1e-6, "{volume}");
     // A failed or cancelled request must not replace existing output.
     let before = fs::read(&output).unwrap();
-    let mut invalid: Value = serde_json::from_str(include_str!("../examples/site_analysis/plane.json")).unwrap();
-    invalid["dem_ascii"] = Value::String(invalid["dem_ascii"].as_str().unwrap().replace("40", "-9999"));
+    let mut invalid: Value =
+        serde_json::from_str(include_str!("../examples/site_analysis/plane.json")).unwrap();
+    invalid["dem_ascii"] = Value::String(
+        invalid["dem_ascii"]
+            .as_str()
+            .unwrap()
+            .replace("40", "-9999"),
+    );
     fs::write(&request, serde_json::to_vec(&invalid).unwrap()).unwrap();
     let failed = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
         .arg("site-analysis")
@@ -44,7 +61,11 @@ fn synthetic_site_exports_a_closed_stl() {
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
     assert_eq!(fs::read(&output).unwrap(), before);
-    fs::write(&request, include_str!("../examples/site_analysis/plane.json")).unwrap();
+    fs::write(
+        &request,
+        include_str!("../examples/site_analysis/plane.json"),
+    )
+    .unwrap();
     let cancelled = Command::new(env!("CARGO_BIN_EXE_nodes-cli"))
         .arg("site-analysis")
         .arg(&request)

@@ -78,17 +78,12 @@ fn mercator_forward(p: [f64; 2]) -> Result<[f64; 2], String> {
     if p[1].abs() > WEB_LIMIT {
         return Err("Web Mercatorの緯度範囲外です。".into());
     }
-    Ok([
-        A * p[0].to_radians(),
-        A * p[1].to_radians().tan().asinh(),
-    ])
+    Ok([A * p[0].to_radians(), A * p[1].to_radians().tan().asinh()])
 }
 
 impl Frame {
     pub fn validate(&self) -> Result<(), String> {
-        if !finite(self.elevation_origin_m, 100_000.)
-            || !(0.001..=1000.).contains(&self.mm_per_m)
-        {
+        if !finite(self.elevation_origin_m, 100_000.) || !(0.001..=1000.).contains(&self.mm_per_m) {
             return Err("標高原点または模型倍率が範囲外です。".into());
         }
         match self.crs {
@@ -184,14 +179,23 @@ impl Dem {
         if text.len() > MAX_BYTES {
             return Err("DEM入力が1 MiBを超えています。".into());
         }
-        let mut tokens = text.trim_start_matches('\u{feff}').split_whitespace().peekable();
+        let mut tokens = text
+            .trim_start_matches('\u{feff}')
+            .split_whitespace()
+            .peekable();
         let mut headers = BTreeMap::new();
         while let Some(key) = tokens.peek() {
             let key = key.to_ascii_lowercase();
             if !matches!(
                 key.as_str(),
-                "ncols" | "nrows" | "xllcorner" | "yllcorner" | "xllcenter"
-                    | "yllcenter" | "cellsize" | "nodata_value"
+                "ncols"
+                    | "nrows"
+                    | "xllcorner"
+                    | "yllcorner"
+                    | "xllcenter"
+                    | "yllcenter"
+                    | "cellsize"
+                    | "nodata_value"
             ) {
                 break;
             }
@@ -209,7 +213,9 @@ impl Dem {
             Ok(v as usize)
         };
         let (cols, rows) = (size("ncols")?, size("nrows")?);
-        let count = cols.checked_mul(rows).filter(|&n| n <= MAX_CELLS)
+        let count = cols
+            .checked_mul(rows)
+            .filter(|&n| n <= MAX_CELLS)
             .ok_or("DEMセル数上限65536を超えています。")?;
         let cell = header_number(&headers, "cellsize")?;
         if !(1e-9..=100_000.).contains(&cell) {
@@ -249,8 +255,11 @@ impl Dem {
             if i.is_multiple_of(256) {
                 cancelled(stop)?;
             }
-            let h = tokens.next().and_then(|s| s.parse::<f64>().ok())
-                .filter(|v| v.is_finite()).ok_or("DEMのセル値が不足または無効です。")?;
+            let h = tokens
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .ok_or("DEMのセル値が不足または無効です。")?;
             if h == nodata {
                 heights.push(None);
             } else if finite(h, 100_000.) {
@@ -374,7 +383,11 @@ fn close_surface(mut mesh: Mesh, base_z: f64, stop: Stop<'_>) -> Result<Mesh, St
     let n = mesh.vertices.len() as u32;
     let bottom: Vec<_> = mesh.vertices.iter().map(|p| [p[0], p[1], base_z]).collect();
     mesh.vertices.extend(bottom);
-    let faces: Vec<_> = mesh.triangles.iter().map(|t| [t[2] + n, t[1] + n, t[0] + n]).collect();
+    let faces: Vec<_> = mesh
+        .triangles
+        .iter()
+        .map(|t| [t[2] + n, t[1] + n, t[0] + n])
+        .collect();
     mesh.triangles.extend(faces);
     for (i, uses) in edges.values().enumerate() {
         if i.is_multiple_of(256) {
@@ -441,7 +454,10 @@ pub fn contours(
                     ((b, b), q)
                 } else {
                     let f = (z - p[2]) / (q[2] - p[2]);
-                    ((a, b), [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1]), z])
+                    (
+                        (a, b),
+                        [p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1]), z],
+                    )
                 };
                 hits.insert(key, hit);
             }
@@ -492,7 +508,9 @@ fn path_points(
     role: &'static str,
     stop: Stop<'_>,
 ) -> Result<FeaturePath, String> {
-    let positions = coordinates.as_array().ok_or("GeoJSON座標配列がありません。")?;
+    let positions = coordinates
+        .as_array()
+        .ok_or("GeoJSON座標配列がありません。")?;
     let closed = role != "line";
     if positions.len() < if closed { 4 } else { 2 } {
         return Err("GeoJSONの線または環が短すぎます。".into());
@@ -504,9 +522,14 @@ fn path_points(
     let mut previous: Option<f64> = None;
     for pos in positions {
         cancelled(stop)?;
-        let p = pos.as_array().filter(|p| p.len() == 2)
+        let p = pos
+            .as_array()
+            .filter(|p| p.len() == 2)
             .ok_or("GeoJSONは2Dのみ対応します（標高datumを混同しません）。")?;
-        let ll = [p[0].as_f64().ok_or("経度が無効です。")?, p[1].as_f64().ok_or("緯度が無効です。")?];
+        let ll = [
+            p[0].as_f64().ok_or("経度が無効です。")?,
+            p[1].as_f64().ok_or("緯度が無効です。")?,
+        ];
         lon_lat(ll)?;
         if previous.is_some_and(|v| (v - ll[0]).abs() > 180.) {
             return Err("日付変更線を横切る地物は分割してください。".into());
@@ -549,7 +572,9 @@ pub fn geojson_paths(
     }
     let features: Vec<&Json> = match root["type"].as_str() {
         Some("FeatureCollection") => {
-            let a = root["features"].as_array().ok_or("featuresがありません。")?;
+            let a = root["features"]
+                .as_array()
+                .ok_or("featuresがありません。")?;
             if a.len() > 1024 {
                 return Err("GeoJSON地物数上限1024です。".into());
             }
@@ -567,13 +592,20 @@ pub fn geojson_paths(
         if feature.get("crs").is_some() {
             return Err("GeoJSONの旧crs指定は非対応です。".into());
         }
-        let geometry = if feature["type"] == "Feature" { &feature["geometry"] } else { feature };
+        let geometry = if feature["type"] == "Feature" {
+            &feature["geometry"]
+        } else {
+            feature
+        };
         if geometry.get("crs").is_some() {
             return Err("GeoJSONの旧crs指定は非対応です。".into());
         }
         let c = &geometry["coordinates"];
         let mut add = |coordinates: &Json, role: &'static str| -> Result<(), String> {
-            let n = coordinates.as_array().ok_or("GeoJSON座標配列がありません。")?.len();
+            let n = coordinates
+                .as_array()
+                .ok_or("GeoJSON座標配列がありません。")?
+                .len();
             count = count
                 .checked_add(n)
                 .filter(|&n| n <= 4096)
@@ -584,7 +616,11 @@ pub fn geojson_paths(
         match geometry["type"].as_str() {
             Some("LineString") => add(c, "line")?,
             Some("MultiLineString") => {
-                for line in c.as_array().filter(|a| !a.is_empty()).ok_or("空の線です。")? {
+                for line in c
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .ok_or("空の線です。")?
+                {
                     add(line, "line")?;
                 }
             }
@@ -592,11 +628,19 @@ pub fn geojson_paths(
                 let polygons: Vec<&Json> = if geometry["type"] == "Polygon" {
                     vec![c]
                 } else {
-                    c.as_array().filter(|a| !a.is_empty()).ok_or("空の面です。")?.iter().collect()
+                    c.as_array()
+                        .filter(|a| !a.is_empty())
+                        .ok_or("空の面です。")?
+                        .iter()
+                        .collect()
                 };
                 for polygon in polygons {
-                    for (j, ring) in polygon.as_array().filter(|a| !a.is_empty())
-                        .ok_or("空の環です。")?.iter().enumerate()
+                    for (j, ring) in polygon
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .ok_or("空の環です。")?
+                        .iter()
+                        .enumerate()
                     {
                         add(ring, if j == 0 { "outer" } else { "hole" })?;
                     }
@@ -643,7 +687,11 @@ pub fn solar_exposure(
         || !request.step_seconds.is_multiple_of(2)
         || !(1..=1440).contains(&request.samples)
         || u64::from(request.step_seconds) * u64::from(request.samples) > 86_400
-        || mesh.triangles.len().saturating_mul(request.samples as usize) > 4_000_000
+        || mesh
+            .triangles
+            .len()
+            .saturating_mul(request.samples as usize)
+            > 4_000_000
         || !request.point_mm.iter().all(|&v| finite(v, 1e9))
     {
         return Err("日照サンプル数・時間・点または計算量が範囲外です。".into());
@@ -658,7 +706,9 @@ pub fn solar_exposure(
     for k in 0..request.samples {
         cancelled(stop)?;
         let step = i64::from(request.step_seconds);
-        let utc = request.start_utc.checked_add(i64::from(k) * step + step / 2)
+        let utc = request
+            .start_utc
+            .checked_add(i64::from(k) * step + step / 2)
             .filter(|&v| (-62_135_596_800..=253_402_300_799).contains(&v))
             .ok_or("UTC時刻が範囲外です。")?;
         let args = [
@@ -667,7 +717,8 @@ pub fn solar_exposure(
             Value::Number(request.longitude_deg),
         ];
         let [time, lat, lon] = &args;
-        let values = crate::time_view_nodes::run(NodeKind::SolarDirection, &[time, lat, lon], stop)?;
+        let values =
+            crate::time_view_nodes::run(NodeKind::SolarDirection, &[time, lat, lon], stop)?;
         let [Value::Point(direction)] = values.as_slice() else {
             return Err("太陽方向の出力契約が変わりました。".into());
         };
@@ -721,24 +772,32 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
         return Err("地形リクエストが1 MiBを超えています。".into());
     }
     let r: Request = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if [&r.vertical_datum, &r.source_terms].iter().any(|s| s.trim().is_empty() || s.len() > 4096) {
+    if [&r.vertical_datum, &r.source_terms]
+        .iter()
+        .any(|s| s.trim().is_empty() || s.len() > 4096)
+    {
         return Err("標高基準・データ利用条件を明示してください。".into());
     }
     let format = match destination.extension().and_then(|v| v.to_str()) {
         Some(s) if s.eq_ignore_ascii_case("obj") => OutputFormat::Obj,
-        Some(s) if s.eq_ignore_ascii_case("stl") && r.base_elevation_m.is_some() => OutputFormat::StlBinary,
+        Some(s) if s.eq_ignore_ascii_case("stl") && r.base_elevation_m.is_some() => {
+            OutputFormat::StlBinary
+        }
         _ => return Err("OBJ、または底面を指定したSTLを選択してください。".into()),
     };
     let dem = Dem::parse(&r.dem_ascii, stop)?;
     let surface = dem.surface(&r.frame, stop)?;
     let contours = contours(&surface, &r.frame, &r.contour_levels_m, stop)?;
-    let features = r.geojson.as_deref().map(|s| geojson_paths(s, &r.frame, &dem, stop)).transpose()?;
+    let features = r
+        .geojson
+        .as_deref()
+        .map(|s| geojson_paths(s, &r.frame, &dem, stop))
+        .transpose()?;
     let solar = if let Some(s) = &r.solar {
         if dem.missing() != 0 {
             return Err("欠損DEMの日照を評価できません。".into());
         }
-        if r.frame.crs != Crs::LocalMetres
-            && ([s.longitude_deg, s.latitude_deg] != r.frame.origin)
+        if r.frame.crs != Crs::LocalMetres && ([s.longitude_deg, s.latitude_deg] != r.frame.origin)
         {
             return Err("日照の地理座標は局所座標原点と一致させてください。".into());
         }
@@ -754,7 +813,11 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
         if !finite(base, 100_000.) {
             return Err("底面標高が範囲外です。".into());
         }
-        close_surface(surface, (base - r.frame.elevation_origin_m) * r.frame.mm_per_m, stop)?
+        close_surface(
+            surface,
+            (base - r.frame.elevation_origin_m) * r.frame.mm_per_m,
+            stop,
+        )?
     } else {
         surface
     };
@@ -776,7 +839,9 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
         }
         let audit = crate::mesh_fabrication::audit(&quantized, stop)?;
         if !audit.closed_oriented() || audit.duplicate_vertices != 0 {
-            return Err("STLの32bit座標丸めで地形模型の位相が破損します。OBJを使用してください。".into());
+            return Err(
+                "STLの32bit座標丸めで地形模型の位相が破損します。OBJを使用してください。".into(),
+            );
         }
         let volume = crate::mesh_fabrication::signed_volume(&quantized, stop)?;
         if volume <= 0. {
@@ -814,9 +879,15 @@ pub fn export_request(bytes: &[u8], destination: &Path, stop: Stop<'_>) -> Resul
 mod tests {
     use super::*;
 
-    const RASTER: &str = "ncols 3\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 10\n20 30 40\n0 10 20";
+    const RASTER: &str =
+        "ncols 3\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 10\n20 30 40\n0 10 20";
     fn local() -> Frame {
-        Frame { crs: Crs::LocalMetres, origin: [5., 5.], elevation_origin_m: 0., mm_per_m: 1. }
+        Frame {
+            crs: Crs::LocalMetres,
+            origin: [5., 5.],
+            elevation_origin_m: 0.,
+            mm_per_m: 1.,
+        }
     }
 
     #[test]
@@ -842,9 +913,12 @@ mod tests {
         let closed = close_surface(m, -5., &|| false).unwrap();
         assert_eq!(closed.vertices.len(), 12);
         assert_eq!(closed.triangles.len(), 20);
-        assert!(edge_map(&closed.triangles, &|| false).unwrap().values().all(|e| {
-            e.len() == 2 && e[0].from == e[1].to && e[0].to == e[1].from
-        }));
+        assert!(
+            edge_map(&closed.triangles, &|| false)
+                .unwrap()
+                .values()
+                .all(|e| { e.len() == 2 && e[0].from == e[1].to && e[0].to == e[1].from })
+        );
     }
 
     #[test]
@@ -862,7 +936,12 @@ mod tests {
 
     #[test]
     fn geographic_reference_and_mercator() {
-        let mut frame = Frame { crs: Crs::Crs84, origin: [139., 35.], elevation_origin_m: 100., mm_per_m: 1. };
+        let mut frame = Frame {
+            crs: Crs::Crs84,
+            origin: [139., 35.],
+            elevation_origin_m: 100.,
+            mm_per_m: 1.,
+        };
         // Independent PROJ WGS84 cart -> topocentric reference, height=0.
         let p = frame.project([139.01, 35.01], 123.).unwrap();
         assert!((p[0] - 912.770_617_534).abs() < 1e-6);
@@ -878,8 +957,17 @@ mod tests {
 
     #[test]
     fn geojson_drape_and_unsupported() {
-        let d = Dem::parse("ncols 2 nrows 2 xllcenter 139 yllcenter 35 cellsize .01 10 10 10 10", &|| false).unwrap();
-        let frame = Frame { crs: Crs::Crs84, origin: [139., 35.], elevation_origin_m: 0., mm_per_m: 1. };
+        let d = Dem::parse(
+            "ncols 2 nrows 2 xllcenter 139 yllcenter 35 cellsize .01 10 10 10 10",
+            &|| false,
+        )
+        .unwrap();
+        let frame = Frame {
+            crs: Crs::Crs84,
+            origin: [139., 35.],
+            elevation_origin_m: 0.,
+            mm_per_m: 1.,
+        };
         let line = r#"{"type":"LineString","coordinates":[[139.001,35.001],[139.009,35.009]]}"#;
         let paths = geojson_paths(line, &frame, &d, &|| false).unwrap();
         assert_eq!(paths.len(), 1);
@@ -893,21 +981,51 @@ mod tests {
         assert_eq!(rings[1].role, "hole");
         assert!(rings[1].curve().closed);
         assert_eq!(rings[1].points_mm.len(), 4);
-        assert!(geojson_paths(r#"{"type":"Point","coordinates":[139,35]}"#, &frame, &d, &|| false).is_err());
-        assert!(geojson_paths(r#"{"type":"LineString","coordinates":[[139,35,1],[139.005,35.005,1]]}"#, &frame, &d, &|| false).is_err());
+        assert!(
+            geojson_paths(
+                r#"{"type":"Point","coordinates":[139,35]}"#,
+                &frame,
+                &d,
+                &|| false
+            )
+            .is_err()
+        );
+        assert!(
+            geojson_paths(
+                r#"{"type":"LineString","coordinates":[[139,35,1],[139.005,35.005,1]]}"#,
+                &frame,
+                &d,
+                &|| false
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn solar_reference_and_blocked_ray() {
         // NREL SPA appendix A.5 reference at 2003-10-17 19:30:30 UTC.
-        let r = SolarRequest { latitude_deg: 39.742476, longitude_deg: -105.1786,
-            start_utc: 1_066_419_029, step_seconds: 2, samples: 1, point_mm: [0.; 3] };
+        let r = SolarRequest {
+            latitude_deg: 39.742476,
+            longitude_deg: -105.1786,
+            start_utc: 1_066_419_029,
+            step_seconds: 2,
+            samples: 1,
+            point_mm: [0.; 3],
+        };
         let result = solar_exposure(&Mesh::default(), &r, &|| false).unwrap();
         let [e, n, u] = result.first_direction_enu;
         assert!((e.atan2(n).to_degrees().rem_euclid(360.) - 194.34024).abs() < 0.5);
         assert!((u.asin().to_degrees() - 39.88838).abs() < 0.5);
         assert_eq!(result.unoccluded_samples, 1);
-        let roof = Mesh { vertices: vec![[-10., -10., 1.], [10., -10., 1.], [10., 10., 1.], [-10., 10., 1.]], triangles: vec![[0, 1, 2], [0, 2, 3]] };
+        let roof = Mesh {
+            vertices: vec![
+                [-10., -10., 1.],
+                [10., -10., 1.],
+                [10., 10., 1.],
+                [-10., 10., 1.],
+            ],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
         let blocked = solar_exposure(&roof, &r, &|| false).unwrap();
         assert_eq!(blocked.daylight_samples, 1);
         assert_eq!(blocked.unoccluded_samples, 0);
@@ -921,7 +1039,9 @@ mod tests {
         let mut night = r.clone();
         night.start_utc -= 43_200;
         assert_eq!(
-            solar_exposure(&roof, &night, &|| false).unwrap().daylight_samples,
+            solar_exposure(&roof, &night, &|| false)
+                .unwrap()
+                .daylight_samples,
             0
         );
     }
