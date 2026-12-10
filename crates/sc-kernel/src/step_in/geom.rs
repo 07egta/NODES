@@ -107,16 +107,71 @@ pub(super) fn direction(cx: &Ctx, id: u64) -> R<mt::Vector3> {
         return Err(format!("#{id}: expected DIRECTION, found {}", e.name()));
     }
     let c = e.params().get(1).and_then(Param::as_list).ok_or("DIRECTION without ratios")?;
-    let g = |i: usize| -> R<f64> { if i < c.len() { num(c.get(i), "direction") } else { Ok(0.0) } };
-    let v = mt::Vector3::new(g(0)?, g(1)?, g(2)?);
-    let m = v.magnitude();
-    if m > 1e-12 && m.is_finite() { Ok(v / m) } else { Err(format!("#{id}: zero direction")) }
+    if !(2..=3).contains(&c.len()) {
+        return Err(format!("#{id}: direction with {} ratios", c.len()));
+    }
+    let g = |i: usize| -> R<f64> {
+        if i == c.len() {
+            return Ok(0.0);
+        }
+        c.get(i).and_then(Param::as_f64).filter(|x| x.is_finite()).ok_or_else(|| format!("#{id}: non-finite or invalid direction ratio"))
+    };
+    let (x, y, z) = (g(0)?, g(1)?, g(2)?);
+    // DIRECTION stores dimensionless ratios, not coordinates or a length.
+    // Scale the largest ratio to one *before* computing the squared norm.
+    let scale = x.abs().max(y.abs()).max(z.abs());
+    if scale == 0.0 {
+        return Err(format!("#{id}: zero direction"));
+    }
+    let v = mt::Vector3::new(x / scale, y / scale, z / scale);
+    Ok(v / v.magnitude())
+}
+
+/// ISO 10303-42 base_axis for a 3D Cartesian transformation operator.
+/// The direction ratios are hints for an orthonormal basis, not affine columns.
+pub(super) fn transformation_basis(
+    axis1: Option<mt::Vector3>,
+    axis2: Option<mt::Vector3>,
+    axis3: Option<mt::Vector3>,
+) -> R<(mt::Vector3, mt::Vector3, mt::Vector3)> {
+    let z = axis3.unwrap_or_else(mt::Vector3::unit_z);
+    let hint_x = axis1.unwrap_or_else(|| {
+        let ex = mt::Vector3::unit_x();
+        if z.cross(ex).magnitude2() == 0.0 { mt::Vector3::unit_y() } else { ex }
+    });
+    // Two cross products project onto Z's normal plane without subtracting
+    // nearly equal parallel components.
+    let normal = z.cross(hint_x);
+    let normal_len = normal.magnitude();
+    if !normal_len.is_finite() || normal_len <= 1e-12 {
+        return Err("transformation axis 1 is parallel to axis 3".into());
+    }
+    let y = normal / normal_len;
+    let x = y.cross(z);
+    // The orthogonal complement of X and Z is one-dimensional. Projecting
+    // axis 2 therefore selects a sign, including an explicitly mirrored basis.
+    let side = axis2.unwrap_or_else(mt::Vector3::unit_y).dot(y);
+    if !side.is_finite() || side.abs() <= 1e-12 {
+        return Err("transformation axis 2 is in the plane of axes 1 and 3".into());
+    }
+    Ok((x, if side < 0.0 { -y } else { y }, z))
 }
 
 fn any_perpendicular(z: mt::Vector3) -> mt::Vector3 {
     let a = if z.x.abs() < 0.9 { mt::Vector3::unit_x() } else { mt::Vector3::unit_y() };
     let x = a - z * a.dot(z);
     x / x.magnitude()
+}
+
+/// ISO 10303-42 first_proj_axis for an omitted placement reference.
+fn default_placement_x(z: mt::Vector3) -> mt::Vector3 {
+    // Only an exact ±X axis defaults to world +Y; otherwise project world +X.
+    let reference = if z.y == 0.0 && z.z == 0.0 { mt::Vector3::unit_y() } else { mt::Vector3::unit_x() };
+    // The cross products avoid cancellation close to ±X. A scaled norm
+    // (hypot) avoids squaring very small, but nonzero, transverse components.
+    let n = z.cross(reference);
+    let norm = n.x.hypot(n.y).hypot(n.z);
+    mt::Vector3::new(n.x / norm, n.y / norm, n.z / norm).cross(z)
 }
 
 /// AXIS2_PLACEMENT_3D (or 2D, as a frame in the XY plane).
@@ -138,10 +193,17 @@ pub(crate) fn frame(cx: &Ctx, id: u64) -> R<Frame> {
     let x = match rf {
         Some(d) => {
             let r = direction(cx, d)?;
-            let x = r - z * r.dot(z);
-            if x.magnitude() > 1e-9 { x / x.magnitude() } else { any_perpendicular(z) }
+            // A nonzero projected reference is meaningful even very close to
+            // the Z axis. Resolve the perpendicular via cross products instead
+            // of subtracting nearly equal vectors and guessing a fallback.
+            let n = z.cross(r);
+            let norm = n.x.hypot(n.y).hypot(n.z);
+            if norm == 0.0 {
+                return Err(format!("#{id}: parallel placement axis and reference direction"));
+            }
+            mt::Vector3::new(n.x / norm, n.y / norm, n.z / norm).cross(z)
         }
-        None => any_perpendicular(z),
+        None => default_placement_x(z),
     };
     Ok(Frame { o, x, y: z.cross(x), z })
 }
