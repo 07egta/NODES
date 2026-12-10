@@ -262,3 +262,154 @@ fn closest_point_preserves_small_cross_products_of_large_skew_axes() {
         2e-15,
     );
 }
+
+/// Regression tests moved from fair_local_energy.rs.
+mod fair_local_energy {
+    use solidcraft_kernel::{FairOptions, fair_curve};
+
+    #[test]
+    fn cubic_fairing_is_invariant_to_a_large_cad_world_origin() {
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let opts = FairOptions {
+            iterations: 3,
+            ..FairOptions::default()
+        };
+        // C(t)=(30t,0,3ht(1-t)), so ∫|C''|²dt = 36h². All input positions
+        // (including h) are exactly representable after applying these origins.
+        let h = 0.03125;
+        for origin in [
+            [0.0, 0.0, 0.0],
+            [1_048_576.0, -1_048_576.0, 1_048_576.0],
+            [-16_777_216.0, 8_388_608.0, 16_777_216.0],
+        ] {
+            let ctrl = std::array::from_fn::<_, 4, _>(|i| {
+                [
+                    origin[0] + 10.0 * i as f64,
+                    origin[1],
+                    origin[2] + if i == 1 || i == 2 { h } else { 0.0 },
+                ]
+            });
+            let out = fair_curve(3, &knots, &ctrl, &opts).unwrap();
+            eprintln!("{origin:?}: {:?}", out.report);
+            assert!(
+                (out.report.energy_before - 36.0 * h * h).abs() < 1e-8,
+                "input energy"
+            );
+            assert!(
+                out.report.energy_after < 1e-8,
+                "full step should straighten the curve"
+            );
+            assert!((out.report.movement - h).abs() < 1e-8);
+            assert!(out.report.steps >= 1);
+            assert_eq!([out.ctrl[0], out.ctrl[3]], [ctrl[0], ctrl[3]]);
+            for i in 1..=2 {
+                assert!((out.ctrl[i][0] - ctrl[i][0]).abs() <= 1e-8);
+                assert!((out.ctrl[i][1] - origin[1]).abs() <= 1e-8);
+                assert!((out.ctrl[i][2] - origin[2]).abs() <= 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn bicubic_fairing_is_invariant_to_a_large_cad_world_origin() {
+        use solidcraft_geom::Grid;
+        use solidcraft_kernel::fair_net;
+
+        let knots = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let opts = FairOptions {
+            iterations: 3,
+            ..FairOptions::default()
+        };
+        let h = 0.03125;
+        // P(u,v)=(30u, 15v, 9hu(1-u)v(1-v)). Integrating the thin-plate energy
+        // gives h²(2·18²/30 + 2·9²/9) = 39.6h².
+        for origin in [
+            [0.0, 0.0, 0.0],
+            [1_048_576.0, -1_048_576.0, 1_048_576.0],
+            [-16_777_216.0, 8_388_608.0, 16_777_216.0],
+        ] {
+            let ctrl = Grid::from_fn([4, 4], |i, j| {
+                let interior = (1..=2).contains(&i) && (1..=2).contains(&j);
+                [
+                    origin[0] + 10.0 * i as f64,
+                    origin[1] + 5.0 * j as f64,
+                    origin[2] + if interior { h } else { 0.0 },
+                ]
+            })
+            .unwrap();
+            let out = fair_net([3, 3], [&knots, &knots], &ctrl, &opts).unwrap();
+            eprintln!("{origin:?}: {:?}", out.report);
+            assert!(
+                (out.report.energy_before - 39.6 * h * h).abs() < 1e-8,
+                "input energy"
+            );
+            assert!(
+                out.report.energy_after < 1e-8,
+                "full step should flatten the patch"
+            );
+            assert!((out.report.movement - h).abs() < 1e-8);
+            assert!(out.report.steps >= 1);
+            for (at, (old, new)) in ctrl.cells().iter().zip(out.ctrl.cells()).enumerate() {
+                if (1..=2).contains(&(at / 4)) && (1..=2).contains(&(at % 4)) {
+                    assert!((new[0] - old[0]).abs() < 1e-8);
+                    assert!((new[1] - old[1]).abs() < 1e-8);
+                    assert!((new[2] - origin[2]).abs() < 1e-8);
+                } else {
+                    assert_eq!(old, new);
+                }
+            }
+        }
+    }
+}
+
+/// Regression tests moved from offset_parameter_scale.rs.
+mod offset_parameter_scale {
+    // The same exact NURBS surface with a different UV unit has the same fold radius.
+    use solidcraft_geom::{Vec3, bspline::NurbsSurface, tspline::TSpline};
+    use solidcraft_kernel::{Body, KernelError, offset_surface, tspline_sheet};
+
+    fn parabola_sheet(u_span: f64) -> Body {
+        // Cubic degree elevation of z=x², x∈[-1,1], extruded 1 mm in Y.
+        let mut pts = Vec::new();
+        for y in [0.0, 1.0] {
+            for (x, z) in [
+                (-1.0, 1.0),
+                (-1.0 / 3.0, -1.0 / 3.0),
+                (1.0 / 3.0, -1.0 / 3.0),
+                (1.0, 1.0),
+            ] {
+                pts.push(Vec3::new(x, y, z));
+            }
+        }
+        let u = vec![0.0, 0.0, 0.0, 0.0, u_span, u_span, u_span, u_span];
+        let v = vec![0.0, 0.0, 1.0, 1.0];
+        let surface = NurbsSurface::new([3, 1], [u, v], &pts, &[1.0; 8]).unwrap();
+        tspline_sheet(&TSpline::from_nurbs(&surface).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_slow_u_parameter_does_not_hide_a_real_fold() {
+        for span in [1.0, 1e10] {
+            let b = parabola_sheet(span);
+            assert!(b.is_surface() && b.face_count() == 1);
+            // At x=0 the concave curvature is 2/mm, so +0.6 goes past its 0.5 mm centre.
+            match offset_surface(&b, &[0], 0.6, 0.01) {
+                Err(KernelError::Invalid(reason))
+                    if reason.contains("0.5000 mm") && reason.contains("fold") => {}
+                Ok(_) => panic!("accepted a folded surface with U span {span:e}"),
+                Err(other) => panic!("wrong failure with U span {span:e}: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_offset_on_the_clear_side_or_within_the_radius_still_succeeds() {
+        for span in [1.0, 1e10] {
+            let b = parabola_sheet(span);
+            for d in [0.2, -0.6] {
+                let out = offset_surface(&b, &[0], d, 0.01).unwrap();
+                assert!(out.is_surface() && out.face_count() == 1);
+            }
+        }
+    }
+}
