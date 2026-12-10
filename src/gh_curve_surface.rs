@@ -1876,7 +1876,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::SurfaceClosestUv => {
-            let (u, v) = closest_uv(surface_at(a, 0)?, point_at_arg(a, 1)?, stop)?;
+            let surface = surface_at(a, 0)?;
+            let target = point_at_arg(a, 1)?;
+            // Match the closest-point kernel's input contract before entering
+            // the analytic UV fallback, which can otherwise accept NaN or
+            // out-of-range coordinates without finding a valid candidate.
+            if !finite_point(target) {
+                return Err("点の座標が無効です。".into());
+            }
+            let (u, v) = closest_uv(surface, target, stop)?;
             Ok(vec![Value::Number(u), Value::Number(v)])
         }
         K::SurfacePlanarCheck => {

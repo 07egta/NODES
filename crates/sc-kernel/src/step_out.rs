@@ -80,7 +80,7 @@ fn real(x: f64) -> String {
     }
 }
 
-/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` UTF-16 runs).
+/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` or `\X4\` scalars).
 fn string(s: &str) -> String {
     let mut o = String::from("'");
     for c in s.chars() {
@@ -90,12 +90,13 @@ fn string(s: &str) -> String {
             c if c.is_ascii() && !c.is_ascii_control() => o.push(c),
             c if c.is_ascii_control() => {}
             c => {
-                o.push_str("\\X2\\");
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    let _ = write!(o, "{u:04X}");
+                let scalar = u32::from(c);
+                if scalar <= 0xffff {
+                    let _ = write!(o, "\\X2\\{scalar:04X}\\X0\\");
+                } else {
+                    // Part 21 X2 is one UCS code point per group, not UTF-16.
+                    let _ = write!(o, "\\X4\\{scalar:08X}\\X0\\");
                 }
-                o.push_str("\\X0\\");
             }
         }
     }
