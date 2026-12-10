@@ -224,7 +224,6 @@ fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
     assert!((total - 1000.).abs() < 1e-8);
 }
 
-
 mod spatial_noise_contracts {
     use nodes::{
         engine::Evaluator,
@@ -335,7 +334,10 @@ mod spatial_noise_contracts {
             let expected = sample["value"].as_f64().unwrap();
             let actual = gh_nodes::perlin(p, seed).unwrap();
             close(actual, expected, 1e-12);
-            assert_eq!(actual.to_bits(), gh_nodes::perlin(p, seed).unwrap().to_bits());
+            assert_eq!(
+                actual.to_bits(),
+                gh_nodes::perlin(p, seed).unwrap().to_bits()
+            );
         }
 
         let p = [0.125, 0.25, 0.5];
@@ -354,8 +356,7 @@ mod spatial_noise_contracts {
         let count = distribution["count_per_axis"].as_u64().unwrap() as usize;
         let origin = distribution["origin"].as_f64().unwrap();
         let divisor = distribution["divisor"].as_f64().unwrap();
-        let offset: [f64; 3] =
-            serde_json::from_value(distribution["offset"].clone()).unwrap();
+        let offset: [f64; 3] = serde_json::from_value(distribution["offset"].clone()).unwrap();
         let mut values = Vec::with_capacity(count.pow(3));
 
         for x in 0..count {
@@ -382,9 +383,8 @@ mod spatial_noise_contracts {
             .sum::<f64>()
             / values.len() as f64;
         let stddev = variance.sqrt();
-        let rms = (values.iter().map(|value| value * value).sum::<f64>()
-            / values.len() as f64)
-            .sqrt();
+        let rms =
+            (values.iter().map(|value| value * value).sum::<f64>() / values.len() as f64).sqrt();
         let min = values.iter().copied().fold(f64::INFINITY, f64::min);
         let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
@@ -425,7 +425,11 @@ mod spatial_noise_contracts {
         assert!(gh_nodes::perlin([f64::NAN, 0., 0.], 1).is_err());
         assert!(gh_nodes::perlin([0., f64::INFINITY, 0.], 1).is_err());
         assert!(gh_nodes::perlin([1e12 + 1., 0., 0.], 1).is_err());
-        assert!(gh_nodes::perlin([1e12 - 0.5, -1e9, 1e6], 1).unwrap().is_finite());
+        assert!(
+            gh_nodes::perlin([1e12 - 0.5, -1e9, 1e6], 1)
+                .unwrap()
+                .is_finite()
+        );
     }
 
     #[test]
@@ -434,8 +438,7 @@ mod spatial_noise_contracts {
         let size = 4.0;
         let amplitude = -2.5;
         let seed = 17;
-        let expected =
-            amplitude * gh_nodes::perlin(p.map(|value| value / size), seed).unwrap();
+        let expected = amplitude * gh_nodes::perlin(p.map(|value| value / size), seed).unwrap();
         let actual = evaluate_noise(p, size, amplitude, seed);
         close(actual, expected, 1e-12);
         close(
@@ -448,13 +451,11 @@ mod spatial_noise_contracts {
     #[test]
     fn increasing_noise_size_reduces_spatial_variation() {
         let total_variation = |size: f64| {
-            let mut previous =
-                gh_nodes::perlin([0.0, 0.37 / size, -0.91 / size], 42).unwrap();
+            let mut previous = gh_nodes::perlin([0.0, 0.37 / size, -0.91 / size], 42).unwrap();
             let mut total = 0.0;
             for index in 1..=160 {
                 let x = index as f64 * 0.25;
-                let current =
-                    gh_nodes::perlin([x / size, 0.37 / size, -0.91 / size], 42).unwrap();
+                let current = gh_nodes::perlin([x / size, 0.37 / size, -0.91 / size], 42).unwrap();
                 total += (current - previous).abs();
                 previous = current;
             }
@@ -491,11 +492,7 @@ mod spatial_noise_contracts {
         assert_eq!(curve.points.len(), 2);
         assert_eq!(curve.points[0], p);
         let angle = PI * scalar;
-        let expected_end = [
-            p[0] + 6.0 * angle.cos(),
-            p[1] + 6.0 * angle.sin(),
-            p[2],
-        ];
+        let expected_end = [p[0] + 6.0 * angle.cos(), p[1] + 6.0 * angle.sin(), p[2]];
         for axis in 0..3 {
             close(curve.points[1][axis], expected_end[axis], 1e-10);
         }
@@ -503,9 +500,7 @@ mod spatial_noise_contracts {
         let amplitude = 2.5;
         let mut deform_graph = Graph::default();
         let source = point_node(&mut deform_graph, p);
-        let deform = deform_graph
-            .add(NodeKind::NoiseDeform, [200., 0.])
-            .unwrap();
+        let deform = deform_graph.add(NodeKind::NoiseDeform, [200., 0.]).unwrap();
         set_params(
             &mut deform_graph,
             deform,
