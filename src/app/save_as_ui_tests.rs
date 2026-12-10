@@ -12,10 +12,8 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-save-as-ui-{}-{stamp}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-save-as-ui-{}-{stamp}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -68,11 +66,7 @@ impl Fixture {
         }
     }
 
-    fn render(
-        &mut self,
-        modifiers: egui::Modifiers,
-        events: Vec<egui::Event>,
-    ) -> egui::FullOutput {
+    fn render(&mut self, modifiers: egui::Modifiers, events: Vec<egui::Event>) -> egui::FullOutput {
         self.time += 0.2;
         // This fixture is not an autosave test. Keep real recovery storage out
         // of the scenario even when a slow CI runner takes more than 20 s.
@@ -178,7 +172,11 @@ fn save_as_modal_back_cancel_new_and_explicit_overwrite_keep_document_consistent
     let existing = root.0.join("existing.morph");
     let fresh = root.0.join(format!("{TITLE}.morph"));
     persistence::save(&source, &Project::new(TITLE, Graph::default())).unwrap();
-    persistence::save(&existing, &Project::new("Old destination", Graph::default())).unwrap();
+    persistence::save(
+        &existing,
+        &Project::new("Old destination", Graph::default()),
+    )
+    .unwrap();
     let source_bytes = fs::read(&source).unwrap();
     let existing_bytes = fs::read(&existing).unwrap();
     let mut fixture = Fixture::new(&source, &root.0);
