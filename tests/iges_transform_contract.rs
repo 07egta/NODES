@@ -22,7 +22,10 @@ fn surface_points(step: &str) -> Vec<[f64; 3]> {
         .lines()
         .find(|l| l.contains("RATIONAL_B_SPLINE_SURFACE("))
         .unwrap();
-    assert!(surface.contains("RATIONAL_B_SPLINE_SURFACE(((1.0,3.0),(2.0,4.0)))"), "{surface}");
+    assert!(
+        surface.contains("RATIONAL_B_SPLINE_SURFACE(((1.0,3.0),(2.0,4.0)))"),
+        "{surface}"
+    );
     assert!(
         surface.contains("B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(2.0,5.0),(-3.0,1.0),"),
         "{surface}"
@@ -49,7 +52,9 @@ fn nested_type124_inch_transform_preserves_rational_surface_carrier() {
     let (step, warnings) = iges_to_step(NESTED).unwrap();
     // A single sheet is open by design; only that explicit diagnostic is allowed.
     assert!(
-        warnings.iter().all(|w| w.contains("imported as an open body")),
+        warnings
+            .iter()
+            .all(|w| w.contains("imported as an open body")),
         "{warnings:?}"
     );
     assert!(step.contains("SHELL_BASED_SURFACE_MODEL("));
@@ -98,7 +103,17 @@ fn wrong_type_transform_cannot_be_silently_replaced_with_identity() {
 
 #[test]
 fn cyclic_transform_cannot_be_silently_truncated() {
-    require_diagnostic(CYCLE, &["transform", "cycle", "cyclic", "depth", "matrix", "circular"]);
+    require_diagnostic(
+        CYCLE,
+        &[
+            "transform",
+            "cycle",
+            "cyclic",
+            "depth",
+            "matrix",
+            "circular",
+        ],
+    );
 }
 
 #[test]
@@ -116,13 +131,7 @@ fn mixed_rational_curve_cannot_be_silently_discarded() {
 #[test]
 fn tilted_cylinder_export_contains_analytic_topology_and_preserves_mm_geometry() {
     // Unit axis from a 3-4-5 triangle. Independent analytic cylinder oracle.
-    let body = cylinder(
-        Vec3::new(7., -11., 13.),
-        Vec3::new(0., 0.6, 0.8),
-        2.5,
-        10.,
-    )
-    .unwrap();
+    let body = cylinder(Vec3::new(7., -11., 13.), Vec3::new(0., 0.6, 0.8), 2.5, 10.).unwrap();
     let exported = iges_export_bodies(
         &[ExportBody {
             name: "Tilted cylinder".into(),
