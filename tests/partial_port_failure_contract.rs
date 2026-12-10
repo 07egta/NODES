@@ -24,7 +24,10 @@ fn values(items: &[f64]) -> Tree {
 }
 
 fn successful(result: &PortEvaluation, port: PortRef, expected: &Tree) {
-    assert_eq!(result.outputs.get(&port).unwrap().as_ref().unwrap(), expected);
+    assert_eq!(
+        result.outputs.get(&port).unwrap().as_ref().unwrap(),
+        expected
+    );
     assert!(result.timings.contains_key(&port));
 }
 
@@ -63,7 +66,9 @@ fn partial_failure_distinguishes_zero_empty_branch_absent_and_error() {
             .connect(PortRef::primary(source), dispatch, input)
             .unwrap();
     }
-    project.connect(primary, primary_sink.node, "value").unwrap();
+    project
+        .connect(primary, primary_sink.node, "value")
+        .unwrap();
     project.connect(a, a_sink.node, "value").unwrap();
 
     let mut evaluator = PortEvaluator::default();
@@ -141,7 +146,9 @@ fn shared_required_input_failure_is_not_reported_as_empty_success() {
     let mut evaluator = PortEvaluator::default();
 
     // Missing required input is a node error, not an absent output map entry.
-    let missing = evaluator.evaluate_safe(&project, &[a, b], &|| false).unwrap();
+    let missing = evaluator
+        .evaluate_safe(&project, &[a, b], &|| false)
+        .unwrap();
     assert!(!missing.cancelled);
     for port in [primary, a, b] {
         failed(&missing, port, "接続してください");
