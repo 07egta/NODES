@@ -149,7 +149,10 @@ fn measure(series: &str, side: u32, tiles: u32, samples: usize) -> serde_json::V
     }
     assert!(first.raster_submitted_triangles > 0);
     assert!(first.raster_submitted_triangles <= retained);
-    assert!(view.test_pick_point().is_some(), "must render visible pixels");
+    assert!(
+        view.test_pick_point().is_some(),
+        "must render visible pixels"
+    );
     for _ in 0..WARMUP {
         let _ = frame(&ctx, &mut view, &items);
     }
