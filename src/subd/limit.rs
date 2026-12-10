@@ -133,10 +133,10 @@ impl Cage {
             let mut pending = vec![neighbors[0]];
             while let Some(v) = pending.pop() {
                 kb_stop(stop)?;
-                if visited.insert(v) {
-                    if let Some(link) = adj.get(&v) {
-                        pending.extend(link.iter().copied());
-                    }
+                if visited.insert(v)
+                    && let Some(link) = adj.get(&v)
+                {
+                    pending.extend(link.iter().copied());
                 }
             }
             if visited.len() != neighbors.len() {
