@@ -241,7 +241,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
 }
 
 fn tick(index: usize, stop: &dyn Fn() -> bool) -> Result<(), String> {
-    if index % 512 == 0 {
+    if index.is_multiple_of(512) {
         cancelled(stop)?;
     }
     Ok(())
@@ -425,12 +425,12 @@ fn construct_quads(
     ids: &[Value],
     stop: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    if vertices.is_empty() || ids.is_empty() || ids.len() % 4 != 0 {
+    if vertices.is_empty() || ids.is_empty() || !ids.len().is_multiple_of(4) {
         return Err("頂点と4個単位の面番号が必要です。".into());
     }
     let (_, nt) = admission(vertices.len(), (ids.len() / 4).saturating_mul(2))?;
     let mut triangles = Vec::with_capacity(nt);
-    for (j, face) in ids.chunks_exact(4).enumerate() {
+    for (j, face) in ids.as_chunks::<4>().0.iter().enumerate() {
         tick(j, stop)?;
         let mut q = [0; 4];
         for (k, value) in face.iter().enumerate() {
