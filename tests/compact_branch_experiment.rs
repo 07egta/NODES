@@ -19,7 +19,10 @@ impl CompactBranch {
             && first.is_finite()
         {
             let bits = first.to_bits();
-            if values.iter().all(|v| matches!(v, Value::Number(x) if x.to_bits() == bits)) {
+            if values
+                .iter()
+                .all(|v| matches!(v, Value::Number(x) if x.to_bits() == bits))
+            {
                 return Ok(Self::Constant { bits, len });
             }
             // Only exact consecutive i32 integers. Check every emitted bit
@@ -27,9 +30,9 @@ impl CompactBranch {
             if *first >= f64::from(i32::MIN) && *first <= f64::from(i32::MAX) {
                 let start = *first as i32;
                 if values.iter().enumerate().all(|(i, v)| {
-                    start.checked_add(i as i32).is_some_and(|n| {
-                        matches!(v, Value::Number(x) if x.to_bits() == f64::from(n).to_bits())
-                    })
+                    start.checked_add(i as i32).is_some_and(
+                        |n| matches!(v, Value::Number(x) if x.to_bits() == f64::from(n).to_bits()),
+                    )
                 }) {
                     return Ok(Self::UnitSequence { start, len });
                 }
@@ -109,7 +112,8 @@ fn dense_fallback_moves_the_existing_allocation_and_limits_are_logical() {
         CompactBranch::Constant { .. }
     ));
     assert!(matches!(
-        CompactBranch::from_owned((0..1024).map(|i| Value::Number(f64::from(i))).collect()).unwrap(),
+        CompactBranch::from_owned((0..1024).map(|i| Value::Number(f64::from(i))).collect())
+            .unwrap(),
         CompactBranch::UnitSequence { .. }
     ));
 }

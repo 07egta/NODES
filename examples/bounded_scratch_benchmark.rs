@@ -73,9 +73,7 @@ fn graph_case(mode: &str) -> (Graph, u64, u64, Tree) {
                     Vec::new()
                 } else {
                     (0..width)
-                        .map(|i| {
-                            Value::Number(if mode == "repeat" { 5. } else { f64::from(i) })
-                        })
+                        .map(|i| Value::Number(if mode == "repeat" { 5. } else { f64::from(i) }))
                         .collect()
                 };
                 (vec![7, branch * 2], values)
