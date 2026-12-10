@@ -19,7 +19,9 @@ fn poly(points: &[P], closed: bool) -> Value {
 fn hits(curve: &Value, axis: usize, position: f64) -> Result<Vec<P>, String> {
     let axis = Value::Number(axis as f64);
     let position = Value::Number(position);
-    let result = run_item(K::CurvePlaneIntersect, &[curve, &axis, &position], &|| false)?;
+    let result = run_item(K::CurvePlaneIntersect, &[curve, &axis, &position], &|| {
+        false
+    })?;
     Ok(result
         .into_iter()
         .map(|value| match value {
