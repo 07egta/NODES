@@ -395,8 +395,7 @@ fn mass_at_size(b: &Body, topology: bool, size: f64, require_closed: bool) -> Re
     // have accepted the selected tessellations. Open/gapped legacy fallback,
     // tessellation tolerances, and the certified-volume path stay unchanged.
     if !local_origins.is_empty()
-        && let Some((area, v6, moment)) =
-            compound_moments(sf.iter().zip(&sm).zip(&sc).map(|((f, m), c)| pick_face(f, m, c)), &counts, &local_origins)
+        && let Some((area, v6, moment)) = compound_moments(sf.iter().zip(&sm).zip(&sc).map(|((f, m), c)| pick_face(f, m, c)), &counts, &local_origins)
     {
         let centroid = if v6.abs() > 1e-12 { moment / v6 } else { fine.bounds().center() };
         if centroid.is_finite() {
