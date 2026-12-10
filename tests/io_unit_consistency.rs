@@ -62,10 +62,7 @@ fn assert_bounds(label: &str, points: &[[f64; 3]], scale: f64) {
     assert!(!points.is_empty(), "{label}: no vertices");
     for axis in 0..3 {
         assert!(points.iter().all(|p| p[axis].is_finite()));
-        let lo = points
-            .iter()
-            .map(|p| p[axis])
-            .fold(f64::INFINITY, f64::min);
+        let lo = points.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
         let hi = points
             .iter()
             .map(|p| p[axis])
@@ -91,7 +88,9 @@ fn three_mf(unit: Option<&str>, raw_scale: f64) -> Vec<u8> {
     for [a, b, c] in mesh.triangles {
         write!(&mut xml, "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>").unwrap();
     }
-    xml.push_str("</triangles></mesh></object></resources><build><item objectid=\"1\"/></build></model>");
+    xml.push_str(
+        "</triangles></mesh></object></resources><build><item objectid=\"1\"/></build></model>",
+    );
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Target="/3D/3dmodel.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
     let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
     stl_export::zip_stored(&[
@@ -197,7 +196,10 @@ fn unitless_inputs_preserve_raw_coordinates_even_with_informal_hints() {
             writeln!(&mut xyz, "{x} {y} {z}").unwrap();
         }
         for (label, mut mesh) in [
-            ("ASCII STL", import::parse_stl(ascii.as_bytes(), &go).unwrap()),
+            (
+                "ASCII STL",
+                import::parse_stl(ascii.as_bytes(), &go).unwrap(),
+            ),
             ("binary STL", import::parse_stl(&binary, &go).unwrap()),
             ("OBJ", import::parse_obj(obj.as_bytes(), &go).unwrap()),
         ] {
@@ -242,7 +244,9 @@ fn canonical_mm_exports_agree_with_independent_geometry() {
     assert_eq!(ply.len() - end, 8 * 24 + 12 * 13);
     let points: Vec<[f64; 3]> = ply[end..end + 8 * 24]
         .chunks_exact(24)
-        .map(|p| std::array::from_fn(|i| f64::from_le_bytes(p[i * 8..i * 8 + 8].try_into().unwrap())))
+        .map(|p| {
+            std::array::from_fn(|i| f64::from_le_bytes(p[i * 8..i * 8 + 8].try_into().unwrap()))
+        })
         .collect();
     assert_bounds("PLY mm export", &points, 1.);
 }
@@ -252,9 +256,31 @@ fn canonical_mm_exports_agree_with_independent_geometry() {
 // Pattern follows the existing cad_exchange_regressions global-section fixture.
 fn iges_unit(source: &str, flag: &str, name: &str) -> String {
     let fields = [
-        "1H,", "1H;", "4HQAIO", "8Hunit.igs", "4HQAIO", "4HQAIO", "32", "38", "6",
-        "308", "15", "4HQAIO", "1.", flag, name, "1", "1.", "15H20261209.000000",
-        "1.E-6", "40.", "", "", "11", "0", "15H20261209.000000",
+        "1H,",
+        "1H;",
+        "4HQAIO",
+        "8Hunit.igs",
+        "4HQAIO",
+        "4HQAIO",
+        "32",
+        "38",
+        "6",
+        "308",
+        "15",
+        "4HQAIO",
+        "1.",
+        flag,
+        name,
+        "1",
+        "1.",
+        "15H20261209.000000",
+        "1.E-6",
+        "40.",
+        "",
+        "",
+        "11",
+        "0",
+        "15H20261209.000000",
     ];
     let global = fields.join(",") + ";";
     let mut out = String::new();
@@ -284,7 +310,11 @@ fn iges_unit(source: &str, flag: &str, name: &str) -> String {
 }
 
 fn assert_cad_box(label: &str, imported: solidcraft_kernel::StepImport, factor: f64) {
-    assert!(imported.warnings.is_empty(), "{label}: {:?}", imported.warnings);
+    assert!(
+        imported.warnings.is_empty(),
+        "{label}: {:?}",
+        imported.warnings
+    );
     assert_eq!(imported.bodies.len(), 1, "{label}");
     assert!(imported.bodies[0].closed, "{label}");
     let m = solidcraft_kernel::measure(&imported.bodies[0].body).unwrap();
@@ -323,5 +353,9 @@ fn same_numbers_in_step_iges_and_3mf_have_the_same_physical_dimensions() {
         assert_bounds(&format!("3MF {unit}"), &mesh.vertices, factor);
     }
     // Also qualify the unmodified native IGES writer's default unit.
-    assert_cad_box("IGES native mm", kb::iges_import_document(&iges, &go).unwrap(), 1.);
+    assert_cad_box(
+        "IGES native mm",
+        kb::iges_import_document(&iges, &go).unwrap(),
+        1.,
+    );
 }
