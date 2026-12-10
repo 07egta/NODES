@@ -915,10 +915,7 @@ fn voronoi_bisector_value(p: P2, a: P2, b: P2) -> f64 {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
     let half_distance_squared = 0.5 * dx.mul_add(dx, dy * dy);
-    (p[0] - a[0]).mul_add(
-        dx,
-        (p[1] - a[1]).mul_add(dy, -half_distance_squared),
-    )
+    (p[0] - a[0]).mul_add(dx, (p[1] - a[1]).mul_add(dy, -half_distance_squared))
 }
 
 // Clip against the exact nearest-site half-plane. Membership is decided by
@@ -976,7 +973,10 @@ fn clip_voronoi_half_plane(poly: &[P2], site: P2, other: P2) -> Result<Vec<P2>, 
                 (end[0] - start[0]).mul_add(t, start[0]),
                 (end[1] - start[1]).mul_add(t, start[1]),
             ];
-            if intersection.iter().any(|coordinate| !coordinate.is_finite()) {
+            if intersection
+                .iter()
+                .any(|coordinate| !coordinate.is_finite())
+            {
                 return Err("ボロノイ境界の交点が有限値ではありません。".into());
             }
             clipped.push(intersection);
@@ -1004,13 +1004,11 @@ fn voronoi(
         if !p[0].is_finite() || !p[1].is_finite() {
             return Err("点の座標が有限値ではありません。".into());
         }
-        let q = [p[0] / scale, p[1] / scale].map(|coordinate| {
-            if coordinate == 0. {
-                0.
-            } else {
-                coordinate
-            }
-        });
+        let q = [p[0] / scale, p[1] / scale].map(
+            |coordinate| {
+                if coordinate == 0. { 0. } else { coordinate }
+            },
+        );
         if q[0].abs() > wx || q[1].abs() > hy {
             return Err("点を境界の長方形内に配置してください。".into());
         }
@@ -1508,32 +1506,24 @@ mod tests {
 
     #[test]
     fn voronoi_boundary_corner_seeds_are_clipped_to_the_rectangle() {
-        let sites = [
-            [-5., -4., 0.],
-            [5., -4., 0.],
-            [-5., 4., 0.],
-            [5., 4., 0.],
-        ];
+        let sites = [[-5., -4., 0.], [5., -4., 0.], [-5., 4., 0.], [5., 4., 0.]];
         let cells = voronoi(&sites, 10., 8., &|| false).unwrap();
         assert_eq!(cells.len(), 4);
         for cell in &cells {
             assert!(c(cell).closed);
             assert!((area_xy(cell) - 20.).abs() < 1e-10);
-            assert!(c(cell).points.iter().all(|p| {
-                p[0].abs() <= 5. + 1e-12 && p[1].abs() <= 4. + 1e-12 && p[2] == 0.
-            }));
+            assert!(
+                c(cell).points.iter().all(|p| {
+                    p[0].abs() <= 5. + 1e-12 && p[1].abs() <= 4. + 1e-12 && p[2] == 0.
+                })
+            );
         }
         assert!((cells.iter().map(area_xy).sum::<f64>() - 80.).abs() < 1e-10);
     }
 
     #[test]
     fn voronoi_cells_share_only_the_expected_neighbor_edges() {
-        let sites = [
-            [-1., -1., 0.],
-            [1., -1., 0.],
-            [-1., 1., 0.],
-            [1., 1., 0.],
-        ];
+        let sites = [[-1., -1., 0.], [1., -1., 0.], [-1., 1., 0.], [1., 1., 0.]];
         let cells = voronoi(&sites, 10., 10., &|| false).unwrap();
         assert_eq!(cells.len(), 4);
         assert!((cells.iter().map(area_xy).sum::<f64>() - 100.).abs() < 1e-10);
@@ -1557,12 +1547,7 @@ mod tests {
 
     #[test]
     fn voronoi_cell_geometry_is_permutation_stable_and_output_follows_input() {
-        let sites = [
-            [-2., -1., 0.],
-            [2., -1., 0.],
-            [-1., 2., 0.],
-            [1., 2., 0.],
-        ];
+        let sites = [[-2., -1., 0.], [2., -1., 0.], [-1., 2., 0.], [1., 2., 0.]];
         let forward = voronoi(&sites, 12., 10., &|| false).unwrap();
         assert_eq!(forward, voronoi(&sites, 12., 10., &|| false).unwrap());
         let reversed_sites = sites.into_iter().rev().collect::<Vec<_>>();

@@ -289,9 +289,8 @@ fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
             .fold(f64::NEG_INFINITY, f64::max);
         (min_x, max_x, min_y, max_y)
     };
-    let close_point = |a: [f64; 3], b: [f64; 3]| {
-        (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12
-    };
+    let close_point =
+        |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).abs() <= 1e-12 && (a[1] - b[1]).abs() <= 1e-12;
     let shares_edge = |left: &Value, right: &Value| {
         let (Value::Curve(left), Value::Curve(right)) = (left, right) else {
             return false;
@@ -302,9 +301,7 @@ fn voronoi2d_graph_fixture_conserves_area_and_preserves_neighbor_edges() {
             (0..right.points.len()).any(|j| {
                 let c = right.points[j];
                 let d = right.points[(j + 1) % right.points.len()];
-                close_point(a, d)
-                    && close_point(b, c)
-                    && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-10
+                close_point(a, d) && close_point(b, c) && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-10
             })
         })
     };
