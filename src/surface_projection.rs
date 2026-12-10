@@ -73,9 +73,8 @@ fn try_delta(
         let scale = 1_f64.max(delta[0].abs()).max(delta[1].abs());
         for i in 0..6 {
             let factor = 0.5_f64.powi(i);
-            let uv = std::array::from_fn(|j| {
-                (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.)
-            });
+            let uv =
+                std::array::from_fn(|j| (start.uv[j] + delta[j] / scale * factor).clamp(0., 1.));
             if uv == start.uv {
                 continue;
             }
@@ -128,11 +127,9 @@ fn improve(
                 // can round to zero even for two independent columns.
                 // Reorthogonalize the second column and solve the triangular
                 // system instead. Truly rank-deficient cases fall back below.
-                let q: Point3 =
-                    std::array::from_fn(|i| (-correlation).mul_add(a[i], b[i]));
+                let q: Point3 = std::array::from_fn(|i| (-correlation).mul_add(a[i], b[i]));
                 let correction = dot(a, q);
-                let q: Point3 =
-                    std::array::from_fn(|i| (-correction).mul_add(a[i], q[i]));
+                let q: Point3 = std::array::from_fn(|i| (-correction).mul_add(a[i], q[i]));
                 let sine = length(q);
                 if sine > 32. * f64::EPSILON && sine.is_finite() {
                     let direction = q.map(|v| v / sine);
@@ -303,13 +300,7 @@ mod rank_refinement_tests {
     fn sliver() -> NurbsSurface {
         // S(u,v)=(u+2v, 5e-7*v, 0). Both columns are nonzero, but
         // the normal-equation determinant falls below its old cutoff.
-        NurbsSurface::bilinear(
-            [0., 0., 0.],
-            [2., 5e-7, 0.],
-            [1., 0., 0.],
-            [3., 5e-7, 0.],
-        )
-        .unwrap()
+        NurbsSurface::bilinear([0., 0., 0.], [2., 5e-7, 0.], [1., 0., 0.], [3., 5e-7, 0.]).unwrap()
     }
 
     fn collapsed_edge() -> NurbsSurface {
@@ -409,13 +400,8 @@ mod rank_refinement_tests {
             ),
             (
                 "regular",
-                NurbsSurface::bilinear(
-                    [0., 0., 0.],
-                    [0., 1., 0.],
-                    [1., 0., 0.],
-                    [1., 1., 0.],
-                )
-                .unwrap(),
+                NurbsSurface::bilinear([0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 1., 0.])
+                    .unwrap(),
                 [0.237, 0.681, 1.],
                 1.,
             ),
