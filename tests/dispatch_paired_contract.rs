@@ -135,7 +135,7 @@ fn dispatch_all_true_all_false_and_long_pattern_keep_generic_values() {
     );
     assert_eq!(
         paired(&list, &Tree::single(Value::Number(-0.))),
-        [Ok(empty), Ok(list)]
+        [Ok(empty), Ok(list.clone())]
     );
     assert_eq!(
         paired(&list, &numbers(&[(&[0], &[1., 0., 1., 0., 0.])])),
