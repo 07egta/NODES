@@ -282,18 +282,8 @@ fn check_hull_retains_sampled(curve: &Curve, range: (f64, f64), d: Deflection) -
 
 #[test]
 fn chord_hull_curved_closed_trimmed_and_angular_fallbacks() {
-    let high = bezier(&[
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.0, 4.0, 0.0),
-        Point3::new(2.0, -3.0, 0.0),
-        Point3::new(3.0, 0.0, 0.0),
-    ]);
-    let closed = bezier(&[
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(2.0, 3.0, 0.0),
-        Point3::new(-2.0, 3.0, 0.0),
-        Point3::new(0.0, 0.0, 0.0),
-    ]);
+    let high = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 4.0, 0.0), Point3::new(2.0, -3.0, 0.0), Point3::new(3.0, 0.0, 0.0)]);
+    let closed = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 3.0, 0.0), Point3::new(-2.0, 3.0, 0.0), Point3::new(0.0, 0.0, 0.0)]);
     let tol = 0.001;
     for curve in [&high, &closed] {
         let points = check_hull_retains_sampled(curve, curve.range_tuple(), Deflection::chord(tol));
@@ -303,12 +293,7 @@ fn chord_hull_curved_closed_trimmed_and_angular_fallbacks() {
     let line = near_line(0.0, 100.0);
     check_hull_retains_sampled(&line, (0.1, 0.8), Deflection::chord(0.1));
     check_hull_retains_sampled(&line, line.range_tuple(), deflections(0.1)[1]);
-    let backtracking = bezier(&[
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(9.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(10.0, 0.0, 0.0),
-    ]);
+    let backtracking = bezier(&[Point3::new(0.0, 0.0, 0.0), Point3::new(9.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0)]);
     check_hull_retains_sampled(&backtracking, backtracking.range_tuple(), Deflection::chord(tol));
     let far = near_line(1e12, 100.0);
     assert!(TrySubs::chord_hull_polyline(&far, far.range_tuple(), 1e-7).is_none());
