@@ -1043,6 +1043,8 @@ pub enum NodeKind {
     ParamSolid,
     ParamGeometry,
     ParamValueList,
+    // Read-only preview of the existing B-rep repair operation, appended.
+    ExactHealReport,
 }
 impl NodeKind {
     /// Preserve the input keys used by the independent generative-design mission.
@@ -1905,6 +1907,7 @@ impl NodeKind {
             Self::ParamSolid,
             Self::ParamGeometry,
             Self::ParamValueList,
+            Self::ExactHealReport,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
