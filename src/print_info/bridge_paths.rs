@@ -75,11 +75,10 @@ impl Budget<'_> {
 }
 
 fn edges(slice: &Slice) -> impl Iterator<Item = (P, P)> + '_ {
-    slice.loops.iter().flat_map(|lp| {
-        lp.iter()
-            .copied()
-            .zip(lp.iter().copied().cycle().skip(1))
-    })
+    slice
+        .loops
+        .iter()
+        .flat_map(|lp| lp.iter().copied().zip(lp.iter().copied().cycle().skip(1)))
 }
 
 fn valid_xy(p: P) -> bool {
@@ -111,9 +110,7 @@ fn material(slice: &Slice, p: P, work: &mut Budget<'_>) -> Result<Material, Stri
         {
             return Ok(Material::Boundary);
         }
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < a[0] + (p[1] - a[1]) * d[0] / d[1]
-        {
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * d[0] / d[1] {
             inside = !inside;
         }
     }
@@ -242,7 +239,8 @@ pub fn inspect_bridges(job: &GcodeJob, stop: &dyn Fn() -> bool) -> Result<Bridge
             .get(layer)
             .ok_or("ブリッジ検査: 経路に対応する断面がありません。")?;
         let previous = &job.slices[layer - 1];
-        if !slice.z_top.is_finite() || !previous.z_top.is_finite() || slice.z_top <= previous.z_top {
+        if !slice.z_top.is_finite() || !previous.z_top.is_finite() || slice.z_top <= previous.z_top
+        {
             return Err("ブリッジ検査: 断面高さが無効です。".into());
         }
         let mut planar = path.kind != PathKind::Spiral;

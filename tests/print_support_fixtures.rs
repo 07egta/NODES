@@ -150,7 +150,10 @@ fn forty_five_degree_plate_compared_to_flat_on_same_angle_rule() {
     let height = inclined.vertices.iter().map(|p| p[2]).fold(0., f64::max);
     near(height, 22. * s);
     // Threshold is strictly greater than 45 degrees, not >=.
-    near(nodes::gh_nodes::overhang(&inclined, 45., &|| false).unwrap()[1], 0.);
+    near(
+        nodes::gh_nodes::overhang(&inclined, 45., &|| false).unwrap()[1],
+        0.,
+    );
     let tilted = nodes::gh_nodes::overhang(&inclined, 30., &|| false).unwrap();
     near(tilted[1], 4.);
     near(tilted[0], 100. * 220. / 520.);
@@ -198,12 +201,20 @@ fn two_piers() -> Vec<Vec<[f64; 2]>> {
 
 #[test]
 fn twenty_mm_bridge_on_resampled_path_and_solid_control() {
-    let points = [[-2., 0., 0.4], [3., 0., 0.4], [12., 0., 0.4], [22., 0., 0.4]];
+    let points = [
+        [-2., 0., 0.4],
+        [3., 0., 0.4],
+        [12., 0., 0.4],
+        [22., 0., 0.4],
+    ];
     let j = job(two_piers(), &points);
     let r = inspect_bridges(&j, &|| false).unwrap();
     assert_eq!(r.spans.len(), 1);
     let s = &r.spans[0];
-    assert_eq!((s.path_index, s.layer, s.first_edge, s.last_edge), (0, 1, 0, 2));
+    assert_eq!(
+        (s.path_index, s.layer, s.first_edge, s.last_edge),
+        (0, 1, 0, 2)
+    );
     near(s.start_mm[0], 0.);
     near(s.end_mm[0], 20.);
     near(s.length_mm, 20.);
