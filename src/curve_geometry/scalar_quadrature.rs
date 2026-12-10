@@ -76,9 +76,9 @@ impl CurveGeometry {
             || (self.interval != [0., 1.] && self.interval != [1., 0.])
             || n.knots[..=n.degree].iter().any(|&k| k != 0.)
             || n.knots[n.h.len()..].iter().any(|&k| k != 1.)
-            || n.h.iter().any(|h| {
-                !(0.5..=1.).contains(&h[3]) || h.iter().any(|x| !x.is_finite())
-            })
+            || n.h
+                .iter()
+                .any(|h| !(0.5..=1.).contains(&h[3]) || h.iter().any(|x| !x.is_finite()))
         {
             return Ok(None);
         }
@@ -202,14 +202,7 @@ mod tests {
             ),
             (
                 "quarter circle",
-                CurveGeometry::arc(
-                    [0.; 3],
-                    [4., 0., 0.],
-                    [0., 4., 0.],
-                    0.,
-                    FRAC_PI_2,
-                )
-                .unwrap(),
+                CurveGeometry::arc([0.; 3], [4., 0., 0.], [0., 4., 0.], 0., FRAC_PI_2).unwrap(),
                 4. * FRAC_PI_2,
                 true,
             ),
@@ -257,8 +250,7 @@ mod tests {
             (
                 "near stationary high curvature",
                 CurveGeometry::nurbs(
-                    NurbsCurve::bezier(vec![[0.; 3], [0., 1000., 0.], [0.001, 0., 0.]])
-                        .unwrap(),
+                    NurbsCurve::bezier(vec![[0.; 3], [0., 1000., 0.], [0.001, 0., 0.]]).unwrap(),
                 ),
                 1000.000_000_004_050_4,
                 false,
