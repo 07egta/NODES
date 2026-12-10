@@ -437,7 +437,7 @@ mod tests {
             seed: edge_id(&c, 0, 4),
         };
         let next = c
-            .apply_edits(&edits_text(&[op.clone()]), &|| false)
+            .apply_edits(&edits_text(std::slice::from_ref(&op)), &|| false)
             .unwrap();
         assert_eq!((next.vertices.len(), next.faces.len()), (12, 10));
         assert_eq!(next.creases.len(), 2);
