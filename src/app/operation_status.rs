@@ -134,7 +134,14 @@ mod tests {
                 assert_eq!(status.text().contains("（集中）"), focus);
             }
         }
-        let ids: Vec<_> = app.project.graph.nodes.iter().take(2).map(|n| n.id).collect();
+        let ids: Vec<_> = app
+            .project
+            .graph
+            .nodes
+            .iter()
+            .take(2)
+            .map(|n| n.id)
+            .collect();
         assert_eq!(ids.len(), 2);
         app.canvas.select_only(ids[0]);
         assert_eq!(app.operation_status(false).selection, "ノード単一選択");
@@ -165,14 +172,20 @@ mod tests {
         app.wire_source = Some(id);
         assert_eq!(app.operation_status(false).operation, "接続先検索");
         app.confirm_action = Some(PendingAction::New);
-        assert_eq!(app.operation_status(false).operation, "未保存の変更を確認中");
+        assert_eq!(
+            app.operation_status(false).operation,
+            "未保存の変更を確認中"
+        );
         app.confirm_action = None;
         app.file_picker = Some(FilePicker::new(
             FileTask::Save,
             std::env::temp_dir(),
             String::new(),
         ));
-        assert_eq!(app.operation_status(false).operation, FileTask::Save.title());
+        assert_eq!(
+            app.operation_status(false).operation,
+            FileTask::Save.title()
+        );
         app.file_picker = None;
         assert_eq!(app.operation_status(false).operation, "接続先検索");
         app.wire_source = None;
