@@ -117,11 +117,7 @@ fn check_ply(path: &Path, colored: bool) {
     let payload = &bytes[end..];
     assert_eq!(payload.len(), vertex_bytes + FACES.len() * 13);
     let (vertex_data, face_data) = payload.split_at(vertex_bytes);
-    for (index, (row, expected)) in vertex_data
-        .chunks_exact(stride)
-        .zip(VERTICES)
-        .enumerate()
-    {
+    for (index, (row, expected)) in vertex_data.chunks_exact(stride).zip(VERTICES).enumerate() {
         let xyz: [f64; 3] = std::array::from_fn(|i| {
             f64::from_le_bytes(row[8 * i..8 * (i + 1)].try_into().unwrap())
         });
@@ -169,9 +165,8 @@ fn cg_exports_preserve_the_same_positions_indices_and_supported_color() {
 #[test]
 #[ignore = "manual external-reader fixture generation; requires a new output directory"]
 fn emit_cg_fixture_for_external_reader() {
-    let dir = PathBuf::from(
-        std::env::var_os("NODES_CG_FIXTURE_DIR").expect("set NODES_CG_FIXTURE_DIR"),
-    );
+    let dir =
+        PathBuf::from(std::env::var_os("NODES_CG_FIXTURE_DIR").expect("set NODES_CG_FIXTURE_DIR"));
     fs::create_dir(&dir).expect("fixture directory must not already exist");
     export_and_verify(&dir);
     println!("CG fixture files: {}", dir.display());
