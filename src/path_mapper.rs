@@ -1,7 +1,7 @@
 //! Safe, bounded GH1-inspired Path Mapper expression support.
 //! The parent module owns Path and Tree validation; this module changes neither.
-use super::{validate_path, validate_topology, Builder, Path, Tree, MAX_DEPTH};
-use crate::model::{Value, MAX_ITEMS};
+use super::{Builder, MAX_DEPTH, Path, Tree, validate_path, validate_topology};
+use crate::model::{MAX_ITEMS, Value};
 use std::collections::BTreeMap;
 
 const MAX_RULES: usize = 32;
@@ -153,9 +153,7 @@ impl Expr {
         match self {
             Self::ItemIndex => true,
             Self::Unary(_, value) => value.uses_item_index(),
-            Self::Binary(_, left, right) => {
-                left.uses_item_index() || right.uses_item_index()
-            }
+            Self::Binary(_, left, right) => left.uses_item_index() || right.uses_item_index(),
             Self::Call(_, arguments) => arguments.iter().any(Self::uses_item_index),
             _ => false,
         }
@@ -164,12 +162,13 @@ impl Expr {
     fn eval(&self, context: &EvalContext) -> Result<f64, String> {
         let value = match self {
             Self::Number(value) => *value,
-            Self::Variable(index) => context.variables[*index]
-                .ok_or_else(|| format!("変数 {} に値がありません。", (b'A' + *index as u8) as char))?
-                as f64,
+            Self::Variable(index) => context.variables[*index].ok_or_else(|| {
+                format!("変数 {} に値がありません。", (b'A' + *index as u8) as char)
+            })? as f64,
             Self::ItemIndex => context
                 .item_index
-                .ok_or("この枝には要素index i がありません。")? as f64,
+                .ok_or("この枝には要素index i がありません。")?
+                as f64,
             Self::ItemCount => context.item_count as f64,
             Self::PathCount => context.path_count as f64,
             Self::PathIndex => context.path_index as f64,
@@ -367,9 +366,11 @@ impl<'a> ExprParser<'a> {
             return false;
         }
         let end = self.position + keyword.len();
-        if self.bytes.get(end).is_some_and(|byte| {
-            byte.is_ascii_alphanumeric() || *byte == b'_'
-        }) {
+        if self
+            .bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
             return false;
         }
         self.position = end;
@@ -481,10 +482,16 @@ impl<'a> ExprParser<'a> {
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
         if self.consume_byte(b'+') {
-            return Ok(Expr::Unary(UnaryOp::Positive, Box::new(self.parse_unary()?)));
+            return Ok(Expr::Unary(
+                UnaryOp::Positive,
+                Box::new(self.parse_unary()?),
+            ));
         }
         if self.consume_byte(b'-') {
-            return Ok(Expr::Unary(UnaryOp::Negative, Box::new(self.parse_unary()?)));
+            return Ok(Expr::Unary(
+                UnaryOp::Negative,
+                Box::new(self.parse_unary()?),
+            ));
         }
         if self.consume_byte(b'!') || self.consume_keyword("not") {
             return Ok(Expr::Unary(UnaryOp::Not, Box::new(self.parse_unary()?)));
@@ -517,9 +524,7 @@ impl<'a> ExprParser<'a> {
                 Ok(expression)
             }
             Some(byte) if byte.is_ascii_digit() || byte == b'.' => self.parse_number(),
-            Some(byte) if byte.is_ascii_alphabetic() || byte == b'_' => {
-                self.parse_identifier()
-            }
+            Some(byte) if byte.is_ascii_alphabetic() || byte == b'_' => self.parse_identifier(),
             Some(_) => Err(self.error("数値、変数、関数または括弧が必要です。")),
             None => Err(self.error("式が途中で終わっています。")),
         }
@@ -551,9 +556,17 @@ impl<'a> ExprParser<'a> {
         if digits == 0 {
             return Err(self.error("数値の形式が正しくありません。"));
         }
-        if self.bytes.get(self.position).is_some_and(|byte| *byte == b'e' || *byte == b'E') {
+        if self
+            .bytes
+            .get(self.position)
+            .is_some_and(|byte| *byte == b'e' || *byte == b'E')
+        {
             self.position += 1;
-            if self.bytes.get(self.position).is_some_and(|byte| *byte == b'+' || *byte == b'-') {
+            if self
+                .bytes
+                .get(self.position)
+                .is_some_and(|byte| *byte == b'+' || *byte == b'-')
+            {
                 self.position += 1;
             }
             let exponent_start = self.position;
@@ -580,15 +593,17 @@ impl<'a> ExprParser<'a> {
     fn parse_identifier(&mut self) -> Result<Expr, String> {
         self.skip_whitespace();
         let start = self.position;
-        while self.bytes.get(self.position).is_some_and(|byte| {
-            byte.is_ascii_alphanumeric() || *byte == b'_'
-        }) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
             self.position += 1;
         }
         let name = &self.input[start..self.position];
         if self.peek() == Some(b'(') {
-            let function = Function::from_name(name)
-                .ok_or_else(|| self.error("未対応の関数名です。"))?;
+            let function =
+                Function::from_name(name).ok_or_else(|| self.error("未対応の関数名です。"))?;
             self.position += 1;
             let mut arguments = Vec::new();
             if self.peek() != Some(b')') {
@@ -662,9 +677,7 @@ fn split_mask(input: &str) -> Result<MaskParts<'_>, String> {
     if !input.starts_with('{') {
         return Err("パスは {A;B} 形式で開始してください。".into());
     }
-    let close = input
-        .find('}')
-        .ok_or("パスの閉じ括弧 } がありません。")?;
+    let close = input.find('}').ok_or("パスの閉じ括弧 } がありません。")?;
     let path = &input[1..close];
     let tail = input[close + 1..].trim();
     if tail.is_empty() {
@@ -781,11 +794,7 @@ struct TargetMask {
 }
 
 impl TargetMask {
-    fn parse(
-        input: &str,
-        variables: [bool; 26],
-        has_item_index: bool,
-    ) -> Result<Self, String> {
+    fn parse(input: &str, variables: [bool; 26], has_item_index: bool) -> Result<Self, String> {
         let parts = split_mask(input)?;
         let mut path = Vec::new();
         for part in parts.path.split(';') {
@@ -810,17 +819,10 @@ impl TargetMask {
 
     fn uses_item_index(&self) -> bool {
         self.path.iter().any(Expr::uses_item_index)
-            || self
-                .item_index
-                .as_ref()
-                .is_some_and(Expr::uses_item_index)
+            || self.item_index.as_ref().is_some_and(Expr::uses_item_index)
     }
 
-    fn evaluate_path(
-        &self,
-        context: &EvalContext,
-        rule_number: usize,
-    ) -> Result<Path, String> {
+    fn evaluate_path(&self, context: &EvalContext, rule_number: usize) -> Result<Path, String> {
         let mut path = Vec::with_capacity(self.path.len());
         for (index, expression) in self.path.iter().enumerate() {
             let value = expression.eval(context).map_err(|error| {
@@ -943,11 +945,7 @@ fn to_path_index(value: f64) -> Result<u32, String> {
 }
 
 fn to_item_index(value: f64) -> Result<usize, String> {
-    if !value.is_finite()
-        || value.fract() != 0.0
-        || value < 0.0
-        || value >= MAX_ITEMS as f64
-    {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value >= MAX_ITEMS as f64 {
         return Err(format!(
             "出力要素indexは 0〜{} の整数でなければなりません。",
             MAX_ITEMS - 1
@@ -1003,18 +1001,11 @@ pub(super) fn map(tree: &Tree, expression: &str) -> Result<Tree, String> {
                     super::path_text(path)
                 ));
             }
-            let context = rule.context(
-                variables,
-                None,
-                items.len(),
-                path_count,
-                path_index,
-            );
+            let context = rule.context(variables, None, items.len(), path_count, path_index);
             let target_path = rule.target.evaluate_path(&context, rule_number)?;
             // Evaluate the target index too, so a constant invalid expression
             // is diagnosed even when the matching source branch is empty.
-            rule.target
-                .evaluate_item_index(&context, rule_number)?;
+            rule.target.evaluate_item_index(&context, rule_number)?;
             if has_explicit_item_index {
                 indexed.entry(target_path).or_default();
             } else {
@@ -1050,13 +1041,7 @@ pub(super) fn map(tree: &Tree, expression: &str) -> Result<Tree, String> {
                 }
             }
         } else {
-            let context = rule.context(
-                variables,
-                None,
-                items.len(),
-                path_count,
-                path_index,
-            );
+            let context = rule.context(variables, None, items.len(), path_count, path_index);
             let target_path = rule.target.evaluate_path(&context, rule_number)?;
             appended.append(&target_path, items)?;
         }
@@ -1157,10 +1142,7 @@ mod tests {
         let mapped = map(&input, "{A;B}(i)->{A;i}(B)").unwrap();
         assert_eq!(
             mapped,
-            numbers(&[
-                (&[1, 0], &[10., 20., 30.]),
-                (&[1, 1], &[11., 21., 31.]),
-            ])
+            numbers(&[(&[1, 0], &[10., 20., 30.]), (&[1, 1], &[11., 21., 31.]),])
         );
     }
 }

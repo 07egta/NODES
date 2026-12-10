@@ -25,11 +25,7 @@ fn path_variables_reorder_and_repeated_variables_constrain_matches() {
     ]);
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B;A}->{B;A}").unwrap(),
-        numbers(&[
-            (&[2, 1], &[10.]),
-            (&[1, 2, 3], &[20.]),
-            (&[5, 4], &[30.]),
-        ])
+        numbers(&[(&[2, 1], &[10.]), (&[1, 2, 3], &[20.]), (&[5, 4], &[30.]),])
     );
 }
 
@@ -43,17 +39,11 @@ fn path_mapper_supports_arithmetic_and_conditional_expressions() {
     ]);
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B}->{A;(B%2)+1}").unwrap(),
-        numbers(&[
-            (&[3, 1], &[10., 12.]),
-            (&[3, 2], &[11., 13.]),
-        ])
+        numbers(&[(&[3, 1], &[10., 12.]), (&[3, 2], &[11., 13.]),])
     );
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B}->{A;if(B<2,0,2)}").unwrap(),
-        numbers(&[
-            (&[3, 0], &[10., 11.]),
-            (&[3, 2], &[12., 13.]),
-        ])
+        numbers(&[(&[3, 0], &[10., 11.]), (&[3, 2], &[12., 13.]),])
     );
 }
 
@@ -65,11 +55,7 @@ fn path_mapper_uses_documented_tree_constants() {
         (&[20, 4], &[4., 5., 6.]),
     ]);
     assert_eq!(
-        data_tree::path_mapper(
-            &input,
-            "{A;B}->{path_index;item_count;path_count;A}"
-        )
-        .unwrap(),
+        data_tree::path_mapper(&input, "{A;B}->{path_index;item_count;path_count;A}").unwrap(),
         numbers(&[
             (&[0, 2, 3, 10], &[1., 2.]),
             (&[1, 1, 3, 10], &[3.]),
@@ -80,10 +66,7 @@ fn path_mapper_uses_documented_tree_constants() {
 
 #[test]
 fn path_mapper_can_move_item_index_into_path_components() {
-    let input = numbers(&[
-        (&[5, 2], &[10., 11., 12.]),
-        (&[5, 7], &[20., 21.]),
-    ]);
+    let input = numbers(&[(&[5, 2], &[10., 11., 12.]), (&[5, 7], &[20., 21.])]);
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B}(i)->{A;B;i}").unwrap(),
         numbers(&[
@@ -105,10 +88,7 @@ fn path_mapper_can_move_path_components_into_dense_item_indices() {
     ]);
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B}(i)->{A;i}(B)").unwrap(),
-        numbers(&[
-            (&[1, 0], &[10., 20., 30.]),
-            (&[1, 1], &[11., 21., 31.]),
-        ])
+        numbers(&[(&[1, 0], &[10., 20., 30.]), (&[1, 1], &[11., 21., 31.]),])
     );
 }
 
@@ -122,11 +102,7 @@ fn path_mapper_preserves_mixed_depth_sparse_and_empty_unmatched_branches() {
     ]);
     assert_eq!(
         data_tree::path_mapper(&input, "{A;B}->{B}").unwrap(),
-        numbers(&[
-            (&[2], &[20.]),
-            (&[4], &[]),
-            (&[20, 8, 3], &[30.]),
-        ])
+        numbers(&[(&[2], &[20.]), (&[4], &[]), (&[20, 8, 3], &[30.]),])
     );
 }
 
@@ -155,17 +131,11 @@ fn path_mapper_collisions_append_in_numeric_source_order_and_rules_are_ordered()
 
 #[test]
 fn path_mapper_rejects_sparse_or_duplicate_explicit_item_indices() {
-    let sparse = numbers(&[
-        (&[1, 0], &[10.]),
-        (&[1, 2], &[30.]),
-    ]);
+    let sparse = numbers(&[(&[1, 0], &[10.]), (&[1, 2], &[30.])]);
     let error = data_tree::path_mapper(&sparse, "{A;B}(i)->{A;i}(B)").unwrap_err();
     assert!(error.contains("要素indexに空き"));
 
-    let duplicate = numbers(&[
-        (&[1, 0], &[10.]),
-        (&[2, 0], &[20.]),
-    ]);
+    let duplicate = numbers(&[(&[1, 0], &[10.]), (&[2, 0], &[20.])]);
     let error = data_tree::path_mapper(&duplicate, "{A;B}(i)->{0;i}(B)").unwrap_err();
     assert!(error.contains("重複"));
 
@@ -209,10 +179,7 @@ fn path_mapper_diagnostics_identify_rule_and_invalid_expression() {
 fn path_mapper_enforces_path_depth_and_integer_boundaries() {
     let max = i32::MAX as u32;
     let input = numbers(&[(&[max], &[1.])]);
-    assert_eq!(
-        data_tree::path_mapper(&input, "{A}->{A}").unwrap(),
-        input
-    );
+    assert_eq!(data_tree::path_mapper(&input, "{A}->{A}").unwrap(), input);
     assert!(
         data_tree::path_mapper(&input, "{A}->{A+1}")
             .unwrap_err()
