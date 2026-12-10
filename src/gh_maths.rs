@@ -470,6 +470,17 @@ fn reciprocal_of(denominator: f64, message: &str) -> Result<f64, String> {
     }
 }
 
+/// The origin is exactly representable. Nearby nonzero angles are not poles;
+/// keep the conventional tolerance around other, approximate multiples of π.
+fn checked_sine_for_reciprocal(angle: f64, message: &str) -> Result<f64, String> {
+    let sine = angle.sin();
+    if angle == 0. || (angle.abs() >= std::f64::consts::FRAC_PI_2 && sine.abs() <= POLE) {
+        Err(message.into())
+    } else {
+        Ok(sine)
+    }
+}
+
 /// Inclusive membership in the range between `p` and `q`, in either order.
 fn between(x: f64, p: f64, q: f64) -> bool {
     (p.min(q)..=p.max(q)).contains(&x)
@@ -673,17 +684,16 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             x()?.cos(),
             "正割は cos が 0 になる角では未定義です。",
         )?),
-        K::MathCosecant => number(reciprocal_of(
-            x()?.sin(),
-            "余割は sin が 0 になる角では未定義です。",
-        )?),
+        K::MathCosecant => number(
+            1. / checked_sine_for_reciprocal(x()?, "余割は sin が 0 になる角では未定義です。")?,
+        ),
         K::MathCotangent => {
             let v = x()?;
-            let s = v.sin();
-            reciprocal_of(s, "余接は sin が 0 になる角では未定義です。")?;
+            let s = checked_sine_for_reciprocal(v, "余接は sin が 0 になる角では未定義です。")?;
             number(v.cos() / s)
         }
-        K::MathGoldenRatio => number(x()? * (1. + 5f64.sqrt()) / 2.),
+        // Form φ first so a subnormal result rounds only once.
+        K::MathGoldenRatio => number(x()? * ((1. + 5f64.sqrt()) * 0.5)),
         K::MathEpsilon => number(x()? * f64::EPSILON),
         K::MathNaturalE => number(x()? * E),
         K::MathRightTriangle => {
@@ -821,6 +831,13 @@ pub fn run_list(
             if !(0. ..=1.).contains(&strength) {
                 return Err("強さは 0〜1 にしてください。".into());
             }
+            if strength == 0. {
+                // Preserve the original cancellation cadence without blending.
+                for _ in 0..rounds {
+                    cancelled(stop)?;
+                }
+                return many(v);
+            }
             let count = v.len();
             for _ in 0..rounds {
                 cancelled(stop)?;
@@ -840,7 +857,19 @@ pub fn run_list(
                         neighbours += 1.;
                     }
                     if neighbours > 0. {
-                        *slot = old[k] * (1. - strength) + strength * sum / neighbours;
+                        let blended = old[k] * (1. - strength) + strength * sum / neighbours;
+                        *slot = if blended.is_finite() {
+                            blended
+                        } else {
+                            // The mean and its convex blend are finite even if
+                            // the legacy intermediate sum or blend overflowed.
+                            let mean = if neighbours == 2. {
+                                old[k - 1].midpoint(old[k + 1])
+                            } else {
+                                sum
+                            };
+                            lerp(old[k], mean, strength)
+                        };
                     }
                 }
             }
@@ -1187,6 +1216,28 @@ mod tests {
             &[-1., 7.],
         );
         assert_eq!(list(K::MathBounds, &[&[]]), Ok(vec![]));
+    }
+
+    #[test]
+    fn blur_finite_extremes_keep_zero_sign_and_cancellation() {
+        let high = f64::MAX;
+        for (s, expected) in [(0.5, f64::MAX / 2.), (1., high)] {
+            let out = list(K::MathBlur, &[&[high, 0., high], &[s], &[1.], &[1.]]).unwrap();
+            assert_eq!(out, vec![high, expected, high]);
+        }
+        let zero = list(K::MathBlur, &[&[high, -0., high], &[0.], &[1.], &[1.]]).unwrap();
+        assert_eq!(zero[1].to_bits(), (-0_f64).to_bits());
+        let vals = nums(&[high, -0., high]);
+        let strength = nums(&[0.]);
+        let rounds = nums(&[2.]);
+        let lock = nums(&[1.]);
+        let calls = std::cell::Cell::new(0);
+        let interrupted = run_list(K::MathBlur, &[&vals, &strength, &rounds, &lock], &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

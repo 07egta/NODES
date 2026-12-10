@@ -1174,7 +1174,15 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    x.rem_euclid(y)
+                    let remainder = x.rem_euclid(y);
+                    let bound = y.abs();
+                    // A negative tiny remainder can round up to the divisor.
+                    // Keep the closest representable value inside [0, |B|).
+                    if remainder == bound {
+                        bound.next_down()
+                    } else {
+                        remainder
+                    }
                 }
                 _ => {
                     if x == 0. && y < 0. {

@@ -361,7 +361,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshAngleDefect => node_spec!(
             "頂点の角度の不足",
             "立体",
-            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。",
+            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。非多様体や重複面はエラーです。",
             "angle defect gaussian curvature discrete mesh vertex 角度 不足 曲率 頂点",
             DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
@@ -1195,11 +1195,13 @@ fn plane_section(
     let mut point_of: HashMap<(u32, u32), usize> = HashMap::new();
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut segments: Vec<(usize, usize)> = Vec::new();
+    let mut on_plane_edges = HashSet::new();
     for (index, t) in mesh.triangles.iter().enumerate() {
         if index.is_multiple_of(1024) {
             cancelled(stop)?;
         }
         let mut hits: Vec<usize> = Vec::with_capacity(2);
+        let mut vertex_hits = 0;
         for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (Some(&dp), Some(&dq)) = (dist.get(p as usize), dist.get(q as usize)) else {
                 return Err("面が存在しない頂点を参照しています。".into());
@@ -1207,7 +1209,18 @@ fn plane_section(
             if (dp >= 0.) == (dq >= 0.) {
                 continue;
             }
-            let key = (p.min(q), p.max(q));
+            // Different triangle edges meeting at an on-plane vertex must
+            // share one contour slot, just as crossings of a shared edge do.
+            let key = if dp == 0. {
+                (p, p)
+            } else if dq == 0. {
+                (q, q)
+            } else {
+                (p.min(q), p.max(q))
+            };
+            if key.0 == key.1 {
+                vertex_hits += 1;
+            }
             let slot = match point_of.get(&key) {
                 Some(&s) => s,
                 None => {
@@ -1220,8 +1233,13 @@ fn plane_section(
                     ) else {
                         return Err("面が存在しない頂点を参照しています。".into());
                     };
-                    let s = da / (da - db);
-                    points.push(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s));
+                    let point = if lo == hi {
+                        a
+                    } else {
+                        let s = da / (da - db);
+                        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
+                    };
+                    points.push(point);
                     point_of.insert(key, points.len() - 1);
                     points.len() - 1
                 }
@@ -1230,6 +1248,7 @@ fn plane_section(
         }
         if let [x, y] = hits.as_slice()
             && x != y
+            && (vertex_hits != 2 || on_plane_edges.insert(((*x).min(*y), (*x).max(*y))))
         {
             segments.push((*x, *y));
         }
@@ -1289,6 +1308,23 @@ fn plane_section(
         }
     }
     Ok(out)
+}
+
+/// Use the internal B–D diagonal only when a planar concavity makes the
+/// old A–C diagonal produce opposite windings.
+fn quad_triangles([a, b, c, d]: [[f64; 3]; 4]) -> [[u32; 3]; 2] {
+    let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
+    let abc = cross(ab, ac);
+    let acd = cross(ac, ad);
+    if dot(abc, acd) < 0. {
+        let planar = dot(abc, ad).abs() <= EPS * dot(abc, abc).sqrt() * dot(ad, ad).sqrt();
+        let abd = cross(ab, ad);
+        let bcd = cross(sub(c, b), sub(d, b));
+        if planar && dot(abd, bcd) > 0. {
+            return [[0, 1, 3], [1, 2, 3]];
+        }
+    }
+    [[0, 1, 2], [0, 2, 3]]
 }
 
 // ---------------------------------------------------------------- evaluation
@@ -1593,6 +1629,20 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if mesh.vertices.len() > MAX_ITEMS {
                 return Err("頂点が多すぎます。16384 個までです。".into());
             }
+            checked_mesh(mesh, MAX_FACES)?;
+            // A bow-tie vertex can have no edge with more than two faces.
+            // Its disconnected fans don't have a single 180°/360° angle budget.
+            let topology = crate::mesh_fabrication::audit_topology(
+                mesh.vertices.len(),
+                &mesh.triangles,
+                stop,
+            )?;
+            if topology.non_manifold_vertices != 0
+                || topology.non_manifold_edges != 0
+                || topology.duplicate_faces != 0
+            {
+                return Err("角度不足には、重複面のない多様体メッシュが必要です。".into());
+            }
             let map = edge_map(mesh, stop)?;
             let count = mesh.vertices.len();
             let mut sums = vec![0.0f64; count];
@@ -1678,9 +1728,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             as_mesh(mesh, stop)
         }
         K::MeshQuadFrom4 => {
+            let points = [pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?];
             let mesh = Mesh {
-                vertices: vec![pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?],
-                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                vertices: points.to_vec(),
+                triangles: quad_triangles(points).to_vec(),
             };
             as_mesh(mesh, stop)
         }
