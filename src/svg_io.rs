@@ -439,7 +439,9 @@ fn primitive(name: &str, attrs: &mut Attrs, stop: &dyn Fn() -> bool) -> Res<Vec<
                 return Err("SVG: odd coordinate count".into());
             }
             let mut result: Vec<_> = values
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, p)| {
                     if i == 0 {
@@ -716,7 +718,7 @@ fn write_node(out: &mut String, node: &Node, stop: &dyn Fn() -> bool) -> Res<()>
         Geometry::Path(commands) => {
             out.push_str("<path");
             write_common(out, node);
-            write!(out, " d=\"{}\"/>\n", path_text(commands)).expect("String");
+            writeln!(out, " d=\"{}\"/>", path_text(commands)).expect("String");
         }
     }
     Ok(())
