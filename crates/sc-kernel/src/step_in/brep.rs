@@ -478,6 +478,21 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
     area < -16.0 * f64::EPSILON * magnitude
 }
 
+/// Derive a polygonal face's support plane from its effective outer loop,
+/// in wire order. Canonical shared curve directions need not follow that loop.
+fn polygonal_surface(wires: &[mt::Wire], outer: Option<usize>) -> R<mt::Surface> {
+    let wire = wires.get(outer.unwrap_or(0)).ok_or("face without an outer boundary")?;
+    let points: Vec<_> = wire
+        .edge_iter()
+        .flat_map(|edge| {
+            let curve = edge.oriented_curve();
+            let (start, end) = curve.range_tuple();
+            (0..8).map(move |sample| curve.subs(start + (end - start) * f64::from(sample) / 8.0))
+        })
+        .collect();
+    crate::plane_fit::plane_through(&points).map(mt::Surface::Plane).ok_or_else(|| "polygonal face without a plane".into())
+}
+
 impl Builder {
     fn vertex(&mut self, cx: &Ctx, id: u64) -> R<mt::Vertex> {
         if let Some(v) = self.vertices.get(&id) {
@@ -558,6 +573,12 @@ impl Builder {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
+            // A face bound may reverse its entire loop below. Share raw edges
+            // in both directions before applying that bound orientation.
+            if let Some(e) = self.poly_edges.get(&(a, b)) {
+                out.push(e.clone());
+                continue;
+            }
             if let Some(e) = self.poly_edges.get(&(b, a)) {
                 out.push(e.inverse());
                 continue;
@@ -653,6 +674,7 @@ impl Builder {
         }
         let extent: Vec<mt::Point3> = wires
             .iter()
+            .filter(|_| e.name() != "FACE")
             .flat_map(|w| w.edge_iter())
             .flat_map(|e| {
                 let c = e.curve();
@@ -677,7 +699,7 @@ impl Builder {
             })
             .collect();
         let mut surface = if e.name() == "FACE" {
-            crate::plane_fit::plane_through(&extent).map(mt::Surface::Plane).ok_or("polygonal face without a plane")?
+            polygonal_surface(&wires, outer)?
         } else {
             let sid = rid(p.get(2), "face geometry")?;
             let sense = self.source_orientation(p.get(3), "face surface")?;
