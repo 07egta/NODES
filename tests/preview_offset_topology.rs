@@ -17,11 +17,7 @@ fn preview(
         geometry: None,
     }));
     let distance = Value::Number(distance);
-    let output = curve_nodes::run_item(
-        NodeKind::CurveOffsetPreview,
-        &[&input, &distance],
-        cancel,
-    )?;
+    let output = curve_nodes::run_item(NodeKind::CurveOffsetPreview, &[&input, &distance], cancel)?;
     let [Value::Curve(curve)] = output.as_slice() else {
         panic!("expected one preview curve");
     };
@@ -108,7 +104,11 @@ fn acute_miter_retains_valid_signed_result_and_refuses_overrun() {
         ],
         1e-12,
     );
-    assert!(preview(&p, false, 2., &|| false).unwrap_err().contains("反転"));
+    assert!(
+        preview(&p, false, 2., &|| false)
+            .unwrap_err()
+            .contains("反転")
+    );
     assert!(preview(&p, false, -2., &|| false).is_ok());
 }
 
