@@ -1,7 +1,6 @@
 use nodes::{
     engine::Evaluator,
-    gh_gaps,
-    math_nodes,
+    gh_gaps, math_nodes,
     model::{Graph, NodeKind, Tree, Value},
 };
 
@@ -44,13 +43,21 @@ fn one_number(result: Result<Vec<Value>, String>) -> Result<f64, String> {
 }
 
 fn gh_scalar(kind: NodeKind, inputs: &[f64]) -> Result<f64, String> {
-    let values = inputs.iter().copied().map(Value::Number).collect::<Vec<_>>();
+    let values = inputs
+        .iter()
+        .copied()
+        .map(Value::Number)
+        .collect::<Vec<_>>();
     let args = values.iter().collect::<Vec<_>>();
     one_number(gh_gaps::run_item(kind, &args, &|| false))
 }
 
 fn math_scalar(kind: NodeKind, inputs: &[f64]) -> Result<f64, String> {
-    let values = inputs.iter().copied().map(Value::Number).collect::<Vec<_>>();
+    let values = inputs
+        .iter()
+        .copied()
+        .map(Value::Number)
+        .collect::<Vec<_>>();
     let args = values.iter().collect::<Vec<_>>();
     one_number(math_nodes::run_item(kind, &args, &|| false))
 }
@@ -138,7 +145,11 @@ fn square_root_and_log_nodes_cover_positive_subnormal_inputs() {
     assert_eq!(gh_scalar(MathSquareRoot, &[4.0]).unwrap(), 2.0);
     assert!(gh_scalar(MathSquareRoot, &[f64::MAX]).unwrap().is_finite());
     assert!(gh_scalar(MathSquareRoot, &[-1.0]).is_err());
-    assert!(gh_scalar(MathSquareRoot, &[-0.0]).unwrap().is_sign_negative());
+    assert!(
+        gh_scalar(MathSquareRoot, &[-0.0])
+            .unwrap()
+            .is_sign_negative()
+    );
 
     let ln = gh_scalar(MathLn, &[smallest_positive]).unwrap();
     let log10 = gh_scalar(MathLog10, &[smallest_positive]).unwrap();
