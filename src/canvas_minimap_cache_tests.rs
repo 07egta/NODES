@@ -170,10 +170,11 @@ fn benchmark_minimap_validation() {
             for node in black_box(nodes) {
                 links += black_box(node.inputs.len());
             }
-            let same = black_box(nodes)
-                .iter()
-                .map(MinimapNode::from)
-                .eq(black_box(cached.as_slice()).iter().copied());
+            let same =
+                black_box(nodes)
+                    .iter()
+                    .map(MinimapNode::from)
+                    .eq(black_box(cached.as_slice()).iter().copied());
             black_box((links, same))
         };
         let fused = || {
