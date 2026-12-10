@@ -343,22 +343,13 @@ mod convergence_tests {
         )
         .unwrap();
         // S(u,v)=(u,uv,0), so the entire u=0 edge is singular.
-        let collapsed = NurbsSurface::bilinear(
-            [0.; 3],
-            [0.; 3],
-            [1., 0., 0.],
-            [1., 1., 0.],
-        )
-        .unwrap();
+        let collapsed =
+            NurbsSurface::bilinear([0.; 3], [0.; 3], [1., 0., 0.], [1., 1., 0.]).unwrap();
         // S(u,v)=(10000u+v,1e-8 v,0). The normalized tangent
         // correlation rounds to one; the old fixed UV steps can stall.
-        let thin = NurbsSurface::bilinear(
-            [0.; 3],
-            [1., 1e-8, 0.],
-            [1e4, 0., 0.],
-            [10001., 1e-8, 0.],
-        )
-        .unwrap();
+        let thin =
+            NurbsSurface::bilinear([0.; 3], [1., 1e-8, 0.], [1e4, 0., 0.], [10001., 1e-8, 0.])
+                .unwrap();
         // S(u,v)=(u,v,80(u-0.5)^2), exact quadratic Bezier.
         let high = NurbsSurface::new(
             3,
@@ -433,11 +424,7 @@ mod convergence_tests {
             du: [1., 0., 0.],
             dv: [100., 0.01, 0.],
         };
-        let step = bounded_step(
-            [0.5, 0.5],
-            sample,
-            sub(sample.point, [36.99, 100.0037, 0.]),
-        );
+        let step = bounded_step([0.5, 0.5], sample, sub(sample.point, [36.99, 100.0037, 0.]));
         assert!((step[0] + 0.5).abs() < 1e-10, "{step:?}");
         assert!((step[1] + 0.13).abs() < 1e-10, "{step:?}");
 
@@ -596,8 +583,9 @@ mod convergence_tests {
                     )
                     .unwrap();
                     max_error = max_error.max(length(sub(result.sample.point, f.expected)));
-                    max_distance_error = max_distance_error
-                        .max((length(sub(result.sample.point, f.target)) - expected_distance).abs());
+                    max_distance_error = max_distance_error.max(
+                        (length(sub(result.sample.point, f.target)) - expected_distance).abs(),
+                    );
                 }
                 let ns = start.elapsed().as_nanos() / u128::from(REPEATS);
                 eprintln!(
