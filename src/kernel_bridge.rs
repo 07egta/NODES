@@ -2675,6 +2675,48 @@ mod native_closure_tests {
             Err(STOPPED.to_owned())
         );
     }
+
+    #[test]
+    fn cancel_after_planning_or_at_publication_preserves_native_body() {
+        use std::cell::Cell;
+        let sphere = sk::sphere(Vec3::ZERO, 5.).unwrap();
+        let cutter = sk::cylinder(Vec3::new(0., 0., -10.), Vec3::Z, 4.875, 20.).unwrap();
+        let raw = sk::boolean(&sphere, &cutter, sk::BoolOp::Cut)
+            .unwrap()
+            .unwrap();
+        let chord = tol::chord(raw.size());
+        let native = sk::encode_native_body(&raw).unwrap();
+        let reference = Cell::new(0usize);
+        let baseline = planned_native_boolean_preview(&raw, chord, &|| {
+            reference.set(reference.get() + 1);
+            false
+        })
+        .unwrap()
+        .expect("valid recovery control");
+        assert!(is_watertight(&baseline));
+        let audit = Cell::new(0usize);
+        let signed = crate::mesh_fabrication::signed_volume(&baseline, &|| {
+            audit.set(audit.get() + 1);
+            false
+        })
+        .unwrap();
+        assert!(signed > 0.);
+        // Count the final publication guard independently of the baseline's
+        // observed count, so deleting the guard cannot shift the test earlier.
+        let last = audit.get() + 9;
+        assert_eq!(reference.get(), last, "independently counted phase drift");
+        // Plan complete, evaluation complete, weld complete, audit entry, publication.
+        for phase in [3, 5, 6, 7, last] {
+            let seen = Cell::new(0usize);
+            let stopped = planned_native_boolean_preview(&raw, chord, &|| {
+                seen.set(seen.get() + 1);
+                seen.get() == phase
+            });
+            assert_eq!(seen.get(), phase);
+            assert_eq!(stopped.unwrap_err(), STOPPED);
+            assert_eq!(sk::encode_native_body(&raw).unwrap(), native);
+        }
+    }
 }
 
 #[cfg(test)]
