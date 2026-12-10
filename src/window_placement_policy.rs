@@ -58,7 +58,10 @@ impl Rect {
     }
 
     pub(crate) fn encode(self) -> String {
-        format!("{} {} {} {}\n", self.left, self.top, self.right, self.bottom)
+        format!(
+            "{} {} {} {}\n",
+            self.left, self.top, self.right, self.bottom
+        )
     }
 
     pub(crate) fn decode(text: &str) -> Option<Self> {
@@ -152,10 +155,7 @@ mod tests {
             monitor(-2560, -200, 0, 1200),
             monitor(0, -1440, 1920, 0),
         ];
-        for window in [
-            rect(-2200, 100, -1000, 820),
-            rect(100, -1300, 1300, -580),
-        ] {
+        for window in [rect(-2200, 100, -1000, 820), rect(100, -1300, 1300, -580)] {
             assert_eq!(fit(window, &screens), Some(window));
             assert!(title_reachable(window, &screens, 144));
             assert_eq!(Rect::decode(&window.encode()), Some(window));
