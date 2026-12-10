@@ -36,7 +36,10 @@ fn registered_specs_have_stable_unique_serde_names() {
         }
     }
     // Keep a floor instead of an exact count while independent math families are added.
-    assert!(count >= 90, "math node registry unexpectedly shrank: {count}");
+    assert!(
+        count >= 90,
+        "math node registry unexpectedly shrank: {count}"
+    );
     assert_eq!(serde_json::to_string(&Range).unwrap(), "\"range\"");
     assert_eq!(serde_json::to_string(&Sine).unwrap(), "\"sine\"");
 }
@@ -107,7 +110,6 @@ fn numeric_domain_and_vector_are_composable() {
     );
 }
 
-
 #[test]
 fn boolean_gate_truth_tables_cover_binary_operators() {
     fn evaluate(kind: NodeKind, values: &[f64]) -> f64 {
@@ -140,12 +142,21 @@ fn boolean_gate_truth_tables_cover_binary_operators() {
         assert_eq!(evaluate(BoolNot, &[input]), expected);
     }
 
-    for kind in [BoolAnd, BoolOr, BoolXor, BoolNot, BoolNand, BoolNor, BoolXnor] {
-        assert!(NodeKind::all().contains(&kind), "{kind:?} missing from catalog");
+    for kind in [
+        BoolAnd, BoolOr, BoolXor, BoolNot, BoolNand, BoolNor, BoolXnor,
+    ] {
+        assert!(
+            NodeKind::all().contains(&kind),
+            "{kind:?} missing from catalog"
+        );
         assert!(math_nodes::spec(kind).is_some(), "{kind:?} has no spec");
-        assert!(kind.spec().inputs.iter().all(|input| {
-            !input.integer && input.min == -1e12 && input.max == 1e12
-        }), "{kind:?} must accept the ParamBoolean numeric domain");
+        assert!(
+            kind.spec()
+                .inputs
+                .iter()
+                .all(|input| { !input.integer && input.min == -1e12 && input.max == 1e12 }),
+            "{kind:?} must accept the ParamBoolean numeric domain"
+        );
     }
     assert_eq!(serde_json::to_string(&BoolNand).unwrap(), "\"bool_nand\"");
     assert_eq!(serde_json::to_string(&BoolNor).unwrap(), "\"bool_nor\"");
@@ -268,7 +279,11 @@ fn boolean_gate_graph_maps_two_inputs_and_preserves_empty_branches() {
         );
     }
 
-    graph.node_mut(a).unwrap().params.insert("count".into(), 0.0);
+    graph
+        .node_mut(a)
+        .unwrap()
+        .params
+        .insert("count".into(), 0.0);
     let empty = Evaluator::default().evaluate(&graph, &|| false);
     for gate in [and, or, xor, nand, nor, xnor, not] {
         let tree = empty.outputs[&gate].as_ref().unwrap();
