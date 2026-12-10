@@ -89,17 +89,10 @@ fn single_row_column_and_cell_keep_every_item() {
         ])),
     );
     assert_connected_case(
-        tree(&[
-            (&[7, 2], &[10.]),
-            (&[7, 5], &[20.]),
-            (&[7, 9], &[30.]),
-        ]),
+        tree(&[(&[7, 2], &[10.]), (&[7, 5], &[20.]), (&[7, 9], &[30.])]),
         Ok(tree(&[(&[7, 0], &[10., 20., 30.])])),
     );
-    assert_connected_case(
-        tree(&[(&[7, 9], &[0.])]),
-        Ok(tree(&[(&[7, 0], &[0.])])),
-    );
+    assert_connected_case(tree(&[(&[7, 9], &[0.])]), Ok(tree(&[(&[7, 0], &[0.])])));
 }
 
 #[test]
