@@ -391,3 +391,204 @@ fn secondary_drag_on_a_node_does_not_move_it_or_start_a_wire() {
         assert!(!test.canvas.wire_drag);
     }
 }
+
+#[test]
+fn fixed_pointer_does_not_shrink_a_canvas_slider_range() {
+    let mut graph = Graph::default();
+    let sphere = graph.add(NodeKind::Sphere, [40., 40.]).unwrap();
+    graph
+        .node_mut(sphere)
+        .unwrap()
+        .params
+        .insert("radius".into(), 600.);
+    let mut test = CanvasTest::new(graph, 1.);
+    test.frame(vec![]);
+    let anchor = input_pos(
+        test.project.graph.node(sphere).unwrap(),
+        0,
+        test.canvas.last_rect.unwrap(),
+        test.project.pan,
+        test.project.zoom,
+    );
+    let from = anchor + egui::vec2(140., 0.);
+    let to = anchor + egui::vec2(125., 0.);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    test.frame(vec![egui::Event::PointerMoved(from)]);
+    test.frame(vec![press(from, true)]);
+    test.frame(vec![egui::Event::PointerMoved(to)]);
+    let get = |test: &CanvasTest| test.project.graph.node(sphere).unwrap().params["radius"];
+    let dragged = get(&test);
+    assert!(dragged > 120. && dragged < 600.);
+    for _ in 0..6 {
+        test.frame(vec![]);
+        assert_eq!(get(&test), dragged);
+    }
+    test.frame(vec![press(to, false)]);
+    assert_eq!(get(&test), dragged);
+}
+
+fn text_paint(shape: &egui::Shape, expected: &str) -> Option<egui::Color32> {
+    match shape {
+        egui::Shape::Text(text) if text.galley.text() == expected => {
+            Some(text.override_text_color.unwrap_or_else(|| {
+                let color = text.galley.job.sections[0].format.color;
+                if color == egui::Color32::PLACEHOLDER {
+                    text.fallback_color
+                } else {
+                    color
+                }
+            }))
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_paint(shape, expected)),
+        _ => None,
+    }
+}
+
+fn luminance(color: egui::Color32) -> f64 {
+    let linear = |channel| {
+        let v = f64::from(channel) / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+}
+
+fn visible_contrast(color: egui::Color32, background: egui::Color32) -> f64 {
+    let text = luminance(color);
+    let background = luminance(background);
+    (text.max(background) + 0.05) / (text.min(background) + 0.05)
+}
+
+fn value_paint(ctx: &egui::Context, initial: f64, hover: bool) -> egui::Color32 {
+    let mut value = initial;
+    let rect = egui::Rect::from_min_size(egui::pos2(48., 44.), egui::vec2(85., 24.));
+    let event = hover.then(|| egui::Event::PointerMoved(rect.center()));
+    let output = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 300.),
+            )),
+            events: event.into_iter().collect(),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let spec = &nodes::model::NodeKind::Number.spec().inputs[0];
+                let response = parameter_number(ui, rect, 0, spec, &mut value, 1.);
+                assert!(!response.changed());
+            });
+        },
+    );
+    assert_eq!(initial.to_bits(), value.to_bits());
+    let expected = initial.to_string();
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| text_paint(&shape.shape, &expected))
+        .expect("numeric text in actual widget output")
+}
+
+#[test]
+fn default_value_is_muted_but_readable_when_the_widget_is_idle() {
+    let ctx = egui::Context::default();
+    theme::configure(&ctx, theme::Mode::Melt);
+    let passive_default = value_paint(&ctx, 1., false);
+    let overridden = value_paint(&ctx, 1.25, false);
+    let hovered_default = value_paint(&ctx, 1., true);
+    assert_eq!(passive_default, theme::MELT_DIM);
+    assert_eq!(overridden, theme::MELT_TEXT);
+    assert_eq!(hovered_default, theme::MELT_TEXT);
+    let surface = ctx.style().visuals.widgets.inactive.weak_bg_fill;
+    assert!(visible_contrast(passive_default, surface) >= 4.5);
+    assert!(visible_contrast(passive_default, surface) < visible_contrast(overridden, surface));
+}
+
+#[test]
+fn canvas_numeric_edits_follow_the_downstream_contract() {
+    // A Number wired only into a 0.05..0.8 relative-wall input must not accept
+    // the generic ±1,000,000 range on the canvas.
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.22);
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("102.7");
+    let params = &test.project.graph.node(number).unwrap().params;
+    assert_eq!(params["value"], 0.8);
+    assert!(
+        !params.contains_key("wall"),
+        "the canvas must keep writing Number's own value key"
+    );
+
+    // Integer contracts round direct entry as well as clamping it.
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let sphere = graph.add(NodeKind::Sphere, [400., 40.]).unwrap();
+    graph.connect(number, sphere, "segments").unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("500");
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"],
+        192.
+    );
+}
+
+#[test]
+fn canvas_numeric_downstream_contract_does_not_clamp_a_loaded_value() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 1.0);
+    let mut test = CanvasTest::new(graph, 1.);
+    for _ in 0..3 {
+        test.frame(vec![]);
+    }
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"].to_bits(),
+        1.0_f64.to_bits()
+    );
+    test.focus_number(number, 0);
+    test.confirm();
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"].to_bits(),
+        1.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let first = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    let second = graph.add(NodeKind::BioCoiledShell, [760., 40.]).unwrap();
+    graph.connect(number, first, "wall").unwrap();
+    graph.connect(number, second, "turns").unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("102.7");
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"],
+        102.7
+    );
+}

@@ -32,11 +32,11 @@ pub fn sweep_helix(plane: &Plane, region: &Region2, axis_origin: Vec3, axis: Vec
     let numbered = crate::numbered::number_regions(std::slice::from_ref(region)).pop().ok_or_else(|| KernelError::Invalid("profile".into()))?;
     let profile = numbered.outer.oriented(false);
     let lp = &profile.lp;
-    let along: Vec<f64> =
-        lp.segs.iter().flat_map(|s| (0..8).map(move |i| s.point_at(i as f64 / 8.0))).map(|q| (plane.to_world(q) - axis_origin).dot(k)).collect();
-    let extent = along.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - along.iter().cloned().fold(f64::INFINITY, f64::min);
-    if turns > 1.0 && pitch.abs() <= extent {
-        return Err(KernelError::Invalid(format!("the coil runs into itself: the pitch must exceed the section ({extent:.3} mm)")));
+    if turns > 1.0 {
+        let extent = axial_extent(plane, lp, k);
+        if pitch.abs() <= extent {
+            return Err(KernelError::Invalid(format!("the coil runs into itself: the pitch must exceed the section ({extent:.3} mm)")));
+        }
     }
     // One smooth B-spline wall per profile segment; the ruled walls below are the fallback.
     if let Ok(b) = smooth_helix(plane, &profile, axis_origin, k, pitch, turns) {
@@ -63,6 +63,47 @@ pub fn sweep_helix(plane: &Plane, region: &Region2, axis_origin: Vec3, axis: Vec
         let (Some(first), Some(last)) = (wires.first(), wires.last()) else { return Err(KernelError::Failed("helix".into())) };
         cap_and_close(faces, std::slice::from_ref(first), std::slice::from_ref(last), false)
     })
+}
+
+/// The extent of the section along the screw axis. Lines and circular arcs have analytic
+/// extrema; keep the sampled estimate for free-form segments. Origins cancel in the span.
+fn axial_extent(plane: &Plane, lp: &Loop2, axis: Vec3) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    let along = Vec2::new(plane.x.dot(axis), plane.y.dot(axis));
+    let Some(first) = lp.segs.first() else { return 0.0 };
+    let anchor = first.start();
+    let projection = |p: Vec2| (p - anchor).dot(along);
+    let high_angle = along.y.atan2(along.x);
+    let axis_len = along.x.hypot(along.y);
+    let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+    let mut include = |v: f64| {
+        lo = lo.min(v);
+        hi = hi.max(v);
+    };
+    for seg in &lp.segs {
+        include(projection(seg.start()));
+        include(projection(seg.end()));
+        match *seg {
+            Seg2::Line { .. } => {}
+            Seg2::Arc { center, radius, start, sweep } => {
+                let on_arc = |angle: f64| ((angle - start) * sweep.signum()).rem_euclid(TAU) <= sweep.abs();
+                let c = projection(center);
+                let r = radius * axis_len;
+                if on_arc(high_angle) {
+                    include(c + r);
+                }
+                if on_arc(high_angle + PI) {
+                    include(c - r);
+                }
+            }
+            _ => {
+                for i in 1..8 {
+                    include(projection(seg.point_at(i as f64 / 8.0)));
+                }
+            }
+        }
+    }
+    hi - lo
 }
 
 /// A screw sweep of a convex polygon (in `plane`'s coordinates) as a closed triangle mesh,
@@ -234,6 +275,27 @@ mod tests {
     use solidcraft_geom::Vec2;
 
     #[test]
+    fn axial_span_uses_only_extrema_on_each_oriented_arc() {
+        let plane = Plane { origin: Vec3::new(950_272.0, -950_272.0, 950_272.0), x: Vec3::X, y: Vec3::Z };
+        let mut lp = Loop2 {
+            segs: vec![Seg2::Arc {
+                center: Vec2::new(20.0, 30.0),
+                radius: 2.0,
+                start: 5.0 * std::f64::consts::FRAC_PI_4,
+                sweep: -std::f64::consts::PI,
+            }],
+        };
+        // This clockwise semicircle includes +Z but not -Z; its low end is at 30 - sqrt(2).
+        let wanted = 2.0 + 2.0_f64.sqrt();
+        assert!((axial_extent(&plane, &lp, Vec3::Z) - wanted).abs() < 1e-12);
+        assert!((axial_extent(&plane, &lp, -Vec3::Z) - wanted).abs() < 1e-12);
+        assert_eq!(axial_extent(&plane, &lp, Vec3::Y), 0.0);
+        // Anchor/start and signs change, but the same arc turned around has the same span.
+        lp.segs[0] = lp.segs[0].reversed();
+        assert!((axial_extent(&plane, &lp, Vec3::Z) - wanted).abs() < 1e-12);
+    }
+
+    #[test]
     fn coil_volume_is_section_times_helix_length() {
         // A 2 mm circle in a plane through the Z axis, 20 mm out, 3 turns, pitch 8: a screw
         // motion of an axial section sweeps π r² · 2πR · turns (spline helix: 4738.1).
@@ -257,5 +319,47 @@ mod tests {
         assert!((v - 1600.0 * 30.0 / 3.0).abs() < 1e-6, "{v}");
         assert_eq!(b.face_count(), 5);
         assert!(loft_to_point(&pl, &lp, Vec3::new(1.0, 1.0, 0.0)).is_err());
+    }
+
+    use solidcraft_geom::{Loop2, Plane, Region2, Seg2, Vec3};
+    use std::f64::consts::{PI, TAU};
+
+    fn section() -> (Plane, Region2) {
+        let plane = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+        let start = PI / 16.0;
+        let ring = Loop2 {
+            segs: [start, start + PI].into_iter().map(|start| Seg2::Arc { center: Vec2::new(20.0, 0.0), radius: 2.0, start, sweep: PI }).collect(),
+        };
+        (plane, Region2 { outer: ring, holes: vec![] })
+    }
+
+    #[test]
+    fn helix_rejects_round_sections_overlapping_after_one_turn() {
+        let (plane, region) = section();
+        for pitch in [3.96, -3.96, 4.0] {
+            match sweep_helix(&plane, &region, Vec3::ZERO, Vec3::Z, pitch, 1.25) {
+                Err(KernelError::Invalid(note)) if note.contains("coil runs into itself") && note.contains("4.000 mm") => (),
+                Ok(body) => panic!("real overlapping turns were accepted as a body with {} faces", body.face_count()),
+                answer => panic!("wanted a 4 mm axial-overlap diagnostic, got {:?}", answer.err()),
+            };
+        }
+    }
+
+    #[test]
+    fn helix_keeps_valid_positive_and_negative_pitch() {
+        let (plane, region) = section();
+        let want = PI * 4.0 * TAU * 20.0 * 1.25;
+        for pitch in [4.2, -4.2] {
+            let b = sweep_helix(&plane, &region, Vec3::ZERO, Vec3::Z, pitch, 1.25).expect("clear spring");
+            let volume = crate::measure(&b).unwrap().volume;
+            assert!((volume - want).abs() / want < 2e-3, "{pitch}: {volume} versus {want}");
+        }
+    }
+
+    #[test]
+    fn a_short_sweep_does_not_need_full_turn_clearance() {
+        let (plane, region) = section();
+        let b = sweep_helix(&plane, &region, Vec3::ZERO, Vec3::Z, 3.96, 0.5).expect("no complete turn to overlap");
+        assert!(b.face_count() >= 4);
     }
 }
