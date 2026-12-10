@@ -61,9 +61,8 @@ fn concurrent_caps_errors_and_cancel_recovery_match_serial() {
                 let mut evaluator = Evaluator::default();
                 evaluator.set_max_threads(cap);
                 let calls = AtomicUsize::new(0);
-                let stopped = evaluator.evaluate(&graph, &|| {
-                    calls.fetch_add(1, Ordering::Relaxed) >= 15
-                });
+                let stopped =
+                    evaluator.evaluate(&graph, &|| calls.fetch_add(1, Ordering::Relaxed) >= 15);
                 assert!(stopped.cancelled);
                 let actual = evaluator.evaluate(&graph, &|| false);
                 assert!(!actual.cancelled);
