@@ -1,6 +1,9 @@
 //! Registry and graph checks for the nodes reworked from closed PRs #50, #7 and #9.
 use nodes::engine::Evaluator;
-use nodes::model::{Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::gh_extra::run_item;
+use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Tree, Value};
+use nodes::persistence::{Project, decode_project};
+use std::sync::Arc;
 
 fn add(graph: &mut Graph, kind: K) -> NodeId {
     graph.add(kind, [0., 0.]).unwrap()
@@ -184,4 +187,231 @@ mod mesh_list_edits {
         );
         assert!(result.unwrap_err().contains("組み合わせ"));
     }
+}
+
+// Regression: Sift rejects fractional branch labels in a saved graph without changing integer branches.
+mod sift_integer_branches {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, NodeKind, Value};
+    use nodes::persistence::{self, Project};
+
+    #[test]
+    fn saved_sift_rejects_fractional_labels_without_changing_integer_branches() {
+        let mut graph = Graph::default();
+        let items = graph.add(NodeKind::Series, [0., 0.]).unwrap();
+        let labels = graph.add(NodeKind::Series, [0., 100.]).unwrap();
+        let data = graph.add(NodeKind::Graft, [180., 0.]).unwrap();
+        let pattern = graph.add(NodeKind::Graft, [180., 100.]).unwrap();
+        let sift = graph.add(NodeKind::SetSift, [360., 0.]).unwrap();
+        for (id, start, step) in [(items, 10., 10.), (labels, 0.25, 1.)] {
+            graph.node_mut(id).unwrap().params.extend([
+                ("start".into(), start),
+                ("step".into(), step),
+                ("count".into(), 2.),
+            ]);
+        }
+        graph.connect(items, data, "geometry").unwrap();
+        graph.connect(labels, pattern, "geometry").unwrap();
+        graph.connect(data, sift, "list").unwrap();
+        graph.connect(pattern, sift, "pattern").unwrap();
+
+        let folder = std::env::temp_dir().join(format!("nodes-sift-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("枝の仕分け.morph");
+        let check = |g| {
+            persistence::save(&path, &Project::new("枝の仕分け", g)).unwrap();
+            Evaluator::default().evaluate(&persistence::load(&path).unwrap().graph, &|| false)
+        };
+
+        let bad = check(graph.clone());
+        graph
+            .node_mut(labels)
+            .unwrap()
+            .params
+            .insert("start".into(), 0.);
+        let good = check(graph);
+        std::fs::remove_dir_all(folder).unwrap();
+
+        let valid = good.outputs[&sift].as_ref().unwrap();
+        assert_eq!(valid.branches.len(), 2);
+        assert_eq!(valid.branches[&vec![0, 0]], vec![Value::Number(10.)]);
+        assert!(valid.branches[&vec![0, 1]].is_empty());
+        let invalid = bad.outputs[&sift].as_ref().unwrap_err();
+        assert!(invalid.contains("整数"), "{invalid}");
+    }
+}
+
+#[cfg(test)]
+mod centroid_tree_graph {
+    use nodes::engine::Evaluator;
+    use nodes::gh_gaps2::run_list;
+    use nodes::model::{Graph, NodeKind, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+
+    fn challenge() -> [Value; 3] {
+        [
+            Value::Point([1e9, 1e9, 0.]),
+            Value::Point([-1e9, -1e9, 2.]),
+            Value::Point([1e-8, -2e-8, 4.]),
+        ]
+    }
+    fn want() -> Vec<Value> {
+        vec![Value::Point([1e-8 / 3., -2e-8 / 3., 2.])]
+    }
+
+    #[test]
+    fn centroid_preserves_small_coordinates_after_native_save_reload() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let target = graph.add(NodeKind::PointCentroid, [0.; 2]).unwrap();
+        let points = challenge();
+        graph
+            .bake_node(
+                source,
+                &Tree {
+                    branches: [
+                        (vec![2, 3], points.to_vec()),
+                        (vec![4], points.into_iter().rev().collect()),
+                        (
+                            vec![8],
+                            vec![
+                                Value::Point([999_999_990., 0., 1.]),
+                                Value::Point([999_999_992., 0., 3.]),
+                            ],
+                        ),
+                        (vec![9, 1], vec![]),
+                    ]
+                    .into(),
+                },
+            )
+            .unwrap();
+        graph.connect(source, target, "points").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("centroid typed paths", graph)).unwrap();
+        let project = decode_project(&bytes).unwrap();
+        let result = Evaluator::default().evaluate(&project.graph, &|| false);
+        assert_eq!(
+            result.outputs[&target],
+            Ok(Tree {
+                branches: [
+                    (vec![2, 3], want()),
+                    (vec![4], want()),
+                    (vec![8], vec![Value::Point([999_999_991., 0., 2.])]),
+                    (vec![9, 1], vec![]),
+                ]
+                .into(),
+            }),
+        );
+    }
+
+    #[test]
+    fn direct_centroid_is_order_independent_and_cancels() {
+        use std::cell::Cell;
+
+        let mut p = challenge();
+        for _ in 0..p.len() {
+            assert_eq!(
+                run_list(NodeKind::PointCentroid, &[&p], &|| false),
+                Ok(want())
+            );
+            p.rotate_left(1);
+        }
+        let polls = Cell::new(0);
+        assert!(
+            run_list(NodeKind::PointCentroid, &[&p], &|| {
+                polls.set(polls.get() + 1);
+                polls.get() == 4
+            })
+            .is_err()
+        );
+    }
+}
+fn node(graph: &mut Graph, kind: K) -> NodeId {
+    graph.add(kind, [0.; 2]).unwrap()
+}
+
+#[test]
+fn saved_square_keeps_xy_orientation_after_translation_and_reverse() {
+    let mut g = Graph::default();
+    let mut combined = None;
+    for [x, y] in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
+        let id = node(&mut g, K::Point);
+        let p = &mut g.node_mut(id).unwrap().params;
+        p.insert("x".into(), x);
+        p.insert("y".into(), y);
+        combined = Some(if let Some(old) = combined {
+            let join = node(&mut g, K::MergeTree);
+            g.connect(old, join, "a").unwrap();
+            g.connect(id, join, "b").unwrap();
+            join
+        } else {
+            id
+        });
+    }
+    let original = node(&mut g, K::CurvePolyline);
+    g.connect(combined.unwrap(), original, "points").unwrap();
+    g.node_mut(original)
+        .unwrap()
+        .params
+        .insert("closed".into(), 1.);
+    let mut moved = original;
+    for _ in 0..20 {
+        let step = node(&mut g, K::Move);
+        let params = &mut g.node_mut(step).unwrap().params;
+        params.insert("x".into(), 100000.);
+        params.insert("y".into(), 100000.);
+        g.connect(moved, step, "geometry").unwrap();
+        moved = step;
+    }
+    let reversed = node(&mut g, K::CurveReverse);
+    g.connect(moved, reversed, "curve").unwrap();
+    let expected = [(original, 1.), (moved, 1.), (reversed, -1.)].map(|(curve, sign)| {
+        let test = node(&mut g, K::CurveOrientationXy);
+        g.connect(curve, test, "curve").unwrap();
+        (test, sign)
+    });
+    let saved = serde_json::to_vec(&Project::new("Translated XY orientation", g)).unwrap();
+    let graph = decode_project(&saved).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    for (id, sign) in expected {
+        let branch = &result.outputs[&id].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(branch, &[Value::Number(sign)]);
+    }
+}
+
+fn orientation(points: Vec<[f64; 3]>) -> f64 {
+    let value = Value::Curve(Arc::new(Curve {
+        points,
+        closed: true,
+        geometry: None,
+    }));
+    run_item(K::CurveOrientationXy, &[&value], &|| false).unwrap()[0]
+        .number()
+        .unwrap()
+}
+
+#[test]
+fn cyclic_start_does_not_matter_and_true_degeneracy_stays_zero() {
+    let mut polygon = vec![
+        [0., 0., 0.],
+        [3., 0., 0.],
+        [3., 2., 0.],
+        [1., 1., 0.],
+        [0., 2., 0.],
+    ];
+    for p in &mut polygon {
+        p[0] += 2_000_000.;
+        p[1] -= 2_000_000.;
+    }
+    for _ in 0..polygon.len() {
+        assert_eq!(orientation(polygon.clone()), 1.);
+        polygon.rotate_left(1);
+    }
+    assert_eq!(
+        orientation(vec![
+            [2_000_000., 2_000_000., 0.],
+            [2_000_001., 2_000_001., 0.],
+            [2_000_003., 2_000_003., 0.]
+        ]),
+        0.
+    );
 }

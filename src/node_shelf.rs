@@ -60,7 +60,7 @@ impl LibraryPurpose {
     pub fn of(kind: NodeKind) -> Self {
         use NodeKind::*;
         match kind {
-            ImportMesh | Output | ExactStepImport | ExactStepExport => Self::Files,
+            ImportMesh | Output | ExactStepImport | ExactStepExport | Exact3dmImport => Self::Files,
             Distance
             | ClosestPoint
             | VectorLength
@@ -143,7 +143,7 @@ pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>
 
 /// Category names in library order (first appearance in `NodeKind::all()`).
 pub fn categories() -> Vec<&'static str> {
-    group_by_category(NodeKind::all())
+    group_by_category(&NodeKind::library())
         .into_iter()
         .map(|(name, _)| name)
         .collect()
@@ -151,9 +151,8 @@ pub fn categories() -> Vec<&'static str> {
 
 /// Every node of one category, in library order.
 pub fn kinds_in(category: &str) -> Vec<NodeKind> {
-    NodeKind::all()
-        .iter()
-        .copied()
+    NodeKind::library()
+        .into_iter()
         .filter(|kind| kind.spec().category == category)
         .collect()
 }
@@ -178,8 +177,9 @@ fn suggestions(
     limit: usize,
 ) -> Vec<NodeKind> {
     let in_task = |kind: &&NodeKind| purpose.is_some_and(|p| LibraryPurpose::of(**kind) == p);
-    let task = NodeKind::all().iter().filter(in_task);
-    let fallback = NodeKind::all().iter().filter(|_| output.is_some());
+    let library = NodeKind::library();
+    let task = library.iter().filter(in_task);
+    let fallback = library.iter().filter(|_| output.is_some());
     let mut picks = Vec::new();
     for &kind in favorites
         .iter()
@@ -192,6 +192,9 @@ fn suggestions(
     {
         if picks.len() >= limit {
             break;
+        }
+        if kind.is_library_alias() {
+            continue;
         }
         if !picks.contains(&kind) && output.is_none_or(|source| first_input_accepts(kind, source)) {
             picks.push(kind);
@@ -237,9 +240,9 @@ impl Usage {
             enabled,
             ..Self::default()
         };
-        let keys: BTreeMap<_, _> = NodeKind::all()
-            .iter()
-            .map(|&kind| (kind_key(kind), kind))
+        let keys: BTreeMap<_, _> = NodeKind::library()
+            .into_iter()
+            .map(|kind| (kind_key(kind), kind))
             .collect();
         for entry in entries.split(',').take(keys.len() * 2) {
             let Some((key, value)) = entry.split_once(':') else {
@@ -426,7 +429,7 @@ pub fn pointer_in(ctx: &egui::Context, rect: Option<Rect>) -> Option<Pos2> {
 }
 
 /// Tab open on the shelf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Favorites,
     Category(&'static str),
@@ -612,7 +615,7 @@ impl Shelf {
                     let reserved = (available * 0.34).min(SUGGESTION_WIDTH);
                     let width = (available - reserved - 24.).max(0.);
                     egui::ScrollArea::horizontal()
-                        .id_salt("shelf_tools")
+                        .id_salt(("shelf_tools", self.tab))
                         .max_width(width)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -820,6 +823,120 @@ mod tests {
             drag: None,
             space_armed_frame: None,
         }
+    }
+
+    struct ShelfBrowse {
+        ctx: egui::Context,
+        shelf: Shelf,
+    }
+    impl ShelfBrowse {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut shelf = shelf_for_space_test();
+            shelf.favorites = NodeKind::all().iter().copied().take(38).collect();
+            shelf.tab = Tab::Favorites;
+            shelf.usage.enabled = false;
+            Self { ctx, shelf }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<ShelfAction>) {
+            let mut action = None;
+            let frame = self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 700.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| action = self.shelf.show(ctx, &[], None, None, None),
+            );
+            (frame, action)
+        }
+        fn steady(&mut self) -> egui::FullOutput {
+            for _ in 0..25 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![]).0
+        }
+        fn click(&mut self, at: Pos2) -> Option<ShelfAction> {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![primary_button(at, true)]);
+            self.frame(vec![primary_button(at, false)]).1
+        }
+        fn wheel(&mut self, at: Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(-1200., 0.),
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            self.steady();
+        }
+    }
+
+    fn shelf_label(frame: &egui::FullOutput, label: &str, size: f32) -> Option<Pos2> {
+        fn locate(s: &egui::Shape, clip: Rect, label: &str, size: f32) -> Option<Pos2> {
+            match s {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label
+                        && t.galley
+                            .job
+                            .sections
+                            .first()
+                            .is_some_and(|s| s.format.font_id.size == size) =>
+                {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(items) => items.iter().find_map(|s| locate(s, clip, label, size)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| locate(&s.shape, s.clip_rect, label, size))
+    }
+
+    #[test]
+    fn new_shelf_category_starts_at_first_node_and_revisiting_retains_own_scroll() {
+        let mut b = ShelfBrowse::new();
+        let first_favorite = b.shelf.favorites[0].spec().label;
+        let frame = b.steady();
+        let pos = shelf_label(&frame, first_favorite, 10.5).expect("first favorite icon");
+        b.wheel(pos);
+        assert!(shelf_label(&b.steady(), first_favorite, 10.5).is_none());
+        let category = "数値";
+        let first_kind = kinds_in(category)[0];
+        let tab = shelf_label(&b.steady(), category, 12.).expect("Number category tab visible");
+        assert!(b.click(tab).is_none());
+        assert_eq!(b.shelf.tab, Tab::Category(category));
+        let first = shelf_label(&b.steady(), first_kind.spec().label, 10.5)
+            .expect("unvisited category cannot inherit another tab's scrollbar offset");
+        assert!(matches!(b.click(first), Some(ShelfAction::Add(kind)) if kind == first_kind));
+        let favorites = shelf_label(&b.steady(), "★ お気に入り", 12.).expect("favorites tab");
+        assert!(b.click(favorites).is_none());
+        assert!(
+            shelf_label(&b.steady(), first_favorite, 10.5).is_none(),
+            "revisiting Favorites should preserve its own scroll"
+        );
+    }
+
+    #[test]
+    fn scrolling_a_category_does_not_move_the_favorites_tab() {
+        let mut b = ShelfBrowse::new();
+        let first_favorite = b.shelf.favorites[0].spec().label;
+        let first_number = kinds_in("数値")[0].spec().label;
+        let tab = shelf_label(&b.steady(), "数値", 12.).unwrap();
+        assert!(b.click(tab).is_none());
+        let first = shelf_label(&b.steady(), first_number, 10.5).unwrap();
+        b.wheel(first);
+        assert!(shelf_label(&b.steady(), first_number, 10.5).is_none());
+        let favorites = shelf_label(&b.steady(), "★ お気に入り", 12.).unwrap();
+        assert!(b.click(favorites).is_none());
+        assert!(
+            shelf_label(&b.steady(), first_favorite, 10.5).is_some(),
+            "Favorites must not inherit the Number category offset"
+        );
     }
 
     fn space_key(pressed: bool) -> egui::Event {

@@ -1166,17 +1166,12 @@ fn write_file(
         }
         OutputFormat::ThreeMf => {
             let triangles = ensure_writable(bodies)?;
-            let bytes = if color_bodies {
-                encode_3mf_colored(bodies)?
-            } else {
-                encode_3mf(bodies)?
-            };
+            let bytes = encode_3mf_inner(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
         OutputFormat::Ply => {
-            let triangles = ensure_writable(bodies)?;
-            let bytes = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
@@ -1212,7 +1207,7 @@ const RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships x
 /// A mesh containing nested shells remains a single object. This does not detect
 /// shell nesting, self-intersection or geometric overlap between model objects.
 pub fn encode_3mf(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, false)
+    encode_3mf_inner(bodies, false, 0)
 }
 
 /// Fixed colours (R, G, B) given to bodies in order, repeating after the last one.
@@ -1233,10 +1228,14 @@ pub const BODY_PALETTE: [[u8; 3]; 8] = [
 /// Whether a slicer maps these colours to filaments has not been checked on a real
 /// printer or slicer.
 pub fn encode_3mf_colored(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, true)
+    encode_3mf_inner(bodies, true, 0)
 }
 
-fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
+fn encode_3mf_inner(
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> Result<Vec<u8>, String> {
     ensure_writable(bodies)?;
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
@@ -1248,8 +1247,11 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
     let material_id = bodies.len() + 1;
     if colored {
         model.push_str(&format!("  <basematerials id=\"{material_id}\">\n"));
-        for index in 0..bodies.len() {
-            let [r, g, b] = BODY_PALETTE[index % BODY_PALETTE.len()];
+        let colors = BODY_PALETTE
+            .iter()
+            .cycle()
+            .skip(palette_start % BODY_PALETTE.len());
+        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
             model.push_str(&format!(
                 "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>\n",
                 index + 1
@@ -1311,25 +1313,15 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
 /// each vertex carries the body's `BODY_PALETTE` colour as `red green blue` (uchar).
 /// Bodies are written one after another; vertices are not merged between bodies.
 pub fn encode_ply(bodies: &[Mesh], color_bodies: bool) -> Result<Vec<u8>, String> {
-    encode_ply_at(bodies, color_bodies, 0)
+    encode_ply_at(bodies, color_bodies, 0).map(|(bytes, _)| bytes)
 }
 
 fn encode_ply_at(
     bodies: &[Mesh],
     color_bodies: bool,
     palette_start: usize,
-) -> Result<Vec<u8>, String> {
-    ensure_writable(bodies)?;
-    let mut vertex_total = 0usize;
-    let mut face_total = 0usize;
-    for body in bodies {
-        vertex_total = vertex_total
-            .checked_add(body.vertices.len())
-            .ok_or("頂点が多すぎます。")?;
-        face_total = face_total
-            .checked_add(body.triangles.len())
-            .ok_or("面が多すぎます。")?;
-    }
+) -> Result<(Vec<u8>, usize), String> {
+    let (vertex_total, face_total) = persistence::indexed_mesh_export_counts(bodies)?;
     if u32::try_from(vertex_total).is_err() || u32::try_from(face_total).is_err() {
         return Err("PLY に書ける頂点・面の数を超えました。".into());
     }
@@ -1370,7 +1362,7 @@ fn encode_ply_at(
         let count = u32::try_from(body.vertices.len()).map_err(|_| "頂点が多すぎます。")?;
         offset = offset.checked_add(count).ok_or("頂点が多すぎます。")?;
     }
-    Ok(out)
+    Ok((out, face_total))
 }
 
 pub fn crc32(data: &[u8]) -> u32 {

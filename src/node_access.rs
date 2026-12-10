@@ -111,6 +111,12 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ExactNetworkSurface if index <= 1 => List,
         ExactFilletEach if index == 0 => SingleItem,
         ExactFilletEach => List,
+        ExactShellMulti if index <= 1 => SingleItem,
+        ExactShellMulti => List,
+        ExactTrimRegions if index <= 2 => SingleItem,
+        ExactTrimRegions => List,
+        ExactTrimByCurve if index <= 4 => SingleItem,
+        ExactTrimByCurve => List,
         k if crate::physics_nodes::is_list_kind(k) => {
             if crate::physics_nodes::input_is_list(k, index) {
                 List
@@ -276,4 +282,23 @@ const LEGACY_PATH_MATCHING_KINDS: &[NodeKind] = &[
 /// The chosen output topology is the documented NODES policy, not certified GH1.
 pub fn uses_ordinal_matching(kind: NodeKind) -> bool {
     !LEGACY_PATH_MATCHING_KINDS.contains(&kind)
+}
+
+#[cfg(test)]
+mod exact_shell_port_tests {
+    use super::*;
+
+    #[test]
+    fn multi_face_shell_has_single_body_and_thickness_but_multiple_face_ids() {
+        for index in 0..2 {
+            assert_eq!(
+                for_input(NodeKind::ExactShellMulti, index),
+                Some(InputAccess::SingleItem)
+            );
+        }
+        assert_eq!(
+            for_input(NodeKind::ExactShellMulti, 2),
+            Some(InputAccess::List)
+        );
+    }
 }

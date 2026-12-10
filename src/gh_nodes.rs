@@ -25,7 +25,8 @@ static LIST_ITEM: NodeSpec = NodeSpec {
     keywords: "list item index pick get element リスト 項目 番号 取り出す 要素",
     inputs: &[
         LIST,
-        i("index", "番号", 0., -8192., 8192.),
+        // All supported item positions, including one full negative/positive wrap.
+        i("index", "番号", 0., -(MAX_ITEMS as f64), MAX_ITEMS as f64),
         i("wrap", "折り返す", 1., 0., 1.),
     ],
     output: DataType::Any,

@@ -4,12 +4,15 @@
 //! checked before anything is allocated, coordinates must be finite, slices are read with
 //! `get`, and every failure is a Japanese message. Nothing here panics.
 //!
-//! STL and OBJ vertices are welded by position (quantized to 0.000001 mm), so a closed
-//! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
+//! STL vertices (and OBJ vertices within a single object) are welded by position,
+//! quantized to 0.000001 mm. Explicit OBJ indices remain shared across objects.
+//! STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
 mod rhino;
+mod rhino_brep;
 pub use rhino::parse_3dm;
+pub use rhino_brep::{BrepScene, parse_3dm_brep_scene, parse_3dm_breps, read_brep_file};
 
 use crate::engine::{cancelled, cross, length, sub};
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
@@ -32,6 +35,18 @@ const CHECK_INTERVAL: usize = 4_096;
 const MAX_OBJ_PREDICATES: usize = 64_000_000;
 const BAD_FACET: &str = "STL の面ごとの頂点が3個ではありません。";
 const TOO_MANY_BYTES: &str = "ファイルが大きすぎます（上限 64 MiB）。";
+
+/// Why a bounded file read stopped before a parser saw the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileReadError {
+    Metadata,
+    NotFile,
+    TooLarge,
+    Open,
+    OpenedMetadata,
+    Read,
+    Cancelled,
+}
 
 const NO_FILE: &str =
     "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
@@ -78,43 +93,8 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     }
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
-    cancelled(cancel)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
-        "ファイルを開けませんでした。移動・削除されていないか確認してください。".to_string()
-    })?;
-    if !meta.is_file() {
-        return Err("フォルダーではなくファイルを選んでください。".into());
-    }
-    if meta.len() > MAX_IMPORT_BYTES {
-        return Err(TOO_MANY_BYTES.into());
-    }
-    let file = File::open(path).map_err(|_| "ファイルを開けませんでした。".to_string())?;
-    // Check the opened handle too; a path can change after the first metadata lookup.
-    let opened = file
-        .metadata()
-        .map_err(|_| "ファイルの情報を読み込めませんでした。".to_string())?;
-    if !opened.is_file() {
-        return Err("フォルダーではなくファイルを選んでください。".into());
-    }
-    if opened.len() > MAX_IMPORT_BYTES {
-        return Err(TOO_MANY_BYTES.into());
-    }
-    // Read in chunks so a slow or huge file can be cancelled while it is being read.
-    let mut bytes = Vec::new();
-    let mut reader = file.take(MAX_IMPORT_BYTES + 1);
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        cancelled(cancel)?;
-        let count = match reader.read(&mut chunk) {
-            Ok(count) => count,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err("ファイルを読み込めませんでした。".to_string()),
-        };
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    }
+    let bytes = read_bounded_file(Path::new(path), cancel)
+        .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
     cancelled(cancel)?;
     match format {
@@ -122,6 +102,75 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         Format::Obj => parse_obj(&bytes, cancel),
         Format::ThreeMf => parse_3mf(&bytes, cancel),
         Format::Rhino3dm => parse_3dm(&bytes, cancel),
+    }
+}
+
+/// Reads a whole import file in cancellable chunks, checking the path and then the opened
+/// handle against [`MAX_IMPORT_BYTES`]. `take(MAX_IMPORT_BYTES + 1)` lets an oversized file
+/// fail the size check instead of growing the buffer without bound.
+fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, FileReadError> {
+    if cancel() {
+        return Err(FileReadError::Cancelled);
+    }
+    let meta = std::fs::metadata(path).map_err(|_| FileReadError::Metadata)?;
+    if !meta.is_file() {
+        return Err(FileReadError::NotFile);
+    }
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    let file = File::open(path).map_err(|_| FileReadError::Open)?;
+    // Check the opened handle too; a path can change after the first metadata lookup.
+    let opened = file.metadata().map_err(|_| FileReadError::OpenedMetadata)?;
+    if !opened.is_file() {
+        return Err(FileReadError::NotFile);
+    }
+    if opened.len() > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    read_bounded_bytes(file, cancel)
+}
+
+/// The chunked read itself, separated so a test can observe how much was consumed before a
+/// cancellation. Cancellation is checked before every chunk, not only once parsing starts.
+fn read_bounded_bytes(
+    reader: impl Read,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, FileReadError> {
+    let mut bytes = Vec::new();
+    let mut reader = reader.take(MAX_IMPORT_BYTES + 1);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        if cancel() {
+            return Err(FileReadError::Cancelled);
+        }
+        let count = match reader.read(&mut chunk) {
+            Ok(count) => count,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(FileReadError::Read),
+        };
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    if bytes.len() as u64 > MAX_IMPORT_BYTES {
+        return Err(FileReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+fn file_read_message(error: FileReadError, noun: &str) -> String {
+    match error {
+        FileReadError::Metadata => {
+            format!("{noun}を開けませんでした。移動・削除されていないか確認してください。")
+        }
+        FileReadError::NotFile => "フォルダーではなくファイルを選んでください。".into(),
+        FileReadError::TooLarge => TOO_MANY_BYTES.into(),
+        FileReadError::Open => format!("{noun}を開けませんでした。"),
+        FileReadError::OpenedMetadata => format!("{noun}の情報を読み込めませんでした。"),
+        FileReadError::Read => format!("{noun}を読み込めませんでした。"),
+        FileReadError::Cancelled => "計算を停止しました。".into(),
     }
 }
 
@@ -173,6 +222,12 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
             read_point(bytes, base + 24)?,
             read_point(bytes, base + 36)?,
         ];
+        // Ignore a degenerate stored facet before it can choose welding
+        // representatives or turn into a visible face through earlier welds.
+        let [a, b, c] = corners;
+        if length(cross(sub(b, a), sub(c, a))) < MIN_CROSS {
+            continue;
+        }
         builder.triangle(corners)?;
     }
     builder.finish()
@@ -206,7 +261,13 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
     let mut corners = [[0.0f64; 3]; 3];
     let mut filled = 0usize;
     let mut state = State::Outside;
-    for (line_no, line) in text.lines().enumerate() {
+    // Accept legacy CR records as well as LF and CRLF without copying the text.
+    // Strip only the CR that can form a CRLF pair, so logical line numbers
+    // still count blank records (including CR followed by CRLF).
+    let lines = text
+        .split_terminator('\n')
+        .flat_map(|chunk| chunk.strip_suffix('\r').unwrap_or(chunk).split('\r'));
+    for (line_no, line) in lines.enumerate() {
         if line_no % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
@@ -220,7 +281,14 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
         match (state, words.next()) {
             (_, None) => {}
             (State::Outside, Some("solid")) => state = State::Solid,
-            (State::Solid, Some("endsolid")) => state = State::Outside,
+            (State::Solid, Some("endsolid")) => {
+                // Each ASCII solid is a distinct input part. Keep its
+                // vertices and faces, but never weld the next solid to it.
+                // Dropping the table avoids retaining a large first solid's
+                // allocation over many later small solids.
+                builder.index = HashMap::new();
+                state = State::Outside;
+            }
             (State::Solid, Some("facet")) => {
                 if words.next() != Some("normal") {
                     return Err(malformed());
@@ -270,7 +338,7 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
     builder.finish()
 }
 
-/// Parses OBJ `v` and `f` lines only. Simple planar polygons are ear-clipped with
+/// Parses OBJ `v` and `f` lines, with `o` scoping coordinate welding. Simple planar polygons are ear-clipped with
 /// their original winding; self-crossing, nonplanar and degenerate faces fail.
 /// Negative indices count back from the last vertex defined so far. A trailing
 /// backslash continues a statement on the next physical line. Other statements
@@ -291,6 +359,8 @@ fn parse_obj_with_budget(
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
+    // Explicit global indices remain shared, even when the object changes.
+    let mut source_to_vertex = Vec::new();
     let mut builder = Builder::default();
     let mut lines = text.lines().enumerate();
     while let Some((line_no, line)) = lines.next() {
@@ -320,9 +390,16 @@ fn parse_obj_with_budget(
                     statement.next_word()?.ok_or(BAD_NUMBER)?,
                 ];
                 raw.push(parse_xyz(coords.into_iter())?);
+                source_to_vertex.push(u32::MAX);
+            }
+            Some("o") if statement.next_word()?.is_some() => {
+                // Coordinates only weld within the active object. Dropping
+                // the current map also avoids rescanning large spare capacity.
+                builder.index = HashMap::new();
             }
             Some("f") => {
                 let mut corners: Vec<[f64; 3]> = Vec::new();
+                let mut source_indices = Vec::new();
                 while let Some(word) = statement.next_word()? {
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
@@ -341,12 +418,12 @@ fn parse_obj_with_budget(
                         n if n > 0 => n - 1,
                         n => len + n,
                     };
-                    let point = usize::try_from(position)
+                    let source = usize::try_from(position)
                         .ok()
-                        .and_then(|p| raw.get(p))
-                        .copied()
+                        .filter(|&p| p < raw.len())
                         .ok_or("面が存在しない頂点を参照しています。")?;
-                    corners.push(point);
+                    corners.push(raw[source]);
+                    source_indices.push(source);
                 }
                 // A successful simple polygon yields exactly n - 2 triangles.
                 // Reject a face that cannot fit before doing expensive triangulation.
@@ -360,9 +437,11 @@ fn parse_obj_with_budget(
                 )
                 .map_err(|error| format!("OBJ の {} 行目: {error}", line_no + 1))?;
                 for triangle in triangles {
-                    let before = builder.triangles.len();
-                    builder.triangle(triangle.map(|index| corners[index]))?;
-                    if builder.triangles.len() == before {
+                    let [i, j, k] = triangle.map(|index| source_indices[index]);
+                    let a = builder.obj_corner(i, raw[i], &mut source_to_vertex)?;
+                    let b = builder.obj_corner(j, raw[j], &mut source_to_vertex)?;
+                    let c = builder.obj_corner(k, raw[k], &mut source_to_vertex)?;
+                    if !builder.push_triangle([a, b, c]) {
                         return Err(format!(
                             "OBJ の {} 行目: 頂点の結合後に退化する面があります。",
                             line_no + 1
@@ -461,10 +540,14 @@ struct Builder {
     triangles: Vec<[u32; 3]>,
 }
 
+fn weld_key(point: [f64; 3]) -> [i64; 3] {
+    point.map(|v| (v * WELD_SCALE).round() as i64)
+}
+
 impl Builder {
     /// Index of the welded vertex at `point`, and the stored position of that vertex.
     fn corner(&mut self, point: [f64; 3]) -> Result<(u32, [f64; 3]), String> {
-        let key = point.map(|v| (v * WELD_SCALE).round() as i64);
+        let key = weld_key(point);
         if let Some(&index) = self.index.get(&key) {
             let stored = self.vertices.get(index as usize).copied().ok_or(INTERNAL)?;
             return Ok((index, stored));
@@ -478,20 +561,45 @@ impl Builder {
         Ok((index, point))
     }
 
+    fn obj_corner(
+        &mut self,
+        source: usize,
+        point: [f64; 3],
+        remap: &mut [u32],
+    ) -> Result<(u32, [f64; 3]), String> {
+        let index = remap.get_mut(source).ok_or(INTERNAL)?;
+        if *index != u32::MAX {
+            // A face explicitly refers to an existing global vertex. Do not
+            // overwrite another already-mapped corner in the current object.
+            self.index.entry(weld_key(point)).or_insert(*index);
+            let stored = self
+                .vertices
+                .get(*index as usize)
+                .copied()
+                .ok_or(INTERNAL)?;
+            return Ok((*index, stored));
+        }
+        let corner = self.corner(point)?;
+        *index = corner.0;
+        Ok(corner)
+    }
+
     fn triangle(&mut self, points: [[f64; 3]; 3]) -> Result<(), String> {
         if self.triangles.len() >= MAX_TRIANGLES {
             return Err(TOO_MANY_TRIANGLES.into());
         }
         let [a, b, c] = points;
-        let (ia, pa) = self.corner(a)?;
-        let (ib, pb) = self.corner(b)?;
-        let (ic, pc) = self.corner(c)?;
-        // Corners that weld together, or a zero-area face, are dropped.
+        let points = [self.corner(a)?, self.corner(b)?, self.corner(c)?];
+        self.push_triangle(points);
+        Ok(())
+    }
+
+    fn push_triangle(&mut self, [(ia, pa), (ib, pb), (ic, pc)]: [(u32, [f64; 3]); 3]) -> bool {
         if ia == ib || ib == ic || ia == ic || length(cross(sub(pb, pa), sub(pc, pa))) < MIN_CROSS {
-            return Ok(());
+            return false;
         }
         self.triangles.push([ia, ib, ic]);
-        Ok(())
+        true
     }
 
     /// Keeps only the welded vertices that some triangle uses, numbered in order of first use.
@@ -603,6 +711,53 @@ mod security_tests {
             TOO_MANY_BYTES
         );
         assert!(check_import_size(MAX_IMPORT_BYTES as usize).is_ok());
+    }
+
+    struct CountingReader {
+        remaining: usize,
+        reads: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for CountingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads.set(self.reads.get() + 1);
+            if self.remaining == 0 {
+                return Ok(0);
+            }
+            let count = buffer.len().min(self.remaining);
+            buffer[..count].fill(0);
+            self.remaining -= count;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn bounded_read_stops_between_chunks_when_cancelled() {
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let reader = CountingReader {
+            remaining: 8 * 64 * 1024,
+            reads: std::rc::Rc::clone(&reads),
+        };
+        let calls = std::cell::Cell::new(0);
+        let stop = || {
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        };
+        assert_eq!(
+            read_bounded_bytes(reader, &stop).unwrap_err(),
+            FileReadError::Cancelled
+        );
+        assert_eq!(reads.get(), 1, "only the first chunk was read");
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn bounded_read_rejects_more_than_the_import_cap() {
+        let oversized = std::io::repeat(0).take(MAX_IMPORT_BYTES + 1);
+        assert_eq!(
+            read_bounded_bytes(oversized, &|| false).unwrap_err(),
+            FileReadError::TooLarge
+        );
     }
 
     #[test]
