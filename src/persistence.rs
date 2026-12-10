@@ -965,7 +965,7 @@ fn export_stl_meshes(
                     .map(|v| (v / length) as f32)
                     .into_iter()
                     .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
-                for (chunk, value) in record[..48].chunks_exact_mut(4).zip(values) {
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
                     chunk.copy_from_slice(&value.to_le_bytes());
                 }
                 file.write_all(&record)?;
