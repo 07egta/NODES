@@ -197,9 +197,7 @@ fn plain_weave_alternates_at_every_crossing_and_has_closed_threads() {
     // centroid reconstructs the generated centerline without private helpers.
     let center = |thread: usize, row: usize| {
         let ring = &meshes[thread].vertices[16 * row..16 * (row + 1)];
-        std::array::from_fn::<_, 3, _>(|axis| {
-            ring.iter().map(|p| p[axis]).sum::<f64>() / 16.
-        })
+        std::array::from_fn::<_, 3, _>(|axis| ring.iter().map(|p| p[axis]).sum::<f64>() / 16.)
     };
     for i in 0..3 {
         for j in 0..4 {
