@@ -461,7 +461,7 @@ pub fn offset_mitred(m: &Mesh, distance: f64, stop: &dyn Fn() -> bool) -> Result
         tick(v, stop)?;
         let sum = normal_sum[v];
         let len = dot(sum, sum).sqrt();
-        if !(len > 1e-12) {
+        if len.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
             vertices.push(*p);
             continue;
         }

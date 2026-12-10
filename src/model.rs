@@ -2515,8 +2515,7 @@ impl NodeKind {
             | Self::MeshExactContactPairs
             | Self::MeshBoundaryLoops
             | Self::MeshIslands
-            | Self::MeshTopologyStats
-            | Self::MeshTolerance => crate::mesh_fabrication::spec(self),
+            | Self::MeshTopologyStats => crate::mesh_fabrication::spec(self),
             other if crate::implicit_fields::is_kind(other) => crate::implicit_fields::spec(other),
             other if crate::implicit::is_kind(other) => crate::implicit::spec(other),
             Self::MeshVertexNeighbours
