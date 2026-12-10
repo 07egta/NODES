@@ -99,9 +99,7 @@ fn check_plane(
         near(actual, expected, tol);
         near(dot(sub(*p, node_origin), z).abs(), expected, tol);
     }
-    let rms = (expected_distances.iter().map(|d| d * d).sum::<f64>()
-        / points.len() as f64)
-        .sqrt();
+    let rms = (expected_distances.iter().map(|d| d * d).sum::<f64>() / points.len() as f64).sqrt();
     let max = expected_distances.iter().copied().fold(0., f64::max);
     let stats = deviation_stats(&distances).unwrap();
     near(fit.rms, rms, tol);
@@ -182,7 +180,13 @@ fn smallest_eigenvalue_must_be_numerically_distinguishable() {
     reject(&axis_cloud(4., 1. + 1e-14, 1.));
     // Control: a separated smallest eigenvalue, despite nonzero thickness.
     let points = axis_cloud(4., 1. + 1e-5, 1.);
-    check_plane(&points, [0.; 3], [0., 0., 1.], &[0., 0., 0., 0., 1., 1.], 1e-10);
+    check_plane(
+        &points,
+        [0.; 3],
+        [0., 0., 1.],
+        &[0., 0., 0., 0., 1., 1.],
+        1e-10,
+    );
 }
 
 #[test]
