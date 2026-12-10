@@ -154,5 +154,10 @@ fn malformed_or_cancelled_input_is_not_a_successful_empty_intersection() {
     let good = poly(&[p(-1., 0.), p(1., 0.)], false);
     assert!(run_item(K::CurvePlaneIntersect, &[&good, &axis, &position], &|| true).is_err());
     let zero = poly(&[p(0., 0.), p(0., 0.)], false);
-    assert!(run_item(K::CurvePlaneIntersect, &[&zero, &axis, &position], &|| false).is_err());
+    assert!(
+        run_item(K::CurvePlaneIntersect, &[&zero, &axis, &position], &|| {
+            false
+        })
+        .is_err()
+    );
 }
