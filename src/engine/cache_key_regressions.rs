@@ -114,10 +114,7 @@ fn fixed_json_numbers_and_nested_coordinates_compare_exactly() {
     use serde_json::json;
     assert!(!same_baked_json(&json!(0.0), &json!(-0.0)));
     assert!(!same_baked_json(&json!(0), &json!(0.0)));
-    assert!(same_baked_json(
-        &json!([1.25, -0.0]),
-        &json!([1.25, -0.0])
-    ));
+    assert!(same_baked_json(&json!([1.25, -0.0]), &json!([1.25, -0.0])));
     assert!(!same_baked_json(
         &json!({"vertices": [[1.0, 0.0, 2.0]]}),
         &json!({"vertices": [[1.0, -0.0, 2.0]]})

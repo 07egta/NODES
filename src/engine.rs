@@ -133,9 +133,7 @@ fn same_baked_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value as Json;
     match (a, b) {
         (Json::Number(a), Json::Number(b)) => {
-            a == b
-                && (!a.is_f64()
-                    || a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits))
+            a == b && (!a.is_f64() || a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits))
         }
         (Json::Array(a), Json::Array(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_baked_json(a, b))
