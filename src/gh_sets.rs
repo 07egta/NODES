@@ -386,27 +386,30 @@ fn weave(
     Ok(out)
 }
 
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Gap {
-    Finite(f64),
-    // Every overflowed distance is larger than a finite one. The stored
-    // magnitude is one quarter of the separation so even the longest
-    // 3D diagonal between finite coordinates fits in f64.
-    OverflowScaled(f64),
-}
-
-fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => {
-            let d = (x - y).abs();
-            Ok(if d.is_finite() {
-                Gap::Finite(d)
-            } else {
-                Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
-            })
-        }
+fn scalar_candidate(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Number(x) if x.is_finite() => Ok(*x),
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
+}
+
+fn tied_scalar_is_closer(target: f64, candidate: f64, previous: f64) -> bool {
+    if candidate <= target && previous <= target {
+        return candidate > previous;
+    }
+    if candidate >= target && previous >= target {
+        return candidate < previous;
+    }
+    // The exact midpoint of opposite symmetric values is zero. A zero
+    // query is a true tie and keeps the previously selected member.
+    if candidate == -previous {
+        return target != 0. && candidate.is_sign_negative() == target.is_sign_negative();
+    }
+    crate::robust_geometry::compare_squared_distances(
+        [target, 0., 0.],
+        [candidate, 0., 0.],
+        [previous, 0., 0.],
+    ) == Some(std::cmp::Ordering::Less)
 }
 
 /// A normal rounded squared distance is a cheap approximation. Subtractions,
@@ -494,11 +497,18 @@ fn closest_indices(
             )?);
             continue;
         }
-        let mut best = (0, gap(first, target)?);
+        let target = scalar_candidate(target)?;
+        let first = scalar_candidate(first)?;
+        let mut best = (0, first, (first - target).abs());
         for (index, candidate) in remaining.iter().enumerate() {
-            let d = gap(candidate, target)?;
-            if d < best.1 {
-                best = (index + 1, d);
+            if index.is_multiple_of(256) {
+                cancelled(stop)?;
+            }
+            let x = scalar_candidate(candidate)?;
+            let d = (x - target).abs();
+            // Correct rounding preserves order unless the rounded gaps tie.
+            if d < best.2 || (d == best.2 && tied_scalar_is_closer(target, x, best.1)) {
+                best = (index + 1, x, d);
             }
         }
         out.push(best.0);
