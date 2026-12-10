@@ -115,7 +115,7 @@ fn explicit_xyz_and_dispatch_bindings_survive_native_roundtrip() {
     for (i, expected) in [2., -7., 19.].into_iter().enumerate() {
         assert_eq!(
             read(i).branches.values().flatten().next().unwrap().number(),
-            Some(expected)
+            Ok(expected)
         );
     }
     for (i, expected) in [(3, vec![10., 30.]), (4, vec![20.])] {
