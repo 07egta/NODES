@@ -337,7 +337,7 @@ pub fn analyze(
         let mut volumes_known = topology.closed_oriented() && brep_closed != 0.;
         let mut boxes = Vec::<Bounds>::with_capacity(islands.len());
         let mut disjoint = true;
-        let mut comparisons = 0;
+        let mut comparisons: usize = 0;
         for island in &islands {
             cancelled(stop)?;
             let b = bounds(island, frame, origin, stop)?;
