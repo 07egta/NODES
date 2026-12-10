@@ -221,10 +221,7 @@ fn legacy_implicit_outputs_survive_project_roundtrip() {
 
 fn list(path: Vec<u32>, numbers: &[f64]) -> Tree {
     Tree {
-        branches: BTreeMap::from([(
-            path,
-            numbers.iter().copied().map(Value::Number).collect(),
-        )]),
+        branches: BTreeMap::from([(path, numbers.iter().copied().map(Value::Number).collect())]),
     }
 }
 
@@ -275,13 +272,9 @@ fn pareto_layouts_keep_independent_saved_ports_and_expected_indices() {
         );
     }
     outputs.insert(b, Ok(list(vec![2], &[4., 2., 1., 3., 2., 5.])));
-    assert!(
-        cluster::evaluate_any(&graph, graph.node(old).unwrap(), &outputs, &|| false).is_err()
-    );
+    assert!(cluster::evaluate_any(&graph, graph.node(old).unwrap(), &outputs, &|| false).is_err());
     outputs.insert(row_major, Ok(list(vec![0], &[1., 4., 2.])));
-    assert!(
-        cluster::evaluate_any(&graph, graph.node(new).unwrap(), &outputs, &|| false).is_err()
-    );
+    assert!(cluster::evaluate_any(&graph, graph.node(new).unwrap(), &outputs, &|| false).is_err());
 }
 
 #[test]
