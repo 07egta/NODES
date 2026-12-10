@@ -89,8 +89,14 @@ fn oriented_shapes_use_the_same_plane_as_coordinate_entry() {
     let Value::Surface(s) = prepared.into_value() else {
         panic!("expected bounded plane surface");
     };
-    close(s.geometry().evaluate(0., 0.).unwrap().point, [10., 22., 33.]);
-    close(s.geometry().evaluate(1., 1.).unwrap().point, [10., 25., 37.]);
+    close(
+        s.geometry().evaluate(0., 0.).unwrap().point,
+        [10., 22., 33.],
+    );
+    close(
+        s.geometry().evaluate(1., 1.).unwrap().point,
+        [10., 25., 37.],
+    );
 
     let prepared = PrimitiveInput::Box {
         corner: num("2,3"),
@@ -150,12 +156,7 @@ fn remaining_primitives_use_existing_exact_types() {
             DataType::Curve,
         ),
         (
-            PrimitiveInput::BilinearSurface([
-                origin,
-                num("0,4"),
-                num("3,0"),
-                num("3,4,1"),
-            ]),
+            PrimitiveInput::BilinearSurface([origin, num("0,4"), num("3,0"), num("3,4,1")]),
             DataType::Surface,
         ),
         (
@@ -263,6 +264,10 @@ fn invalid_or_cancelled_preview_does_not_change_scene() {
         layer: String::new(),
         ..CadMetadata::default()
     };
-    assert!(project.cad_insert(prepared.preview(), metadata, &|| false).is_err());
+    assert!(
+        project
+            .cad_insert(prepared.preview(), metadata, &|| false)
+            .is_err()
+    );
     assert_eq!(project, before);
 }

@@ -656,7 +656,8 @@ mod tests {
             let a = World::new(3., 4., 5.);
             let b = World::new(6., 8., 5.);
             let screen_point = |p: World| {
-                let q = camera_plane_point(camera, camera.project(p.into()), plane.plane()).unwrap();
+                let q =
+                    camera_plane_point(camera, camera.project(p.into()), plane.plane()).unwrap();
                 PointInput::Picked([q.x, q.y, q.z])
             };
             let click = PrimitiveInput::Line([screen_point(a), screen_point(b)])
