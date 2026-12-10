@@ -598,7 +598,9 @@ impl GraphCanvas {
     pub(crate) fn document_cache_entries(&self) -> (usize, usize) {
         (
             self.node_indices.order.len(),
-            self.minimap.as_ref().map_or(0, |drawing| drawing.nodes.len()),
+            self.minimap
+                .as_ref()
+                .map_or(0, |drawing| drawing.nodes.len()),
         )
     }
 
