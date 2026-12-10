@@ -227,7 +227,7 @@ static NEXT_BLOCK_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
 fn allocate_block_store_id() -> u64 {
     NEXT_BLOCK_STORE_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(1)
         })
         .expect("BlockStore session namespace exhausted")
