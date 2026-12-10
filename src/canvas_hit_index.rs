@@ -6,8 +6,8 @@
 //! screen-space rectangles and socket distances remain the narrow phase.
 
 use super::{
-    DataType, NodeId, NodeKind, Pos2, Project, Rect, WireTarget, card_contains, nearest_wire_target,
-    nearest_wire_target_in, node_size, point_over_card,
+    DataType, NodeId, NodeKind, Pos2, Project, Rect, WireTarget, card_contains,
+    nearest_wire_target, nearest_wire_target_in, node_size, point_over_card,
 };
 use nodes::model::Node;
 use std::{collections::BTreeSet, ops::Range};
@@ -103,9 +103,8 @@ impl HitIndex {
         // Search using the same forward f32 operations as to_screen and
         // Rect::from_min_size().expand(). An inverse world transform could
         // lose candidates at rounded boundaries, especially after large pans.
-        let screen_start = |index: usize| {
-            origin + (p.graph.nodes[index].position[axis] * p.zoom + p.pan[axis])
-        };
+        let screen_start =
+            |index: usize| origin + (p.graph.nodes[index].position[axis] * p.zoom + p.pan[axis]);
         let indices = &self.axes[axis];
         let lo = indices.partition_point(|&i| screen_start(i) + screen_extent + padding < pointer);
         let hi = indices.partition_point(|&i| screen_start(i) - padding <= pointer);
@@ -284,12 +283,7 @@ mod tests {
                 for port in 0..node.kind.spec().inputs.len() {
                     let pos = input_pos(node, port, clip, p.pan, p.zoom);
                     compare(&mut index, &p, clip, pos);
-                    compare(
-                        &mut index,
-                        &p,
-                        clip,
-                        pos + vec2((12. * zoom).max(16.), 0.),
-                    );
+                    compare(&mut index, &p, clip, pos + vec2((12. * zoom).max(16.), 0.));
                 }
             }
             compare(&mut index, &p, clip, clip.min - vec2(1., 1.));
@@ -329,7 +323,13 @@ mod tests {
         index.invalidate_validation();
         assert_eq!(
             target_key(index.wire_target(&p, clip, new, DataType::Number, &blocked)),
-            target_key(nearest_wire_target(&p, clip, new, DataType::Number, &blocked)),
+            target_key(nearest_wire_target(
+                &p,
+                clip,
+                new,
+                DataType::Number,
+                &blocked
+            )),
         );
         compare(&mut index, &p, clip, new);
         p.graph.nodes.retain(|n| n.id != 1);

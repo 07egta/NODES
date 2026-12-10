@@ -1444,9 +1444,8 @@ impl GraphCanvas {
         });
         let wire_target = if !over_map && !pan_active {
             active_source.and_then(|(_, source)| {
-                wire_pointer.and_then(|pos| {
-                    self.hit_index.wire_target(p, rect, pos, source, &blocked)
-                })
+                wire_pointer
+                    .and_then(|pos| self.hit_index.wire_target(p, rect, pos, source, &blocked))
             })
         } else {
             None
