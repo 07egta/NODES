@@ -88,7 +88,14 @@ fn concave_closed_chain_keeps_seam_and_rejects_eroded_arms() {
 
 #[test]
 fn nonadjacent_contact_and_crossing_with_forward_edges_are_refused() {
-    let p = points(&[[0., 0.], [10., 0.], [10., 10.], [6., 10.], [6., 2.], [2., 2.]]);
+    let p = points(&[
+        [0., 0.],
+        [10., 0.],
+        [10., 10.],
+        [6., 10.],
+        [6., 2.],
+        [2., 2.],
+    ]);
     check(
         &preview(&p, false, 0.5, &|| false).unwrap(),
         &[

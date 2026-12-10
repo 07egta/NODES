@@ -76,9 +76,7 @@ pub(super) fn validate(
     for i in 0..n {
         cancelled(cancel)?;
         let p = result[i];
-        if p.iter().any(|v| !v.is_finite())
-            || (p[0] == source[i][0] && p[1] == source[i][1])
-        {
+        if p.iter().any(|v| !v.is_finite()) || (p[0] == source[i][0] && p[1] == source[i][1]) {
             return Err(invalid_edge.into());
         }
         if i == edge_count {
