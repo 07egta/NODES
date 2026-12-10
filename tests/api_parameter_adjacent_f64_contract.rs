@@ -46,10 +46,7 @@ fn scalar_boundaries_accept_inside_and_reject_one_ulp_outside() {
         // A preceding valid change must not escape the failed transaction.
         let error = apply(
             &mut graph,
-            vec![
-                set(sibling, "value", 0.0),
-                set(number, "value", rejected),
-            ],
+            vec![set(sibling, "value", 0.0), set(number, "value", rejected)],
         )
         .unwrap_err();
         assert!(error.contains("outside its declared range"), "{error}");
