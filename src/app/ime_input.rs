@@ -108,7 +108,11 @@ pub(super) fn singleline(
         value.to_owned()
     };
     let (state, escape) = ui.input(|i| {
-        let events = if focused { i.raw.events.as_slice() } else { &[] };
+        let events = if focused {
+            i.raw.events.as_slice()
+        } else {
+            &[]
+        };
         (
             Composition::scan(valid, i.raw.focused, events),
             events.iter().any(|event| {
@@ -226,7 +230,10 @@ mod tests {
         let start = Composition::scan(
             false,
             true,
-            &[ime(ImeEvent::Enabled), ime(ImeEvent::Preedit("へんかん".into()))],
+            &[
+                ime(ImeEvent::Enabled),
+                ime(ImeEvent::Preedit("へんかん".into())),
+            ],
         );
         assert!(start.active && start.guarded);
         let idle = Composition::scan(start.active, true, &[]);
@@ -289,11 +296,7 @@ mod tests {
                 },
             );
         };
-        run(
-            &mut active,
-            vec![ime(ImeEvent::Preedit("円".into()))],
-            true,
-        );
+        run(&mut active, vec![ime(ImeEvent::Preedit("円".into()))], true);
         run(
             &mut active,
             vec![ime(ImeEvent::Commit("円".into())), key(Key::Enter, false)],
@@ -316,7 +319,9 @@ mod tests {
                 value: "A".into(),
             };
             field.run(vec![]);
-            field.ctx.memory_mut(|memory| memory.request_focus(field.id));
+            field
+                .ctx
+                .memory_mut(|memory| memory.request_focus(field.id));
             let output = field.run(vec![]);
             assert!(output.platform_output.ime.is_some());
             field

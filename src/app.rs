@@ -3136,10 +3136,9 @@ impl NodesApp {
                     text: node.script.clone(),
                     error: None,
                 });
-            let (field, committed) =
-                ime_input::singleline(ui, key, &draft.text, |ui, text, id| {
-                    ui.add(egui::TextEdit::singleline(text).id(id).char_limit(256))
-                });
+            let (field, committed) = ime_input::singleline(ui, key, &draft.text, |ui, text, id| {
+                ui.add(egui::TextEdit::singleline(text).id(id).char_limit(256))
+            });
             if let Some(text) = committed {
                 draft.text = text;
                 match nodes::remote_nodes::set_channel(&mut self.project.graph, id, &draft.text) {
