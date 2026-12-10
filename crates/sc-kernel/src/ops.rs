@@ -11,21 +11,6 @@ use crate::boolean_diagnostics::{BooleanFallback, BooleanStrategy, capture_boole
 use crate::boolean_record::{self as recorded, Traced};
 use crate::{KernelError, Result, guard, record};
 
-#[cfg(test)]
-#[path = "bore_union_tests.rs"]
-mod bore_union_tests;
-
-#[path = "tool_reseam.rs"]
-mod tool_reseam;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoolOp {
-    Union,
-    Cut,
-    Intersect,
-}
-
 /// Exact planar Booleans need no sampled enlargement of their tool footprint.
 pub fn is_planar(body: &Body) -> bool {
     if body.is_mesh() || body.face_count() > 16_384 {
@@ -555,305 +540,6 @@ fn trivial(
     answer.map(|r| (r, sure))
 }
 
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn seam_roundoff_is_not_a_thin_meeting_but_real_thin_solids_are() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-
-        // This circle's seams lie on the X axis: its cylinder's vertex box is flat in Y.
-        let region = Region2 { outer: Loop2::circle(Vec2::ZERO, 8.0), holes: vec![] };
-        let periodic = crate::extrude(&Plane::XY, &[region], 0.0, 20.0).unwrap().pop().unwrap();
-        let block = crate::box_solid(Vec3::new(-40.0, -40.0, -10.0), Vec3::new(40.0, 40.0, 10.0)).unwrap();
-        assert!(meeting_size(&periodic, &block).is_infinite());
-        let thin = crate::box_solid(Vec3::ZERO, Vec3::new(80.0, 80.0, 1e-5)).unwrap();
-        assert!((meeting_size(&thin, &thin) - 1e-5).abs() < 1e-12);
-    }
-
-    #[test]
-    fn rotated_extrusion_bounds_use_exact_cap_separation_and_keep_sources() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let rectangle = |angle: f64, offset: f64| {
-            let (c, s) = (angle.cos(), angle.sin());
-            Region2 {
-                outer: Loop2::polygon(
-                    &[(-2., -0.5), (2., -0.5), (2., 0.5), (-2., 0.5)].map(|(x, y)| Vec2::new(x * c - (y + offset) * s, x * s + (y + offset) * c)),
-                ),
-                holes: vec![],
-            }
-        };
-        for offset in [1.2, 1., 0.8] {
-            let tools = crate::extrude(&Plane::XY, &[rectangle(0.7, 0.), rectangle(0.7, offset)], 0., 2.).unwrap();
-            let compound = compound_disjoint_extrusions(&tools).unwrap();
-            assert_eq!(compound.is_some(), offset > 1.);
-            if let Some(compound) = compound {
-                let sources = compound.face_sources().unwrap();
-                assert_eq!(sources.len(), compound.face_count());
-                assert_eq!(sources.iter().filter(|source| matches!(source, Some(crate::FaceSource::ExtrudeCap { high: false, .. }))).count(), 2);
-                assert!(compound.validity().is_empty());
-            }
-        }
-    }
-
-    #[test]
-    fn batched_contact_test_matches_individual_tolerances() {
-        let target = crate::cylinder(Vec3::ZERO, Vec3::Z, 5., 3.).unwrap();
-        let tools = [
-            crate::box_solid(Vec3::new(-1., -1., 3.), Vec3::new(1., 1., 5.)).unwrap(),
-            crate::box_solid(Vec3::new(-1., -1., 3.002), Vec3::new(1., 1., 5.)).unwrap(),
-            crate::sphere(Vec3::new(20., 0., 1.), 1.).unwrap(),
-        ];
-        let expected = tools.iter().map(|tool| target.meets(tool).unwrap()).collect::<Vec<_>>();
-        assert_eq!(target.meets_each(&tools).unwrap(), expected);
-        assert!(target.meets_each(&[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn compound_span_does_not_relax_full_face_seam_tolerance() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let mut target = crate::box_solid(Vec3::new(0., 0., -3.), Vec3::new(100., 2., -2.)).unwrap();
-        for x in [0., 98.] {
-            let boss = crate::box_solid(Vec3::new(x, 0., -2.), Vec3::new(x + 2., 2., 0.)).unwrap();
-            target = boolean(&target, &boss, BoolOp::Union).unwrap().unwrap();
-        }
-        let regions: Vec<_> = [0., 98.]
-            .into_iter()
-            .map(|x| Region2 {
-                outer: Loop2::polygon(&[Vec2::new(x, 0.), Vec2::new(x + 2., 0.), Vec2::new(x + 2., 2.), Vec2::new(x, 2.)]),
-                holes: vec![],
-            })
-            .collect();
-        let tools = crate::extrude(&Plane::XY, &regions, 0.000_105, 200.).unwrap();
-        assert!(tools.iter().all(|tool| !can_join_touching_faces(&target, tool)));
-        let compound = compound_disjoint_extrusions(&tools).unwrap().unwrap();
-        assert!(!can_join_all_touching_faces(&target, &compound));
-    }
-
-    #[test]
-    fn extrusion_compound_requires_separated_construction_bounds() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let rectangle = |x: f64| Region2 {
-            outer: Loop2::polygon(&[Vec2::new(x, 0.0), Vec2::new(x + 2.0, 0.0), Vec2::new(x + 2.0, 2.0), Vec2::new(x, 2.0)]),
-            holes: vec![],
-        };
-        let plane = Plane::from_normal(Vec3::new(100.0, -20.0, 8.0), Vec3::new(1.0, 2.0, 3.0)).unwrap();
-        let tools = crate::extrude(&plane, &[rectangle(0.0), rectangle(20.0)], -1.0, 5.0).unwrap();
-        let compound = compound_disjoint_extrusions(&tools).unwrap().unwrap();
-        assert_eq!(compound.shell_count(), 2);
-        assert_eq!(compound.history().unwrap().operands, 2);
-        assert!((crate::measure(&compound).unwrap().volume - 48.0).abs() < 1e-8);
-        assert!(compound.validity().is_empty());
-        for x in [1.0, 2.0, 2.000_000_1] {
-            let touching = crate::extrude(&solidcraft_geom::Plane::XY, &[rectangle(0.0), rectangle(x)], 0.0, 5.0).unwrap();
-            assert!(compound_disjoint_extrusions(&touching).unwrap().is_none());
-        }
-        let unsupported = [crate::sphere(Vec3::ZERO, 1.0).unwrap(), crate::sphere(Vec3::new(10.0, 0.0, 0.0), 1.0).unwrap()];
-        assert!(compound_disjoint_extrusions(&unsupported).unwrap().is_none());
-    }
-
-    #[test]
-    fn extrusion_compound_includes_arc_extrema_between_seam_vertices() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let circle = |x| Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 2.0), holes: vec![] };
-        let separated = crate::extrude(&Plane::XY, &[circle(0.0), circle(8.0)], 0.0, 5.0).unwrap();
-        assert!(compound_disjoint_extrusions(&separated).unwrap().is_some());
-        let overlapping = crate::extrude(&Plane::XY, &[circle(0.0), circle(3.0)], 0.0, 5.0).unwrap();
-        assert!(compound_disjoint_extrusions(&overlapping).unwrap().is_none());
-    }
-
-    #[test]
-    fn curved_near_contact_never_uses_a_shell_only_boolean_candidate() {
-        let direction = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap();
-        let outer = crate::sphere(Vec3::ZERO, 10.0).unwrap();
-        let mesh = outer.tessellate(0.03).unwrap();
-        for distance in [19.999, 20.001] {
-            let other = crate::sphere(direction * distance, 10.0).unwrap();
-            let other_mesh = other.tessellate(0.03).unwrap();
-            let counts = record::counts(&[&outer, &other]);
-            assert!(trivial(&outer, &other, BoolOp::Union, &mesh, &other_mesh, &counts, 0.09).is_none());
-            assert!(trivial(&other, &outer, BoolOp::Union, &other_mesh, &mesh, &counts, 0.09).is_none());
-        }
-        let protruding = crate::sphere(direction * 9.001, 1.0).unwrap();
-        let protruding_mesh = protruding.tessellate(0.03).unwrap();
-        let counts = record::counts(&[&outer, &protruding]);
-        assert!(trivial(&outer, &protruding, BoolOp::Cut, &mesh, &protruding_mesh, &counts, 0.09).is_none());
-    }
-
-    /// A pin turned from a profile (its wall in three faces) in the bore of a tube (its wall in
-    /// two): one cylinder, faceted at different angles, so the pin's facets cross the tube's end
-    /// face and the bore's facets cross the pin's end by the facetings' error. The pin is still
-    /// clear of the tube, exactly on its axis or a hair off it (parts placed from rounded
-    /// coordinates), with the pin's end inside the bore or through it, and with a slit along
-    /// the tube: answered at once, without the boolean's retries.
-    #[test]
-    fn a_pin_in_a_bore_of_its_size_is_clear_of_it_whatever_the_facets() {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let rect = |x1: f64, y0: f64, y1: f64| Region2 {
-            outer: Loop2::polygon(&[Vec2::new(0.0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(0.0, y1)]),
-            holes: vec![],
-        };
-        let pin = |off: Vec3, z0: f64, z1: f64| {
-            let plane = Plane { origin: off, x: Vec3::X, y: Vec3::Z };
-            crate::revolve(&plane, &[rect(3.0, z0, z1)], Vec2::ZERO, Vec2::new(0.0, 1.0), std::f64::consts::TAU).unwrap().pop().unwrap()
-        };
-        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, 19.55).unwrap();
-        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 21.55).unwrap();
-        let tube = boolean(&outer, &bore, BoolOp::Cut).unwrap().unwrap();
-        let slit = crate::box_solid(Vec3::new(-6.0, -0.05, -1.0), Vec3::new(0.0, 0.05, 21.0)).unwrap();
-        let slit_tube = boolean(&tube, &slit, BoolOp::Cut).unwrap().unwrap();
-        let tube_volume = crate::measure(&tube).unwrap().volume;
-        for off in [Vec3::ZERO, Vec3::new(2.2e-8, 4.7e-7, 0.0)] {
-            for (p, t) in [(pin(off, -2.35, 9.65), &tube), (pin(off, -3.0, 22.0), &tube), (pin(off, -2.35, 9.65), &slit_tube)] {
-                assert_eq!(p.face_count(), 5);
-                for (x, y) in [(&p, t), (t, &p)] {
-                    let (r, report) = crate::capture_boolean_diagnostics(|| boolean(x, y, BoolOp::Intersect));
-                    assert!(r.unwrap().is_none() && report.events.is_empty(), "{off:?} {report:?}");
-                }
-                let cut = boolean(&tube, &p, BoolOp::Cut).unwrap().unwrap();
-                assert!((crate::measure(&cut).unwrap().volume - tube_volume).abs() < 1e-6 * tube_volume);
-            }
-        }
-        // Off the axis by 0.01 mm the pin shares a crescent with the tube: not taken for apart.
-        let (ma, mb) = (pin(Vec3::new(0.01, 0.0, 0.0), -2.35, 9.65), tube.clone());
-        let counts = record::counts(&[&ma, &mb]);
-        let (sa, sb) = (ma.tessellate_with(0.009, true).unwrap(), mb.tessellate_with(0.009, true).unwrap());
-        assert!(trivial(&ma, &mb, BoolOp::Intersect, &sa, &sb, &counts, 0.027).is_none_or(|(_, sure)| !sure));
-    }
-
-    /// A pin turned from a profile (its wall in three faces) and a plate with a bore of the pin's
-    /// size (its wall in two), the pin's end inside the bore: turned about the pin's axis and
-    /// the pair placed and tilted.
-    fn pin_in_plate_bore(radius: f64, turn: f64, (to, axis, angle): (Vec3, Vec3, f64)) -> (Body, Body) {
-        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
-        let profile = Region2 {
-            outer: Loop2::polygon(&[Vec2::new(0.0, -2.35), Vec2::new(radius, -2.35), Vec2::new(radius, 9.65), Vec2::new(0.0, 9.65)]),
-            holes: vec![],
-        };
-        let plane = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
-        let pin = crate::revolve(&plane, &[profile], Vec2::ZERO, Vec2::new(0.0, 1.0), std::f64::consts::TAU).unwrap().pop().unwrap();
-        let pin = crate::transform(&pin, Vec3::ZERO, Vec3::ZERO, Vec3::Z, turn).unwrap();
-        let block = crate::box_solid(Vec3::new(-8.0, -8.0, 0.0), Vec3::new(8.0, 8.0, 19.5)).unwrap();
-        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 21.5).unwrap();
-        let plate = boolean(&block, &bore, BoolOp::Cut).unwrap().unwrap();
-        let place = |b: &Body| crate::transform(b, to, Vec3::ZERO, axis, angle).unwrap();
-        (place(&pin), place(&plate))
-    }
-
-    /// Placements of the pair: as built, far off the origin on its side, and tilted two ways.
-    const PLACEMENTS: [(Vec3, Vec3, f64); 4] = [
-        (Vec3::ZERO, Vec3::Z, 0.0),
-        (Vec3::new(-270.0, 267.1, 546.7), Vec3::Y, -std::f64::consts::FRAC_PI_2),
-        (Vec3::new(120.0, -40.0, 15.0), Vec3::new(1.0, 1.0, 0.0), 0.7),
-        (Vec3::new(-35.0, 80.0, -60.0), Vec3::new(0.3, -0.5, 1.0), 2.1),
-    ];
-
-    /// The pin's end lies on the bore's rim at its own faceting, the plate's end face round the
-    /// pin at the bore's: the middle of a facet there can be just under the other body's facets
-    /// of the cylinder, so the material under it looked inside the other body though the two
-    /// only touch (the pin turned 9 steps and the pair tilted about x = y did, the boolean then
-    /// fell back on its retries and called its answer unverified). At every turn and placement
-    /// the pin is clear of the plate, answered at once.
-    #[test]
-    fn a_pin_in_a_plate_bore_of_its_size_is_clear_of_it_at_any_placement() {
-        for k in 0..12 {
-            for placement in PLACEMENTS {
-                let (pin, plate) = pin_in_plate_bore(3.0, k as f64 * 0.13, placement);
-                for (x, y) in [(&pin, &plate), (&plate, &pin)] {
-                    let (r, report) = crate::capture_boolean_diagnostics(|| boolean(x, y, BoolOp::Intersect));
-                    assert!(matches!(r, Ok(None)) && report.events.is_empty(), "{k} {placement:?} {r:?} {report:?}");
-                }
-            }
-        }
-    }
-
-    /// The same pin 0.02 mm larger than the bore shares a ring with the plate along the length
-    /// it is in it: an overlap, at the placements above too.
-    #[test]
-    fn a_pin_slightly_larger_than_its_plate_bore_still_overlaps_it() {
-        let want = std::f64::consts::PI * (3.02f64.powi(2) - 9.0) * 9.65;
-        for k in [0, 3, 6, 9] {
-            for placement in PLACEMENTS {
-                let (pin, plate) = pin_in_plate_bore(3.02, k as f64 * 0.13, placement);
-                let (r, report) = crate::capture_boolean_diagnostics(|| boolean(&pin, &plate, BoolOp::Intersect));
-                let shared = r.unwrap().map(|b| crate::measure(&b).unwrap().volume);
-                assert!(shared.is_some_and(|v| (v - want).abs() < 0.05 * want), "{k} {placement:?} {shared:?} {want} {report:?}");
-            }
-        }
-    }
-
-    /// A pin of the bore's size pushed 0.05 mm on past the bore, into a narrower one, shares a
-    /// ring with the tube there (0.2 % of the pin, under what the samples see): the crossings on
-    /// the shared cylinder are left out, those of the pin's end with the narrow bore are not.
-    #[test]
-    fn a_pin_pushed_into_a_narrower_bore_is_not_taken_for_clear() {
-        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, 19.55).unwrap();
-        let wide = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 10.0).unwrap();
-        let narrow = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 2.0, 21.55).unwrap();
-        let tube = boolean(&boolean(&outer, &wide, BoolOp::Cut).unwrap().unwrap(), &narrow, BoolOp::Cut).unwrap().unwrap();
-        let pin = crate::cylinder(Vec3::new(0.0, 0.0, -2.0), Vec3::Z, 3.0, 11.05).unwrap();
-        let counts = record::counts(&[&pin, &tube]);
-        let (ma, mb) = (pin.tessellate_with(0.009, true).unwrap(), tube.tessellate_with(0.009, true).unwrap());
-        for op in [BoolOp::Intersect, BoolOp::Cut] {
-            assert!(trivial(&pin, &tube, op, &ma, &mb, &counts, 0.027).is_none_or(|(_, sure)| !sure), "{op:?}");
-        }
-    }
-
-    /// A pin of the bore's size through a D-bore whose flat is 0.022 mm inside the pin (a sliver
-    /// of 0.21 mm³ along the bore): the pin's wall passes through the tube's end faces where the
-    /// flat reaches into the cylinder, near the shared cylinder but deeper than its facetings'
-    /// error. That is real overlap, and must not be taken for the facetings of the cylinder.
-    #[test]
-    fn a_pin_through_a_d_bore_of_its_size_still_overlaps_the_flat() {
-        let (r, flat, length) = (3.0, 2.978, 19.55);
-        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, length).unwrap();
-        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, r, length + 2.0).unwrap();
-        let keep = crate::box_solid(Vec3::new(-4.0, -4.0, -2.0), Vec3::new(flat, 4.0, length + 2.0)).unwrap();
-        let d_bore = boolean(&bore, &keep, BoolOp::Intersect).unwrap().unwrap();
-        let tube = boolean(&outer, &d_bore, BoolOp::Cut).unwrap().unwrap();
-        let pin = crate::cylinder(Vec3::new(0.0, 0.0, -3.0), Vec3::Z, r, length + 6.0).unwrap();
-        // Faceted as the boolean does for bodies of this size (0.015 mm deep crossings seen).
-        let counts = record::counts(&[&pin, &tube]);
-        let (ma, mb) = (pin.tessellate_with(0.005, true).unwrap(), tube.tessellate_with(0.005, true).unwrap());
-        for op in [BoolOp::Intersect, BoolOp::Cut] {
-            assert!(trivial(&pin, &tube, op, &ma, &mb, &counts, 0.015).is_none_or(|(_, sure)| !sure), "{op:?}");
-        }
-        // Nor does the boolean pass them as clear without saying so: the shortcut it falls back
-        // on is reported unverified (the bodies can't be intersected along the shared walls),
-        // and the caller measures the overlap another way.
-        let (shared, report) = crate::capture_boolean_diagnostics(|| boolean(&pin, &tube, BoolOp::Intersect));
-        assert!(shared.unwrap().is_some() || report.unverified().is_some(), "{report:?}");
-    }
-
-    /// Bodies sharing less than the samples can see still meet: no shortcut, and the boolean
-    /// gives the shared part.
-    #[test]
-    fn a_small_overlap_is_not_taken_for_apart_or_inside() {
-        let cube = |x: f64, y: f64| crate::box_solid(Vec3::new(x, y, 0.0), Vec3::new(x + 10.0, y + 10.0, 10.0)).unwrap();
-        let a = cube(0.0, 0.0);
-        // A 0.01 slab between parallel faces (0.1 % of each cube), and a 0.02 x 0.02 corner.
-        for (b, want) in [(cube(9.99, 0.0), 1.0), (cube(9.98, 9.98), 0.004)] {
-            let (ma, mb) = (a.tessellate(0.001).unwrap(), b.tessellate(0.001).unwrap());
-            let counts = record::counts(&[&a, &b]);
-            for op in [BoolOp::Intersect, BoolOp::Cut, BoolOp::Union] {
-                assert!(trivial(&a, &b, op, &ma, &mb, &counts, 0.003).is_none_or(|(_, sure)| !sure), "{op:?} {want}");
-            }
-            let shared = boolean(&a, &b, BoolOp::Intersect).unwrap().unwrap();
-            assert!((crate::measure(&shared).unwrap().volume - want).abs() < 1e-9, "{want}");
-            let cut = boolean(&a, &b, BoolOp::Cut).unwrap().unwrap();
-            assert!((crate::measure(&cut).unwrap().volume - (1000.0 - want)).abs() < 1e-9, "{want}");
-        }
-        // Touching on a face, and one cube well inside the other, still take the shortcut.
-        let (touching, inner) = (cube(10.0, 0.0), crate::box_solid(Vec3::new(2.0, 2.0, 2.0), Vec3::new(8.0, 8.0, 8.0)).unwrap());
-        let ma = a.tessellate(0.001).unwrap();
-        for (b, op) in [(&touching, BoolOp::Intersect), (&inner, BoolOp::Intersect), (&inner, BoolOp::Union)] {
-            let counts = record::counts(&[&a, b]);
-            assert!(trivial(&a, b, op, &ma, &b.tessellate(0.001).unwrap(), &counts, 0.003).is_some_and(|(_, sure)| sure), "{op:?}");
-        }
-    }
-}
-
 /// `a` with the inside of `b` (wholly within it) taken out: a second, inward-facing shell.
 fn void(a: &Body, b: &Body, counts: &[(usize, usize)]) -> Result<Option<Body>> {
     guard("void", || {
@@ -917,28 +603,88 @@ fn take_attempt() -> bool {
 /// The result carries its exact history ([`Body::history`]) over the operands `[a, b]`,
 /// whichever way it was made, or none where a step it took does not report one.
 pub fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
-    crate::profile::timed(crate::profile::Kind::Boolean, || boolean_untimed(a, b, op))
+    crate::profile::timed(crate::profile::Kind::Boolean, || match boolean_untimed(a, b, op)? {
+        Some(body) => checked_near_tangent_candidate(a, b, op, body).map(Some),
+        None => Ok(None),
+    })
+}
+
+const RADIAL_CUT_REJECTION: &str = "差演算の候補に、元の立体の外側にある稜線端点が見つかりました。";
+// The native stock enclosure is already rounded outward. Adding numeric
+// slop after that proof can accept a genuinely exterior cut endpoint.
+const RADIAL_CUT_CLEARANCE_MM: f64 = 0.;
+
+/// Only filter a narrow class of native through-cuts, outside explicitly
+/// declared import tolerance. No positive witness is not a proof of success.
+fn near_tangent_stock(a: &Body, b: &Body, op: BoolOp) -> Option<crate::radial_bound::StockEnvelope> {
+    if op != BoolOp::Cut || a.boundary_tol.is_some() || b.boundary_tol.is_some() {
+        return None;
+    }
+    guard("near tangent stock envelope", || {
+        let native = || {
+            let stock = crate::radial_bound::StockEnvelope::from_small_native_stock(a)?;
+            let tool = crate::radial_bound::StockEnvelope::from_small_native_stock(b)?;
+            stock.near_through_inner_tangency(&tool).then_some(stock)
+        };
+        Ok(native())
+    })
+    .ok()
+    .flatten()
+}
+
+fn radial_cut_rejects(stock: Option<&crate::radial_bound::StockEnvelope>, candidate: &Body) -> bool {
+    let outside = stock.is_some_and(|stock| {
+        guard("near tangent candidate endpoint", || Ok(stock.rejects_cut_candidate(candidate, RADIAL_CUT_CLEARANCE_MM))).unwrap_or(false)
+    });
+    if outside {
+        reject(RADIAL_CUT_REJECTION.to_owned());
+        true
+    } else {
+        false
+    }
+}
+
+fn checked_near_tangent_candidate(a: &Body, b: &Body, op: BoolOp, candidate: Body) -> Result<Body> {
+    if radial_cut_rejects(near_tangent_stock(a, b, op).as_ref(), &candidate) {
+        Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()))
+    } else {
+        Ok(candidate)
+    }
 }
 
 fn boolean_untimed(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
+    let stock = near_tangent_stock(a, b, op);
+    let accept = |r: Result<Option<Body>>| {
+        r.and_then(|body| {
+            if body.as_ref().is_some_and(|body| radial_cut_rejects(stock.as_ref(), body)) {
+                Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()))
+            } else {
+                Ok(body)
+            }
+        })
+    };
     if let Some(r) = with_hollow_tool(a, b, op) {
-        return finished(a, b, op, Ok(r));
+        let r = finished(a, b, op, Ok(r));
+        if !matches!(&r, Ok(Some(body)) if radial_cut_rejects(stock.as_ref(), body)) {
+            return r;
+        }
     }
     // Earlier coarse bores can leave a junction a later pattern copy cannot intersect.
     // Resolve conical-cut junctions from the first copy, while the operands are unchanged.
     if op == BoolOp::Cut && !APART.with(|c| c.get()) && conical_cut_junction(a, b) {
         let refined = |a: &Body, b: &Body, op| boolean_whole_with_refinement(a, b, op, true);
-        if let Ok(result) = boolean_via(a, b, op, &refined) {
+        if let Ok(result) = accept(boolean_via(a, b, op, &refined)) {
             return Ok(result);
         }
     }
-    let r = boolean_via(a, b, op, &boolean_whole);
+    let r = accept(boolean_via(a, b, op, &boolean_whole));
     if r.is_err()
         && op == BoolOp::Cut
         && !APART.with(|c| c.get())
         && let Some(result) = tool_reseam::cut(a, b)
+        && let Ok(accepted) = accept(Ok(Some(result)))
     {
-        return Ok(Some(result));
+        return Ok(accepted);
     }
     if r.is_ok() || !crate::tangent_cylinders::needed(a, b) {
         return r;
@@ -948,7 +694,7 @@ fn boolean_untimed(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
     let split = |a: &Body, b: &Body, op| {
         crate::tangent_cylinders::boolean(a, b, op, &boolean_whole).unwrap_or_else(|| Err(KernelError::Failed("no split of faces helps".into())))
     };
-    boolean_via(a, b, op, &split).or(r)
+    accept(boolean_via(a, b, op, &split)).or(r)
 }
 
 /// A conical cutter meeting a body with an earlier conical cut needs finer tracing at
@@ -1024,8 +770,18 @@ fn boolean_via(a: &Body, b: &Body, op: BoolOp, whole: &dyn Fn(&Body, &Body, Bool
             other => other,
         });
     }
+    if let Ok(Some(body)) = &r
+        && radial_cut_rejects(near_tangent_stock(a, b, op).as_ref(), body)
+    {
+        r = Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()));
+    }
     if r.is_ok() {
         merge(diagnostics);
+    } else if diagnostics.rejected.iter().any(|reason| reason == RADIAL_CUT_REJECTION) {
+        r = r.map_err(|err| match err {
+            KernelError::Failed(detail) => KernelError::Failed(format!("{RADIAL_CUT_REJECTION} {detail}")),
+            other => other,
+        });
     }
     r
 }
@@ -1264,16 +1020,18 @@ fn prism_result(a: &Body, b: &Body, op: BoolOp, size: f64, counts: &[(usize, usi
     let keep: Vec<Vec<Vec3>> = a.split_keep().iter().chain(b.split_keep()).cloned().collect();
     let authored = |x: &Body| x.regularization_protected || x.paint().is_some_and(|p| !p.faces.is_empty());
     route(a, b, op).map(|result| {
-        result.map(|body| {
-            body.map(|body| {
-                if op == BoolOp::Union {
-                    guard("heal prism boolean", || recorded::heal_body(&body, (*body.solid).clone(), size, &keep, counts)).unwrap_or(body)
-                } else if authored(a) || authored(b) {
-                    body
-                } else {
-                    guard("heal prism boolean", || recorded::heal_prism_result(&body, size, &keep, counts)).unwrap_or(body)
-                }
-            })
+        result.and_then(|body| {
+            let Some(body) = body else {
+                return Ok(None);
+            };
+            let healed = if op == BoolOp::Union {
+                guard("heal prism boolean", || recorded::heal_body(&body, (*body.solid).clone(), size, &keep, counts)).unwrap_or(body)
+            } else if authored(a) || authored(b) {
+                body
+            } else {
+                guard("heal prism boolean", || recorded::heal_prism_result(&body, size, &keep, counts)).unwrap_or(body)
+            };
+            checked_near_tangent_candidate(a, b, op, healed).map(Some)
         })
     })
 }
@@ -1289,8 +1047,120 @@ fn swept_prism(a: &Body, b: &Body, op: BoolOp) -> Option<Body> {
     }
     let (ra, rb) = (pa.as_ref().unwrap_or(a), pb.as_ref().unwrap_or(b));
     let Some(Ok(Some(body))) = crate::prism::prism_boolean_free_form(ra, rb, op) else { return None };
+    let body = checked_near_tangent_candidate(a, b, op, body).ok()?;
     let (va, vb) = (volume(a), volume(b));
     plausible(volume(&body), op, va, vb, 2e-3 * (va + vb) + 1e-9).then_some(body)
+}
+
+/// On small construction-certified boxes, six planar faces with straight
+/// trims are bounded by their vertices. This is not valid for a general
+/// B-rep (even a planar disc), and a nonfinite or uncertain bound must fall
+/// through to the existing Boolean.
+fn built_box_bounds(body: &Body) -> Option<solidcraft_geom::Aabb3> {
+    if body.is_mesh() || body.boundary_tol.is_some() || body.shell_count() != 1 || body.face_count() != 6 || body.vertex_count() != 8 {
+        return None;
+    }
+    if body.solid.boundaries()[0].shell_condition() != truck_topology::shell::ShellCondition::Closed {
+        return None;
+    }
+    let sources = body.face_sources()?;
+    if sources.len() != 6 || !sources.iter().all(|s| matches!(s, Some(crate::FaceSource::Box { .. }))) {
+        return None;
+    }
+    let xyz = |p: mt::Point3| [p.x, p.y, p.z];
+    let mut bb = solidcraft_geom::Aabb3::EMPTY;
+    let mut planes = [[f64::NAN; 2]; 3];
+    let mut caps = Vec::with_capacity(6);
+    for face in body.solid.face_iter() {
+        let mt::Surface::Plane(plane) = face.oriented_surface() else { return None };
+        let (u, v) = (plane.u_axis(), plane.v_axis());
+        let (u, v) = ([u.x, u.y, u.z], [v.x, v.y, v.z]);
+        let o = xyz(plane.origin());
+        if u.into_iter().chain(v).chain(o).any(|n| !n.is_finite()) {
+            return None;
+        }
+        // Source roles can survive a native decode independently of the live
+        // support. Trust neither them nor the axis alone: the plane must have
+        // constant world coordinate and each live trim must lie exactly on it.
+        let axis = (0..3).find(|&i| u[i] == 0.0 && v[i] == 0.0)?;
+        let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+        let area = u[j] * v[k] - u[k] * v[j];
+        if area == 0.0 || !area.is_finite() {
+            return None;
+        }
+        let slot = planes[axis].iter_mut().find(|n| n.is_nan())?;
+        *slot = o[axis];
+        let loops = face.boundaries();
+        if loops.len() != 1 || loops[0].len() != 4 {
+            return None;
+        }
+        let mut corners = [[0.0; 3]; 4];
+        for (i, edge) in loops[0].edge_iter().enumerate() {
+            let mt::Curve::Line(mt::Line(a, b)) = edge.oriented_curve() else { return None };
+            if a != edge.front().point() || b != edge.back().point() {
+                return None;
+            }
+            let (start, end) = (xyz(a), xyz(b));
+            if (start[j] != end[j]) == (start[k] != end[k]) {
+                return None;
+            }
+            corners[i] = start;
+            for p in [a, b] {
+                let c = xyz(p);
+                if c.into_iter().any(|n| !n.is_finite()) || c[axis] != o[axis] {
+                    return None;
+                }
+                bb.add(from_p3(p));
+            }
+        }
+        caps.push((axis, o[axis], area, corners));
+    }
+    let lo = [bb.min.x, bb.min.y, bb.min.z];
+    let hi = [bb.max.x, bb.max.y, bb.max.z];
+    if bb.is_empty() || (0..3).any(|i| !(hi[i] > lo[i] && planes[i].contains(&lo[i]) && planes[i].contains(&hi[i]))) {
+        return None;
+    }
+    for (axis, plane, area, corners) in caps {
+        // Closed edge incidence is not enough: each support must bound the
+        // complete rectangle, and reversed/inward solids are out of scope.
+        if (area > 0.0) != (plane == hi[axis]) {
+            return None;
+        }
+        let (j, k) = ((axis + 1) % 3, (axis + 2) % 3);
+        let mut mask = 0u8;
+        let mut order = [0usize; 4];
+        for (i, c) in corners.into_iter().enumerate() {
+            if !(c[j] == lo[j] || c[j] == hi[j]) || !(c[k] == lo[k] || c[k] == hi[k]) {
+                return None;
+            }
+            let index = usize::from(c[j] == hi[j]) | (usize::from(c[k] == hi[k]) << 1);
+            mask |= 1 << index;
+            order[i] = index;
+        }
+        if mask != 0b1111 {
+            return None;
+        }
+        let lower = order.iter().position(|&c| c == 0)?;
+        // All four unique corners form the directed rectangle; the lower
+        // corner's next axis establishes winding without signed-area roundoff.
+        if (order[(lower + 1) % 4] == 1) != (area > 0.) {
+            return None;
+        }
+    }
+    Some(bb)
+}
+
+fn built_boxes_clearly_apart(a: &Body, b: &Body) -> bool {
+    let (Some(ba), Some(bb)) = (built_box_bounds(a), built_box_bounds(b)) else { return false };
+    let max_abs = |v: Vec3| v.x.abs().max(v.y.abs()).max(v.z.abs());
+    let coord = [ba.min, ba.max, bb.min, bb.max].into_iter().map(max_abs).fold(0.0_f64, f64::max);
+    // Keep enough clearance for the old sampler's 3x chord tolerance on
+    // both sides, and for floating-point differences after translation.
+    let size = a.size().max(b.size()).max(ba.diagonal()).max(bb.diagonal());
+    let margin = (size * 5e-3).max(1e-6) + 64.0 * f64::EPSILON * coord;
+    [(ba.min.x, ba.max.x, bb.min.x, bb.max.x), (ba.min.y, ba.max.y, bb.min.y, bb.max.y), (ba.min.z, ba.max.z, bb.min.z, bb.max.z)]
+        .into_iter()
+        .any(|(amin, amax, bmin, bmax)| bmin - amax > margin || amin - bmax > margin)
 }
 
 fn boolean_whole(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
@@ -1314,6 +1184,9 @@ where
     b.require_brep("a boolean")?;
     let size = a.size().max(b.size());
     let counts = record::counts(&[a, b]);
+    if matches!(op, BoolOp::Cut | BoolOp::Intersect) && built_boxes_clearly_apart(a, b) {
+        return Ok(if op == BoolOp::Cut { Some(recorded::operand(a, 0, &counts)) } else { None });
+    }
     // The checks mesh both bodies; where they meet in a region much thinner than they are (a
     // thin part trimmed by a long one), a step from their size would facet the small faces
     // there coarsely enough to fail the membership test on a correct result. The meshes are
@@ -1328,6 +1201,20 @@ where
     // be worth asking first - parts that stay apart are settled far more cheaply by the shell
     // join the sampled shortcut does. A pair the route cannot answer still takes the path below,
     // unchanged.
+    if op == BoolOp::Intersect
+        && let Some(body) = crate::prism::certified_far_corner_intersection(a, b, size).or_else(|| {
+            // The analytic route expects the plate first, but intersection has
+            // no preferred input order. Preserve the caller's provenance indexes.
+            let body = crate::prism::certified_far_corner_intersection(b, a, size)?;
+            let mut history = body.history()?.clone();
+            history.renumber(&[Some(1), Some(0)], 2).ok()?;
+            body.with_history(history, &[a, b]).ok()
+        })
+    {
+        // This narrow route has already checked the native shell, two-operand
+        // lineage and stable signed volume against its analytic section.
+        return Ok(Some(body));
+    }
     let early_prism = matches!(op, BoolOp::Cut | BoolOp::Intersect);
     let prism = early_prism.then(|| prism_result(a, b, op, size, &counts, crate::prism::prism_boolean)).flatten();
     if let Some(Ok(Some(body))) = &prism {
@@ -1392,7 +1279,11 @@ where
             && b.union_lumps().is_ok()
             && crate::coplanar::faces_touch(a, b)
     };
+    let stock = near_tangent_stock(a, b, op);
     let check = |r: &Body| -> (bool, f64) {
+        if radial_cut_rejects(stock.as_ref(), r) {
+            return (false, f64::NAN);
+        }
         if let Some(reason) = reach.as_ref().and_then(|reach| reach.runaway(r)) {
             reject(reason);
             return (false, f64::NAN);
@@ -2206,7 +2097,7 @@ pub fn place_matrix(body: &Body, m: [[f64; 4]; 4]) -> Result<Body> {
     transform_matrix_keeping(body, m, body.phased)
 }
 
-fn transform_matrix_keeping(body: &Body, m: [[f64; 4]; 4], phased: bool) -> Result<Body> {
+fn transform_matrix_keeping(body: &Body, mut m: [[f64; 4]; 4], phased: bool) -> Result<Body> {
     if m.iter().flatten().any(|x| !x.is_finite()) {
         return Err(KernelError::Invalid("non-finite transform".into()));
     }
@@ -2216,6 +2107,10 @@ fn transform_matrix_keeping(body: &Body, m: [[f64; 4]; 4], phased: bool) -> Resu
     if m[0][3].abs() > 1e-12 || m[1][3].abs() > 1e-12 || m[2][3].abs() > 1e-12 || (m[3][3] - 1.0).abs() > 1e-12 {
         return Err(KernelError::Invalid("the transform is not affine: its last row must be 0, 0, 0, 1".into()));
     }
+    // The last-row tolerance accepts numerical noise, not a perspective transform.
+    // Leaving even tiny terms here before Truck projects points can move an entire
+    // body when its coordinates are large, and does not match the mesh path.
+    [m[0][3], m[1][3], m[2][3], m[3][3]] = [0.0, 0.0, 0.0, 1.0];
     if det3(&m).abs() <= 1e-12 * scale.powi(3) {
         return Err(KernelError::Invalid("the transform flattens the body: its linear part is singular".into()));
     }
@@ -2498,3 +2393,383 @@ mod prism_fast_path_tests;
 #[cfg(test)]
 #[path = "placement_tests.rs"]
 mod placement_tests;
+
+#[cfg(test)]
+#[path = "bore_union_tests.rs"]
+mod bore_union_tests;
+
+#[path = "tool_reseam.rs"]
+mod tool_reseam;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoolOp {
+    Union,
+    Cut,
+    Intersect,
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn seam_roundoff_is_not_a_thin_meeting_but_real_thin_solids_are() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+
+        // This circle's seams lie on the X axis: its cylinder's vertex box is flat in Y.
+        let region = Region2 { outer: Loop2::circle(Vec2::ZERO, 8.0), holes: vec![] };
+        let periodic = crate::extrude(&Plane::XY, &[region], 0.0, 20.0).unwrap().pop().unwrap();
+        let block = crate::box_solid(Vec3::new(-40.0, -40.0, -10.0), Vec3::new(40.0, 40.0, 10.0)).unwrap();
+        assert!(meeting_size(&periodic, &block).is_infinite());
+        let thin = crate::box_solid(Vec3::ZERO, Vec3::new(80.0, 80.0, 1e-5)).unwrap();
+        assert!((meeting_size(&thin, &thin) - 1e-5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rotated_extrusion_bounds_use_exact_cap_separation_and_keep_sources() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let rectangle = |angle: f64, offset: f64| {
+            let (c, s) = (angle.cos(), angle.sin());
+            Region2 {
+                outer: Loop2::polygon(
+                    &[(-2., -0.5), (2., -0.5), (2., 0.5), (-2., 0.5)].map(|(x, y)| Vec2::new(x * c - (y + offset) * s, x * s + (y + offset) * c)),
+                ),
+                holes: vec![],
+            }
+        };
+        for offset in [1.2, 1., 0.8] {
+            let tools = crate::extrude(&Plane::XY, &[rectangle(0.7, 0.), rectangle(0.7, offset)], 0., 2.).unwrap();
+            let compound = compound_disjoint_extrusions(&tools).unwrap();
+            assert_eq!(compound.is_some(), offset > 1.);
+            if let Some(compound) = compound {
+                let sources = compound.face_sources().unwrap();
+                assert_eq!(sources.len(), compound.face_count());
+                assert_eq!(sources.iter().filter(|source| matches!(source, Some(crate::FaceSource::ExtrudeCap { high: false, .. }))).count(), 2);
+                assert!(compound.validity().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn batched_contact_test_matches_individual_tolerances() {
+        let target = crate::cylinder(Vec3::ZERO, Vec3::Z, 5., 3.).unwrap();
+        let tools = [
+            crate::box_solid(Vec3::new(-1., -1., 3.), Vec3::new(1., 1., 5.)).unwrap(),
+            crate::box_solid(Vec3::new(-1., -1., 3.002), Vec3::new(1., 1., 5.)).unwrap(),
+            crate::sphere(Vec3::new(20., 0., 1.), 1.).unwrap(),
+        ];
+        let expected = tools.iter().map(|tool| target.meets(tool).unwrap()).collect::<Vec<_>>();
+        assert_eq!(target.meets_each(&tools).unwrap(), expected);
+        assert!(target.meets_each(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn compound_span_does_not_relax_full_face_seam_tolerance() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let mut target = crate::box_solid(Vec3::new(0., 0., -3.), Vec3::new(100., 2., -2.)).unwrap();
+        for x in [0., 98.] {
+            let boss = crate::box_solid(Vec3::new(x, 0., -2.), Vec3::new(x + 2., 2., 0.)).unwrap();
+            target = boolean(&target, &boss, BoolOp::Union).unwrap().unwrap();
+        }
+        let regions: Vec<_> = [0., 98.]
+            .into_iter()
+            .map(|x| Region2 {
+                outer: Loop2::polygon(&[Vec2::new(x, 0.), Vec2::new(x + 2., 0.), Vec2::new(x + 2., 2.), Vec2::new(x, 2.)]),
+                holes: vec![],
+            })
+            .collect();
+        let tools = crate::extrude(&Plane::XY, &regions, 0.000_105, 200.).unwrap();
+        assert!(tools.iter().all(|tool| !can_join_touching_faces(&target, tool)));
+        let compound = compound_disjoint_extrusions(&tools).unwrap().unwrap();
+        assert!(!can_join_all_touching_faces(&target, &compound));
+    }
+
+    #[test]
+    fn extrusion_compound_requires_separated_construction_bounds() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let rectangle = |x: f64| Region2 {
+            outer: Loop2::polygon(&[Vec2::new(x, 0.0), Vec2::new(x + 2.0, 0.0), Vec2::new(x + 2.0, 2.0), Vec2::new(x, 2.0)]),
+            holes: vec![],
+        };
+        let plane = Plane::from_normal(Vec3::new(100.0, -20.0, 8.0), Vec3::new(1.0, 2.0, 3.0)).unwrap();
+        let tools = crate::extrude(&plane, &[rectangle(0.0), rectangle(20.0)], -1.0, 5.0).unwrap();
+        let compound = compound_disjoint_extrusions(&tools).unwrap().unwrap();
+        assert_eq!(compound.shell_count(), 2);
+        assert_eq!(compound.history().unwrap().operands, 2);
+        assert!((crate::measure(&compound).unwrap().volume - 48.0).abs() < 1e-8);
+        assert!(compound.validity().is_empty());
+        for x in [1.0, 2.0, 2.000_000_1] {
+            let touching = crate::extrude(&solidcraft_geom::Plane::XY, &[rectangle(0.0), rectangle(x)], 0.0, 5.0).unwrap();
+            assert!(compound_disjoint_extrusions(&touching).unwrap().is_none());
+        }
+        let unsupported = [crate::sphere(Vec3::ZERO, 1.0).unwrap(), crate::sphere(Vec3::new(10.0, 0.0, 0.0), 1.0).unwrap()];
+        assert!(compound_disjoint_extrusions(&unsupported).unwrap().is_none());
+    }
+
+    #[test]
+    fn extrusion_compound_includes_arc_extrema_between_seam_vertices() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let circle = |x| Region2 { outer: Loop2::circle(Vec2::new(x, 0.0), 2.0), holes: vec![] };
+        let separated = crate::extrude(&Plane::XY, &[circle(0.0), circle(8.0)], 0.0, 5.0).unwrap();
+        assert!(compound_disjoint_extrusions(&separated).unwrap().is_some());
+        let overlapping = crate::extrude(&Plane::XY, &[circle(0.0), circle(3.0)], 0.0, 5.0).unwrap();
+        assert!(compound_disjoint_extrusions(&overlapping).unwrap().is_none());
+    }
+
+    #[test]
+    fn curved_near_contact_never_uses_a_shell_only_boolean_candidate() {
+        let direction = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap();
+        let outer = crate::sphere(Vec3::ZERO, 10.0).unwrap();
+        let mesh = outer.tessellate(0.03).unwrap();
+        for distance in [19.999, 20.001] {
+            let other = crate::sphere(direction * distance, 10.0).unwrap();
+            let other_mesh = other.tessellate(0.03).unwrap();
+            let counts = record::counts(&[&outer, &other]);
+            assert!(trivial(&outer, &other, BoolOp::Union, &mesh, &other_mesh, &counts, 0.09).is_none());
+            assert!(trivial(&other, &outer, BoolOp::Union, &other_mesh, &mesh, &counts, 0.09).is_none());
+        }
+        let protruding = crate::sphere(direction * 9.001, 1.0).unwrap();
+        let protruding_mesh = protruding.tessellate(0.03).unwrap();
+        let counts = record::counts(&[&outer, &protruding]);
+        assert!(trivial(&outer, &protruding, BoolOp::Cut, &mesh, &protruding_mesh, &counts, 0.09).is_none());
+    }
+
+    /// A pin turned from a profile (its wall in three faces) in the bore of a tube (its wall in
+    /// two): one cylinder, faceted at different angles, so the pin's facets cross the tube's end
+    /// face and the bore's facets cross the pin's end by the facetings' error. The pin is still
+    /// clear of the tube, exactly on its axis or a hair off it (parts placed from rounded
+    /// coordinates), with the pin's end inside the bore or through it, and with a slit along
+    /// the tube: answered at once, without the boolean's retries.
+    #[test]
+    fn a_pin_in_a_bore_of_its_size_is_clear_of_it_whatever_the_facets() {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let rect = |x1: f64, y0: f64, y1: f64| Region2 {
+            outer: Loop2::polygon(&[Vec2::new(0.0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(0.0, y1)]),
+            holes: vec![],
+        };
+        let pin = |off: Vec3, z0: f64, z1: f64| {
+            let plane = Plane { origin: off, x: Vec3::X, y: Vec3::Z };
+            crate::revolve(&plane, &[rect(3.0, z0, z1)], Vec2::ZERO, Vec2::new(0.0, 1.0), std::f64::consts::TAU).unwrap().pop().unwrap()
+        };
+        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, 19.55).unwrap();
+        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 21.55).unwrap();
+        let tube = boolean(&outer, &bore, BoolOp::Cut).unwrap().unwrap();
+        let slit = crate::box_solid(Vec3::new(-6.0, -0.05, -1.0), Vec3::new(0.0, 0.05, 21.0)).unwrap();
+        let slit_tube = boolean(&tube, &slit, BoolOp::Cut).unwrap().unwrap();
+        let tube_volume = crate::measure(&tube).unwrap().volume;
+        for off in [Vec3::ZERO, Vec3::new(2.2e-8, 4.7e-7, 0.0)] {
+            for (p, t) in [(pin(off, -2.35, 9.65), &tube), (pin(off, -3.0, 22.0), &tube), (pin(off, -2.35, 9.65), &slit_tube)] {
+                assert_eq!(p.face_count(), 5);
+                for (x, y) in [(&p, t), (t, &p)] {
+                    let (r, report) = crate::capture_boolean_diagnostics(|| boolean(x, y, BoolOp::Intersect));
+                    assert!(r.unwrap().is_none() && report.events.is_empty(), "{off:?} {report:?}");
+                }
+                let cut = boolean(&tube, &p, BoolOp::Cut).unwrap().unwrap();
+                assert!((crate::measure(&cut).unwrap().volume - tube_volume).abs() < 1e-6 * tube_volume);
+            }
+        }
+        // Off the axis by 0.01 mm the pin shares a crescent with the tube: not taken for apart.
+        let (ma, mb) = (pin(Vec3::new(0.01, 0.0, 0.0), -2.35, 9.65), tube.clone());
+        let counts = record::counts(&[&ma, &mb]);
+        let (sa, sb) = (ma.tessellate_with(0.009, true).unwrap(), mb.tessellate_with(0.009, true).unwrap());
+        assert!(trivial(&ma, &mb, BoolOp::Intersect, &sa, &sb, &counts, 0.027).is_none_or(|(_, sure)| !sure));
+    }
+
+    /// A pin turned from a profile (its wall in three faces) and a plate with a bore of the pin's
+    /// size (its wall in two), the pin's end inside the bore: turned about the pin's axis and
+    /// the pair placed and tilted.
+    fn pin_in_plate_bore(radius: f64, turn: f64, (to, axis, angle): (Vec3, Vec3, f64)) -> (Body, Body) {
+        use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+        let profile = Region2 {
+            outer: Loop2::polygon(&[Vec2::new(0.0, -2.35), Vec2::new(radius, -2.35), Vec2::new(radius, 9.65), Vec2::new(0.0, 9.65)]),
+            holes: vec![],
+        };
+        let plane = Plane { origin: Vec3::ZERO, x: Vec3::X, y: Vec3::Z };
+        let pin = crate::revolve(&plane, &[profile], Vec2::ZERO, Vec2::new(0.0, 1.0), std::f64::consts::TAU).unwrap().pop().unwrap();
+        let pin = crate::transform(&pin, Vec3::ZERO, Vec3::ZERO, Vec3::Z, turn).unwrap();
+        let block = crate::box_solid(Vec3::new(-8.0, -8.0, 0.0), Vec3::new(8.0, 8.0, 19.5)).unwrap();
+        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 21.5).unwrap();
+        let plate = boolean(&block, &bore, BoolOp::Cut).unwrap().unwrap();
+        let place = |b: &Body| crate::transform(b, to, Vec3::ZERO, axis, angle).unwrap();
+        (place(&pin), place(&plate))
+    }
+
+    /// Placements of the pair: as built, far off the origin on its side, and tilted two ways.
+    const PLACEMENTS: [(Vec3, Vec3, f64); 4] = [
+        (Vec3::ZERO, Vec3::Z, 0.0),
+        (Vec3::new(-270.0, 267.1, 546.7), Vec3::Y, -std::f64::consts::FRAC_PI_2),
+        (Vec3::new(120.0, -40.0, 15.0), Vec3::new(1.0, 1.0, 0.0), 0.7),
+        (Vec3::new(-35.0, 80.0, -60.0), Vec3::new(0.3, -0.5, 1.0), 2.1),
+    ];
+
+    /// The pin's end lies on the bore's rim at its own faceting, the plate's end face round the
+    /// pin at the bore's: the middle of a facet there can be just under the other body's facets
+    /// of the cylinder, so the material under it looked inside the other body though the two
+    /// only touch (the pin turned 9 steps and the pair tilted about x = y did, the boolean then
+    /// fell back on its retries and called its answer unverified). At every turn and placement
+    /// the pin is clear of the plate, answered at once.
+    #[test]
+    fn a_pin_in_a_plate_bore_of_its_size_is_clear_of_it_at_any_placement() {
+        for k in 0..12 {
+            for placement in PLACEMENTS {
+                let (pin, plate) = pin_in_plate_bore(3.0, k as f64 * 0.13, placement);
+                for (x, y) in [(&pin, &plate), (&plate, &pin)] {
+                    let (r, report) = crate::capture_boolean_diagnostics(|| boolean(x, y, BoolOp::Intersect));
+                    assert!(matches!(r, Ok(None)) && report.events.is_empty(), "{k} {placement:?} {r:?} {report:?}");
+                }
+            }
+        }
+    }
+
+    /// The same pin 0.02 mm larger than the bore shares a ring with the plate along the length
+    /// it is in it: an overlap, at the placements above too.
+    #[test]
+    fn a_pin_slightly_larger_than_its_plate_bore_still_overlaps_it() {
+        let want = std::f64::consts::PI * (3.02f64.powi(2) - 9.0) * 9.65;
+        for k in [0, 3, 6, 9] {
+            for placement in PLACEMENTS {
+                let (pin, plate) = pin_in_plate_bore(3.02, k as f64 * 0.13, placement);
+                let (r, report) = crate::capture_boolean_diagnostics(|| boolean(&pin, &plate, BoolOp::Intersect));
+                let shared = r.unwrap().map(|b| crate::measure(&b).unwrap().volume);
+                assert!(shared.is_some_and(|v| (v - want).abs() < 0.05 * want), "{k} {placement:?} {shared:?} {want} {report:?}");
+            }
+        }
+    }
+
+    /// A pin of the bore's size pushed 0.05 mm on past the bore, into a narrower one, shares a
+    /// ring with the tube there (0.2 % of the pin, under what the samples see): the crossings on
+    /// the shared cylinder are left out, those of the pin's end with the narrow bore are not.
+    #[test]
+    fn a_pin_pushed_into_a_narrower_bore_is_not_taken_for_clear() {
+        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, 19.55).unwrap();
+        let wide = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 3.0, 10.0).unwrap();
+        let narrow = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, 2.0, 21.55).unwrap();
+        let tube = boolean(&boolean(&outer, &wide, BoolOp::Cut).unwrap().unwrap(), &narrow, BoolOp::Cut).unwrap().unwrap();
+        let pin = crate::cylinder(Vec3::new(0.0, 0.0, -2.0), Vec3::Z, 3.0, 11.05).unwrap();
+        let counts = record::counts(&[&pin, &tube]);
+        let (ma, mb) = (pin.tessellate_with(0.009, true).unwrap(), tube.tessellate_with(0.009, true).unwrap());
+        for op in [BoolOp::Intersect, BoolOp::Cut] {
+            assert!(trivial(&pin, &tube, op, &ma, &mb, &counts, 0.027).is_none_or(|(_, sure)| !sure), "{op:?}");
+        }
+    }
+
+    /// A pin of the bore's size through a D-bore whose flat is 0.022 mm inside the pin (a sliver
+    /// of 0.21 mm³ along the bore): the pin's wall passes through the tube's end faces where the
+    /// flat reaches into the cylinder, near the shared cylinder but deeper than its facetings'
+    /// error. That is real overlap, and must not be taken for the facetings of the cylinder.
+    #[test]
+    fn a_pin_through_a_d_bore_of_its_size_still_overlaps_the_flat() {
+        let (r, flat, length) = (3.0, 2.978, 19.55);
+        let outer = crate::cylinder(Vec3::ZERO, Vec3::Z, 5.25, length).unwrap();
+        let bore = crate::cylinder(Vec3::new(0.0, 0.0, -1.0), Vec3::Z, r, length + 2.0).unwrap();
+        let keep = crate::box_solid(Vec3::new(-4.0, -4.0, -2.0), Vec3::new(flat, 4.0, length + 2.0)).unwrap();
+        let d_bore = boolean(&bore, &keep, BoolOp::Intersect).unwrap().unwrap();
+        let tube = boolean(&outer, &d_bore, BoolOp::Cut).unwrap().unwrap();
+        let pin = crate::cylinder(Vec3::new(0.0, 0.0, -3.0), Vec3::Z, r, length + 6.0).unwrap();
+        // Faceted as the boolean does for bodies of this size (0.015 mm deep crossings seen).
+        let counts = record::counts(&[&pin, &tube]);
+        let (ma, mb) = (pin.tessellate_with(0.005, true).unwrap(), tube.tessellate_with(0.005, true).unwrap());
+        for op in [BoolOp::Intersect, BoolOp::Cut] {
+            assert!(trivial(&pin, &tube, op, &ma, &mb, &counts, 0.015).is_none_or(|(_, sure)| !sure), "{op:?}");
+        }
+        // Nor does the boolean pass them as clear without saying so: the shortcut it falls back
+        // on is reported unverified (the bodies can't be intersected along the shared walls),
+        // and the caller measures the overlap another way.
+        let (shared, report) = crate::capture_boolean_diagnostics(|| boolean(&pin, &tube, BoolOp::Intersect));
+        assert!(shared.unwrap().is_some() || report.unverified().is_some(), "{report:?}");
+    }
+
+    /// Bodies sharing less than the samples can see still meet: no shortcut, and the boolean
+    /// gives the shared part.
+    #[test]
+    fn a_small_overlap_is_not_taken_for_apart_or_inside() {
+        let cube = |x: f64, y: f64| crate::box_solid(Vec3::new(x, y, 0.0), Vec3::new(x + 10.0, y + 10.0, 10.0)).unwrap();
+        let a = cube(0.0, 0.0);
+        // A 0.01 slab between parallel faces (0.1 % of each cube), and a 0.02 x 0.02 corner.
+        for (b, want) in [(cube(9.99, 0.0), 1.0), (cube(9.98, 9.98), 0.004)] {
+            let (ma, mb) = (a.tessellate(0.001).unwrap(), b.tessellate(0.001).unwrap());
+            let counts = record::counts(&[&a, &b]);
+            for op in [BoolOp::Intersect, BoolOp::Cut, BoolOp::Union] {
+                assert!(trivial(&a, &b, op, &ma, &mb, &counts, 0.003).is_none_or(|(_, sure)| !sure), "{op:?} {want}");
+            }
+            let shared = boolean(&a, &b, BoolOp::Intersect).unwrap().unwrap();
+            assert!((crate::measure(&shared).unwrap().volume - want).abs() < 1e-9, "{want}");
+            let cut = boolean(&a, &b, BoolOp::Cut).unwrap().unwrap();
+            assert!((crate::measure(&cut).unwrap().volume - (1000.0 - want)).abs() < 1e-9, "{want}");
+        }
+        // Touching on a face, and one cube well inside the other, still take the shortcut.
+        let (touching, inner) = (cube(10.0, 0.0), crate::box_solid(Vec3::new(2.0, 2.0, 2.0), Vec3::new(8.0, 8.0, 8.0)).unwrap());
+        let ma = a.tessellate(0.001).unwrap();
+        for (b, op) in [(&touching, BoolOp::Intersect), (&inner, BoolOp::Intersect), (&inner, BoolOp::Union)] {
+            let counts = record::counts(&[&a, b]);
+            assert!(trivial(&a, b, op, &ma, &b.tessellate(0.001).unwrap(), &counts, 0.003).is_some_and(|(_, sure)| sure), "{op:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod certified_disjoint_boxes {
+    use super::*;
+    #[test]
+    fn certified_box_gap_accounts_for_large_coordinate_roundoff() {
+        let pair = |x: f64, gap: f64| {
+            let box_at = |start| {
+                let p = Vec3::new(start, 0., 0.);
+                crate::box_solid(p, p + Vec3::new(10., 10., 10.)).unwrap()
+            };
+            (box_at(x), box_at(x + 10. + gap))
+        };
+        let origin = pair(0., 3. / 32.);
+        let far = pair(2_f64.powi(40), 3. / 32.);
+        let far_clear = pair(2_f64.powi(40), 1. / 8.);
+        for ((a, b), expected) in [(origin, true), (far, false), (far_clear, true)] {
+            assert!(built_box_bounds(&a).is_some() && built_box_bounds(&b).is_some());
+            assert_eq!(built_boxes_clearly_apart(&a, &b), expected);
+            assert_eq!(built_boxes_clearly_apart(&b, &a), expected);
+        }
+    }
+
+    #[test]
+    fn only_live_closed_rectangles_with_clear_gap_are_admitted() {
+        let box_at = |o: Vec3| crate::box_solid(o, o + Vec3::new(10., 10., 10.)).unwrap();
+        let a = box_at(Vec3::ZERO);
+        assert!(built_box_bounds(&a).is_some());
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(built_boxes_clearly_apart(&a, &box_at(axis * 12.)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 10.)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 10.000001)));
+            assert!(!built_boxes_clearly_apart(&a, &box_at(axis * 9.)));
+        }
+        let tol_marked = box_at(Vec3::X * 12.).with_boundary_tol(Some(0.001));
+        assert!(built_box_bounds(&tol_marked).is_none());
+    }
+
+    #[test]
+    fn closed_incidence_without_outward_trim_winding_is_not_a_fast_box() {
+        let native = |b: &Body| crate::decode_native_body(&crate::encode_native_body(b).unwrap()).unwrap();
+        let original = crate::box_solid(Vec3::new(100000., -100000., 80000.), Vec3::new(100010., -99980., 80030.)).unwrap();
+        let placed = transform_matrix(&original, [[0., 2., 0., 0.], [1., 0., 0., 0.], [0., 0., 0.5, 0.], [300000., -300000., 100., 1.]]).unwrap();
+        let good = native(&original);
+        let reflected = native(&placed);
+        let shell: mt::Shell = good
+            .solid
+            .face_iter()
+            .map(|face| {
+                let mut f = mt::Face::new_unchecked(face.absolute_boundaries().iter().map(|w| w.inverse()).collect(), face.surface());
+                if !face.orientation() {
+                    f.invert();
+                }
+                f
+            })
+            .collect();
+        let mut mutant = good.clone();
+        mutant.solid = std::sync::Arc::new(mt::Solid::new_unchecked(vec![shell]));
+        let wrong = native(&mutant);
+        assert!(built_box_bounds(&good).is_some());
+        assert!(built_box_bounds(&reflected).is_some());
+        assert_eq!(wrong.face_sources(), good.face_sources());
+        assert_eq!(wrong.solid.boundaries()[0].shell_condition(), truck_topology::shell::ShellCondition::Closed);
+        assert!(built_box_bounds(&wrong).is_none());
+    }
+}

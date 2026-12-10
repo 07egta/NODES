@@ -554,6 +554,16 @@ fn paint_draft(
     }
 }
 
+fn pick_with_focus(state: &mut Editor, snap: Snap, viewport: &egui::Response) {
+    state.pick(snap);
+    if state.first.is_some() {
+        // A pending two-point gesture owns Escape even after the pointer leaves.
+        viewport.request_focus();
+    } else {
+        viewport.surrender_focus();
+    }
+}
+
 fn visual(ui: &mut egui::Ui, state: &mut Editor) {
     let snapshot = Arc::clone(&state.preview);
     let (sk, dof) = match snapshot.as_ref() {
@@ -652,10 +662,16 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
             },
         );
     }
+    // egui normally surrenders focus before drawing a frame containing Escape.
+    if state.first.is_some()
+        && (response.has_focus() || response.lost_focus())
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        state.first = None;
+        state.message = None;
+        response.surrender_focus();
+    }
     if response.hovered() {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            state.first = None;
-        }
         if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
             let world = state.view.world(pointer, rect);
             let hits = candidates(
@@ -689,7 +705,7 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
                 hits.len()
             )));
             if response.clicked_by(egui::PointerButton::Primary) {
-                state.pick(snap);
+                pick_with_focus(state, snap, &response);
             }
         }
     } else {
@@ -714,7 +730,11 @@ fn visual(ui: &mut egui::Ui, state: &mut Editor) {
                 .range(-COORD_LIMIT..=COORD_LIMIT),
         );
         if ui.button("数値で指定").clicked() {
-            state.pick(Snap::free(Vec2::new(state.numeric[0], state.numeric[1])));
+            pick_with_focus(
+                state,
+                Snap::free(Vec2::new(state.numeric[0], state.numeric[1])),
+                &response,
+            );
         }
     });
     egui::CollapsingHeader::new("拘束・寸法").show(ui, |ui| {
