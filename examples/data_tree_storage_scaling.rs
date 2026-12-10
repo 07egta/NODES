@@ -171,16 +171,19 @@ fn measure<T>(mut operation: impl FnMut() -> T, verify_result: impl Fn(&T)) -> V
         let ns = start.elapsed().as_nanos();
         let retained = LIVE.load(Relaxed).saturating_sub(before);
         let peak = PEAK.load(Relaxed).saturating_sub(before);
-        assert!(peak <= PEAK_LIMIT, "benchmark peak allocation budget exceeded");
+        assert!(
+            peak <= PEAK_LIMIT,
+            "benchmark peak allocation budget exceeded"
+        );
         assert!(retained <= peak);
         verify_result(&output);
         drop(output);
-        assert_eq!(LIVE.load(Relaxed), before, "live allocation did not recover");
-        samples.push(Sample {
-            ns,
-            retained,
-            peak,
-        });
+        assert_eq!(
+            LIVE.load(Relaxed),
+            before,
+            "live allocation did not recover"
+        );
+        samples.push(Sample { ns, retained, peak });
     }
     samples
 }
@@ -198,9 +201,7 @@ fn report(operation: &str, b: usize, n: usize, queries: usize, samples: &[Sample
         .map(|s| format!("{}:{}:{}", s.ns, s.retained, s.peak))
         .collect::<Vec<_>>()
         .join(";");
-    println!(
-        "{operation},{b},{n},{queries},{SAMPLES},{p50},{p95},{max},{retained},{peak},{raw}"
-    );
+    println!("{operation},{b},{n},{queries},{SAMPLES},{p50},{p95},{max},{retained},{peak},{raw}");
 }
 
 fn run_case(b: usize, n: usize) {
