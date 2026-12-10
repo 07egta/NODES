@@ -311,8 +311,10 @@ mod platform {
 }
 
 fn snapshot(stage: &str, elapsed: Duration) -> Result<Json, String> {
-    Ok(json!({"stage": stage, "operation_ms": elapsed.as_secs_f64() * 1000.,
-        "memory": platform::memory()?}))
+    Ok(
+        json!({"stage": stage, "operation_ms": elapsed.as_secs_f64() * 1000.,
+        "memory": platform::memory()?}),
+    )
 }
 
 fn observe(path: &Path, p: Profile) -> Result<(), String> {
