@@ -580,6 +580,8 @@ fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Optio
     }
 }
 
+mod error_details;
+
 fn show_inspection(
     ui: &mut egui::Ui,
     nodes: &IndexedNodes<'_>,
@@ -589,6 +591,7 @@ fn show_inspection(
     let id = (*target)?;
     let node = nodes.node(id)?;
     let inputs = inspect_failure_inputs(nodes.graph, evaluation, id)?;
+    let message = evaluation.outputs.get(&id)?.as_ref().err()?;
     let mut selected = None;
     ui.push_id(("failure_input_inspection", id), |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -600,6 +603,7 @@ fn show_inspection(
                 *target = None;
             }
         });
+        error_details::show(ui, node, message, &inputs);
         ui.label(theme::small(
             "入力元の実データ（ツリー変換・照合前）です。候補は原因の確定ではありません。",
         ));
