@@ -88,7 +88,7 @@ fn stl_oracle(path: &Path) -> (usize, [f64; 3], f64) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     let mut volume = 0.0;
-    for face in bytes[84..].chunks_exact(50) {
+    for face in bytes[84..].as_chunks::<50>().0.iter() {
         let mut points = [[0.0f64; 3]; 3];
         for (i, point) in points.iter_mut().enumerate() {
             for (j, coord) in point.iter_mut().enumerate() {
