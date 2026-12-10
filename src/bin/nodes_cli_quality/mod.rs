@@ -32,7 +32,9 @@ pub(super) fn run(args: &[OsString]) -> Result<Json, CliError> {
         serde_json::from_slice(&read_request_bytes(Path::new(&args[4]))?)
             .map_err(|e| problem("invalid_settings", e.to_string()))?
     };
-    settings.validate().map_err(|e| problem("invalid_settings", e))?;
+    settings
+        .validate()
+        .map_err(|e| problem("invalid_settings", e))?;
     let milliseconds = if args.len() == 7 {
         if args[5] != "--timeout-ms" {
             return Err(problem("usage", "Expected --timeout-ms MS."));
@@ -57,10 +59,13 @@ pub(super) fn run(args: &[OsString]) -> Result<Json, CliError> {
     }
     let start = Instant::now();
     let expired = || start.elapsed() >= Duration::from_millis(milliseconds);
-    let evaluation = graph_api::evaluate(&project.graph, &expired)
-        .map_err(|e| problem("invalid_graph", e))?;
+    let evaluation =
+        graph_api::evaluate(&project.graph, &expired).map_err(|e| problem("invalid_graph", e))?;
     if evaluation.cancelled || expired() {
-        return Err(problem("evaluation_timeout", "No current evaluation result."));
+        return Err(problem(
+            "evaluation_timeout",
+            "No current evaluation result.",
+        ));
     }
     let tree = evaluation
         .outputs

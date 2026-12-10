@@ -2,8 +2,8 @@
 use eframe::egui;
 use nodes::kernel_bridge::BrepValue;
 use nodes::model::{Mesh, Tree, Value};
-use nodes::surface_kernel::{ClosedSolid, SurfaceValue};
 use nodes::quality_report::{self, Report, Settings};
+use nodes::surface_kernel::{ClosedSolid, SurfaceValue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};

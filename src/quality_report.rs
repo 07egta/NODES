@@ -251,7 +251,13 @@ impl Report {
     }
 
     fn unknown(&mut self, check: Check, message: &str, metrics: Json) {
-        self.set(check, Status::Unchecked, Severity::Warning, message, metrics);
+        self.set(
+            check,
+            Status::Unchecked,
+            Severity::Warning,
+            message,
+            metrics,
+        );
     }
 
     fn failed(&mut self, check: Check, reason: String, stop: &dyn Fn() -> bool) {
@@ -593,7 +599,11 @@ fn inspect_dimensions(mesh: &Mesh, r: &mut Report, stop: &dyn Fn() -> bool) {
     }
     let size = print_info::size_of(lo, hi);
     if !size.iter().all(|v| v.is_finite() && *v >= 0.) {
-        r.failed(Check::Dimensions, "有限な寸法を取得できません。".into(), stop);
+        r.failed(
+            Check::Dimensions,
+            "有限な寸法を取得できません。".into(),
+            stop,
+        );
         return;
     }
     r.checked(
@@ -623,7 +633,11 @@ fn inspect_risks(mesh: &Mesh, r: &mut Report, check_overhang: bool, stop: &dyn F
                 json!({"sampled_minimum_mm": minimum, "samples": samples, "below_target": below}),
             );
         }
-        Ok(_) => r.failed(Check::Thickness, "有効な肉厚を取得できません。".into(), stop),
+        Ok(_) => r.failed(
+            Check::Thickness,
+            "有効な肉厚を取得できません。".into(),
+            stop,
+        ),
         Err(reason) => r.failed(Check::Thickness, reason, stop),
     }
     if stop() || !check_overhang {
@@ -638,7 +652,11 @@ fn inspect_risks(mesh: &Mesh, r: &mut Report, check_overhang: bool, stop: &dyn F
                 json!({"area_percent": area, "face_count": count, "steepest_deg": angle}),
             );
         }
-        Ok(_) => r.failed(Check::Overhang, "有効な張り出し値を取得できません。".into(), stop),
+        Ok(_) => r.failed(
+            Check::Overhang,
+            "有効な張り出し値を取得できません。".into(),
+            stop,
+        ),
         Err(reason) => r.failed(Check::Overhang, reason, stop),
     }
 }

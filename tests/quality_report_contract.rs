@@ -71,8 +71,18 @@ fn box_and_roundtrip() {
     let decoded: Report = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, r);
     assert_eq!(decoded.to_text(), r.to_text());
-    assert_eq!(inspect(&value, Settings::default(), &|| false).unwrap().to_json().unwrap(), json);
-    assert!(r.findings.windows(2).all(|p| p[0].severity <= p[1].severity));
+    assert_eq!(
+        inspect(&value, Settings::default(), &|| false)
+            .unwrap()
+            .to_json()
+            .unwrap(),
+        json
+    );
+    assert!(
+        r.findings
+            .windows(2)
+            .all(|p| p[0].severity <= p[1].severity)
+    );
 }
 
 #[test]
@@ -113,7 +123,10 @@ fn thin_oversize_and_reversed() {
     }
     let r = report(m);
     assert_eq!(finding(&r, Check::LocalNormals).status, Status::Checked);
-    assert_eq!(finding(&r, Check::OutwardOrientation).metrics["positive_signed_integral"], false);
+    assert_eq!(
+        finding(&r, Check::OutwardOrientation).metrics["positive_signed_integral"],
+        false
+    );
     assert_eq!(finding(&r, Check::Weight).metrics, Json::Null);
 }
 
@@ -121,8 +134,10 @@ fn thin_oversize_and_reversed() {
 fn multiple_shells_do_not_get_physical_weight() {
     let mut m = box_mesh(2., 2., 2.);
     let other = box_mesh(2., 2., 2.);
-    m.vertices.extend(other.vertices.iter().map(|p| [p[0] + 10., p[1], p[2]]));
-    m.triangles.extend(other.triangles.iter().map(|t| t.map(|v| v + 8)));
+    m.vertices
+        .extend(other.vertices.iter().map(|p| [p[0] + 10., p[1], p[2]]));
+    m.triangles
+        .extend(other.triangles.iter().map(|t| t.map(|v| v + 8)));
     let r = report(m);
     assert_eq!(finding(&r, Check::Volume).status, Status::Unchecked);
     near(&r, Check::Volume, "signed_surface_integral_mm3", 16.);
@@ -176,7 +191,10 @@ fn native_brep_is_distinct_from_preview() {
     let v = Value::Brep(Arc::new(BrepValue::new(body, &|| false).unwrap()));
     let r = inspect(&v, Settings::default(), &|| false).unwrap();
     assert_eq!(r.source, Source::NativeBrep);
-    assert_eq!(finding(&r, Check::NativeClosure).metrics["cached_native_closed"], true);
+    assert_eq!(
+        finding(&r, Check::NativeClosure).metrics["cached_native_closed"],
+        true
+    );
     assert_eq!(finding(&r, Check::Tolerance).status, Status::Unchecked);
     assert_ne!(finding(&r, Check::SelfContact).status, Status::Checked);
     assert!(!r.printability_verified);
@@ -243,10 +261,8 @@ fn console_and_library_report_identical_selected_value() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp = Temp(std::env::temp_dir().join(format!(
-        "nodes-quality-test-{}-{now}",
-        std::process::id()
-    )));
+    let temp =
+        Temp(std::env::temp_dir().join(format!("nodes-quality-test-{}-{now}", std::process::id())));
     fs::create_dir(&temp.0).unwrap();
     let project_path = temp.0.join("品質テスト.morph");
     let settings_path = temp.0.join("settings.json");
@@ -261,10 +277,18 @@ fn console_and_library_report_identical_selected_value() {
     for (key, val) in [("width", 10.), ("depth", 5.), ("height", 2.)] {
         graph.node_mut(id).unwrap().params.insert(key.into(), val);
     }
-    persistence::save(&project_path, &Project::new("quality fixture", graph.clone())).unwrap();
+    persistence::save(
+        &project_path,
+        &Project::new("quality fixture", graph.clone()),
+    )
+    .unwrap();
     let evaluated = graph_api::evaluate(&graph, &|| false).unwrap();
     let tree = evaluated.outputs[&id].as_ref().unwrap();
-    let (path, items) = tree.branches.iter().find(|(_, items)| !items.is_empty()).unwrap();
+    let (path, items) = tree
+        .branches
+        .iter()
+        .find(|(_, items)| !items.is_empty())
+        .unwrap();
     let expected = inspect(&items[0], settings, &|| false).unwrap();
     let path = serde_json::to_string(path).unwrap();
     let id = id.to_string();
@@ -283,7 +307,10 @@ fn console_and_library_report_identical_selected_value() {
     let output = invoke("0");
     let body: Json = serde_json::from_slice(&output.stdout).unwrap();
     assert!(output.status.success(), "{body}");
-    assert_eq!(body["result"]["quality"], serde_json::to_value(&expected).unwrap());
+    assert_eq!(
+        body["result"]["quality"],
+        serde_json::to_value(&expected).unwrap()
+    );
     assert_eq!(body["result"]["text"], expected.to_text());
     let missing = invoke("999999");
     assert!(!missing.status.success());
