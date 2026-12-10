@@ -22,11 +22,7 @@ const DEFAULT_SEED: u64 = 1386;
 const DEFAULT_CASES: usize = 512;
 
 fn require(condition: bool, label: &str) -> Check {
-    if condition {
-        Ok(())
-    } else {
-        Err(label.into())
-    }
+    if condition { Ok(()) } else { Err(label.into()) }
 }
 
 // SplitMix64, fixed integer arithmetic and explicit modulo, independent of OS/usize.
@@ -147,15 +143,19 @@ fn run(name: &str, property: Property) {
         s.parse::<u64>().expect("NODES_PROPERTY_SEED must be u64")
     });
     let cases = std::env::var("NODES_PROPERTY_CASES").map_or(DEFAULT_CASES, |s| {
-        s.parse::<usize>().expect("NODES_PROPERTY_CASES must be usize")
+        s.parse::<usize>()
+            .expect("NODES_PROPERTY_CASES must be usize")
     });
     assert!((1..=100_000).contains(&cases), "case count outside budget");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/property-1386");
     fs::create_dir_all(&dir).expect("create property evidence directory");
     // A previous successful run must not mask a failure in the current run.
     let report_path = dir.join(format!("{name}.report.txt"));
-    fs::write(&report_path, format!("suite={name} seed={seed} requested={cases} incomplete\n"))
-        .expect("reset run evidence");
+    fs::write(
+        &report_path,
+        format!("suite={name} seed={seed} requested={cases} incomplete\n"),
+    )
+    .expect("reset run evidence");
     let mut fixed = replay(
         name,
         include_str!("fixtures/property_1386_cases.txt"),
@@ -180,9 +180,7 @@ fn run(name: &str, property: Property) {
 
 fn near(actual: f64, expected: f64, scale: f64, label: &str) -> Check {
     require(
-        actual.is_finite()
-            && expected.is_finite()
-            && (actual - expected).abs() <= 2e-11 * scale,
+        actual.is_finite() && expected.is_finite() && (actual - expected).abs() <= 2e-11 * scale,
         label,
     )
 }
@@ -237,8 +235,7 @@ fn math(c: &Case) -> Check {
     let near_args = [&near_a, &near_b];
     let dot = (n * (n - 1) + (n - 1) * (n - 2)) as f64;
     let expected = 1.0_f64.atan2(dot);
-    let actual =
-        math_nodes::run_item(NodeKind::VectorAngle, &near_args, &|| false)?[0].number()?;
+    let actual = math_nodes::run_item(NodeKind::VectorAngle, &near_args, &|| false)?[0].number()?;
     near(actual, expected, expected, "near-parallel angle")
 }
 
@@ -249,20 +246,34 @@ fn curve(c: &Case) -> Check {
     let n = NurbsCurve::new(2, vec![a, b, d], vec![1.; 3], vec![0., 0., 0., 1., 1., 1.])?;
     let g = CurveGeometry::nurbs(n.clone());
     // Polynomial Bernstein basis, independent of the NURBS de Boor implementation.
-    let expected = std::array::from_fn(|i| {
-        (1. - t).powi(2) * a[i] + 2. * t * (1. - t) * b[i] + t * t * d[i]
-    });
+    let expected =
+        std::array::from_fn(|i| (1. - t).powi(2) * a[i] + 2. * t * (1. - t) * b[i] + t * t * d[i]);
     let tol_scale = 1024. * scale;
     near_point(g.point(t)?, expected, tol_scale, "Bezier point")?;
-    near_point(g.reversed().point(1. - t)?, expected, tol_scale, "reversed curve")?;
-    near_point(n.insert_knot(0.5)?.point(t)?, expected, tol_scale, "inserted knot")?;
+    near_point(
+        g.reversed().point(1. - t)?,
+        expected,
+        tol_scale,
+        "reversed curve",
+    )?;
+    near_point(
+        n.insert_knot(0.5)?.point(t)?,
+        expected,
+        tol_scale,
+        "inserted knot",
+    )?;
     require(g.point(f64::NAN).is_err(), "nonfinite curve parameter")?;
     require(g.point(f64::INFINITY).is_err(), "infinite curve parameter")?;
 
     let delta = [scale, 2. * scale, 2. * scale];
     let end = std::array::from_fn(|i| a[i] + delta[i]);
     let line = CurveGeometry::nurbs(NurbsCurve::polyline(vec![a, end], false)?);
-    near(line.length_table(&|| false)?.total(), 3. * scale, scale, "line length")
+    near(
+        line.length_table(&|| false)?.total(),
+        3. * scale,
+        scale,
+        "line length",
+    )
 }
 
 fn surface(c: &Case) -> Check {
@@ -281,10 +292,25 @@ fn surface(c: &Case) -> Check {
     let scale = w.max(d);
     near_point(plane.evaluate(u, v)?.point, expected, scale, "plane point")?;
     near_point(n.evaluate(u, v)?.point, expected, scale, "bilinear point")?;
-    near_point(n.evaluate(u, v)?.normal()?, [0., 0., 1.], 1., "bilinear normal")?;
-    near_point(n.transposed()?.evaluate(v, u)?.point, expected, scale, "transposed surface")?;
+    near_point(
+        n.evaluate(u, v)?.normal()?,
+        [0., 0., 1.],
+        1.,
+        "bilinear normal",
+    )?;
+    near_point(
+        n.transposed()?.evaluate(v, u)?.point,
+        expected,
+        scale,
+        "transposed surface",
+    )?;
     near(plane.area(), w * d, w * d, "analytic plane area")?;
-    near(Surface::nurbs(n).area(8, &|| false)?, w * d, w * d, "bilinear area")?;
+    near(
+        Surface::nurbs(n).area(8, &|| false)?,
+        w * d,
+        w * d,
+        "bilinear area",
+    )?;
     require(plane.evaluate(f64::NAN, v).is_err(), "nonfinite UV")?;
     require(PlaneSurface::xy(0., d).is_err(), "zero-width plane")?;
     require(
@@ -308,21 +334,42 @@ fn mesh_property(c: &Case) -> Check {
         triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
     };
     let volume = a * b * d / 6.;
-    let area = (a * b
-        + a * d
-        + b * d
-        + ((a * b).powi(2) + (a * d).powi(2) + (b * d).powi(2)).sqrt())
-        / 2.;
-    require(mesh::audit(&m, &|| false)?.closed_oriented(), "tetrahedron topology")?;
-    near(mesh::signed_volume(&m, &|| false)?, volume, volume, "tetrahedron volume")?;
-    near(mesh::area_center(&m, &|| false)?.0, area, area, "tetrahedron area")?;
+    let area =
+        (a * b + a * d + b * d + ((a * b).powi(2) + (a * d).powi(2) + (b * d).powi(2)).sqrt()) / 2.;
+    require(
+        mesh::audit(&m, &|| false)?.closed_oriented(),
+        "tetrahedron topology",
+    )?;
+    near(
+        mesh::signed_volume(&m, &|| false)?,
+        volume,
+        volume,
+        "tetrahedron volume",
+    )?;
+    near(
+        mesh::area_center(&m, &|| false)?.0,
+        area,
+        area,
+        "tetrahedron area",
+    )?;
     for face in &mut m.triangles {
         face.swap(1, 2);
     }
-    near(mesh::signed_volume(&m, &|| false)?, -volume, volume, "reversed winding")?;
+    near(
+        mesh::signed_volume(&m, &|| false)?,
+        -volume,
+        volume,
+        "reversed winding",
+    )?;
     let _ = m.triangles.pop();
-    require(mesh::audit(&m, &|| false)?.boundary_edges == 3, "open boundary")?;
-    require(mesh::signed_volume(&m, &|| false).is_err(), "open volume refused")?;
+    require(
+        mesh::audit(&m, &|| false)?.boundary_edges == 3,
+        "open boundary",
+    )?;
+    require(
+        mesh::signed_volume(&m, &|| false).is_err(),
+        "open volume refused",
+    )?;
     m.triangles[0][0] = u32::MAX;
     require(mesh::audit(&m, &|| false).is_err(), "invalid mesh index")
 }
@@ -363,7 +410,10 @@ fn tree_property(c: &Case) -> Check {
     let inputs = [left, merged.clone()];
     let left_lists: Vec<_> = inputs[0].branches.values().map(Vec::as_slice).collect();
     let rows = dt::match_branches(&inputs)?;
-    require(rows.len() == merged.branches.len(), "branch match cardinality")?;
+    require(
+        rows.len() == merged.branches.len(),
+        "branch match cardinality",
+    )?;
     for (i, (row, (path, values))) in rows.iter().zip(&merged.branches).enumerate() {
         require(&row.path == path, "branch match path")?;
         let expected_left = left_lists[i.min(left_lists.len() - 1)];
@@ -375,9 +425,18 @@ fn tree_property(c: &Case) -> Check {
     require(merged == expected, "ordered sparse merge")?;
     let flat = dt::flatten(&merged)?;
     let stream: Vec<Value> = expected.branches.values().flatten().cloned().collect();
-    require(flat.branches == BTreeMap::from([(vec![0], stream)]), "flatten stream")?;
-    require(dt::unflatten(&flat, &merged)? == merged, "unflatten sparse guide")?;
-    require(dt::reverse(&dt::reverse(&merged)?)? == merged, "reverse involution")?;
+    require(
+        flat.branches == BTreeMap::from([(vec![0], stream)]),
+        "flatten stream",
+    )?;
+    require(
+        dt::unflatten(&flat, &merged)? == merged,
+        "unflatten sparse guide",
+    )?;
+    require(
+        dt::reverse(&dt::reverse(&merged)?)? == merged,
+        "reverse involution",
+    )?;
 
     // Real graph and tagged save/reopen; branch IDs and empty siblings must survive.
     let mut graph = Graph::default();
@@ -388,7 +447,10 @@ fn tree_property(c: &Case) -> Check {
     let loaded = PortProject::decode(&bytes)?;
     require(loaded.encode()? == bytes, "tree save bytes")?;
     let result = Evaluator::default().evaluate(&loaded.project.graph, &|| false);
-    require(result.outputs[&id].as_ref().map_err(Clone::clone)? == &merged, "saved tree")
+    require(
+        result.outputs[&id].as_ref().map_err(Clone::clone)? == &merged,
+        "saved tree",
+    )
 }
 
 fn types(c: &Case) -> Check {
@@ -396,7 +458,10 @@ fn types(c: &Case) -> Check {
     let value = if c[0] == 0 { -0.0 } else { normal };
     let number = Value::Number(value);
     require(number.kind() == DataType::Number, "number kind")?;
-    require(number.number()?.to_bits() == value.to_bits(), "finite scalar bits")?;
+    require(
+        number.number()?.to_bits() == value.to_bits(),
+        "finite scalar bits",
+    )?;
     for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         require(Value::Number(invalid).number().is_err(), "nonfinite scalar")?;
     }
@@ -419,8 +484,14 @@ fn types(c: &Case) -> Check {
         .params
         .insert("value".into(), value);
     graph.connect(source, sink, "a")?;
-    require(graph.connect(wrong, sink, "a").is_err(), "invalid wire type")?;
-    require(graph.node(sink).unwrap().inputs["a"] == source, "failed wire is atomic")?;
+    require(
+        graph.connect(wrong, sink, "a").is_err(),
+        "invalid wire type",
+    )?;
+    require(
+        graph.node(sink).unwrap().inputs["a"] == source,
+        "failed wire is atomic",
+    )?;
     let project = Project::new("finite scalar roundtrip", graph);
     let bytes = serde_json::to_vec(&project).map_err(|e| e.to_string())?;
     let reopened = decode_project(&bytes)?;
@@ -452,7 +523,10 @@ fn ports(c: &Case) -> Check {
     let mut evaluator = PortEvaluator::default();
     let first = evaluator.evaluate_safe(&doc, &request, &|| false)?;
     for (port, expected) in axes.into_iter().zip(values) {
-        require(read_port(&first, port)? == expected, "independent initial axis")?;
+        require(
+            read_port(&first, port)? == expected,
+            "independent initial axis",
+        )?;
     }
     doc.project.graph.node_mut(vector).unwrap().params.extend(
         ["x", "y", "z"]
@@ -514,10 +588,7 @@ fn harness_is_reproducible_and_shrinks_without_changing_failure_class() {
     }
     let original = [64; 16];
     let reduced = shrink(synthetic, original, "first coordinate");
-    assert_eq!(
-        reduced,
-        [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    );
+    assert_eq!(reduced, [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(generate(1386), generate(1386));
     assert_ne!(generate(1386), generate(1387));
 }
