@@ -50,7 +50,11 @@ fn sine_and_cosine_use_radians_and_obey_period_and_extrema() {
 
     close(eval(NodeKind::SinRadians, 0.0).unwrap(), 0.0, 1.0e-15);
     close(eval(NodeKind::SinRadians, FRAC_PI_2).unwrap(), 1.0, 1.0e-15);
-    close(eval(NodeKind::SinRadians, -FRAC_PI_2).unwrap(), -1.0, 1.0e-15);
+    close(
+        eval(NodeKind::SinRadians, -FRAC_PI_2).unwrap(),
+        -1.0,
+        1.0e-15,
+    );
     close(eval(NodeKind::SinRadians, PI).unwrap(), 0.0, 2.0e-15);
     close(eval(NodeKind::CosRadians, 0.0).unwrap(), 1.0, 1.0e-15);
     close(eval(NodeKind::CosRadians, PI).unwrap(), -1.0, 1.0e-15);
@@ -82,7 +86,10 @@ fn tangent_has_pi_period_and_does_not_epsilon_reject_finite_near_pole_inputs() {
     for x in near_pole_inputs {
         let value = eval(NodeKind::TanRadians, x).unwrap();
         assert!(value.is_finite(), "tan({x:.17e}) = {value}");
-        assert!(value.abs() > 1.0e15, "expected a near-pole magnitude: {value}");
+        assert!(
+            value.abs() > 1.0e15,
+            "expected a near-pole magnitude: {value}"
+        );
     }
 }
 
@@ -102,9 +109,18 @@ fn inverse_trigonometric_functions_have_principal_ranges_and_domains() {
     close(eval(NodeKind::Atan, 0.0).unwrap(), 0.0, 1.0e-15);
     close(eval(NodeKind::Atan, 1.0).unwrap(), PI / 4.0, 1.0e-15);
     close(eval(NodeKind::Atan, f64::MAX).unwrap(), FRAC_PI_2, 1.0e-15);
-    close(eval(NodeKind::Atan, -f64::MAX).unwrap(), -FRAC_PI_2, 1.0e-15);
+    close(
+        eval(NodeKind::Atan, -f64::MAX).unwrap(),
+        -FRAC_PI_2,
+        1.0e-15,
+    );
 
-    for x in [1.0 + f64::EPSILON, -1.0 - f64::EPSILON, f64::NAN, f64::INFINITY] {
+    for x in [
+        1.0 + f64::EPSILON,
+        -1.0 - f64::EPSILON,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
         assert!(eval(NodeKind::Asin, x).is_err(), "asin accepted {x}");
         assert!(eval(NodeKind::Acos, x).is_err(), "acos accepted {x}");
     }
@@ -123,9 +139,21 @@ fn inverse_trig_numeric_controls_match_the_real_domain() {
 #[test]
 fn binary_atan2_preserves_quadrants_and_rejects_the_origin() {
     close(eval2(NodeKind::Atan2, 1.0, 1.0).unwrap(), PI / 4.0, 1.0e-15);
-    close(eval2(NodeKind::Atan2, 1.0, -1.0).unwrap(), 3.0 * PI / 4.0, 1.0e-15);
-    close(eval2(NodeKind::Atan2, -1.0, -1.0).unwrap(), -3.0 * PI / 4.0, 1.0e-15);
-    close(eval2(NodeKind::Atan2, -1.0, 1.0).unwrap(), -PI / 4.0, 1.0e-15);
+    close(
+        eval2(NodeKind::Atan2, 1.0, -1.0).unwrap(),
+        3.0 * PI / 4.0,
+        1.0e-15,
+    );
+    close(
+        eval2(NodeKind::Atan2, -1.0, -1.0).unwrap(),
+        -3.0 * PI / 4.0,
+        1.0e-15,
+    );
+    close(
+        eval2(NodeKind::Atan2, -1.0, 1.0).unwrap(),
+        -PI / 4.0,
+        1.0e-15,
+    );
     close(eval2(NodeKind::Atan2, 0.0, -1.0).unwrap(), PI, 1.0e-15);
     close(eval2(NodeKind::Atan2, -0.0, -1.0).unwrap(), -PI, 1.0e-15);
     assert!(eval2(NodeKind::Atan2, 0.0, 0.0).is_err());
