@@ -217,11 +217,10 @@ fn legacy_item_paths_remain_unchanged_until_matching_is_selected() {
     );
 }
 
-
 // Public GH1 component descriptions inform these fixtures; no Rhino runtime
 // oracle is claimed. GH2-specific Weave rules remain a separate contract.
 mod stream_routing_compatibility {
-    use super::{for_input, numbers, A, Evaluator, Graph, NodeId, NodeKind, Tree};
+    use super::{A, Evaluator, Graph, NodeId, NodeKind, Tree, for_input, numbers};
     use nodes::gh_sets::{run_list, run_tree};
     use serde_json::Value as Json;
 
@@ -297,11 +296,7 @@ mod stream_routing_compatibility {
         (graph, weave)
     }
 
-    fn filter_graph(
-        gate: f64,
-        a: Option<&Tree>,
-        b: Option<&Tree>,
-    ) -> (Graph, NodeId) {
+    fn filter_graph(gate: f64, a: Option<&Tree>, b: Option<&Tree>) -> (Graph, NodeId) {
         let mut graph = Graph::default();
         let filter = graph.add(NodeKind::StreamFilter, [300., 0.]).unwrap();
         graph
@@ -320,17 +315,14 @@ mod stream_routing_compatibility {
         (graph, filter)
     }
 
-    fn stream_gate_graph(
-        gate: f64,
-        output: f64,
-        data: Option<&Tree>,
-    ) -> (Graph, NodeId) {
+    fn stream_gate_graph(gate: f64, output: f64, data: Option<&Tree>) -> (Graph, NodeId) {
         let mut graph = Graph::default();
         let stream_gate = graph.add(NodeKind::StreamGate, [300., 0.]).unwrap();
-        graph.node_mut(stream_gate).unwrap().params.extend([
-            ("gate".into(), gate),
-            ("output".into(), output),
-        ]);
+        graph
+            .node_mut(stream_gate)
+            .unwrap()
+            .params
+            .extend([("gate".into(), gate), ("output".into(), output)]);
         if let Some(tree) = data {
             let source = baked(&mut graph, tree);
             graph.connect(source, stream_gate, "data").unwrap();
@@ -389,7 +381,12 @@ mod stream_routing_compatibility {
         let (graph, weave) = weave_graph(&[1., 0.], &[1., 2.], &[10., 20.]);
         let actual = evaluate(&graph, weave).unwrap();
         assert_eq!(
-            actual.branches.values().flatten().cloned().collect::<Vec<_>>(),
+            actual
+                .branches
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>(),
             numbers(&[10., 1., 20., 2.])
         );
     }
@@ -429,11 +426,7 @@ mod stream_routing_compatibility {
                 "b" => b.clone(),
                 other => panic!("unknown expected tree {other}"),
             };
-            let (graph, filter) = filter_graph(
-                case["gate"].as_f64().unwrap(),
-                Some(&a),
-                Some(&b),
-            );
+            let (graph, filter) = filter_graph(case["gate"].as_f64().unwrap(), Some(&a), Some(&b));
             assert_eq!(evaluate(&graph, filter), Ok(expected), "{}", case["id"]);
         }
 
@@ -481,11 +474,7 @@ mod stream_routing_compatibility {
         );
 
         let filter_case = &fixture["stream_filter"]["missing_selected_wire"];
-        let (graph, filter) = filter_graph(
-            filter_case["gate"].as_f64().unwrap(),
-            Some(&a),
-            None,
-        );
+        let (graph, filter) = filter_graph(filter_case["gate"].as_f64().unwrap(), Some(&a), None);
         let missing_selected = evaluate(&graph, filter).unwrap_err();
         assert!(
             missing_selected.contains(filter_case["error_contains"].as_str().unwrap()),
@@ -505,9 +494,7 @@ mod stream_routing_compatibility {
         );
 
         let mut filter_graph = Graph::default();
-        let filter_id = filter_graph
-            .add(NodeKind::StreamFilter, [0., 0.])
-            .unwrap();
+        let filter_id = filter_graph.add(NodeKind::StreamFilter, [0., 0.]).unwrap();
         let filter_node = filter_graph.node(filter_id).unwrap().clone();
         for gate in fixture["stream_filter"]["invalid_gates"]
             .as_array()
@@ -535,11 +522,7 @@ mod stream_routing_compatibility {
             for (gate, output) in [(index, 2.), (2., index)] {
                 let error = run_tree(
                     &stream_gate_node,
-                    &[
-                        setting_tree(gate),
-                        a.clone(),
-                        setting_tree(output),
-                    ],
+                    &[setting_tree(gate), a.clone(), setting_tree(output)],
                     &|| false,
                 )
                 .unwrap_err();
