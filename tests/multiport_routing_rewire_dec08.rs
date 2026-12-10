@@ -18,13 +18,20 @@ impl Routing {
             graph.next_id = id;
         }
         let sources = [0, 1].map(|_| graph.add(NodeKind::Point, [0., 0.]).unwrap());
-        for (id, values) in sources.into_iter().zip([[11., 37., 83.], [-19., 53., -97.]]) {
+        for (id, values) in sources
+            .into_iter()
+            .zip([[11., 37., 83.], [-19., 53., -97.]])
+        {
             for (key, value) in ["x", "y", "z"].into_iter().zip(values) {
                 graph.node_mut(id).unwrap().params.insert(key.into(), value);
             }
         }
         let sinks = [0, 1, 2].map(|_| graph.add(NodeKind::Subtract, [0., 0.]).unwrap());
-        graph.node_mut(sinks[1]).unwrap().params.insert("b".into(), 101.);
+        graph
+            .node_mut(sinks[1])
+            .unwrap()
+            .params
+            .insert("b".into(), 101.);
         let mut routing = Self {
             doc: PortProject::from_legacy(Project::new("Routing oracle", graph)).unwrap(),
             sources,
