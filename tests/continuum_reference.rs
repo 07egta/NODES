@@ -234,7 +234,12 @@ fn singular_even_without_load_and_unsupported_modes() {
         solve(&problem, Options::default(), &|| false).unwrap_err(),
         Error::Unrestrained
     );
-    for mode in [Mode::ThreeDimensional, Mode::Nonlinear, Mode::Fluid, Mode::Magnetic] {
+    for mode in [
+        Mode::ThreeDimensional,
+        Mode::Nonlinear,
+        Mode::Fluid,
+        Mode::Magnetic,
+    ] {
         problem.mode = mode;
         assert_eq!(
             solve(&problem, Options::default(), &|| false).unwrap_err(),
