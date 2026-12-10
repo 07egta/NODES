@@ -137,7 +137,9 @@ fn nested_named_producers_reconverge_without_swapping_axes_or_leaking_old_values
         // The primary Points contain all three coordinates, but their
         // unconnected named adapters only exist during explicit requests.
         let original = doc.encode().unwrap();
-        let visible = eval.evaluate_safe(&doc, &[qz, ry, pz, qz], &|| false).unwrap();
+        let visible = eval
+            .evaluate_safe(&doc, &[qz, ry, pz, qz], &|| false)
+            .unwrap();
         for (port, value) in [(qz, 2.), (ry, 8.), (pz, 29.)] {
             assert_number(&visible, port, value);
         }
