@@ -1,0 +1,79 @@
+name: Local delta exact-SHA verification
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - "src/multi_port/demand.rs"
+      - "src/mesh_tools/incremental_normals.rs"
+      - "src/curve_sampling_delta.rs"
+      - "tests/local_delta*"
+      - "tests/local_delta_fixture/**"
+      - "scripts/run_local_delta_ci.py"
+      - ".github/workflows/local-delta.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-delta-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - name: Checkout exact base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y time \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Paired release verification
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python candidate/scripts/run_local_delta_ci.py \
+            --base baseline --head candidate --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" --output local-delta-evidence
+      - name: Upload evidence, including failed test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: local-delta-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
+          path: local-delta-evidence
+          if-no-files-found: warn
+          retention-days: 14

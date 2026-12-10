@@ -5,6 +5,7 @@
 //! Every function checks the input, honours `stop` (cancel) and refuses results larger
 //! than the model limits. Nothing here panics on hostile meshes.
 #![allow(clippy::needless_range_loop)]
+pub mod incremental_normals;
 pub(crate) mod manifold_boolean;
 
 use crate::engine::cancelled;
