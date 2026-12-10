@@ -209,7 +209,11 @@ fn windows_hidpi_painted_ports_connect_only_the_clicked_input() {
                 }
             }
             let node = project.graph.node(target).unwrap();
-            assert_eq!(node.inputs.get("b"), Some(&source), "DPI {native}, UI {app}");
+            assert_eq!(
+                node.inputs.get("b"),
+                Some(&source),
+                "DPI {native}, UI {app}"
+            );
             assert!(!node.inputs.contains_key("a"));
             assert!(canvas.connecting.is_none());
             assert_eq!(project.graph.nodes.len(), 2);
@@ -228,10 +232,8 @@ impl EmptyDirectory {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "nodes-hidpi-picker-{}-{n}",
-                std::process::id()
-            ));
+            let path =
+                std::env::temp_dir().join(format!("nodes-hidpi-picker-{}-{n}", std::process::id()));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
