@@ -14,10 +14,7 @@ fn cleanup_fixture() -> Tree {
         branches: [
             (vec![0], vec![]),
             (vec![2], vec![Value::Number(0.)]),
-            (
-                vec![5, 1],
-                vec![Value::Number(10.), Value::Number(11.)],
-            ),
+            (vec![5, 1], vec![Value::Number(10.), Value::Number(11.)]),
             (vec![9], vec![]),
         ]
         .into(),
