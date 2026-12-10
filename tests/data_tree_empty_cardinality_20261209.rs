@@ -40,7 +40,10 @@ fn zero_item_count_does_not_imply_absent_paths() {
     assert_eq!(rows.item_count(), 0);
     assert_ne!(absent, rows);
     assert!(dt::statistics(&absent).is_empty());
-    assert_eq!(dt::statistics(&rows), vec![(vec![4, 2], 0), (vec![4, 8], 0)]);
+    assert_eq!(
+        dt::statistics(&rows),
+        vec![(vec![4, 2], 0), (vec![4, 8], 0)]
+    );
     assert_eq!(
         dt::statistics(&numeric_zero),
         vec![(vec![4, 2], 1), (vec![4, 8], 0)]
@@ -49,7 +52,10 @@ fn zero_item_count_does_not_imply_absent_paths() {
     assert_eq!(dt::branch(&rows, &[4, 2]), Some(&[][..]));
     assert_eq!(dt::branch(&rows, &[4, 3]), None);
     assert_eq!(dt::item(&rows, &[4, 2], 0), None);
-    assert_eq!(dt::item(&numeric_zero, &[4, 2], 0), Some(&Value::Number(0.)));
+    assert_eq!(
+        dt::item(&numeric_zero, &[4, 2], 0),
+        Some(&Value::Number(0.))
+    );
     assert!(dt::validate_topology(&absent).is_ok());
     assert!(dt::validate_topology(&rows).is_ok());
 }
