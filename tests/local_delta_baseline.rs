@@ -49,8 +49,8 @@ fn full_release_timings() {
         let mut times = Vec::new();
         for iteration in 0..20 {
             let mut mesh = original.clone();
-            for i in 0..changed {
-                mesh.vertices[i][2] = (iteration + 1) as f64;
+            for vertex in mesh.vertices.iter_mut().take(changed) {
+                vertex[2] = (iteration + 1) as f64;
             }
             let start = Instant::now();
             let normals = black_box(vertex_normals(&mesh.vertices, &mesh.triangles));
