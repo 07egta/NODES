@@ -2,12 +2,29 @@
 //! The model intentionally owns no commands, shortcuts, docking or persistence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Add, Open, Save, Export, Fit, Diagnostics, Map, Grid, Workspace, Library,
+    Add,
+    Open,
+    Save,
+    Export,
+    Fit,
+    Diagnostics,
+    Map,
+    Grid,
+    Workspace,
+    Library,
 }
 impl Action {
     const ALL: [Self; 10] = [
-        Self::Add, Self::Open, Self::Save, Self::Export, Self::Fit,
-        Self::Diagnostics, Self::Map, Self::Grid, Self::Workspace, Self::Library,
+        Self::Add,
+        Self::Open,
+        Self::Save,
+        Self::Export,
+        Self::Fit,
+        Self::Diagnostics,
+        Self::Map,
+        Self::Grid,
+        Self::Workspace,
+        Self::Library,
     ];
 }
 pub const GAP: f32 = 4.0;
@@ -36,21 +53,29 @@ impl Plan {
     }
     #[cfg(test)]
     fn used_width(&self) -> f32 {
-        let count = 1 + usize::from(self.brand) + usize::from(self.overflow)
+        let count = 1
+            + usize::from(self.brand)
+            + usize::from(self.overflow)
             + if self.menus { 3 } else { 0 }
             + usize::from(self.name_edit)
             + self.visible.iter().filter(|visible| **visible).count();
-        (MENU_WIDTH + if self.brand { BRAND_WIDTH } else { 0.0 }
+        (MENU_WIDTH
+            + if self.brand { BRAND_WIDTH } else { 0.0 }
             + if self.menus { 3.0 * MENU_WIDTH } else { 0.0 }
             + if self.name_edit { NAME_WIDTH } else { 0.0 }
             + if self.overflow { OVERFLOW_WIDTH } else { 0.0 }
             + self.visible.iter().filter(|visible| **visible).count() as f32 * ICON_WIDTH)
-            + count.saturating_sub(1) as f32 * GAP + SAFETY
+            + count.saturating_sub(1) as f32 * GAP
+            + SAFETY
     }
 }
 
 pub fn plan(width: f32) -> Plan {
-    let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
     let mut result = Plan {
         brand: false,
         menus: false,
@@ -70,8 +95,14 @@ pub fn plan(width: f32) -> Plan {
         remaining -= ICON_WIDTH + GAP;
     }
     for action in [
-        Action::Open, Action::Export, Action::Fit, Action::Diagnostics,
-        Action::Workspace, Action::Library, Action::Map, Action::Grid,
+        Action::Open,
+        Action::Export,
+        Action::Fit,
+        Action::Diagnostics,
+        Action::Workspace,
+        Action::Library,
+        Action::Map,
+        Action::Grid,
     ] {
         if remaining >= ICON_WIDTH + GAP {
             result.visible[action as usize] = true;
@@ -110,7 +141,10 @@ mod tests {
                 assert!(p.used_width() <= width + 0.01, "width={width}: {p:?}");
             }
             for action in Action::ALL {
-                assert!(p.show(action) || p.overflow, "{action:?} inaccessible at {width}");
+                assert!(
+                    p.show(action) || p.overflow,
+                    "{action:?} inaccessible at {width}"
+                );
             }
             assert!(p.menus || p.overflow);
         }
@@ -130,7 +164,10 @@ mod tests {
             let a = plan(pair[0]);
             let b = plan(pair[1]);
             for action in Action::ALL {
-                assert!(!a.show(action) || b.show(action), "{action:?} lost when growing");
+                assert!(
+                    !a.show(action) || b.show(action),
+                    "{action:?} lost when growing"
+                );
             }
         }
     }
@@ -139,7 +176,11 @@ mod tests {
         for width in 180..1800 {
             let p = plan(width as f32);
             assert!(p.used_width() <= width as f32 + 0.01, "width={width}");
-            assert!(Action::ALL.iter().all(|action| p.show(*action) || p.overflow));
+            assert!(
+                Action::ALL
+                    .iter()
+                    .all(|action| p.show(*action) || p.overflow)
+            );
         }
     }
     #[test]

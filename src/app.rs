@@ -2226,8 +2226,7 @@ impl NodesApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = toolbar_layout::GAP;
                     if plan.brand {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(22., 22.), Sense::hover());
                         let a = r.left_bottom() + egui::vec2(3., -4.);
                         let b = r.center_top() + egui::vec2(0., 4.);
                         let c = r.right_bottom() - egui::vec2(3., 4.);
@@ -2499,7 +2498,8 @@ impl NodesApp {
                             }
                             if !plan.show(toolbar_layout::Action::Map) {
                                 let mut show_map = !self.canvas.hide_minimap;
-                                if ui.checkbox(&mut show_map, "ミニマップを表示").changed() {
+                                if ui.checkbox(&mut show_map, "ミニマップを表示").changed()
+                                {
                                     self.canvas.hide_minimap = !show_map;
                                     ui.close();
                                 }
