@@ -2315,12 +2315,15 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
         } else {
             mesh.triangles.len()
         };
+        let mut candidate = candidates.iter().copied();
         for i in 0..count {
             let j = if indexed {
                 if i.is_multiple_of(1024) {
                     stopped(stop)?;
                 }
-                candidates[i]
+                candidate
+                    .next()
+                    .expect("candidate count matches its length")
             } else {
                 intersection_pair(&mut pairs, stop)?;
                 i
