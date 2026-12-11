@@ -43,7 +43,9 @@ fn message_label(ui: &mut egui::Ui, message: &str, limit: usize, already_truncat
     let (text, truncated) = preview(message, limit);
     ui.add(egui::Label::new(text).wrap());
     if truncated || already_truncated {
-        ui.label(crate::theme::small("長いメッセージの一部を省略しています。"));
+        ui.label(crate::theme::small(
+            "長いメッセージの一部を省略しています。",
+        ));
     }
 }
 
@@ -111,7 +113,9 @@ pub(super) fn show_fallback(ui: &mut egui::Ui, blocked: bool, name: &str, messag
     let (text, truncated) = preview(message, MAX_MESSAGE_CHARS);
     ui.add(egui::Label::new(format!("原因: 「{name}」{text}")).wrap());
     if truncated {
-        ui.label(crate::theme::small("長いメッセージの一部を省略しています。"));
+        ui.label(crate::theme::small(
+            "長いメッセージの一部を省略しています。",
+        ));
     }
     ui.label(crate::theme::small(if blocked {
         "原因ノードの入力と設定を確認してください。"
@@ -264,7 +268,11 @@ mod tests {
             let evaluation = evaluator.evaluate(&project.graph, &|| false);
             let report = diagnose(&project.graph, &evaluation);
             let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
-            assert!(!paint.labels.iter().any(|s| s == "×2"), "{:?}", paint.labels);
+            assert!(
+                !paint.labels.iter().any(|s| s == "×2"),
+                "{:?}",
+                paint.labels
+            );
             let red_badges = paint
                 .circles
                 .iter()
@@ -351,10 +359,7 @@ mod tests {
             for zoom in [0.2, 1., 2.] {
                 let frame = ctx.run(
                     egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(
-                            Pos2::ZERO,
-                            egui::vec2(900., 700.),
-                        )),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 700.))),
                         ..Default::default()
                     },
                     |ctx| {
@@ -398,17 +403,23 @@ mod tests {
         evaluation.cancelled = true;
         let report = diagnose(&project.graph, &evaluation);
         let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
-        assert!(!paint.circles.iter().any(|(fill, r, _)| {
-            *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01
-        }));
+        assert!(
+            !paint
+                .circles
+                .iter()
+                .any(|(fill, r, _)| { *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01 })
+        );
 
         project.graph.node_mut(id).unwrap().off = true;
         let evaluation = evaluator.evaluate(&project.graph, &|| false);
         let report = diagnose(&project.graph, &evaluation);
         let paint = render(&ctx, &mut canvas, &mut project, &evaluation, &report, false);
         assert!(failure(&report, id).is_none());
-        assert!(!paint.circles.iter().any(|(fill, r, _)| {
-            *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01
-        }));
+        assert!(
+            !paint
+                .circles
+                .iter()
+                .any(|(fill, r, _)| { *fill == crate::theme::error() && (*r - 5.5).abs() < 0.01 })
+        );
     }
 }

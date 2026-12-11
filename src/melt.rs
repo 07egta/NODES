@@ -170,11 +170,8 @@ pub fn error_badge(
     painter.circle_filled(center + egui::vec2(0., r * 0.42), 0.8, bg);
     let mut hit = Rect::from_center_size(center, egui::vec2(2. * r + 4., 2. * r + 4.));
     if blocked && root_count > 1 && zoom >= 0.62 {
-        let galley = painter.layout_no_wrap(
-            format!("×{root_count}"),
-            FontId::proportional(11.),
-            color,
-        );
+        let galley =
+            painter.layout_no_wrap(format!("×{root_count}"), FontId::proportional(11.), color);
         let size = galley.size() + egui::vec2(8., 4.);
         let count = Rect::from_min_size(
             egui::pos2(center.x - r - size.x - 2., center.y - size.y * 0.5),
