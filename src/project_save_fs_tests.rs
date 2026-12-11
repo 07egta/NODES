@@ -17,10 +17,8 @@ impl Scratch {
             .as_nanos();
         loop {
             let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "nodes-save-fs-{}-{now}-{id}",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("nodes-save-fs-{}-{now}-{id}", std::process::id()));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
@@ -206,15 +204,12 @@ impl AclGuard {
             .unwrap();
         assert!(output.status.success(), "whoami /user failed");
         let stdout = String::from_utf8_lossy(&output.stdout);
-        let sid = stdout
-            .trim()
-            .rsplit(',')
-            .next()
-            .unwrap()
-            .trim_matches('"');
+        let sid = stdout.trim().rsplit(',').next().unwrap().trim_matches('"');
         assert!(
             sid.starts_with("S-1-")
-                && sid.bytes().all(|b| b.is_ascii_digit() || b == b'S' || b == b'-'),
+                && sid
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'S' || b == b'-'),
             "unexpected SID: {sid}"
         );
         let guard = Self {
@@ -255,7 +250,10 @@ fn missing_previous_save_directory_does_not_discard_the_active_document() {
     let moved = fixture.root.0.join("moved-workspace");
     fs::rename(&workspace, &moved).unwrap();
     fixture.assert_failed(None, "保存先のフォルダーが見つかりません");
-    assert!(!workspace.exists(), "save unexpectedly recreated the directory");
+    assert!(
+        !workspace.exists(),
+        "save unexpectedly recreated the directory"
+    );
     assert_eq!(
         fs::read(moved.join("original.morph")).unwrap(),
         fixture.original
