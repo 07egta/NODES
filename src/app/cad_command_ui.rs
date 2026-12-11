@@ -409,7 +409,8 @@ impl CommandUi {
             }
             Err(error) => {
                 self.message = Some(error);
-                self.focus_entry = self.runner.kind().is_none() || self.runner.next_step().is_some();
+                self.focus_entry =
+                    self.runner.kind().is_none() || self.runner.next_step().is_some();
             }
         }
         ctx.request_repaint();
@@ -490,7 +491,10 @@ mod tests {
             &mut modal,
             &mut graph,
             1,
-            vec![egui::Event::Ime(egui::ImeEvent::Preedit("ちょく".into())), escape()],
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("ちょく".into())),
+                escape(),
+            ],
         );
         assert!(modal.is_open());
         assert!(modal.runner.kind().is_none());

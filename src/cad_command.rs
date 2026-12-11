@@ -62,7 +62,10 @@ impl CommandKind {
         let name = name.trim();
         Self::ALL.into_iter().find(|kind| {
             kind.id().eq_ignore_ascii_case(name)
-                || kind.aliases().iter().any(|alias| alias.eq_ignore_ascii_case(name))
+                || kind
+                    .aliases()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
         })
     }
 
