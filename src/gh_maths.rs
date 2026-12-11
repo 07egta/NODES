@@ -742,6 +742,49 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
 
 // ---------------------------------------------------------------- list nodes
 
+/// Keep the normal multiplication path. When a nonzero prefix rounds to a
+/// subnormal or zero, keep its scale separately so a later factor can recover it.
+fn cumulative_products(list: &[Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+    let values = numbers(list)?;
+    if values.len() > MAX_ITEMS {
+        return Err("結果の個数が上限を超えました。".into());
+    }
+    let mut out = Vec::with_capacity(values.len());
+    let mut prefix: f64 = 1.;
+    let mut tiny = None;
+    for factor in values {
+        cancelled(stop)?;
+        let product = prefix * factor;
+        if factor != 0. && (tiny.is_some() || (prefix != 0. && product.abs() < f64::MIN_POSITIVE)) {
+            let (mut mantissa, mut exponent) =
+                tiny.unwrap_or_else(|| crate::math_nodes::binary_parts(prefix.abs()));
+            let (m, e) = crate::math_nodes::binary_parts(factor.abs());
+            mantissa *= m;
+            exponent += e; // Bounded by MAX_ITEMS finite f64 factors.
+            if mantissa >= 2. {
+                mantissa *= 0.5;
+                exponent += 1;
+            }
+            let magnitude = match exponent {
+                ..=-1076 => 0.,
+                -1075..=-1023 => {
+                    (mantissa * f64::MIN_POSITIVE)
+                        * f64::from_bits(((exponent + 2045) as u64) << 52)
+                }
+                -1022..=1023 => mantissa * f64::from_bits(((exponent + 1023) as u64) << 52),
+                _ => return Err("計算結果が大きすぎます。".into()),
+            };
+            prefix = magnitude.copysign(product);
+            tiny = (magnitude < f64::MIN_POSITIVE).then_some((mantissa, exponent));
+        } else {
+            prefix = product;
+            tiny = None; // An actual zero must never recover.
+        }
+        out.push(prefix);
+    }
+    many(out)
+}
+
 pub fn run_list(
     kind: K,
     lists: &[&[Value]],
@@ -750,19 +793,11 @@ pub fn run_list(
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
+        K::MathMassMultiplication => cumulative_products(list, stop),
         K::MathMassAddition => many(crate::number_aggregates::prefix_sums(
             &numbers(list)?,
             stop,
         )?),
-        K::MathMassMultiplication => {
-            let mut total = 1.;
-            let mut out = Vec::with_capacity(list.len());
-            for v in numbers(list)? {
-                total *= v;
-                out.push(total);
-            }
-            many(out)
-        }
         K::MathRelativeDifferences => {
             let v = numbers(list)?;
             many(v.windows(2).map(|w| w[1] - w[0]).collect())
