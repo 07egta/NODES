@@ -111,10 +111,7 @@ fn positive_factors_keep_origin_and_scale_off_origin_points() {
     let e = Evaluator::default().evaluate(&graph, &|| false);
     near_point(point(&e, source), [-4., 6., 8.]);
     for (scaled, fixed, factor) in cases {
-        near_point(
-            point(&e, scaled),
-            [-4. * factor, 6. * factor, 8. * factor],
-        );
+        near_point(point(&e, scaled), [-4. * factor, 6. * factor, 8. * factor]);
         near_point(point(&e, fixed), [0., 0., 0.]);
     }
 }
@@ -154,8 +151,7 @@ fn translated_exact_circle_preserves_basis_and_dimension() {
     graph.connect(circle, moved, "geometry").unwrap();
     let scaled = connect_scale(&mut graph, moved, 2.);
     let e = Evaluator::default().evaluate(&graph, &|| false);
-    let (Value::Curve(before), Value::Curve(after)) =
-        (output(&e, moved), output(&e, scaled))
+    let (Value::Curve(before), Value::Curve(after)) = (output(&e, moved), output(&e, scaled))
     else {
         panic!("expected curves");
     };
