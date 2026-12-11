@@ -1091,10 +1091,10 @@ mod mesh_stats_reference {
         assert_eq!(raw.len(), 84 + 4 * 50);
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
-        for facet in raw[84..].chunks_exact(50) {
-            for vertex in facet[12..48].chunks_exact(12) {
-                for (axis, bytes) in vertex.chunks_exact(4).enumerate() {
-                    let value = f64::from(f32::from_le_bytes(bytes.try_into().unwrap()));
+        for facet in raw[84..].as_chunks::<50>().0 {
+            for vertex in facet[12..48].as_chunks::<12>().0 {
+                for (axis, bytes) in vertex.as_slice().as_chunks::<4>().0.iter().enumerate() {
+                    let value = f64::from(f32::from_le_bytes(*bytes));
                     min[axis] = min[axis].min(value);
                     max[axis] = max[axis].max(value);
                 }
