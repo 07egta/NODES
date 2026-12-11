@@ -1083,7 +1083,7 @@ impl Viewport {
                 let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
                 if rect.contains(pos) {
                     let color = ui.visuals().selection.stroke.color;
-                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, color));
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
                         &painter,
                         pos,
