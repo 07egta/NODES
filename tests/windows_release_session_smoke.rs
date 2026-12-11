@@ -168,7 +168,7 @@ fn assert_box_stl(path: &Path, width: i32) {
     let mut edges = BTreeMap::<([i32; 3], [i32; 3]), [usize; 2]>::new();
     let mut area = 0.0;
     let mut volume = 0.0;
-    for triangle in bytes[84..].chunks_exact(50) {
+    for triangle in bytes[84..].as_chunks::<50>().0 {
         let vertices: [[f64; 3]; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|axis| {
                 let start = 12 + i * 12 + axis * 4;
