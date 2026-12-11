@@ -1,8 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
+mod cad_multi_properties;
 mod cage_edit;
 mod canvas;
-mod cad_multi_properties;
 mod command_palette;
 mod control_panel;
 mod data_view;

@@ -47,9 +47,7 @@ pub(crate) fn selected_properties(
         ),
         (
             "有効状態",
-            common(&nodes, |n| {
-                Some(if n.off { "無効" } else { "有効" }.into())
-            }),
+            common(&nodes, |n| Some(if n.off { "無効" } else { "有効" }.into())),
         ),
     ];
     // Include only declared numeric attributes. A value absent from a declared
@@ -64,7 +62,12 @@ pub(crate) fn selected_properties(
     }
     for key in keys {
         let value = common(&nodes, |node| {
-            let spec = node.kind.spec().inputs.iter().find(|input| input.key == key)?;
+            let spec = node
+                .kind
+                .spec()
+                .inputs
+                .iter()
+                .find(|input| input.key == key)?;
             let default = spec.default?;
             let value = node.params.get(key).copied().unwrap_or(default);
             Some(format!("{value}"))
@@ -93,23 +96,28 @@ pub(crate) fn show(ui: &mut eframe::egui::Ui, graph: &Graph, selected: &BTreeSet
     if rows.is_empty() {
         return;
     }
-    ui.collapsing("選択したオブジェクトの共通属性（表示のみ）", |ui| {
-        eframe::egui::Grid::new("cad_multi_properties")
-            .striped(true)
-            .show(ui, |ui| {
-                for (key, state) in rows {
-                    ui.label(key);
-                    let label = state.label();
-                    ui.label(&label).on_hover_text(match state {
-                        DisplayValue::Common(_) => "選択したすべてのオブジェクトで共通",
-                        DisplayValue::Mixed => "選択したオブジェクト間で値が異なります",
-                        DisplayValue::Missing => "選択したオブジェクトにこの属性がありません",
-                        DisplayValue::Partial(_, _) => "一部のオブジェクトにはこの属性がありません",
-                    });
-                    ui.end_row();
-                }
-            });
-    });
+    ui.collapsing(
+        "選択したオブジェクトの共通属性（表示のみ）",
+        |ui| {
+            eframe::egui::Grid::new("cad_multi_properties")
+                .striped(true)
+                .show(ui, |ui| {
+                    for (key, state) in rows {
+                        ui.label(key);
+                        let label = state.label();
+                        ui.label(&label).on_hover_text(match state {
+                            DisplayValue::Common(_) => "選択したすべてのオブジェクトで共通",
+                            DisplayValue::Mixed => "選択したオブジェクト間で値が異なります",
+                            DisplayValue::Missing => "選択したオブジェクトにこの属性がありません",
+                            DisplayValue::Partial(_, _) => {
+                                "一部のオブジェクトにはこの属性がありません"
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -144,7 +152,11 @@ mod tests {
             DisplayValue::Common(_)
         ));
         let second = *ids.iter().next_back().unwrap();
-        graph.node_mut(second).unwrap().params.insert("value".into(), 19.);
+        graph
+            .node_mut(second)
+            .unwrap()
+            .params
+            .insert("value".into(), 19.);
         assert_eq!(state(&graph, &ids, "value"), DisplayValue::Mixed);
         assert_eq!(
             state(&graph, &ids, "有効状態"),
@@ -155,10 +167,7 @@ mod tests {
     fn missing_attribute_and_different_kinds_are_distinguished() {
         let (graph, ids) = fixture(&[NodeKind::Number, NodeKind::Box]);
         assert_eq!(state(&graph, &ids, "種類"), DisplayValue::Mixed);
-        assert_eq!(
-            state(&graph, &ids, "value"),
-            DisplayValue::Partial(1, 2)
-        );
+        assert_eq!(state(&graph, &ids, "value"), DisplayValue::Partial(1, 2));
     }
     #[test]
     fn selection_cleared_or_single_selected_has_no_bulk_properties() {
@@ -175,10 +184,7 @@ mod tests {
         assert!(!selected_properties(&graph, &ids).is_empty());
         assert_eq!(graph, before);
         graph.nodes[0].preview = false;
-        assert_eq!(
-            state(&graph, &ids, "3Dプレビュー"),
-            DisplayValue::Mixed
-        );
+        assert_eq!(state(&graph, &ids, "3Dプレビュー"), DisplayValue::Mixed);
         ids.insert(u64::MAX);
         assert_eq!(state(&graph, &ids, "3Dプレビュー"), DisplayValue::Mixed);
     }
