@@ -12,7 +12,11 @@ fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
 }
 
 fn parameter(graph: &mut Graph, node: NodeId, key: &str, value: f64) {
-    graph.node_mut(node).unwrap().params.insert(key.into(), value);
+    graph
+        .node_mut(node)
+        .unwrap()
+        .params
+        .insert(key.into(), value);
 }
 
 fn component(graph: &mut Graph, axis: f64) -> NodeId {
@@ -126,7 +130,10 @@ fn geometry_dispatch_lanes_recompose_points_and_feed_typed_secondary_outputs() {
     absent(&initial, cz);
 
     // Change only the geometry source of Y. B still has a geometry consumer.
-    assert!(doc.replace_input_wire(Some(b), Some(a), y, "point").unwrap());
+    assert!(
+        doc.replace_input_wire(Some(b), Some(a), y, "point")
+            .unwrap()
+    );
     let rewired = evaluator.evaluate_safe(&doc, &[], &|| false).unwrap();
     check_combined(&rewired, [3., 23.], a_points);
     expect(&rewired, b, points(&b_points));
