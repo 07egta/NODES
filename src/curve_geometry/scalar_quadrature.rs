@@ -252,7 +252,7 @@ mod tests {
                 CurveGeometry::nurbs(
                     NurbsCurve::bezier(vec![[0.; 3], [0., 1000., 0.], [0.001, 0., 0.]]).unwrap(),
                 ),
-                1000.000_000_004_050_4,
+                1_000.000_000_004_050_4,
                 false,
             ),
         ]
