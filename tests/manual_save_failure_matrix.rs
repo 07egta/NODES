@@ -56,7 +56,10 @@ fn stage_files(parent: &Path) -> Vec<PathBuf> {
 fn assert_last_good(path: &Path, bytes: &[u8], expected: &Project) {
     assert_eq!(fs::read(path).unwrap(), bytes, "last good bytes changed");
     assert_eq!(&persistence::load(path).unwrap(), expected);
-    assert!(stage_files(path.parent().unwrap()).is_empty(), "temporary file leaked");
+    assert!(
+        stage_files(path.parent().unwrap()).is_empty(),
+        "temporary file leaked"
+    );
 }
 
 #[test]
