@@ -1047,6 +1047,12 @@ pub enum NodeKind {
     ExactHealReport,
 }
 impl NodeKind {
+    /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
+    /// the node, while the value stored on the node itself stays whole.
+    pub(crate) fn rounds_wired_numbers(self) -> bool {
+        self == Self::ParamInteger
+    }
+
     /// Preserve the input keys used by the independent generative-design mission.
     /// ClosestPoint is one operation in the unified registry; canonical keys are
     /// candidates/queries. Unknown keys remain unknown and are still rejected.
