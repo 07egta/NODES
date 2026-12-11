@@ -198,7 +198,7 @@ fn check_evaluated(project: &Project, result: &Evaluation, name: &str) -> (usize
                         let b = a + 1;
                         let c = a + SIDE as u32;
                         let d = c + 1;
-                        assert_eq!(pair, [[a, b, d], [a, d, c]]);
+                        assert_eq!(*pair, [[a, b, d], [a, d, c]]);
                     }
                     kinds[3] += 1;
                 } else {
