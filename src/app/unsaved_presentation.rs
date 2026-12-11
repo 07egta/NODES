@@ -81,13 +81,11 @@ pub(super) fn departure_message(
 ) {
     let state = UnsavedPresentation::new(name, dirty, destination);
     ui.label(RichText::new(state.name()).strong());
-    ui.label(
-        RichText::new(state.status()).color(if dirty {
-            theme::error()
-        } else {
-            theme::muted()
-        }),
-    );
+    ui.label(RichText::new(state.status()).color(if dirty {
+        theme::error()
+    } else {
+        theme::muted()
+    }));
     ui.label(state.departure(action));
     ui.label("「保存して進む」は保存が成功した場合のみ続行します。");
     ui.label("「保存せず進む」を選ぶと、この作品の変更は破棄されます。");
