@@ -343,7 +343,9 @@ fn independent_coincident_boundaries_are_not_silently_exported() {
         Vec3::new(10.0, 10.0, 0.0),
     ];
     let panels = vertices
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| p.iter().map(|v| Vec2::new(v.x, v.y)).collect())
         .collect();
     let mesh = PanelMesh {
@@ -403,7 +405,12 @@ fn svg_xml_and_dxf_group_pairs_preserve_line_coordinates_and_units() {
     let dxf = pattern.dxf();
     let raw: Vec<_> = dxf.lines().collect();
     assert_eq!(raw.len() % 2, 0);
-    let tags: Vec<_> = raw.chunks_exact(2).map(|p| (p[0], p[1])).collect();
+    let tags: Vec<_> = raw
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| (p[0], p[1]))
+        .collect();
     assert!(
         tags.windows(2)
             .any(|w| w == [("9", "$INSUNITS"), ("70", "4")])
