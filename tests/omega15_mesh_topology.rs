@@ -1,11 +1,13 @@
 use nodes::engine::Evaluator;
+use nodes::gh_params_mesh::run_item;
 use nodes::mesh_fabrication::{
     audit, boundary_loops, signed_volume, split_islands, topology_summary,
 };
 use nodes::mesh_tools::fill_holes;
-use nodes::model::{MAX_VERTICES, Mesh, Value};
-use nodes::persistence::Project;
+use nodes::model::{Graph, MAX_VERTICES, Mesh, NodeId, NodeKind as K, Value};
+use nodes::persistence::{Project, decode_project};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 fn go() -> bool {
     false
@@ -180,4 +182,218 @@ fn editable_graph_roundtrip_and_expected_counts() {
     assert_eq!(values.len(), 1);
     assert!(matches!(values[0], Value::Curve(c) if c.closed && c.points.len() == 3));
     assert_eq!(evaluation.outputs[&4].as_ref().unwrap().item_count(), 1);
+}
+
+fn ray_point(g: &mut Graph, xyz: [f64; 3]) -> NodeId {
+    let id = g.add(K::Point, [0.; 2]).unwrap();
+    for (key, value) in ["x", "y", "z"].into_iter().zip(xyz) {
+        g.node_mut(id).unwrap().params.insert(key.into(), value);
+    }
+    id
+}
+
+fn ray_cube(g: &mut Graph) -> NodeId {
+    let mesh = g.add(K::Box, [0.; 2]).unwrap();
+    for key in ["width", "depth", "height"] {
+        g.node_mut(mesh).unwrap().params.insert(key.into(), 10.);
+    }
+    mesh
+}
+
+#[test]
+fn saved_rays_include_origin_hit_once_and_still_exclude_behind() {
+    let mut g = Graph::default();
+    let mesh = ray_cube(&mut g);
+    let mut checks = Vec::new();
+    for (origin, direction, hits) in [
+        (
+            [-5., 1., 2.],
+            [1., 0., 0.],
+            vec![[-5., 1., 2.], [5., 1., 2.]],
+        ),
+        ([-5., 1., 2.], [-1., 0., 0.], vec![[-5., 1., 2.]]),
+        (
+            [-5., -5., 0.],
+            [2., 0., 0.],
+            vec![[-5., -5., 0.], [5., -5., 0.]],
+        ),
+        ([0., 1., 2.], [1., 0., 0.], vec![[5., 1., 2.]]),
+        ([5.01, 1., 2.], [1., 0., 0.], vec![]),
+    ] {
+        let o = ray_point(&mut g, origin);
+        let d = ray_point(&mut g, direction);
+        let ray = g.add(K::MeshRayHits, [0.; 2]).unwrap();
+        g.connect(mesh, ray, "mesh").unwrap();
+        g.connect(o, ray, "origin").unwrap();
+        g.connect(d, ray, "direction").unwrap();
+        checks.push((ray, hits.into_iter().map(Value::Point).collect::<Vec<_>>()));
+    }
+    let saved = serde_json::to_vec(&Project::new("Ray origin QA", g)).unwrap();
+    let graph = decode_project(&saved).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    for (ray, hits) in checks {
+        let values = result.outputs[&ray]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(values, hits);
+    }
+}
+
+#[test]
+fn solid_point_containment_keeps_the_original_parity_policy() {
+    let mut g = Graph::default();
+    let mesh = ray_cube(&mut g);
+    let checks = [([0., 1., 2.], 1.), ([6., 1., 2.], 0.)].map(|(p, expected)| {
+        let p = ray_point(&mut g, p);
+        let inclusion = g.add(K::MeshInclusion, [0.; 2]).unwrap();
+        g.connect(mesh, inclusion, "mesh").unwrap();
+        g.connect(p, inclusion, "point").unwrap();
+        (inclusion, expected)
+    });
+    let result = Evaluator::default().evaluate(&g, &|| false);
+    for (inclusion, expected) in checks {
+        assert_eq!(
+            result.outputs[&inclusion].as_ref().unwrap().branches[&vec![0]],
+            [Value::Number(expected)]
+        );
+    }
+}
+
+fn point(g: &mut Graph, xyz: [f64; 3]) -> u64 {
+    let id = g.add(K::Point, [0.; 2]).unwrap();
+    for (key, value) in ["x", "y", "z"].into_iter().zip(xyz) {
+        g.node_mut(id).unwrap().params.insert(key.into(), value);
+    }
+    id
+}
+
+#[test]
+fn saved_cube_sections_through_mesh_vertices_have_no_zero_edges() {
+    let mut g = Graph::default();
+    let box_id = g.add(K::Box, [0.; 2]).unwrap();
+    for key in ["width", "depth", "height"] {
+        g.node_mut(box_id).unwrap().params.insert(key.into(), 10.);
+    }
+    let origin = point(&mut g, [0.; 3]);
+    let mut cases = Vec::new();
+    for (normal, perimeter) in [
+        ([1., -1., 0.], 20. + 2. * 200.0_f64.sqrt()),
+        ([-1., 1., 0.], 20. + 2. * 200.0_f64.sqrt()),
+        ([1., 1., 1.], 3. * 200.0_f64.sqrt()),
+        ([-1., -1., -1.], 3. * 200.0_f64.sqrt()),
+        ([1., 0., 0.], 40.),
+    ] {
+        let normal_id = point(&mut g, normal);
+        let section = g.add(K::MeshPlaneSection, [0.; 2]).unwrap();
+        g.connect(box_id, section, "mesh").unwrap();
+        g.connect(origin, section, "origin").unwrap();
+        g.connect(normal_id, section, "normal").unwrap();
+        cases.push((section, perimeter));
+    }
+    let bytes = serde_json::to_vec(&Project::new("Box sections", g)).unwrap();
+    let graph = decode_project(&bytes).unwrap().graph;
+    let eval = Evaluator::default().evaluate(&graph, &|| false);
+    for (section, perimeter) in cases {
+        let output = &eval.outputs[&section].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(output.len(), 1);
+        let Value::Curve(c) = &output[0] else {
+            panic!("expected a closed section")
+        };
+        assert!(c.closed);
+        let edges =
+            nodes::gh_curve_surface::run_item(K::CurveSegmentLengths, &[&output[0]], &|| false)
+                .unwrap();
+        let lengths: Vec<_> = edges.iter().map(|v| v.number().unwrap()).collect();
+        assert!(lengths.iter().all(|&l| l > 1e-9), "{lengths:?}");
+        assert!((lengths.iter().sum::<f64>() - perimeter).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn shared_on_plane_mesh_edge_is_returned_only_once() {
+    let mesh = Value::Mesh(Arc::new(Mesh {
+        vertices: vec![[0., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [-1., 1., 1.]],
+        triangles: vec![[0, 1, 2], [1, 0, 3]],
+    }));
+    let result = run_item(
+        K::MeshPlaneSection,
+        &[&mesh, &Value::Point([0.; 3]), &Value::Point([1., 0., 0.])],
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(result.len(), 1);
+    let Value::Curve(c) = &result[0] else {
+        panic!("expected section line");
+    };
+    assert!(!c.closed);
+    assert_eq!(c.points.len(), 2);
+    assert!(c.points.contains(&[0.; 3]));
+    assert!(c.points.contains(&[0., 1., 0.]));
+}
+
+const CONCAVE: [[f64; 3]; 4] = [[0., 0., 0.], [2., 1., 0.], [4., 0., 0.], [0., 4., 0.]];
+
+#[test]
+fn saved_concave_quad_triangulates_inside_boundary() {
+    let mut g = Graph::default();
+    let quad = g.add(K::MeshQuadFrom4, [0.; 2]).unwrap();
+    for (xyz, port) in CONCAVE.into_iter().zip(["a", "b", "c", "d"]) {
+        let id = g.add(K::Point, [0.; 2]).unwrap();
+        for (key, value) in ["x", "y", "z"].into_iter().zip(xyz) {
+            g.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        g.connect(id, quad, port).unwrap();
+    }
+    let area = g.add(K::MeshFaceAreas, [0.; 2]).unwrap();
+    g.connect(quad, area, "mesh").unwrap();
+    let stored = serde_json::to_vec(&Project::new("Concave quad", g)).unwrap();
+    let graph = decode_project(&stored).unwrap().graph;
+    let result = Evaluator::default().evaluate(&graph, &|| false);
+    assert_eq!(
+        result.outputs[&area].as_ref().unwrap().branches[&vec![0]],
+        [Value::Number(4.), Value::Number(2.)]
+    );
+}
+
+fn concave_quad_mesh(p: [[f64; 3]; 4]) -> std::sync::Arc<Mesh> {
+    let values = p.map(Value::Point);
+    let args = std::array::from_fn::<_, 4, _>(|i| &values[i]);
+    let out = run_item(K::MeshQuadFrom4, &args, &|| false).unwrap();
+    let Value::Mesh(m) = &out[0] else {
+        panic!("expected mesh")
+    };
+    m.clone()
+}
+
+#[test]
+fn cyclic_and_reversed_concavity_keep_winding_but_other_quads_keep_diagonal() {
+    for sign in [1., -1.] {
+        let mut polygon = CONCAVE;
+        if sign < 0. {
+            polygon.reverse();
+        }
+        for _ in 0..4 {
+            let mesh = concave_quad_mesh(polygon);
+            let mut twice_area = 0.;
+            for face in &mesh.triangles {
+                let [a, b, c] = face.map(|i| mesh.vertices[i as usize]);
+                let nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                assert!(nz * sign > 0., "{polygon:?} {face:?}");
+                twice_area += nz;
+            }
+            assert_eq!(twice_area, 12. * sign);
+            polygon.rotate_left(1);
+        }
+    }
+    let square = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]];
+    let mut nonplanar = CONCAVE;
+    nonplanar[3][2] = 0.5;
+    for points in [square, nonplanar] {
+        assert_eq!(concave_quad_mesh(points).triangles, [[0, 1, 2], [0, 2, 3]]);
+    }
 }

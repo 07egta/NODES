@@ -245,3 +245,213 @@ fn variable_fillet_on_a_nurbs_edge_is_closed_or_refused_in_japanese() {
         Err(e) => assert!(e.starts_with("可変フィレット") && e.contains("。"), "{e}"),
     }
 }
+
+/// Regression tests moved from thicken_thin_sharp.rs.
+mod thicken_thin_sharp {
+    // Thin Thicken must not weld the two distinct offsets of a sharp edge.
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{
+        Body, box_solid, measure, patch_region, remove_faces, stitch, thicken,
+    };
+
+    fn corner(length: f64) -> Body {
+        let b = box_solid(Vec3::ZERO, Vec3::new(10.0, length, 10.0)).unwrap();
+        let remove: Vec<_> = (0..b.face_count())
+            .filter(|&i| {
+                b.planar_face(i)
+                    .is_some_and(|p| p.normal().x < 0.99 && p.normal().z < 0.99)
+            })
+            .collect();
+        let sheet = remove_faces(&b, &remove).unwrap();
+        assert!(sheet.is_surface());
+        assert_eq!(sheet.face_count(), 2);
+        sheet
+    }
+
+    #[test]
+    fn thin_outward_corner_keeps_its_two_slabs_and_wedge() {
+        let t: f64 = 0.01;
+        for length in [100.0, 1_000.0, 10_000.0] {
+            let solid = thicken(&corner(length), t, false).unwrap();
+            assert!(!solid.is_surface());
+            assert_eq!(
+                solid.face_count(),
+                13,
+                "missing sharp-edge walls at length {length}"
+            );
+            let expected = 2.0 * 10.0 * length * t + 0.5 * t * t * length;
+            let volume = measure(&solid).unwrap().volume;
+            assert!(
+                (volume - expected).abs() < 1e-7,
+                "{volume}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn thin_inside_corner_is_still_refused() {
+        let sheet = corner(1_000.0);
+        for (thickness, symmetric) in [(-0.01, false), (0.02, true)] {
+            match thicken(&sheet, thickness, symmetric) {
+                Err(e) => assert!(e.to_string().contains("inside corner"), "{e}"),
+                Ok(b) => panic!("accepted an inside corner with {} faces", b.face_count()),
+            }
+        }
+    }
+
+    #[test]
+    fn thin_coplanar_seam_still_stays_shared() {
+        fn panel(left: f64, right: f64) -> Body {
+            let outer = Loop2::polygon(&[
+                Vec2::new(left, 0.0),
+                Vec2::new(right, 0.0),
+                Vec2::new(right, 1_000.0),
+                Vec2::new(left, 1_000.0),
+            ]);
+            patch_region(
+                &Plane::XY,
+                &Region2 {
+                    outer,
+                    holes: vec![],
+                },
+            )
+            .unwrap()
+        }
+        let b = stitch(&[&panel(0.0, 10.0), &panel(10.0, 20.0)], 1e-6).unwrap();
+        let out = thicken(&b, 0.01, true).unwrap();
+        assert_eq!(out.face_count(), 10, "no wall along the smooth seam");
+        assert!((measure(&out).unwrap().volume - 200.0).abs() < 1e-7);
+    }
+}
+
+/// Regression tests moved from untrim_straight_hole_pick.rs.
+mod untrim_straight_hole_pick {
+    // Picking an exact point along a slot must not fill the neighboring hole.
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{UntrimHoles, measure, patch_region, untrim};
+
+    fn rectangle(left: f64, bottom: f64, right: f64, top: f64) -> Loop2 {
+        Loop2::polygon(&[
+            Vec2::new(left, bottom),
+            Vec2::new(right, bottom),
+            Vec2::new(right, top),
+            Vec2::new(left, top),
+        ])
+    }
+
+    fn fixture(circle_center: Vec2) -> solidcraft_kernel::Body {
+        let region = Region2 {
+            outer: rectangle(0.0, 0.0, 300.0, 100.0),
+            holes: vec![
+                rectangle(20.0, 20.0, 276.0, 40.0).reversed(),
+                Loop2::circle(circle_center, 1.0).reversed(),
+            ],
+        };
+        patch_region(&Plane::XY, &region).expect("real face with a long slot and a circular hole")
+    }
+
+    #[test]
+    fn a_pick_on_the_long_slot_keeps_the_small_circle() {
+        let b = fixture(Vec2::new(24.0, 42.25));
+        let out = untrim(
+            &b,
+            0,
+            UntrimHoles::At(&[Vec3::new(24.0, 40.0, 0.0)]),
+            false,
+            false,
+        )
+        .unwrap();
+        let area = measure(&out).unwrap().area;
+        let want = 30_000.0 - std::f64::consts::PI;
+        assert!(
+            (area - want).abs() < 0.01,
+            "restored the wrong opening: {area} vs {want}"
+        );
+    }
+
+    #[test]
+    fn a_pick_on_the_small_circle_keeps_the_long_slot() {
+        let b = fixture(Vec2::new(24.0, 42.25));
+        let out = untrim(
+            &b,
+            0,
+            UntrimHoles::At(&[Vec3::new(24.0, 43.25, 0.0)]),
+            false,
+            false,
+        )
+        .unwrap();
+        let area = measure(&out).unwrap().area;
+        assert!(
+            (area - 24_880.0).abs() < 1e-6,
+            "restored the wrong opening: {area}"
+        );
+    }
+
+    #[test]
+    fn a_line_extension_does_not_count_as_its_hole_boundary() {
+        let b = fixture(Vec2::new(16.0, 40.25));
+        let out = untrim(
+            &b,
+            0,
+            UntrimHoles::At(&[Vec3::new(15.0, 40.0, 0.0)]),
+            false,
+            false,
+        )
+        .unwrap();
+        let area = measure(&out).unwrap().area;
+        assert!(
+            (area - 24_880.0).abs() < 1e-6,
+            "extended the slot edge past its endpoint: {area}"
+        );
+    }
+}
+
+/// Regression tests moved from solid_offset_thin_wall.rs.
+mod solid_offset_thin_wall {
+    // A solid face offset must not move an intact thin sheet through its opposite wall.
+    use solidcraft_geom::Vec3;
+    use solidcraft_kernel::{Body, box_solid, measure, offset_solid_faces};
+
+    fn plate(x: f64, y: f64, thickness: f64) -> (Body, usize) {
+        let plate = box_solid(Vec3::ZERO, Vec3::new(x, y, thickness)).unwrap();
+        let top = (0..plate.face_count())
+            .find(|i| {
+                plate
+                    .face_plane(*i)
+                    .is_some_and(|p| p.normal().z > 0.99 && p.origin.z > 0.99 * thickness)
+            })
+            .unwrap();
+        (plate, top)
+    }
+
+    #[test]
+    fn a_thin_planar_wall_cannot_be_offset_through_its_opposite_face() {
+        for (x, y, t) in [(10.0, 10.0, 10.0), (10.0, 10_000.0, 0.005)] {
+            let (b, face) = plate(x, y, t);
+            match offset_solid_faces(&b, Some(&[face]), -2.0 * t) {
+                Ok(b) => panic!(
+                    "accepted an inside-out solid: volume {:?}",
+                    measure(&b).ok().map(|m| m.volume)
+                ),
+                Err(e) => assert!(e.to_string().contains("faces would cross"), "{e}"),
+            }
+            assert!(
+                offset_solid_faces(&b, Some(&[face]), -t).is_err(),
+                "exactly collapsed wall"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thin_planar_wall_accepts_valid_moves_on_both_sides() {
+        let (b, top) = plate(10.0, 10_000.0, 0.005);
+        for (d, expected) in [(-0.0025, 250.0), (0.0025, 750.0)] {
+            let out = offset_solid_faces(&b, Some(&[top]), d).unwrap();
+            let measured = measure(&out).unwrap().volume;
+            assert!(
+                (measured - expected).abs() < 1e-8,
+                "got {measured} instead of {expected}"
+            );
+        }
+    }
+}
