@@ -4014,10 +4014,7 @@ mod rendering_tests {
             f.click("グリッド");
             assert!(!f.viewport.show_grid);
             assert_eq!(labels(&f.frame(vec![])), 0);
-            assert_eq!(
-                f.floor_lines(),
-                if printer == Printer::Off { 0 } else { 4 }
-            );
+            assert_eq!(f.floor_lines(), if printer == Printer::Off { 0 } else { 4 });
             assert_eq!(f.volume_lines(), volume);
 
             f.click("XYZ方向軸");
