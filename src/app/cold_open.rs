@@ -39,11 +39,26 @@ fn redact_details(input: &str) -> String {
     fn sensitive_piece(piece: &str) -> bool {
         let lower = piece.to_ascii_lowercase();
         const KEYS: &[&str] = &[
-            "token", "password", "passwd", "secret", "api_key", "apikey",
-            "authorization", "bearer", "cookie", "credential", "private_key",
-            "access_key", "session", "home=", "user=", "username=",
+            "token",
+            "password",
+            "passwd",
+            "secret",
+            "api_key",
+            "apikey",
+            "authorization",
+            "bearer",
+            "cookie",
+            "credential",
+            "private_key",
+            "access_key",
+            "session",
+            "home=",
+            "user=",
+            "username=",
         ];
-        if piece == "[非表示]" { return false; }
+        if piece == "[非表示]" {
+            return false;
+        }
         KEYS.iter().any(|key| lower.contains(key))
             || lower.contains("://")
             || lower.contains('@')
@@ -70,8 +85,11 @@ fn redact_details(input: &str) -> String {
 
 impl Failure {
     fn copy_text(&self) -> String {
-        format!("指定された作品を開けませんでした\n{}\n{}",
-            redact_details(&self.basename), redact_details(&self.reason))
+        format!(
+            "指定された作品を開けませんでした\n{}\n{}",
+            redact_details(&self.basename),
+            redact_details(&self.reason)
+        )
     }
 
     pub(super) fn show(&self, ctx: &egui::Context) -> Option<Action> {
@@ -83,14 +101,23 @@ impl Failure {
             ui.label("元のファイルは変更していません。");
             ui.add_space(6.0);
             let expanded = self.details_open.get();
-            if ui.button(if expanded { "技術詳細を閉じる" } else { "技術詳細を表示" }).clicked() {
+            if ui
+                .button(if expanded {
+                    "技術詳細を閉じる"
+                } else {
+                    "技術詳細を表示"
+                })
+                .clicked()
+            {
                 self.details_open.set(!expanded);
             }
             if expanded {
                 let details = redact_details(&self.reason);
-                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(details).wrap());
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(details).wrap());
+                    });
             }
             ui.add_space(8.0);
             let mut action = None;
@@ -234,7 +261,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn display_fixture_redacts_paths_credentials_and_long_details() {
         let failure = Failure {
@@ -246,21 +272,53 @@ mod tests {
             details_open: std::cell::Cell::new(false),
         };
         let copied = failure.copy_text();
-        for secret in ["SECRET", "PASS", "example.test", "private.morph", "foo@example.test"] {
+        for secret in [
+            "SECRET",
+            "PASS",
+            "example.test",
+            "private.morph",
+            "foo@example.test",
+        ] {
             assert!(!copied.contains(secret), "{secret} leaked");
         }
         assert!(copied.contains("[非表示]"));
         let ctx = egui::Context::default();
-        let paint = |time| ctx.run(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480., 320.))),
-            time: Some(time), ..Default::default()
-        }, |ctx| { failure.show(ctx); });
+        let paint = |time| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(480., 320.),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ctx| {
+                    failure.show(ctx);
+                },
+            )
+        };
         let compact = paint(0.);
-        assert!(compact.shapes.iter().any(|s| label(&s.shape, "技術詳細を表示").is_some()));
-        assert!(!compact.shapes.iter().any(|s| label(&s.shape, "読み込み失敗").is_some()));
+        assert!(
+            compact
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "技術詳細を表示").is_some())
+        );
+        assert!(
+            !compact
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "読み込み失敗").is_some())
+        );
         failure.details_open.set(true);
         let expanded = paint(1.);
-        assert!(expanded.shapes.iter().any(|s| label(&s.shape, "技術詳細を閉じる").is_some()));
+        assert!(
+            expanded
+                .shapes
+                .iter()
+                .any(|s| label(&s.shape, "技術詳細を閉じる").is_some())
+        );
     }
 
     #[test]
@@ -311,7 +369,9 @@ mod tests {
                     .find_map(|shape| label(&shape.shape, text))
             };
             assert!(find(&failure.basename).is_some());
-            assert!(find("読み込みに失敗しました。形式とファイルの状態を確認してください。").is_some());
+            assert!(
+                find("読み込みに失敗しました。形式とファイルの状態を確認してください。").is_some()
+            );
             let pos = find(button).unwrap();
             let click = |pressed| egui::Event::PointerButton {
                 pos,
