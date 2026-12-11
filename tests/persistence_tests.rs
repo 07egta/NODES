@@ -1729,8 +1729,8 @@ fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
     let first = templates::create(1);
     let second = templates::create(2);
     persistence::save(&legacy, &old).unwrap();
-    let mut slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
-    let mut slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_a = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot_b = persistence::RecoverySlot::new(&legacy).unwrap();
     assert_ne!(slot_a.path(), slot_b.path());
     assert_eq!(
         persistence::list_recovery_paths(&legacy).unwrap(),
@@ -1760,7 +1760,7 @@ fn independent_recovery_slots_do_not_overwrite_each_other_or_legacy_snapshot() {
 fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut first = persistence::RecoverySlot::new(&legacy).unwrap();
+    let first = persistence::RecoverySlot::new(&legacy).unwrap();
     let second = persistence::RecoverySlot::new(&legacy).unwrap();
     let original = templates::create(0);
     first.save(&original).unwrap();
@@ -1776,9 +1776,10 @@ fn broken_recovery_is_not_opened_and_other_snapshots_remain_available() {
 fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
     let first = templates::create(0);
     let second = templates::create(1);
+    let third = templates::create(2);
     slot.save(&first).unwrap();
     let first_bytes = fs::read(slot.path()).unwrap();
     let fallback = slot.path().with_file_name("previous.morph");
@@ -1791,10 +1792,15 @@ fn recovery_retains_previous_checkpoint_and_does_not_rotate_unchanged() {
     // An interrupted staging write is not a published recovery checkpoint.
     let staging = slot.path().with_file_name(".morphlet-interrupted.tmp");
     fs::write(&staging, b"{partial").unwrap();
+    fs::write(slot.path(), b"{broken").unwrap();
     let candidates = persistence::list_recovery_paths(&legacy).unwrap();
     assert_eq!(candidates.len(), 2);
     assert!(candidates.contains(&fallback));
     assert!(!candidates.contains(&staging));
+    assert!(slot.save(&third).is_err());
+    assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
+    assert_eq!(persistence::load(&fallback).unwrap(), first);
+    assert_eq!(fs::read(slot.path()).unwrap(), b"{broken");
 
     slot.clear().unwrap();
     assert!(
@@ -1823,7 +1829,7 @@ fn unreadable_latest_recovery_continues_in_a_new_slot_and_keeps_the_old_snapshot
     let broken = slot.path().to_path_buf();
     fs::write(&broken, b"{broken").unwrap();
     let third = templates::create(2);
-    slot.save(&third).unwrap();
+    slot.save_rotating(&third).unwrap();
     assert_ne!(slot.path(), &broken);
     assert_eq!(fs::read(&broken).unwrap(), b"{broken");
     assert_eq!(fs::read(&fallback).unwrap(), first_bytes);
@@ -1852,7 +1858,7 @@ fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
     readonly.set_readonly(true);
     fs::set_permissions(&original_path, readonly).unwrap();
 
-    let result = slot.save(&second);
+    let result = slot.save_rotating(&second);
     // Restore before assertions so the temporary directory can be cleaned up.
     fs::set_permissions(&original_path, permissions).unwrap();
     result.unwrap();
@@ -1871,7 +1877,7 @@ fn read_only_latest_recovery_continues_in_a_new_slot_without_replacing_it() {
 fn recovery_backup_failure_leaves_latest_checkpoint_intact() {
     let temp = TempDir::new();
     let legacy = temp.file("recovery.morph");
-    let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+    let slot = persistence::RecoverySlot::new(&legacy).unwrap();
     let first = templates::create(0);
     slot.save(&first).unwrap();
     let before = fs::read(slot.path()).unwrap();
@@ -2204,7 +2210,7 @@ mod backup_staging_regressions {
     #[test]
     fn rejected_autosave_keeps_both_current_and_previous_checkpoints() {
         let temp = Dir::new();
-        let mut slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
         let fallback = slot.path().with_file_name("previous.morph");
         slot.save(&project("A")).unwrap();
         let a = fs::read(slot.path()).unwrap();
@@ -2236,7 +2242,7 @@ mod backup_staging_regressions {
         assert!(backup.is_dir());
         assert_no_staging_files(&temp.0);
 
-        let mut slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
+        let slot = RecoverySlot::new(&temp.0.join("legacy.morph")).unwrap();
         slot.save(&project("B")).unwrap();
         let b = fs::read(slot.path()).unwrap();
         let fallback = slot.path().with_file_name("previous.morph");

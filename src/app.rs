@@ -4100,6 +4100,10 @@ impl NodesApp {
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
             ToggleSnap => self.toggle_snap(),
+            ViewTop => self.viewport.set_view("top"),
+            ViewFront => self.viewport.set_view("front"),
+            ViewRight => self.viewport.set_view("right"),
+            ViewIso => self.viewport.set_view("iso"),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
                 if self.focus_mode {
@@ -4515,7 +4519,7 @@ impl NodesApp {
             self.recovery_slot
                 .as_mut()
                 .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save(&self.project)
+                .save_rotating(&self.project)
         })();
         if let Err(error) = result {
             self.notify(
@@ -6111,7 +6115,7 @@ mod startup_recovery_tests {
         let original = std::fs::read(&project_path).unwrap();
 
         let legacy = root.0.join("recovery.morph");
-        let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
         let unsaved = Project::new("未保存の作業", Graph::default());
         slot.save(&unsaved).unwrap();
         let snapshot = slot.path().to_path_buf();
@@ -6135,7 +6139,7 @@ mod startup_recovery_tests {
         let project_path = root.0.join("撮影.morph");
         persistence::save(&project_path, &Project::new("撮影", Graph::default())).unwrap();
         let legacy = root.0.join("recovery.morph");
-        let mut slot = persistence::RecoverySlot::new(&legacy).unwrap();
+        let slot = persistence::RecoverySlot::new(&legacy).unwrap();
         slot.save(&Project::new("未保存", Graph::default()))
             .unwrap();
 
@@ -6802,6 +6806,10 @@ mod live_preview_tests;
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]
 mod numeric_editor_tests;
+
+#[cfg(test)]
+#[path = "recovery_lifecycle_tests.rs"]
+mod recovery_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "viewport_cache_tests.rs"]

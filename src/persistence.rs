@@ -505,12 +505,18 @@ impl RecoverySlot {
     /// Retain one previous validated autosave in the same session. A corrupt
     /// latest snapshot is not copied over the known-good fallback. Unchanged
     /// snapshots need no rewrite, which also avoids rotating the fallback.
-    ///
+    /// Keep this slot's identity stable for callers that hold a shared reference.
+    pub fn save(&self, project: &Project) -> Result<(), String> {
+        project.validate()?;
+        self.save_current(project)
+            .map_err(SlotSaveError::into_message)
+    }
+
     /// If the current snapshot cannot be read or replaced (corrupt, unreadable,
     /// read-only, or replaced by a directory), an autosave must not fail
     /// forever: reserve a new slot, keep the old snapshot in place, and write
     /// the new snapshot there.
-    pub fn save(&mut self, project: &Project) -> Result<(), String> {
+    pub fn save_rotating(&mut self, project: &Project) -> Result<(), String> {
         project.validate()?;
         match self.save_current(project) {
             Ok(()) => Ok(()),
@@ -527,7 +533,7 @@ impl RecoverySlot {
 
     fn save_current(&self, project: &Project) -> Result<(), SlotSaveError> {
         match writable_target(&self.path) {
-            Err(error) => return Err(SlotSaveError::Unusable(error)),
+            Err(error) => Err(SlotSaveError::Unusable(error)),
             Ok(true) => {
                 let bytes = read_project_bytes(&self.path).map_err(SlotSaveError::Unusable)?;
                 let previous = decode_project(&bytes).map_err(|e| {
