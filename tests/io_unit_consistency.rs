@@ -243,7 +243,9 @@ fn canonical_mm_exports_agree_with_independent_geometry() {
     assert!(header.contains("element face 12\n"));
     assert_eq!(ply.len() - end, 8 * 24 + 12 * 13);
     let points: Vec<[f64; 3]> = ply[end..end + 8 * 24]
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|p| {
             std::array::from_fn(|i| f64::from_le_bytes(p[i * 8..i * 8 + 8].try_into().unwrap()))
         })
