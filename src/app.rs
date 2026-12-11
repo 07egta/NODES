@@ -3479,8 +3479,10 @@ impl NodesApp {
                                 self.repeat_last_add();
                             }
                             use undo_redo_display::{Direction, HistoryActionDisplay};
-                            let undo = HistoryActionDisplay::from_history(&self.history, Direction::Undo);
-                            let redo = HistoryActionDisplay::from_history(&self.history, Direction::Redo);
+                            let undo =
+                                HistoryActionDisplay::from_history(&self.history, Direction::Undo);
+                            let redo =
+                                HistoryActionDisplay::from_history(&self.history, Direction::Redo);
                             if ui
                                 .add_enabled(undo.enabled, egui::Button::new("↩"))
                                 .on_disabled_hover_text(&undo.tooltip)

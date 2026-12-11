@@ -97,7 +97,10 @@ mod tests {
         assert!(!HistoryActionDisplay::from_history(&history, Direction::Redo).enabled);
         assert!(!history.undo(&mut current));
         assert_eq!(current.name, "作品B");
-        assert!(HistoryActionDisplay::from_history(&history, Direction::Undo)
-            .tooltip.contains("履歴がありません"));
+        assert!(
+            HistoryActionDisplay::from_history(&history, Direction::Undo)
+                .tooltip
+                .contains("履歴がありません")
+        );
     }
 }
