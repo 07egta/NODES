@@ -2,7 +2,8 @@
 //! Never inspect evaluated data or infer a unit from the declared data type.
 use nodes::model::{DataType, NodeKind};
 use nodes::multi_port::{
-    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortId, declared_outputs, is_copyable_xyz_source,
+    DISPATCH_A_PORT, DISPATCH_B_PORT, PRIMARY_PORT, PortId, declared_outputs,
+    is_copyable_xyz_source,
 };
 
 const UNSPECIFIED: &str = "未記載 / Not specified";
@@ -51,9 +52,7 @@ pub(crate) fn tooltip(kind: NodeKind, port: PortId) -> String {
             meaning.to_owned(),
             "単一の固定済み出力からは復元不可 / Cannot recover from a single baked output",
         )
-    } else if kind.spec().output == DataType::Point
-        && matches!(output.label, "X" | "Y" | "Z")
-    {
+    } else if kind.spec().output == DataType::Point && matches!(output.label, "X" | "Y" | "Z") {
         (
             format!("{} 成分 / {} component", output.label, output.label),
             if is_copyable_xyz_source(kind) {
@@ -120,7 +119,9 @@ mod tests {
         let a = tooltip(NodeKind::SetDispatch, DISPATCH_A_PORT);
         let b = tooltip(NodeKind::SetDispatch, DISPATCH_B_PORT);
         assert!(a.contains("出力 / Output: A\n意味 / Meaning: 真のパターン側 / True-pattern side"));
-        assert!(b.contains("出力 / Output: B\n意味 / Meaning: 偽のパターン側 / False-pattern side"));
+        assert!(
+            b.contains("出力 / Output: B\n意味 / Meaning: 偽のパターン側 / False-pattern side")
+        );
         for text in [a, b] {
             assert!(text.contains("宣言型 / Declared type: データ / Any"));
             assert!(text.contains("単位 / Unit: 未記載 / Not specified"));
