@@ -10,7 +10,7 @@ description = "An independent Japanese-first desktop node geometry studio"
 [dependencies]
 manifold-rust = "=0.19.6"
 bytemuck = "1"
-wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 cadmpeg-codec-rhino = "=0.6.12"
 cadmpeg-core = "=0.6.12"
 cadmpeg-ir = "=0.6.12"
