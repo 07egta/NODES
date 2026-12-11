@@ -1780,13 +1780,15 @@ impl NodesApp {
         if self.suppress_history {
             return false;
         }
-        let before = self
-            .edits
+        // Only an open gesture can be pending here: ordinary edits are sealed by
+        // `EditTracker::finish` at the end of every frame. Falling back to
+        // `edits.previous` would treat an already checkpointed document as a
+        // pending edit and consume one extra undo entry.
+        self.edits
             .gesture
             .as_ref()
             .and_then(|gesture| gesture.before.as_ref())
-            .unwrap_or(&self.edits.previous);
-        document_changed(before, &self.project)
+            .is_some_and(|before| document_changed(before, &self.project))
     }
     fn can_undo_edit(&self) -> bool {
         self.history.can_undo() || self.pending_history_edit()
