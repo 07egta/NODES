@@ -736,7 +736,15 @@ fn divide_surface_grouped_invalid_counts_and_cancellation_are_atomic() {
 
     let surface = Surface::plane(4., 6.).unwrap();
     let mode = GridParameters::Normalized;
-    for invalid in [0., -1., 1.5, 33., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for invalid in [
+        0.,
+        -1.,
+        1.5,
+        33.,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
         assert!(divide(&surface, invalid, 2., mode, &|| false).is_err());
         assert!(divide(&surface, 2., invalid, mode, &|| false).is_err());
     }

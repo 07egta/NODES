@@ -41,7 +41,13 @@ fn parameter_domain(
     // error rather than label normalized UVs as native coordinates.
     match surface.exact_form()? {
         ExactSurface::Nurbs {
-            nu, nv, pu, pv, ku, kv, ..
+            nu,
+            nv,
+            pu,
+            pv,
+            ku,
+            kv,
+            ..
         } => Ok([[ku[pu], ku[nu]], [kv[pv], kv[nv]]]),
         _ => Ok(surface.domain()),
     }
