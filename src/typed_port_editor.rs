@@ -534,7 +534,11 @@ impl Editor {
     /// Only the presentation changes: neither the session lease nor the pending
     /// endpoint is touched. Keep title controls out of the existing port Tab order.
     fn fold_header(&mut self, ui: &mut egui::Ui, id: NodeId, title: &str, folded: bool) {
-        let hint = if folded { "展開する" } else { "折りたたむ" };
+        let hint = if folded {
+            "展開する"
+        } else {
+            "折りたたむ"
+        };
         let (icon, arrow) = ui.allocate_exact_size(egui::vec2(14., 14.), egui::Sense::CLICK);
         let c = icon.center();
         let points = if folded {
