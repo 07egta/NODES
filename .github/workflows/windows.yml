@@ -2,6 +2,9 @@ name: Check
 
 on:
   pull_request:
+    # 既定の opened / synchronize / reopened に加え、Draft から Ready にした時も検証し、
+    # その完了で自動マージのキュー（workflow_run）を起動する。
+    types: [opened, synchronize, reopened, ready_for_review]
   # `develop/**` はこのリポジトリでは PR のヘッドブランチ名として使われている
   # （例: develop/render-pipeline-trace-audit-20261208）。push と pull_request の
   # 両方が同じ concurrency グループに入るため、同じコミットに対して 2 本の実行が
