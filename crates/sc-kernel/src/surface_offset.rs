@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use mt::{BoundedCurve, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
+use mt::{BoundedCurve, BoundedSurface, InnerSpace, ParametricCurve, ParametricSurface, ParametricSurface3D, SearchNearestParameter};
 use solidcraft_geom::{Grid, Vec3};
 use truck_modeling as mt;
 
@@ -214,11 +214,71 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
 fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
-    let (u, v) = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    let hint = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    // Truck stops its search on an absolute determinant test. On a surface whose parameter
+    // spans make a derivative tiny (a U span of 1e10 is enough) that test fires at once and
+    // the coarse pre-search grid cell is returned, so every sample of a moved edge would jump
+    // by a cell. Refining in the normalised parameter square keeps the solve well scaled.
+    let (u, v) = refine_parameter(s, p, hint).unwrap_or(hint);
     let n = from_p3(mt::Point3::new(0.0, 0.0, 0.0) + s.normal(u, v));
     let n =
         n.normalized().ok_or_else(|| KernelError::Invalid("the face has a point with no normal (a pole or a crease): not supported yet".into()))?;
     Ok(from_p3(s.subs(u, v)) + n * d)
+}
+
+/// The nearest parameter of `p` on `s`, refined in the normalised parameter square.
+///
+/// `None` when the refinement cannot improve on `hint`, so the caller keeps the coarse result.
+fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, f64)> {
+    let ((u0, u1), (v0, v1)) = s.range_tuple();
+    let (ru, rv) = (u1 - u0, v1 - v0);
+    if !(u0.is_finite() && v0.is_finite() && ru.is_finite() && rv.is_finite() && ru > 0.0 && rv > 0.0) {
+        return None;
+    }
+    let vector = |w: mt::Vector3| from_p3(mt::Point3::new(0.0, 0.0, 0.0) + w);
+    let mut best = hint;
+    let hint_distance = from_p3(s.subs(hint.0, hint.1)).dist(p);
+    let mut best_distance = hint_distance;
+    for _ in 0..32 {
+        let (u, v) = best;
+        let d = from_p3(s.subs(u, v)) - p;
+        // The differentials are scaled to the unit square, where their magnitudes are O(size).
+        let du = vector(s.uder(u, v)) * ru;
+        let dv = vector(s.vder(u, v)) * rv;
+        let a = vector(s.uuder(u, v)).dot(d) * ru * ru + du.dot(du);
+        let b = vector(s.vvder(u, v)).dot(d) * rv * rv + dv.dot(dv);
+        let c = vector(s.uvder(u, v)).dot(d) * ru * rv + du.dot(dv);
+        let det = a * b - c * c;
+        if !det.is_finite() || det.abs() < 1e-30 {
+            break;
+        }
+        let (fu, fv) = (du.dot(d), dv.dot(d));
+        let step_u = (b * fu - c * fv) / det;
+        let step_v = (a * fv - c * fu) / det;
+        if !(step_u.is_finite() && step_v.is_finite()) {
+            break;
+        }
+        let next = ((u - step_u * ru).clamp(u0, u1), (v - step_v * rv).clamp(v0, v1));
+        let distance = from_p3(s.subs(next.0, next.1)).dist(p);
+        if distance >= best_distance {
+            // Half a step while it still helps: the full step can overshoot a boundary or a fold.
+            let half = ((u - 0.5 * step_u * ru).clamp(u0, u1), (v - 0.5 * step_v * rv).clamp(v0, v1));
+            let half_distance = from_p3(s.subs(half.0, half.1)).dist(p);
+            if half_distance < best_distance {
+                best = half;
+                best_distance = half_distance;
+                continue;
+            }
+            break;
+        }
+        let step = step_u.abs().max(step_v.abs());
+        best = next;
+        best_distance = distance;
+        if step < 1e-14 {
+            break;
+        }
+    }
+    (best_distance < hint_distance).then_some(best)
 }
 
 /// The fitted offset of a face that is not a plane or a circular cylinder.
