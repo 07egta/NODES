@@ -343,7 +343,7 @@ impl StudyWindow {
                                 let cursor = ui.visuals().selection.stroke.color;
                                 painter.line_segment(
                                     [egui::pos2(rect.left(), mid), egui::pos2(rect.right(), mid)],
-                                    egui::Stroke::new(1., color),
+                                    egui::Stroke::new(1_f32, color),
                                 );
                                 for key in track.frames {
                                     painter.circle_filled(egui::pos2(x(key), mid), 3., color);
@@ -353,7 +353,7 @@ impl StudyWindow {
                                         egui::pos2(x(self.frame), rect.top()),
                                         egui::pos2(x(self.frame), rect.bottom()),
                                     ],
-                                    egui::Stroke::new(2., cursor),
+                                    egui::Stroke::new(2_f32, cursor),
                                 );
                                 ui.label(format!(
                                     "#{} {}: {} ({:?})",
