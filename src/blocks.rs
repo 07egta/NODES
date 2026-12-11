@@ -226,11 +226,21 @@ pub struct BlockUsage {
 static NEXT_BLOCK_STORE_ID: AtomicU64 = AtomicU64::new(1);
 
 fn allocate_block_store_id() -> u64 {
-    NEXT_BLOCK_STORE_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            current.checked_add(1)
-        })
-        .expect("BlockStore session namespace exhausted")
+    let mut current = NEXT_BLOCK_STORE_ID.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(1)
+            .expect("BlockStore session namespace exhausted");
+        match NEXT_BLOCK_STORE_ID.compare_exchange_weak(
+            current,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return current,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 #[derive(Debug)]
