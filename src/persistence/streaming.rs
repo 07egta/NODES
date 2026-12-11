@@ -388,11 +388,10 @@ fn scan_stl(
         let n = remaining.min(records as u64) as usize;
         let chunk = &mut buffer[..n * STL_RECORD];
         file.read_exact(chunk)?;
-        for record in chunk.chunks_exact(STL_RECORD) {
-            for vertex in record[12..48].chunks_exact(12) {
-                for (axis, bytes) in vertex.chunks_exact(4).enumerate() {
-                    let value =
-                        f64::from(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+        for record in chunk.as_chunks::<STL_RECORD>().0 {
+            for vertex in record[12..48].as_chunks::<12>().0 {
+                for (axis, bytes) in vertex.as_slice().as_chunks::<4>().0.iter().enumerate() {
+                    let value = f64::from(f32::from_le_bytes(*bytes));
                     if !value.is_finite() || value.abs() > MAX_STL_COORDINATE {
                         return Err(io::Error::other("Binary STL の座標が不正です。"));
                     }
