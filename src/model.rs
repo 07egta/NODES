@@ -1036,10 +1036,23 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Typed input holders and bounded numeric selection (Params), appended.
+    ParamVector,
+    ParamSurface,
+    ParamBrep,
+    ParamSolid,
+    ParamGeometry,
+    ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
 }
 impl NodeKind {
+    /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
+    /// the node, while the value stored on the node itself stays whole.
+    pub(crate) fn rounds_wired_numbers(self) -> bool {
+        self == Self::ParamInteger
+    }
+
     /// Preserve the input keys used by the independent generative-design mission.
     /// ClosestPoint is one operation in the unified registry; canonical keys are
     /// candidates/queries. Unknown keys remain unknown and are still rejected.
@@ -1894,6 +1907,12 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::ParamVector,
+            Self::ParamSurface,
+            Self::ParamBrep,
+            Self::ParamSolid,
+            Self::ParamGeometry,
+            Self::ParamValueList,
             Self::ExactHealReport,
         ]
     }
