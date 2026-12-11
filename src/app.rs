@@ -1574,11 +1574,6 @@ impl NodesApp {
         self.palette_ime = false;
         self.palette_cursor = 0;
     }
-    /// Ctrl+Shift+P: the same window in command mode, so only app operations are listed.
-    fn open_command_palette(&mut self, ctx: &egui::Context) {
-        self.open_palette(self.palette_anchor(ctx), None);
-        self.palette_query = ">".to_owned();
-    }
     fn toggle_favorite(&mut self, kind: NodeKind) {
         if !self.favorites.remove(&kind) {
             self.favorites.insert(kind);
@@ -1934,14 +1929,6 @@ impl NodesApp {
             } else if ctx.input(|i| i.key_pressed(egui::Key::F)) {
                 self.fit_preview();
                 self.canvas.fit_requested = true;
-            }
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::P,
-                )
-            }) {
-                self.open_command_palette(ctx);
             }
             if ctx.input_mut(|i| {
                 i.consume_key(
@@ -3803,10 +3790,6 @@ impl NodesApp {
             .wire_source
             .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
-        let command_state = ui_polish::CommandState {
-            has_selection: !self.canvas.selected.is_empty(),
-            has_shape: self.viewport.has_shape(),
-        };
         let mut ime_event = false;
         ctx.input(|i| {
             for event in &i.events {
@@ -3866,32 +3849,12 @@ impl NodesApp {
                     }
                     self.palette_cursor = self.palette_cursor.min(last);
                     if enter && !r.changed() {
-                        // A disabled command stays listed with its reason, and Enter does nothing.
-                        command = commands
-                            .get(self.palette_cursor)
-                            .copied()
-                            .filter(|c| c.disabled_reason(command_state).is_none());
+                        command = commands.get(self.palette_cursor).copied();
                     }
                     ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    if let Some(reason) = commands
-                        .get(self.palette_cursor)
-                        .and_then(|c| c.disabled_reason(command_state))
-                    {
-                        ui.label(theme::small(reason));
-                    }
                     egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
                         for (index, item) in commands.iter().enumerate() {
-                            let reason = item.disabled_reason(command_state);
-                            let text = match item.shortcut() {
-                                Some(keys) => format!("{}    {keys}", item.label()),
-                                None => item.label().to_owned(),
-                            };
-                            let response = ui
-                                .add_enabled(
-                                    reason.is_none(),
-                                    egui::Button::selectable(index == self.palette_cursor, text),
-                                )
-                                .on_disabled_hover_text(reason.unwrap_or(""));
+                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
                             if index == self.palette_cursor && (first || up || down || r.changed()) {
                                 response.scroll_to_me(None);
                             }
@@ -3980,32 +3943,6 @@ impl NodesApp {
             Fit => {
                 self.canvas.fit_requested = true;
                 self.fit_preview();
-            }
-            ViewTop => self.viewport.set_view("top"),
-            ViewFront => self.viewport.set_view("front"),
-            ViewRight => self.viewport.set_view("right"),
-            ViewIso => self.viewport.set_view("iso"),
-            WireframeToggle => self.viewport.wireframe = !self.viewport.wireframe,
-            GridToggle => {
-                self.canvas.hide_grid = !self.canvas.hide_grid;
-                let line = if self.canvas.hide_grid {
-                    "grid=off"
-                } else {
-                    "grid=on"
-                };
-                if let Err(e) = ui_polish::save_setting_line(line) {
-                    self.notify(e, true);
-                }
-            }
-            SnapToggle => self.toggle_snap(),
-            ThemeNext => {
-                let modes = theme::Mode::ALL;
-                let current = modes
-                    .iter()
-                    .position(|mode| *mode == self.theme_mode)
-                    .unwrap_or(0);
-                let next = modes[(current + 1) % modes.len()];
-                self.set_theme(next, ctx);
             }
         }
     }
@@ -4131,6 +4068,10 @@ impl NodesApp {
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
             ToggleSnap => self.toggle_snap(),
+            ViewTop => self.viewport.set_view("top"),
+            ViewFront => self.viewport.set_view("front"),
+            ViewRight => self.viewport.set_view("right"),
+            ViewIso => self.viewport.set_view("iso"),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
                 if self.focus_mode {

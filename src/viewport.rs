@@ -1178,11 +1178,6 @@ impl Viewport {
         self.first_fit = self.scene.bounds.is_none();
     }
 
-    /// Whether a shape is on screen (the scene has bounds).
-    pub fn has_shape(&self) -> bool {
-        self.scene.bounds.is_some()
-    }
-
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
         self.empty_box_press = None;

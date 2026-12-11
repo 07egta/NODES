@@ -567,25 +567,10 @@ pub enum PaletteCommand {
     Shortcuts,
     Diagnostics,
     Fit,
-    ViewTop,
-    ViewFront,
-    ViewRight,
-    ViewIso,
-    WireframeToggle,
-    GridToggle,
-    SnapToggle,
-    ThemeNext,
-}
-
-/// What the app holds right now, used to explain why a command cannot run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CommandState {
-    pub has_selection: bool,
-    pub has_shape: bool,
 }
 
 impl PaletteCommand {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 11] = [
         Self::New,
         Self::Open,
         Self::Save,
@@ -597,40 +582,7 @@ impl PaletteCommand {
         Self::Shortcuts,
         Self::Diagnostics,
         Self::Fit,
-        Self::ViewTop,
-        Self::ViewFront,
-        Self::ViewRight,
-        Self::ViewIso,
-        Self::WireframeToggle,
-        Self::GridToggle,
-        Self::SnapToggle,
-        Self::ThemeNext,
     ];
-
-    /// Keyboard shortcut shown beside the command, if the app has one.
-    pub fn shortcut(self) -> Option<&'static str> {
-        match self {
-            Self::Save => Some("Ctrl+S"),
-            Self::SaveAs => Some("Ctrl+Shift+S"),
-            Self::Open => Some("Ctrl+O"),
-            Self::Help => Some("F1"),
-            Self::Shortcuts => Some("?"),
-            Self::Fit => Some("F"),
-            Self::SnapToggle => Some("Ctrl+Shift+G"),
-            _ => None,
-        }
-    }
-
-    /// Why the command cannot run now. `None` means it can.
-    pub fn disabled_reason(self, state: CommandState) -> Option<&'static str> {
-        match self {
-            Self::Help if !state.has_selection => Some("ノードを選ぶと使えます"),
-            Self::Export if !state.has_shape => {
-                Some("形がまだありません。出力ノードをつないでください")
-            }
-            _ => None,
-        }
-    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -645,14 +597,6 @@ impl PaletteCommand {
             Self::Shortcuts => "キー操作一覧",
             Self::Diagnostics => "診断と処理時間",
             Self::Fit => "全体表示",
-            Self::ViewTop => "視点を上にする",
-            Self::ViewFront => "視点を正面にする",
-            Self::ViewRight => "視点を右にする",
-            Self::ViewIso => "斜めの視点にする",
-            Self::WireframeToggle => "ワイヤー表示を切り替える",
-            Self::GridToggle => "グリッドの表示を切り替える",
-            Self::SnapToggle => "格子への吸着を切り替える",
-            Self::ThemeNext => "テーマを切り替える",
         }
     }
 
@@ -669,14 +613,6 @@ impl PaletteCommand {
             Self::Shortcuts => "shortcuts keyboard ショートカット",
             Self::Diagnostics => "diagnostics errors エラー 原因 診断",
             Self::Fit => "fit zoom 全体 ズーム",
-            Self::ViewTop => "view top 上 うえ 平面 視点",
-            Self::ViewFront => "view front 正面 前 しょうめん 視点",
-            Self::ViewRight => "view right 右 横 みぎ 視点",
-            Self::ViewIso => "view iso 斜め ななめ 等角 視点",
-            Self::WireframeToggle => "wireframe ワイヤー 線 表示",
-            Self::GridToggle => "grid グリッド 格子 表示",
-            Self::SnapToggle => "snap 吸着 スナップ 格子 グリッド",
-            Self::ThemeNext => "theme テーマ 配色 ダーク ライト",
         }
     }
 }
@@ -1147,10 +1083,6 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "ホイール",
         "キャンバスの拡大・縮小（トラックパッド設定では2本指で移動）",
     ),
-    (
-        "Ctrl+Shift+P",
-        "アプリの操作を名前で検索（ノード検索とは別）",
-    ),
     ("3D: 左ドラッグ / Shift+ドラッグ", "回転 / 移動"),
     (
         "3D: Alt+ドラッグ（左→右 / 右→左）",
@@ -1548,40 +1480,6 @@ mod tests {
             assert_eq!(rank_commands(query).unwrap().first(), Some(&expected));
         }
         assert!(rank_commands(">sv").unwrap().is_empty());
-    }
-
-    #[test]
-    fn command_search_finds_app_operations_by_japanese_and_english_names() {
-        use PaletteCommand::*;
-        for (query, expected) in [
-            (">正面", ViewFront),
-            (">front", ViewFront),
-            (">top", ViewTop),
-            (">斜め", ViewIso),
-            (">snap", SnapToggle),
-            (">テーマ", ThemeNext),
-        ] {
-            let found = rank_commands(query).unwrap();
-            assert_eq!(found.first(), Some(&expected), "query {query}");
-        }
-        assert!(rank_commands(">グリッド").unwrap().contains(&GridToggle));
-        assert_eq!(SnapToggle.shortcut(), Some("Ctrl+Shift+G"));
-        assert_eq!(GridToggle.shortcut(), None);
-    }
-
-    #[test]
-    fn command_search_explains_disabled_commands() {
-        use PaletteCommand::*;
-        let empty = CommandState::default();
-        assert!(Help.disabled_reason(empty).is_some());
-        assert!(Export.disabled_reason(empty).is_some());
-        assert!(Fit.disabled_reason(empty).is_none());
-        let ready = CommandState {
-            has_selection: true,
-            has_shape: true,
-        };
-        assert!(Help.disabled_reason(ready).is_none());
-        assert!(Export.disabled_reason(ready).is_none());
     }
 
     #[test]
