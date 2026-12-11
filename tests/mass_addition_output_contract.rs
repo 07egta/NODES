@@ -89,7 +89,9 @@ fn both_adapters_preserve_paths_after_native_round_trip() {
         (r, NodeKind::MassAddition),
         (pr, NodeKind::MathMassAddition),
     ] {
-        graph.connect(source, id, kind.spec().inputs[0].key).unwrap();
+        graph
+            .connect(source, id, kind.spec().inputs[0].key)
+            .unwrap();
     }
     let bytes = serde_json::to_vec(&Project::new("Mass Addition output pair", graph)).unwrap();
     let graph = persistence::decode_project(&bytes).unwrap().graph;
