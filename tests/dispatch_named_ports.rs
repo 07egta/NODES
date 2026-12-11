@@ -156,7 +156,9 @@ fn node_preview_visibility_does_not_mutate_named_dispatch_port_results() {
     };
     let requested = [a, b];
     let mut evaluator = PortEvaluator::default();
-    let before = evaluator.evaluate(&document, &requested, &|| false).unwrap();
+    let before = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
     let a_before = path_bits(before.outputs[&a].as_ref().unwrap());
     let b_before = path_bits(before.outputs[&b].as_ref().unwrap());
     assert_eq!(
@@ -171,14 +173,18 @@ fn node_preview_visibility_does_not_mutate_named_dispatch_port_results() {
     // The legacy preview flag is node-wide, not a per-PortRef selector.
     // Neither that flag nor the downstream wire contract changes calculation.
     document.project.graph.node_mut(dispatch).unwrap().preview = false;
-    let hidden = evaluator.evaluate(&document, &requested, &|| false).unwrap();
+    let hidden = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
     assert_eq!(path_bits(hidden.outputs[&a].as_ref().unwrap()), a_before);
     assert_eq!(path_bits(hidden.outputs[&b].as_ref().unwrap()), b_before);
     assert!(hidden.timings[&a].cached);
     assert!(hidden.timings[&b].cached);
 
     document.project.graph.node_mut(dispatch).unwrap().preview = true;
-    let restored = evaluator.evaluate(&document, &requested, &|| false).unwrap();
+    let restored = evaluator
+        .evaluate(&document, &requested, &|| false)
+        .unwrap();
     assert_eq!(path_bits(restored.outputs[&a].as_ref().unwrap()), a_before);
     assert_eq!(path_bits(restored.outputs[&b].as_ref().unwrap()), b_before);
     assert_eq!(document.wires.len(), 3);

@@ -684,7 +684,10 @@ fn node_preview_toggle_mixed_selection_reuses_completed_evaluation() {
     assert!(test.app.project.graph.node(output).unwrap().preview);
     let showing = test.app.previews().unwrap();
     assert_eq!(
-        showing.iter().map(|item| item.node_id).collect::<BTreeSet<_>>(),
+        showing
+            .iter()
+            .map(|item| item.node_id)
+            .collect::<BTreeSet<_>>(),
         selection,
     );
     assert!(showing.iter().all(|item| item.selected));
@@ -708,7 +711,10 @@ fn node_preview_toggle_mixed_selection_reuses_completed_evaluation() {
     assert_eq!(test.app.revision, revision);
     assert_eq!(test.app.result_revision, result_revision);
     assert_eq!(test.app.evaluation_serial, serial);
-    assert_eq!(test.app.evaluation.as_ref().unwrap().outputs.len(), output_count);
+    assert_eq!(
+        test.app.evaluation.as_ref().unwrap().outputs.len(),
+        output_count
+    );
     assert!(Arc::ptr_eq(&original_mesh, &test.mesh()));
     assert!(!test.app.pending_compute);
     assert!(!test.app.dirty);
@@ -740,8 +746,18 @@ fn node_preview_toggle_multiple_output_nodes_keep_results_and_mode_contracts() {
     for node in &mut test.app.project.graph.nodes {
         node.preview = false;
     }
-    test.app.project.graph.node_mut(test.output).unwrap().preview = true;
-    test.app.project.graph.node_mut(other_output).unwrap().preview = true;
+    test.app
+        .project
+        .graph
+        .node_mut(test.output)
+        .unwrap()
+        .preview = true;
+    test.app
+        .project
+        .graph
+        .node_mut(other_output)
+        .unwrap()
+        .preview = true;
     test.app.canvas.select_only(test.output);
     test.app.preview_mode = 2;
     let output_a = test.output;
@@ -770,7 +786,10 @@ fn node_preview_toggle_multiple_output_nodes_keep_results_and_mode_contracts() {
     test.app.preview_mode = 0;
     let complete = test.app.previews().unwrap();
     assert_eq!(
-        complete.iter().map(|item| item.node_id).collect::<BTreeSet<_>>(),
+        complete
+            .iter()
+            .map(|item| item.node_id)
+            .collect::<BTreeSet<_>>(),
         BTreeSet::from([output_a, other_output]),
     );
 
