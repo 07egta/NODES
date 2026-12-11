@@ -82,8 +82,8 @@ pub(crate) struct MeshMemo {
 /// Meshes a [`MeshMemo`] keeps at most (the oldest goes first).
 const MEMO_MESHES: usize = 4;
 
-/// Work budget for reading every boundary of a candidate exact planar face. Exhausting it
-/// makes [`Body::certified_planar_area`] decline, so the caller keeps its measured area.
+/// Shared work budget for projecting and validating the face boundaries of a planar body.
+/// Exhausting it declines both the area and the area centroid certificates.
 const PLANAR_AREA_WORK: usize = 4_000_000;
 /// Most native boundary edges, loops and projected segments one certified area may read.
 const PLANAR_AREA_MAX_EDGES: usize = 200_000;
@@ -685,20 +685,67 @@ fn point_in_polygon(poly: &[Vec2], p: Vec2, stop: &dyn Fn() -> bool) -> Option<b
     Some(inside)
 }
 
+/// Choose finer outline subdivisions only where the display sampler's radius floor
+/// exceeds the face tolerance. Never clamp to a count that cannot prove this bound.
+fn validity_segment_points(seg: &solidcraft_geom::Seg2, tol: f64) -> Option<usize> {
+    match *seg {
+        solidcraft_geom::Seg2::Line { .. } => Some(1),
+        solidcraft_geom::Seg2::Arc { center, radius, start, sweep } => {
+            if !radius.is_finite() || radius <= 0.0 {
+                return None;
+            }
+            if radius * 1e-6 <= tol {
+                return Some(seg.polyline_len(tol).saturating_sub(1));
+            }
+            let tau = std::f64::consts::TAU;
+            if !start.is_finite() || start.abs() > 2.0 * tau || !sweep.is_finite() || sweep == 0.0 || sweep.abs() > tau {
+                return None;
+            }
+            // Leave separate room for evaluation roundoff and non-identical
+            // endpoints. The input to trigonometry is within three revolutions.
+            let scale = center.x.abs().max(center.y.abs()).max(radius);
+            if !center.x.is_finite() || !center.y.is_finite() || scale * (256.0 * f64::EPSILON) > tol * 0.125 {
+                return None;
+            }
+            // A circular chord's sagitta is <= R * (|sweep| / n)^2 / 8.
+            // Target tol/8, leaving another tol/8 as numerical headroom.
+            let count = (sweep.abs() * (radius.sqrt() / tol.sqrt())).ceil().max(2.0);
+            if !count.is_finite() || count > 4096.0 {
+                return None;
+            }
+            Some(count as usize)
+        }
+        _ => None,
+    }
+}
+
 /// A bounded validity outline: one point at each segment start, with arcs sampled within `tol`.
-/// `Seg2::polyline_len` is the same sample count `Seg2::polyline` uses, so this path does not
-/// duplicate the sampling formula. The point budget is checked before allocation; cancellation
-/// is checked during construction.
+/// Check the point budget before allocating. Protect the finer path from joined
+/// seams whose gap would otherwise dominate the sagitta bound.
 fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usize, stop: &dyn Fn() -> bool) -> Option<Vec<Vec2>> {
+    let mut needs_join_guard = false;
+    for (k, seg) in loop_.segs.iter().enumerate() {
+        if k % 256 == 0 && stop() {
+            return None;
+        }
+        if let solidcraft_geom::Seg2::Arc { radius, .. } = *seg {
+            needs_join_guard |= radius * 1e-6 > tol;
+        }
+    }
     let mut needed = 0usize;
     for (k, seg) in loop_.segs.iter().enumerate() {
         if k % 256 == 0 && stop() {
             return None;
         }
-        let count = match *seg {
-            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
-            _ => return None,
-        };
+        let count = validity_segment_points(seg, tol)?;
+        if needs_join_guard {
+            let end = seg.point_at(1.0);
+            let next = loop_.segs[(k + 1) % loop_.segs.len()].point_at(0.0);
+            let gap = (end.x - next.x).hypot(end.y - next.y);
+            if !gap.is_finite() || gap > tol * 0.25 {
+                return None;
+            }
+        }
         needed = needed.checked_add(count)?;
         if needed > PLANAR_AREA_MAX_POINTS {
             return None;
@@ -713,10 +760,7 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
         if k % 256 == 0 && stop() {
             return None;
         }
-        let n = match *seg {
-            solidcraft_geom::Seg2::Line { .. } | solidcraft_geom::Seg2::Arc { .. } => seg.polyline_len(tol).saturating_sub(1),
-            _ => return None,
-        };
+        let n = validity_segment_points(seg, tol)?;
         for i in 0..n {
             if i % 256 == 0 && stop() {
                 return None;
@@ -732,17 +776,7 @@ fn validity_polyline(loop_: &solidcraft_geom::Loop2, tol: f64, points: &mut usiz
 /// so an uncertain or self-intersecting outline keeps the caller's measured area. `work` and
 /// `PLANAR_AREA_MAX_POINTS` bound the validity walk; `stop` cancels it at each stage.
 fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64, work: &mut usize, stop: &dyn Fn() -> bool) -> Option<f64> {
-    if loops.is_empty() || loops.len() != areas.len() || stop() {
-        return None;
-    }
-    // `Loop2::polyline` samples an arc at no finer than one millionth of its radius. A larger
-    // radius would make that validity outline coarser than the projection tolerance, so decline
-    // instead of certifying intersections from an approximation that can miss a crossing.
-    let arcs_are_resolvable = loops.iter().flat_map(|l| &l.segs).all(|s| match *s {
-        solidcraft_geom::Seg2::Arc { radius, .. } => radius.is_finite() && radius > 0.0 && radius * 1e-6 <= tol,
-        _ => true,
-    });
-    if !arcs_are_resolvable {
+    if loops.is_empty() || loops.len() != areas.len() || !tol.is_finite() || tol <= 0.0 || stop() {
         return None;
     }
     let guard = (tol * 2.0).max(1e-9);
@@ -951,6 +985,37 @@ fn certified_loop_area(loops: &[solidcraft_geom::Loop2], areas: &[f64], tol: f64
     }
     let area = outer_area.abs() - holes;
     (area.is_finite() && area > 0.0).then_some(area)
+}
+
+/// Signed first moment of the certified face, in a chart anchored on its outer loop.
+fn planar_first_moment(loops: &[solidcraft_geom::Loop2], origin: Vec2, stop: &dyn Fn() -> bool) -> Option<Vec2> {
+    use solidcraft_geom::Seg2;
+
+    let mut moment = Vec2::ZERO;
+    for seg in loops.iter().flat_map(|loop_| &loop_.segs) {
+        if stop() {
+            return None;
+        }
+        // Green's integral ⅓∮p (x dy − y dx) along the chord gives the moment of
+        // the signed triangle from the chart origin to the two endpoints.
+        let a = seg.start() - origin;
+        let b = seg.end() - origin;
+        moment += (a + b) * (a.cross(b) / 6.0);
+        match *seg {
+            Seg2::Line { .. } => {}
+            Seg2::Arc { center, radius, start, sweep } => {
+                // Between chord and arc, subtract the center triangle from the sector.
+                // The area is signed by the sweep, as is the radial first moment.
+                let area = 0.5 * radius * radius * (sweep - sweep.sin());
+                let half = sweep * 0.5;
+                let (sin, cos) = (start + half).sin_cos();
+                let radial_moment = (2.0 / 3.0) * (radius * half.sin()).powi(3);
+                moment += (center - origin) * area + Vec2::new(cos, sin) * radial_moment;
+            }
+            _ => return None,
+        }
+    }
+    moment.is_finite().then_some(moment)
 }
 
 impl Body {
@@ -2021,7 +2086,7 @@ impl Body {
         .unwrap_or_else(|_| none())
     }
 
-    /// Certified surface area of a body whose every face is a plane whose native boundaries
+    /// Certified surface area of an open or closed body whose every face is a plane whose native boundaries
     /// `prism_curve::projected` reads as straight lines and circular arcs under a machine-scale
     /// bound derived from the body size plus the face plane's origin (not the body-scale
     /// modelling tolerance). Each face's wires are projected into its own plane; when the first
@@ -2031,17 +2096,55 @@ impl Body {
     /// was geometrically exact. A face whose boundary extends far beyond both the body size and
     /// its plane origin may decline conservatively. `None` when any face is curved, has a
     /// free-form trim, has an open, self-intersecting or otherwise invalid boundary, when the
-    /// work limit is reached or when `stop` asks to cancel: callers keep their existing
-    /// tessellated area in that case.
+    /// work limit is reached or when `stop` asks to cancel. This method does not supply a
+    /// tessellated fallback.
     ///
     /// `stop` is checked before each face, wire and edge and throughout the outline validation.
     /// One `prism_curve::projected` edge read is bounded by the shared work budget rather than
     /// interrupted immediately.
     pub fn certified_planar_area(&self, stop: &dyn Fn() -> bool) -> Option<f64> {
+        let mut total = 0.0;
+        self.certified_planar_faces(stop, |_, _, signed_area| {
+            total += signed_area.abs();
+            total.is_finite().then_some(())
+        })?;
+        Some(total)
+    }
+
+    /// Area-weighted 3D centroid of the surface, for open or closed bodies meeting the
+    /// boundary and work limits of [`Self::certified_planar_area`]. A closed body's result
+    /// is still its surface centroid; this method does not measure volume. Returns `None`
+    /// on failed certification, cancellation or non-finite moments.
+    pub fn certified_planar_area_centroid(&self, stop: &dyn Fn() -> bool) -> Option<Vec3> {
+        let mut reference = None;
+        let mut total = 0.0;
+        let mut moment = Vec3::ZERO;
+        self.certified_planar_faces(stop, |plane, loops, signed_area| {
+            let origin = loops[0].segs[0].start();
+            let anchor = plane.to_world(origin);
+            let reference = *reference.get_or_insert(anchor);
+            let area = signed_area.abs();
+            let local_moment = planar_first_moment(loops, origin, stop)?;
+            // Accumulate about the first face's anchor so position in world space does
+            // not dominate the moments. Orient every face by its outer wire's sign.
+            moment += (anchor - reference) * area + plane.dir_to_world(local_moment) * signed_area.signum();
+            total += area;
+            (moment.is_finite() && total.is_finite()).then_some(())
+        })?;
+        let centroid = reference? + moment / total;
+        centroid.is_finite().then_some(centroid)
+    }
+
+    /// Visit only certified faces, passing the net area with the orientation of the outer loop.
+    fn certified_planar_faces(
+        &self,
+        stop: &dyn Fn() -> bool,
+        mut visit: impl FnMut(&solidcraft_geom::Plane, &[solidcraft_geom::Loop2], f64) -> Option<()>,
+    ) -> Option<()> {
         if self.is_mesh() {
             return None;
         }
-        guard("certified planar area", || {
+        guard("certified planar faces", || {
             // Reject a curved face before projecting or validating any other face: a body that
             // cannot be certified should not pay for the planar work first.
             let mut face_count = 0usize;
@@ -2066,7 +2169,6 @@ impl Body {
             // the face plane origin, so a visibly bowed free-form edge is not certified as
             // straight.
             let validation_tol = (size * 1e-7).max(1e-9) * 10.0;
-            let mut total = 0.0;
             for face in self.solid.face_iter() {
                 if stop() {
                     return Ok(None);
@@ -2144,12 +2246,11 @@ impl Body {
                 let Some(area) = certified_loop_area(&face_loops, &areas, validation_tol, &mut work, stop) else {
                     return Ok(None);
                 };
-                total += area;
-                if !total.is_finite() {
+                if visit(&plane, &face_loops, areas[0].signum() * area).is_none() {
                     return Ok(None);
                 }
             }
-            Ok((total.is_finite() && total >= 0.0).then_some(total))
+            Ok(Some(()))
         })
         .ok()
         .flatten()
