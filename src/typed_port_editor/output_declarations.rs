@@ -250,5 +250,4 @@ mod tests {
         assert_order(&opened, &["A · データ · 未接続", "B · データ · 未接続"]);
         assert_eq!(doc.encode().unwrap(), before);
     }
-
 }
