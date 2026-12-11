@@ -16,7 +16,8 @@ impl FixtureDir {
     fn new() -> Self {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "nodes-mixed-bake-roundtrip-{}-{id}", std::process::id()
+            "nodes-mixed-bake-roundtrip-{}-{id}",
+            std::process::id()
         ));
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -46,18 +47,30 @@ fn document() -> (Project, NodeId, NodeId, NodeId, NodeId) {
     let downstream = graph.add(NodeKind::Add, [330., 130.]).unwrap();
     let shape = graph.add(NodeKind::Box, [10., 240.]).unwrap();
 
-    graph.node_mut(source).unwrap().params.insert("value".into(), 7.);
+    graph
+        .node_mut(source)
+        .unwrap()
+        .params
+        .insert("value".into(), 7.);
     graph.node_mut(live).unwrap().params.insert("b".into(), 2.);
-    graph.node_mut(downstream).unwrap().params.insert("b".into(), 5.);
+    graph
+        .node_mut(downstream)
+        .unwrap()
+        .params
+        .insert("b".into(), 5.);
     graph.connect(source, live, "a").unwrap();
     graph.connect(source, fixed, "a").unwrap();
     graph.connect(fixed, downstream, "a").unwrap();
 
     // Fixed node keeps a cut-wire provenance, while other branches stay live.
-    graph.bake_node(fixed, &Tree::single(Value::Number(19.))).unwrap();
+    graph
+        .bake_node(fixed, &Tree::single(Value::Number(19.)))
+        .unwrap();
     // Fixed geometric output is represented as a node value, NOT a normal CAD
     // scene object. Do not treat this as independent CAD object persistence.
-    graph.bake_node(shape, &Tree::single(Value::Mesh(Arc::new(mesh())))).unwrap();
+    graph
+        .bake_node(shape, &Tree::single(Value::Mesh(Arc::new(mesh()))))
+        .unwrap();
     graph.node_mut(fixed).unwrap().name = "固定値_日本語".into();
     graph.node_mut(shape).unwrap().name = "固定メッシュ_日本語".into();
 
@@ -88,11 +101,27 @@ fn supported_mixed_graph_and_fixed_shape_survive_two_real_file_reopens() {
         current = persistence::load(&path).unwrap();
         assert_eq!(current, original);
         assert_eq!(current.graph.node(fixed).unwrap().inputs.len(), 0);
-        assert_eq!(current.graph.node(fixed).unwrap().baked.as_ref().unwrap().inputs["a"], source);
+        assert_eq!(
+            current
+                .graph
+                .node(fixed)
+                .unwrap()
+                .baked
+                .as_ref()
+                .unwrap()
+                .inputs["a"],
+            source
+        );
         assert_eq!(current.graph.node(downstream).unwrap().inputs["a"], fixed);
         assert_eq!(evaluated(&current, fixed), Tree::single(Value::Number(19.)));
-        assert_eq!(evaluated(&current, downstream), Tree::single(Value::Number(24.)));
-        assert_eq!(evaluated(&current, shape), Tree::single(Value::Mesh(Arc::new(mesh()))));
+        assert_eq!(
+            evaluated(&current, downstream),
+            Tree::single(Value::Number(24.))
+        );
+        assert_eq!(
+            evaluated(&current, shape),
+            Tree::single(Value::Mesh(Arc::new(mesh())))
+        );
     }
     // The saved source must retain live references, not be implicitly unbaked.
     assert_eq!(current.graph.node(source).unwrap().baked, None);
@@ -115,9 +144,18 @@ fn after_reopen_unbake_restores_only_the_cut_links_and_preserves_live_branch() {
     let reloaded = persistence::load(&second).unwrap();
     assert_eq!(reloaded, reopened);
     assert_eq!(reloaded.graph.node(fixed).unwrap().inputs["a"], source);
-    assert_eq!(evaluated(&reloaded, fixed), Tree::single(Value::Number(17.)));
-    assert_eq!(evaluated(&reloaded, downstream), Tree::single(Value::Number(22.)));
-    assert_eq!(evaluated(&reloaded, shape), Tree::single(Value::Mesh(Arc::new(mesh()))));
+    assert_eq!(
+        evaluated(&reloaded, fixed),
+        Tree::single(Value::Number(17.))
+    );
+    assert_eq!(
+        evaluated(&reloaded, downstream),
+        Tree::single(Value::Number(22.))
+    );
+    assert_eq!(
+        evaluated(&reloaded, shape),
+        Tree::single(Value::Mesh(Arc::new(mesh())))
+    );
 }
 
 #[test]
@@ -140,7 +178,10 @@ fn unsupported_native_cad_scene_is_rejected_without_rewriting_existing_work() {
     fs::write(&path, &foreign_bytes).unwrap();
     // Unknown document fields are not silently discarded as an apparent success.
     let error = persistence::load(&path).unwrap_err();
-    assert!(error.contains("cad_scene") || error.contains("unknown field"), "{error}");
+    assert!(
+        error.contains("cad_scene") || error.contains("unknown field"),
+        "{error}"
+    );
     assert_eq!(fs::read(&path).unwrap(), foreign_bytes);
     assert_ne!(fs::read(&path).unwrap(), baseline);
     // The original, supported document still round-trips independently.
