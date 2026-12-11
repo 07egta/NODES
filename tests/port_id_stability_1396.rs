@@ -112,7 +112,8 @@ fn renamed_reordered_presentation_and_regenerated_document_keep_exact_routes() {
         })
         .collect();
     let mut doc = PortProject::from_legacy(Project::new("port identity", graph)).unwrap();
-    doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
+    doc.connect(PortRef::primary(list), dispatch, "list")
+        .unwrap();
     doc.connect(PortRef::primary(pattern), dispatch, "pattern")
         .unwrap();
     let mut session = PortSession::open_tagged(&doc.encode().unwrap()).unwrap();
