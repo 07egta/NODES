@@ -2,6 +2,8 @@
 mod app;
 mod cage_edit;
 mod canvas;
+mod command_palette;
+mod control_panel;
 mod data_view;
 mod diagnostics_ui;
 mod file_picker;
@@ -13,6 +15,7 @@ mod melt;
 mod node_icons;
 mod node_icons_pm;
 mod node_shelf;
+mod port_inspector;
 mod script_ui;
 mod sketch_ui;
 mod startup;
@@ -20,6 +23,7 @@ mod stl_export_ui;
 mod text_ui;
 mod theme;
 mod tutorial;
+mod typed_port_editor;
 mod ui_polish;
 mod ui_profile;
 mod viewport;
@@ -114,6 +118,18 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if command == Some("--edit-ports") {
+        if args.len() != 2 {
+            startup::fail("Usage: NODES --edit-ports PROJECT.morph");
+        }
+        return typed_port_editor::launch(Path::new(&args[1]), icon());
+    }
+    if command == Some("--inspect-ports") {
+        if args.len() != 2 {
+            startup::fail("Usage: NODES --inspect-ports PROJECT.morph");
+        }
+        return port_inspector::launch(Path::new(&args[1]), icon());
+    }
     if command == Some("--startup-check") {
         if args.len() != 2 {
             startup::fail("Usage: --startup-check NEW_REPORT_DIRECTORY");
@@ -149,8 +165,8 @@ fn main() -> eframe::Result<()> {
                 eprintln!("Usage: --ui-profile new-report.json");
                 std::process::exit(2);
             };
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") || path.exists() {
-                eprintln!("UI profile needs a new .json output path");
+            if let Err(error) = ui_profile::validate_destination(&path) {
+                eprintln!("{error}");
                 std::process::exit(2);
             }
             gui_args.drain(index..=index + 1);

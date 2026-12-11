@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+mod certified_quadratic_length;
 mod high_order;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
@@ -17,6 +18,7 @@ pub const MAX_DEGREE: usize = 12;
 pub const MAX_CONTROLS: usize = 8193;
 pub const MAX_PREVIEW: usize = 4096;
 const MAX_QUAD_WORK: usize = 200_000;
+const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
 
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -315,6 +317,70 @@ impl NurbsCurve {
             periodic: false,
         })
     }
+    // In a clamped, unweighted cubic with exactly one interior knot, an
+    // exact floating-point Boehm insertion witness can distinguish a smooth
+    // subdivided cubic from an actual third-derivative break. Comparing jets
+    // alone amplifies control rounding by the inverse cube of a short span.
+    // Never relax the jet tolerance: accept this fallback only when a single
+    // cubic regenerates all three interior controls by the same insert mix.
+    fn cubic_insertion_witness(&self, k: f64) -> Option<Self> {
+        let [a, b] = self.domain();
+        if self.periodic
+            || self.degree != 3
+            || self.h.len() != 5
+            || self.knots[..4] != [a; 4]
+            || self.knots[4] != k
+            || self.knots[5..] != [b; 4]
+            || self.h.iter().any(|h| h[3] != 1.)
+        {
+            return None;
+        }
+        let t = (k - a) / (b - a);
+        if !(t > 0. && t < 1.) {
+            return None;
+        }
+        let s = 1. - t;
+        // Inversion can land a few representable values away due to rounding.
+        // The search is bounded, and a candidate always needs exact replay.
+        let near = |x: f64| {
+            let mut low = x;
+            let mut high = x;
+            std::iter::once(x).chain((0..4).flat_map(move |_| {
+                low = low.next_down();
+                high = high.next_up();
+                [low, high]
+            }))
+        };
+        let mut h = [self.h[0], [0., 0., 0., 1.], [0., 0., 0., 1.], self.h[4]];
+        for axis in [0, 1, 2] {
+            let [p0, q1, q2, q3, p3] = std::array::from_fn(|i| self.h[i][axis]);
+            let blend = |x, y| mix([x; 4], [y; 4], t)[0];
+            let matches = |x, y, expected: f64| blend(x, y).to_bits() == expected.to_bits();
+            let solve = if t >= s {
+                near((q1 - s * p0) / t).find_map(|x| {
+                    (x.is_finite() && matches(p0, x, q1)).then_some(())?;
+                    near((q2 - s * x) / t)
+                        .find(|&y| y.is_finite() && matches(x, y, q2) && matches(y, p3, q3))
+                        .map(|y| (x, y))
+                })
+            } else {
+                near((q3 - t * p3) / s).find_map(|y| {
+                    (y.is_finite() && matches(y, p3, q3)).then_some(())?;
+                    near((q2 - t * y) / s)
+                        .find(|&x| x.is_finite() && matches(p0, x, q1) && matches(x, y, q2))
+                        .map(|x| (x, y))
+                })
+            }?;
+            (h[1][axis], h[2][axis]) = solve;
+        }
+        Some(Self {
+            degree: 3,
+            knots: [a; 4].into_iter().chain([b; 4]).collect(),
+            h: Vec::from(h),
+            periodic: false,
+        })
+    }
+
     /// Global chord-length interpolation, using averaged clamped knots and partial pivoting.
     /// Bounded dense solve; no implicit degree reduction.
     pub fn interpolate(points: &[Point3], degree: usize, cancel: &dyn Fn() -> bool) -> R<Self> {
@@ -437,6 +503,81 @@ pub struct CurveGeometry {
     basis: Arc<Basis>,
     interval: [f64; 2],
 }
+// Exact addition via an error-free transform with finite binary64 operations.
+fn exact_reparam_sum(a: f64, b: f64) -> Option<f64> {
+    let s = a + b;
+    if !s.is_finite() {
+        return None;
+    }
+    let a_virtual = s - b;
+    let b_virtual = s - a_virtual;
+    let residual = (a - a_virtual) + (b - b_virtual);
+    (residual == 0.).then_some(s)
+}
+
+// Exact odd significand and power-of-two exponent of finite binary64,
+// including subnormals. Composing two values uses at most 106 mantissa bits.
+fn reparam_dyadic_parts(x: f64) -> Option<(bool, u64, i32)> {
+    if !x.is_finite() || x == 0. {
+        return None;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let (mantissa, exponent) = if exp == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | (1_u64 << 52), exp - 1075)
+    };
+    let shift = mantissa.trailing_zeros();
+    Some((bits >> 63 != 0, mantissa >> shift, exponent + shift as i32))
+}
+
+struct ExactReparamDivisor {
+    span: f64,
+    mantissa: u64,
+    exponent: i32,
+    power_of_two_scale: Option<f64>,
+}
+
+impl ExactReparamDivisor {
+    fn new(span: f64) -> Option<Self> {
+        let (negative, mantissa, exponent) = reparam_dyadic_parts(span)?;
+        if negative {
+            return None;
+        }
+        // Keep the previous inexpensive path for the ordinary normal
+        // power-of-two reciprocal; the integer proof handles other spans.
+        let scale = (mantissa == 1).then(|| 1. / span);
+        let power_of_two_scale = scale.filter(|s| s.is_normal());
+        Some(Self {
+            span,
+            mantissa,
+            exponent,
+            power_of_two_scale,
+        })
+    }
+
+    fn quotient(&self, offset: f64) -> Option<f64> {
+        if offset == 0. {
+            return Some(offset);
+        }
+        if let Some(scale) = self.power_of_two_scale {
+            let quotient = offset * scale;
+            return (quotient.is_finite() && quotient / scale == offset).then_some(quotient);
+        }
+        let quotient = offset / self.span;
+        let (an, am, ae) = reparam_dyadic_parts(offset)?;
+        let (bn, bm, be) = reparam_dyadic_parts(quotient)?;
+        // Prove q * span == offset without using a rounded floating product
+        // or a floating residual that could underflow to zero.
+        (an == bn
+            && u128::from(am) == u128::from(bm) * u128::from(self.mantissa)
+            && ae == be + self.exponent)
+            .then_some(quotient)
+    }
+}
+
 impl CurveGeometry {
     pub fn nurbs(nurbs: NurbsCurve) -> Self {
         let interval = nurbs.domain();
@@ -450,6 +591,22 @@ impl CurveGeometry {
             Basis::Nurbs(c) => Some(c),
             _ => None,
         }
+    }
+    /// Rebuilds a NURBS geometry on the parameter interval it had when it was fixed
+    /// (「値として固定」, see `baked.rs`). The interval must lie inside the curve's domain.
+    pub fn nurbs_on_interval(nurbs: NurbsCurve, interval: [f64; 2]) -> R<Self> {
+        let d = nurbs.domain();
+        let (lo, hi) = (d[0].min(d[1]), d[0].max(d[1]));
+        let inside = interval
+            .iter()
+            .all(|t| t.is_finite() && *t >= lo - 1e-12 && *t <= hi + 1e-12);
+        if !inside || interval[0] == interval[1] {
+            return Err("固定した曲線の範囲が無効です。".into());
+        }
+        Ok(Self {
+            basis: Arc::new(Basis::Nurbs(nurbs)),
+            interval,
+        })
     }
     pub fn domain(&self) -> [f64; 2] {
         self.interval
@@ -655,10 +812,39 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        unit(self.derivatives(t)?[1])
+        let previous = self.derivatives(t)?[1];
+        if let Basis::Nurbs(curve) = self.basis.as_ref() {
+            // Evaluate the tangent in local homogeneous coordinates. The native
+            // right side deliberately matches the existing trimmed-knot convention.
+            let native = self.native(t)?;
+            let span = self.interval[1] - self.interval[0];
+            if let Ok(jet) = curve.derivative_jet(native, 1, KnotSide::Right)
+                && let Some(d) = jet.get(1)
+                && let Ok(scaled) = checked(scale(*d, span))
+            {
+                return unit(scaled);
+            }
+        }
+        unit(previous)
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
-        let [_, d, dd] = self.derivatives(t)?;
+        let (d, dd) = match self.basis.as_ref() {
+            Basis::Nurbs(curve) => {
+                // Differentiate in local homogeneous coordinates before dividing
+                // by the weights so translation cannot dominate a small feature.
+                // Curvature is invariant under our affine parameter mapping;
+                // preserve the native right-hand knot convention.
+                let jet = curve.derivative_jet(self.native(t)?, 2, KnotSide::Right)?;
+                let [_, d, dd] = jet.as_slice() else {
+                    return Err("曲率に必要な導関数がありません。".into());
+                };
+                (*d, *dd)
+            }
+            Basis::Helix { .. } => {
+                let [_, d, dd] = self.derivatives(t)?;
+                (d, dd)
+            }
+        };
         let speed = norm(d);
         if speed == 0. || !speed.is_finite() {
             return Err("停留点の曲率は定義できません。".into());
@@ -668,6 +854,162 @@ impl CurveGeometry {
             Ok(k)
         } else {
             Err("曲率が有限ではありません。".into())
+        }
+    }
+    // Recognize an exact native hit or an exact normalized knot whose
+    // native round trip misses. No fuzzy tolerance is applied; adjacent
+    // parameters follow their actual native mapping otherwise.
+    fn torsion_native_knot(&self, t: f64, u: f64, curve: &NurbsCurve) -> R<Option<f64>> {
+        const AMBIGUOUS: &str =
+            "異なるノットが同じ正規化位置に丸められ、ねじれを一意に定義できません。";
+        if !(0. < t && t < 1.) {
+            return Ok(None);
+        }
+        let [a, b] = self.interval;
+        let step = b - a;
+        if step == 0. {
+            return Ok(None);
+        }
+        let knots = curve.knots();
+        let start = knots.partition_point(|&k| k <= a.min(b));
+        let end = knots.partition_point(|&k| k < a.max(b));
+        let active = &knots[start..end];
+        let project = |k| (k - a) / step;
+        let (first, past) = if step > 0. {
+            (
+                active.partition_point(|&k| project(k) < t),
+                active.partition_point(|&k| project(k) <= t),
+            )
+        } else {
+            (
+                active.partition_point(|&k| project(k) > t),
+                active.partition_point(|&k| project(k) >= t),
+            )
+        };
+        let projected = if first < past {
+            let k = active[first];
+            if k != active[past - 1] {
+                return Err(AMBIGUOUS.into());
+            }
+            Some(k)
+        } else {
+            None
+        };
+        let exact = active
+            .get(active.partition_point(|&k| k < u))
+            .copied()
+            .filter(|&k| k == u);
+        if let (Some(left), Some(right)) = (projected, exact)
+            && left != right
+        {
+            return Err(AMBIGUOUS.into());
+        }
+        Ok(projected.or(exact))
+    }
+
+    /// Frenet torsion from the exact curve derivatives, without sampling across knots.
+    ///
+    /// At a trimmed endpoint use the inward limit. At an interior knot the two-sided
+    /// derivatives through order three must agree (within arithmetic rounding).
+    pub fn torsion(&self, t: f64) -> R<f64> {
+        let u = self.native(t)?;
+        let knot = self
+            .as_nurbs()
+            .map(|curve| {
+                self.torsion_native_knot(t, u, curve)
+                    .map(|k| k.map(|k| (curve, k)))
+            })
+            .transpose()?
+            .flatten();
+        let jet = if let Some((curve, k)) = knot {
+            let step = self.interval[1] - self.interval[0];
+            let normalized_jet = |curve: &NurbsCurve, side, step| -> R<Vec<Point3>> {
+                let mut values = curve.derivative_jet(k, 3, side)?;
+                for (order, value) in values.iter_mut().enumerate().skip(1) {
+                    for _ in 0..order {
+                        *value = checked(scale(*value, step))?;
+                    }
+                }
+                Ok(values)
+            };
+            let (before, after) = if step < 0. {
+                (KnotSide::Right, KnotSide::Left)
+            } else {
+                (KnotSide::Left, KnotSide::Right)
+            };
+            let left = normalized_jet(curve, before, step)?;
+            let right = normalized_jet(curve, after, step)?;
+            let continuous = left.iter().zip(&right).skip(1).all(|(a, b)| {
+                let magnitude = a.iter().chain(b).fold(0.0_f64, |m, v| m.max(v.abs()));
+                a.iter()
+                    .zip(b)
+                    .all(|(x, y)| (x - y).abs() <= 256.0 * f64::EPSILON * magnitude)
+            });
+            if continuous {
+                right
+            } else if let Some(witness) = curve.cubic_insertion_witness(k) {
+                // The replay can have multiple representable preimages. Near
+                // zero speed or curvature, one of them can turn control-point
+                // roundoff into a finite but meaningless torsion. In full knot
+                // domain units the guard is independent of trim and direction.
+                let [a, b] = witness.domain();
+                let jet = normalized_jet(&witness, after, b - a)?;
+                let extent = curve
+                    .h
+                    .iter()
+                    .chain(&witness.h)
+                    .flat_map(|h| h[..3].iter())
+                    .fold(0.0_f64, |m, x| m.max(x.abs()));
+                let next = extent.next_up();
+                let ulp = if next.is_finite() {
+                    next - extent
+                } else {
+                    extent - extent.next_down()
+                };
+                // A cubic's first and second derivative amplify individual
+                // control errors by at most 6 and 24, respectively. Use a
+                // conservative margin for several ULPs and jet arithmetic;
+                // this is not an interval certificate for arbitrary inputs.
+                let noise = 2048.0 * ulp;
+                let speed = norm(jet[1]);
+                if !speed.is_finite()
+                    || speed <= noise
+                    || norm(cross(jet[1].map(|x| x / speed), jet[2])) <= noise
+                {
+                    return Err(
+                        "ノット近傍の曲率を十分な精度で確認できないため、ねじれを定義できません。"
+                            .into(),
+                    );
+                }
+                jet
+            } else {
+                return Err(
+                    "ノットで3階までの導関数の連続性を確認できないため、ねじれを定義できません。"
+                        .into(),
+                );
+            }
+        } else {
+            // A representable interior t can round to the exact end of a
+            // trim. In that case use its inward jet, not a span outside it.
+            let jet_t = if u == self.interval[0] {
+                0.
+            } else if u == self.interval[1] {
+                1.
+            } else {
+                t
+            };
+            self.derivative_jet(jet_t, 3, KnotSide::Right)?
+        };
+        let cr = cross(jet[1], jet[2]);
+        let denom = dot(cr, cr);
+        if denom <= f64::MIN_POSITIVE || !denom.is_finite() {
+            return Err("曲率が0の点ではねじれを定義できません。".into());
+        }
+        let tau = dot(cr, jet[3]) / denom;
+        if tau.is_finite() {
+            Ok(tau)
+        } else {
+            Err("ねじれが有限ではありません。".into())
         }
     }
     pub fn closed(&self) -> R<bool> {
@@ -731,18 +1073,81 @@ impl CurveGeometry {
             interval: [self.interval[1], self.interval[0]],
         }
     }
-    /// The same shape with its parameter running over [0, 1] (keeping direction).
-    /// Only the interval changes; the basis is shared.
-    pub fn unit_domain(&self) -> Self {
-        let interval = if self.interval[0] <= self.interval[1] {
-            [0., 1.]
-        } else {
-            [1., 0.]
-        };
-        Self {
-            basis: self.basis.clone(),
-            interval,
+    /// Normalize the actual NURBS clock so exact consumers and legacy saves use
+    /// the same basis. Refuse a remap that cannot preserve all distinct knots.
+    pub fn unit_domain(&self) -> R<Self> {
+        const REFUSED: &str = "この曲線の形状を保ったままパラメータを 0〜1 にできません。";
+        if self.interval == [0., 1.] || self.interval == [1., 0.] {
+            return Ok(self.clone());
         }
+        let n = self.as_nurbs().ok_or(REFUSED)?;
+        if n.periodic() {
+            return Err(REFUSED.into());
+        }
+        let [start, end] = self.interval;
+        let (lo, hi) = (start.min(end), start.max(end));
+        let [basis_lo, basis_hi] = n.domain();
+        if !(lo < hi && basis_lo <= lo && hi <= basis_hi) {
+            return Err(REFUSED.into());
+        }
+        let old = n.knots();
+        // de Boor can subtract outer knots, not just the active basis limits.
+        let span_is_finite = |knots: &[f64]| {
+            knots
+                .first()
+                .zip(knots.last())
+                .is_some_and(|(&a, &b)| (b - a).is_finite())
+        };
+        if !span_is_finite(old) {
+            return Err(REFUSED.into());
+        }
+        let mapped: Vec<f64> = if old.iter().all(|&k| k == lo || k == hi) {
+            // A two-endpoint basis needs only the two exact images, even when
+            // the slope itself would overflow binary64.
+            old.iter().map(|&k| if k == lo { 0. } else { 1. }).collect()
+        } else {
+            let span = exact_reparam_sum(hi, -lo).ok_or(REFUSED)?;
+            let divisor = ExactReparamDivisor::new(span).ok_or(REFUSED)?;
+            old.iter()
+                .map(|&k| {
+                    let shifted = exact_reparam_sum(k, -lo).ok_or(REFUSED)?;
+                    divisor.quotient(shifted).ok_or(REFUSED)
+                })
+                .collect::<Result<_, _>>()?
+        };
+        if !span_is_finite(&mapped)
+            || old
+                .windows(2)
+                .zip(mapped.windows(2))
+                .any(|(a, b)| b[0] > b[1] || (a[0] < a[1]) != (b[0] < b[1]))
+        {
+            return Err(REFUSED.into());
+        }
+        let rebuilt = NurbsCurve::new(n.degree(), n.control_points(), n.weights(), mapped)
+            .map_err(|_| REFUSED)?;
+        if rebuilt.h != n.h {
+            return Err(REFUSED.into());
+        }
+        // Exact knot coordinates are not enough if the existing derivative
+        // evaluator would overflow while building its control polygons.
+        let bad_first = (0..rebuilt.h.len() - 1).any(|i| {
+            rebuilt
+                .first_control(i)
+                .iter()
+                .any(|value| !value.is_finite())
+        });
+        let bad_second = rebuilt.degree() >= 2
+            && (0..rebuilt.h.len() - 2).any(|i| {
+                rebuilt
+                    .second_control(i)
+                    .iter()
+                    .any(|value| !value.is_finite())
+            });
+        if bad_first || bad_second {
+            return Err(REFUSED.into());
+        }
+        let interval = if start < end { [0., 1.] } else { [1., 0.] };
+        Self::nurbs_on_interval(rebuilt, interval).map_err(|_| REFUSED.into())
     }
     pub fn affine(&self, f: impl Fn(Point3) -> Point3) -> R<Self> {
         let basis = match self.basis.as_ref() {
@@ -822,8 +1227,139 @@ impl CurveGeometry {
             })
             .collect()
     }
+    fn clamped_quadratic_basis(&self) -> Option<&NurbsCurve> {
+        let n = self.as_nurbs()?;
+        let [a, b] = n.domain();
+        (n.degree == 2
+            && !n.periodic
+            && n.h.len() == 3
+            && a.is_finite()
+            && b.is_finite()
+            && a < b
+            && n.knots == [a, a, a, b, b, b]
+            && self
+                .interval
+                .iter()
+                .all(|t| t.is_finite() && *t >= a && *t <= b)
+            && self.interval[0] != self.interval[1])
+            .then_some(n)
+    }
+
+    // The quadrature clocks are f64 values in the original knot domain.
+    // With very few distinct floats, nominally different samples can
+    // repeatedly evaluate endpoint derivatives. Reject this bounded case
+    // before evaluating any derivatives.
+    fn has_resolution_limited_quadratic_clock(&self) -> bool {
+        if self.clamped_quadratic_basis().is_none() {
+            return false;
+        }
+        let [start, end] = self.interval;
+        // Trimmed and reversed geometry still samples the active native clock,
+        // even if the original basis has a much wider representable domain.
+        let [a, b] = [start.min(end), start.max(end)];
+        let mut tick = a;
+        for _ in 0..32 {
+            tick = tick.next_up();
+            if tick >= b {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn quadratic_polygon_upper(n: &NurbsCurve) -> Option<f64> {
+        // C = P0 + (1-R0)(P1-P0) + R2(P2-P1) for positive Bernstein weights.
+        // The two coefficients increase from 0 to 1, so the Euclidean curve
+        // length is at most the control polygon length, and thus at most the
+        // sum of coordinate separations below. Any active trim has at most
+        // the full basis length, so this remains a rejection-only bound.
+        // It never substitutes the polygon length as the answer.
+        let mut upper = 0.0_f64;
+        for pair in n.h.windows(2) {
+            let [a, b] = pair else { return None };
+            if !(a[3] > 0. && b[3] > 0. && a[3].is_finite() && b[3].is_finite()) {
+                return None;
+            }
+            for k in 0..3 {
+                let x = a[k] / a[3];
+                let y = b[k] / b[3];
+                if !x.is_finite() || !y.is_finite() {
+                    return None;
+                }
+                let ab = (x.next_up() - y.next_down()).next_up();
+                let ba = (y.next_up() - x.next_down()).next_up();
+                upper = (upper + ab.max(ba)).next_up();
+            }
+        }
+        // Leave room for harmless numerical drift in the legacy estimate.
+        let slack = 1e-9 + upper * 1e-9;
+        let upper = (upper + slack).next_up();
+        upper.is_finite().then_some(upper)
+    }
+
+    fn above_quadratic_polygon_bound(&self, estimated: f64) -> bool {
+        estimated.is_finite()
+            && self
+                .clamped_quadratic_basis()
+                .and_then(Self::quadratic_polygon_upper)
+                .is_some_and(|limit| estimated > limit)
+    }
+
+    fn short_quadratic_scalar_clock_risk(&self, n: &NurbsCurve) -> bool {
+        let [a, b] = self.interval;
+        let span = a.max(b) - a.min(b);
+        let step = (a.next_up() - a)
+            .max(a - a.next_down())
+            .max(b.next_up() - b)
+            .max(b - b.next_down());
+        // Select additional work; only the directed interval certifies length.
+        span.is_finite()
+            && span > 0.
+            && step.is_finite()
+            && Self::quadratic_polygon_upper(n).is_some_and(|upper| upper * (step / span) > 1e-9)
+    }
+
+    /// Scalar only; parameter lookup and curve division retain their tables.
+    pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
+        let previous = self.length_table(cancel).map(|table| table.total());
+        stopped(cancel)?;
+        // Preserve stronger contradictions and the pre-existing short-clock floor.
+        if matches!(&previous, Err(error) if error.as_str() != ARC_NONCONVERGENCE) {
+            return previous;
+        }
+        let Some(n) = self.clamped_quadratic_basis() else {
+            return previous;
+        };
+        if n.h[0][3].min(n.h[2][3]) > 1e-6
+            || (previous.is_ok() && !self.short_quadratic_scalar_clock_risk(n))
+        {
+            return previous;
+        }
+        let [lo, hi] = n.domain();
+        let [a, b] = self.interval;
+        let h = [n.h[0], n.h[1], n.h[2]];
+        let value = certified_quadratic_length::certified_length(
+            h,
+            [lo, hi],
+            [a.min(b), a.max(b)],
+            1e-9,
+            8192,
+            cancel,
+        );
+        stopped(&|| {
+            matches!(
+                &value,
+                Err(certified_quadratic_length::LengthError::Cancelled)
+            ) || cancel()
+        })?;
+        value.or(previous)
+    }
+
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
         stopped(cancel)?;
+        if self.has_resolution_limited_quadratic_clock() {
+            return Err("ノット区間が狭すぎて弧長の精度を確認できません。".into());
+        }
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
             return self.linear_length_table(n, cancel);
         }
@@ -838,8 +1374,167 @@ impl CurveGeometry {
             let whole = self.gauss(w[0], w[1], &mut work)?;
             self.refine([w[0], w[1]], whole, 0, &mut work, &mut table, cancel)?;
         }
+        stopped(cancel)?;
+        if self
+            .as_nurbs()
+            .is_some_and(|n| Self::below_clamped_endpoint_chord(n, self.interval, table.total))
+        {
+            return Err("弧長の推定値が始点と終点の距離より短く、精度を確認できません。".into());
+        }
+        if self.as_nurbs().is_some_and(|n| {
+            Self::below_weighted_quadratic_two_chords(n, self.interval, table.total)
+        }) {
+            return Err("弧長の推定値が途中の点を通る距離より短く、精度を確認できません。".into());
+        }
+        if self.above_quadratic_polygon_bound(table.total) {
+            return Err("弧長の推定値が制御点を結ぶ距離より長く、精度を確認できません。".into());
+        }
         Ok(table)
     }
+
+    /// An internal point is a second chord witness, not an arc estimate.
+    /// Return false if the directed arithmetic cannot settle the inequality.
+    fn below_weighted_quadratic_two_chords(
+        n: &NurbsCurve,
+        interval: [f64; 2],
+        estimate: f64,
+    ) -> bool {
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || n.degree != 2
+            || n.h.len() != 3
+            || n.knots != [lo, lo, lo, hi, hi, hi]
+            || interval[0].min(interval[1]) != lo
+            || interval[0].max(interval[1]) != hi
+            || n.h[0][3].min(n.h[2][3]) > 1e-6
+            || !estimate.is_finite()
+            || estimate < 0.
+        {
+            return false;
+        }
+        type Bound = [f64; 2];
+        fn out(lo: f64, hi: f64) -> Option<Bound> {
+            let q = [lo.next_down(), hi.next_up()];
+            (lo <= hi && q.into_iter().all(f64::is_finite)).then_some(q)
+        }
+        fn positive_ratio(n: Bound, w: Bound) -> Option<Bound> {
+            if w[0] <= 0. {
+                return None;
+            }
+            let q = [n[0] / w[0], n[0] / w[1], n[1] / w[0], n[1] / w[1]];
+            if !q.into_iter().all(f64::is_finite) {
+                return None;
+            }
+            out(
+                q.into_iter().fold(f64::INFINITY, f64::min),
+                q.into_iter().fold(f64::NEG_INFINITY, f64::max),
+            )
+        }
+        fn midpoint_h(h: &[H], k: usize) -> Option<Bound> {
+            let a = out(h[0][k] * 0.25, h[0][k] * 0.25)?;
+            let b = out(h[1][k] * 0.5, h[1][k] * 0.5)?;
+            let c = out(h[2][k] * 0.25, h[2][k] * 0.25)?;
+            let d = out(a[0] + b[0], a[1] + b[1])?;
+            out(d[0] + c[0], d[1] + c[1])
+        }
+        let arithmetic = || -> Option<bool> {
+            let h = &n.h;
+            if !h
+                .iter()
+                .all(|p| p.iter().all(|x| x.is_finite()) && p[3] > 0.)
+            {
+                return None;
+            }
+            // This is the exact relative midpoint of the raw clamped quadratic.
+            // Do not form (lo + hi)/2; rounding may collapse a tiny shifted clock.
+            let mid_w = midpoint_h(h, 3)?;
+            let mut chord_sq = [0_f64; 2];
+            for k in 0..3 {
+                let middle = positive_ratio(midpoint_h(h, k)?, mid_w)?;
+                for (j, i) in [0, 2].into_iter().enumerate() {
+                    let x = h[i][k] / h[i][3];
+                    let p = out(x, x)?;
+                    let sep = (p[0] - middle[1]).max(middle[0] - p[1]).next_down().max(0.);
+                    let sep_sq = sep * sep;
+                    if !sep_sq.is_finite() {
+                        return None;
+                    }
+                    let sum = chord_sq[j] + sep_sq.next_down().max(0.);
+                    if !sum.is_finite() {
+                        return None;
+                    }
+                    chord_sq[j] = sum.next_down().max(0.);
+                }
+            }
+            let [u, v] = chord_sq;
+            const SLACK: f64 = 1e-8;
+            let allow = (SLACK + (SLACK * estimate).next_up()).next_up();
+            let upper = (estimate + allow).next_up();
+            let t_sq = (upper * upper).next_up();
+            let sum = u + v;
+            if !t_sq.is_finite() || !sum.is_finite() {
+                return None;
+            }
+            let sum = sum.next_down().max(0.);
+            if sum > t_sq {
+                return Some(true);
+            }
+            // sqrt(u) + sqrt(v) > upper iff
+            // 2*sqrt(u*v) > upper²-u-v on the remaining branch.
+            let rhs = (t_sq - sum).next_up().max(0.);
+            let rhs_sq = (rhs * rhs).next_up();
+            let uv = u * v;
+            let four = 4. * uv.next_down().max(0.);
+            if !uv.is_finite() || !four.is_finite() || !rhs_sq.is_finite() {
+                return None;
+            }
+            Some(four.next_down().max(0.) > rhs_sq)
+        };
+        arithmetic().unwrap_or(false)
+    }
+
+    /// For a full clamped NURBS the exact endpoint positions of its represented
+    /// curve are the first and last stored homogeneous controls divided by w.
+    /// A chord is a lower bound for length even without monotonicity.
+    fn below_clamped_endpoint_chord(n: &NurbsCurve, [a, b]: [f64; 2], estimate: f64) -> bool {
+        let [lo, hi] = n.domain();
+        if n.periodic
+            || a.min(b) != lo
+            || a.max(b) != hi
+            || n.knots.first() != Some(&lo)
+            || n.knots.last() != Some(&hi)
+            || !estimate.is_finite()
+            || estimate < 0.
+        {
+            return false;
+        }
+        let first = n.h[0];
+        let last = n.h[n.h.len() - 1];
+        let mut lower_sq = 0_f64;
+        for i in 0..3 {
+            let x = first[i] / first[3];
+            let y = last[i] / last[3];
+            if !x.is_finite() || !y.is_finite() {
+                return false;
+            }
+            // Enclose each quotient, then round the interval separation and
+            // its square down. A large stationary coordinate costs no other axis.
+            let sep = (x.next_down() - y.next_up())
+                .max(y.next_down() - x.next_up())
+                .next_down()
+                .max(0.);
+            let sep_sq = (sep * sep).next_down().max(0.);
+            lower_sq = (lower_sq + sep_sq).next_down().max(0.);
+        }
+        // Leave normal quadrature noise within an explicit mm/relative margin.
+        // Compare squared lengths to avoid relying on libm hypot precision.
+        const SLACK: f64 = 1e-8;
+        let allowance = (SLACK + (SLACK * estimate).next_up()).next_up();
+        let upper = (estimate + allowance).next_up();
+        let upper_sq = (upper * upper).next_up();
+        lower_sq.is_finite() && upper_sq.is_finite() && lower_sq > upper_sq
+    }
+
     /// Each degree-one rational span is a straight segment, even when the
     /// parameter speed is extremely uneven. Integrating its speed numerically
     /// can miss almost all its length near a tiny endpoint weight.
@@ -943,7 +1638,7 @@ impl CurveGeometry {
             }
             Ok(())
         } else if depth == 12 {
-            Err("弧長計算が収束しません。曲線を分割してください。".into())
+            Err(ARC_NONCONVERGENCE.into())
         } else {
             self.refine([a, m], left, depth + 1, work, table, cancel)?;
             self.refine([m, b], right, depth + 1, work, table, cancel)
@@ -1029,6 +1724,10 @@ impl CurveGeometry {
     pub fn closest_parameter(&self, p: Point3, cancel: &dyn Fn() -> bool) -> R<f64> {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
+        }
+        if self.has_resolution_limited_quadratic_clock() {
+            stopped(cancel)?;
+            return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
         }
         if let Some(curve) = self.as_nurbs().filter(|curve| curve.degree() == 1) {
             return self.closest_linear_parameter(curve, p, cancel);
@@ -1121,6 +1820,11 @@ impl LengthTable {
                 .mul_add(t, leaf.lo)
                 .clamp(leaf.lo, leaf.hi));
         }
+        if curve.as_nurbs().is_some_and(|spline| spline.degree() == 2)
+            && let Some(t) = try_arc_inverse(leaf, curve, target, cancel)?
+        {
+            return Ok(t);
+        }
         let mut lo = leaf.lo;
         let mut hi = leaf.hi;
         let mut work = 0;
@@ -1134,5 +1838,424 @@ impl LengthTable {
             }
         }
         Ok((lo + hi) / 2.)
+    }
+}
+
+/// Predict with local speed, but accept only after quadrature brackets the same inverse to
+/// the parameter width of the legacy 42-step bisection. Any uncertain case uses that bisection.
+fn try_arc_inverse(
+    leaf: &LengthLeaf,
+    curve: &CurveGeometry,
+    target: f64,
+    cancel: &dyn Fn() -> bool,
+) -> R<Option<f64>> {
+    if !(0. < target && target < leaf.len) {
+        return Ok(None);
+    }
+    let span = leaf.hi - leaf.lo;
+    let width = span / (1_u64 << 42) as f64;
+    let radius = width * 0.25;
+    let (mut lo, mut hi) = (leaf.lo, leaf.hi);
+    let (mut f_lo, mut f_hi) = (0., leaf.len);
+    let mut t = (target / leaf.len).mul_add(span, lo);
+    let mut work = 0;
+    for _ in 0..8 {
+        stopped(cancel)?;
+        if !(lo < t && t < hi) {
+            return Ok(None);
+        }
+        let Ok(f) = curve.gauss(leaf.lo, t, &mut work) else {
+            return Ok(None);
+        };
+        if !(f_lo <= f && f <= f_hi) {
+            return Ok(None);
+        }
+        let Ok(d) = curve.derivatives(t) else {
+            return Ok(None);
+        };
+        let speed = norm(d[1]);
+        let correction = (f - target) / speed;
+        if !correction.is_finite() || !speed.is_finite() || speed <= 0. {
+            return Ok(None);
+        }
+        if f < target {
+            (lo, f_lo) = (t, f);
+        } else {
+            (hi, f_hi) = (t, f);
+        }
+        let next = t - correction;
+        if correction.abs() <= radius && next.is_finite() {
+            let a = (next - radius).max(lo);
+            let b = (next + radius).min(hi);
+            if !(a < b && b - a <= width) {
+                return Ok(None);
+            }
+            stopped(cancel)?;
+            let Ok(fa) = curve.gauss(leaf.lo, a, &mut work) else {
+                return Ok(None);
+            };
+            stopped(cancel)?;
+            let Ok(fb) = curve.gauss(leaf.lo, b, &mut work) else {
+                return Ok(None);
+            };
+            if f_lo <= fa && fa < target && target <= fb && fb <= f_hi {
+                return Ok(Some((a + b) / 2.));
+            }
+            return Ok(None);
+        }
+        t = if lo < next && next < hi {
+            next
+        } else {
+            (lo + hi) / 2.
+        };
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod arc_inverse_tests {
+    use super::*;
+
+    #[test]
+    fn bracketed_inverse_finds_equal_quarter_circle_arcs() {
+        let radius = 24.;
+        for k in [1., 32.] {
+            let curve = CurveGeometry::nurbs(
+                NurbsCurve::new(
+                    2,
+                    vec![[radius, 0., 0.], [radius, radius, 0.], [0., radius, 0.]],
+                    vec![1. / (k * k), 0.5_f64.sqrt() / k, 1.],
+                    vec![0., 0., 0., 1., 1., 1.],
+                )
+                .unwrap(),
+            );
+            let table = curve.length_table(&|| false).unwrap();
+            let mut fast = 0;
+            for i in 1..512 {
+                let f = i as f64 / 512.;
+                let length = f * table.total();
+                let index = table.leaves.partition_point(|leaf| leaf.end < length);
+                let leaf = &table.leaves[index];
+                let target = length - (leaf.end - leaf.len);
+                let expected_angle = f * std::f64::consts::FRAC_PI_2;
+                let expected = [
+                    radius * expected_angle.cos(),
+                    radius * expected_angle.sin(),
+                    0.,
+                ];
+                if let Some(t) = try_arc_inverse(leaf, &curve, target, &|| false).unwrap() {
+                    assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
+                    fast += 1;
+                }
+                let t = table.parameter(&curve, length, &|| false).unwrap();
+                assert!(norm(sub(curve.point(t).unwrap(), expected)) < 1e-7);
+            }
+            assert!(
+                fast >= 256,
+                "fast path only accepted {fast} targets for weight clock {k}"
+            );
+            assert!(
+                table
+                    .parameter(&curve, table.total() * 0.31, &|| true)
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod curvature_tests {
+    use super::*;
+
+    #[test]
+    fn rational_quadratic_curvature_is_translation_invariant() {
+        let s = 2_f64.powi(-10);
+        let r = 9. / 8.;
+        // In local coordinates, C(t) = s * (t, r*t*t, 0) / (1-t+t*t).
+        // At t=1/2 this has curvature 2*r/(s*(1+r*r)^(3/2)).
+        let expected = 2. * r / (s * (1_f64 + r * r).powf(1.5));
+        for a in [0., 2_f64.powi(20), -2_f64.powi(27), 2_f64.powi(29)] {
+            let c = NurbsCurve::new(
+                2,
+                vec![[a, -a, a], [a + s, -a, a], [a + s, -a + r * s, a]],
+                vec![1., 0.5, 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+            )
+            .unwrap();
+            let g = CurveGeometry::nurbs(c);
+            for crv in [g.clone(), g.reversed(), g.subcurve(0.25, 0.75).unwrap()] {
+                let actual = crv.curvature(0.5).unwrap();
+                assert!(
+                    (actual - expected).abs() < 1e-10,
+                    "origin {a}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn curvature_retains_the_native_right_hand_value_at_a_knot() {
+        let c = NurbsCurve::new(
+            2,
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 0., 0.],
+                [3., 0., 0.],
+                [3., 1., 0.],
+            ],
+            vec![1.; 5],
+            vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+        )
+        .unwrap();
+        let g = CurveGeometry::nurbs(c);
+        assert_eq!(g.curvature(0.25).unwrap(), 0.);
+        // At the repeated 0.5, right has tangent (4,0,0), acceleration (-8,8,0).
+        assert!((g.curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.reversed().curvature(0.5).unwrap() - 0.5).abs() < 1e-14);
+        assert!((g.subcurve(0., 0.5).unwrap().curvature(1.).unwrap() - 0.5).abs() < 1e-14);
+        assert!(g.curvature(-0.01).is_err() && g.curvature(f64::NAN).is_err());
+
+        let stationary =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(stationary.curvature(0.).is_err());
+    }
+}
+
+#[cfg(test)]
+mod checked_arc_estimate_tests {
+    use super::*;
+
+    #[test]
+    fn closed_turn_witness_catches_wrong_estimate_without_choosing_a_length() {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [12., 0., 0.], [0., 0., 0.]],
+            vec![2_f64.powi(-38), 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let exact = 24. / (1. + 2_f64.powi(-19));
+        for range in [[0., 1.], [1., 0.]] {
+            assert!(!CurveGeometry::below_clamped_endpoint_chord(&n, range, 12.));
+            assert!(CurveGeometry::below_weighted_quadratic_two_chords(
+                &n, range, 12.
+            ));
+            assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                &n, range, exact
+            ));
+        }
+        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+            &n,
+            [0.25, 1.],
+            12.
+        ));
+    }
+
+    #[test]
+    fn almost_closed_turn_never_returns_the_shorter_leg_as_length() {
+        for shift in [0., 65_536.] {
+            let n = NurbsCurve::new(
+                2,
+                vec![[shift, 0., 0.], [shift, 7.2, 9.6], [shift, 0.006, 0.008]],
+                vec![2_f64.powi(-38), 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+            )
+            .unwrap();
+            let g = CurveGeometry::nurbs(n.clone());
+            let diagnostic = "途中の点を通る距離";
+            for c in [g.clone(), g.reversed()] {
+                let failure = match c.length_table(&|| false) {
+                    Err(e) => e,
+                    Ok(t) => panic!("one-leg total was accepted: {}", t.total),
+                };
+                assert!(failure.contains(diagnostic), "{failure}");
+            }
+        }
+    }
+
+    #[test]
+    fn severe_endpoint_weight_but_monotonic_or_overlapping_bounds_remain_supported() {
+        let n = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [6., 0., 0.], [12., 0., 0.]],
+            vec![2_f64.powi(-38), 1., 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        for interval in [[0., 1.], [1., 0.]] {
+            let witness = CurveGeometry::below_weighted_quadratic_two_chords;
+            assert!(!witness(&n, interval, 12.));
+            assert!(!witness(&n, interval, 12. - 1e-9));
+        }
+    }
+    #[test]
+    fn exact_collinear_arc_is_never_rejected_by_midpoint_witness() {
+        // Monotone cases have total |c-a|. If b is outside both endpoints,
+        // v=t/(1-t) yields one positive root of
+        // (c-b)*v^2 + w*(c-a)*v + w*(b-a)=0.
+        for w in [
+            2_f64.powi(-20),
+            2_f64.powi(-24),
+            2_f64.powi(-31),
+            2_f64.powi(-36),
+            2_f64.powi(-38),
+            2_f64.powi(-39),
+            1e-12,
+        ] {
+            for a in [-100_f64, -2., 0., 1., 32.] {
+                for b in [-125_f64, -9., -1., 0.5, 12., 120.] {
+                    for c in [-47_f64, -1.5, 0.01, 2., 91.] {
+                        let total = if b < a.min(c) || b > a.max(c) {
+                            let aa = c - b;
+                            let bb = w * (c - a);
+                            let cc = w * (b - a);
+                            let r = (bb * bb - 4. * aa * cc).sqrt();
+                            let v = if aa.is_sign_positive() {
+                                (-bb + r) / (2. * aa)
+                            } else {
+                                (-bb - r) / (2. * aa)
+                            };
+                            let x = (a * w + 2. * b * v + c * v * v) / (w + 2. * v + v * v);
+                            (x - a).abs() + (c - x).abs()
+                        } else {
+                            (c - a).abs()
+                        };
+                        assert!(total.is_finite());
+                        let n = NurbsCurve::new(
+                            2,
+                            vec![[a, 0., 0.], [b, 0., 0.], [c, 0., 0.]],
+                            vec![w, 1., 1.],
+                            vec![0., 0., 0., 1., 1., 1.],
+                        )
+                        .unwrap();
+                        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                            &n,
+                            [0., 1.],
+                            total
+                        ));
+                        assert!(!CurveGeometry::below_weighted_quadratic_two_chords(
+                            &n,
+                            [1., 0.],
+                            total
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_short_clock_uses_scalar_certificate_but_honors_optional_cancellation() {
+    let a = 2f64.powi(-19);
+    let span = 2f64.powi(-8);
+    let [lo, hi] = [1. - span, 1.];
+    let n = NurbsCurve::new(
+        2,
+        vec![[25., 0., 0.], [25., 18.75, 0.], [7., 24., 0.]],
+        vec![5., 4. * a, 5. * a * a],
+        vec![lo, lo, lo, hi, hi, hi],
+    )
+    .unwrap();
+    let g =
+        CurveGeometry::nurbs_on_interval(n.clone(), [1. - a * span, 1. - a * span / 16.]).unwrap();
+    let expected = 14.302_587_777_974_363;
+    let calls = std::cell::Cell::new(0usize);
+    let table = g
+        .length_table(&|| {
+            calls.set(calls.get() + 1);
+            false
+        })
+        .unwrap()
+        .total();
+    assert!(table.is_finite() && g.short_quadratic_scalar_clock_risk(g.as_nurbs().unwrap()));
+    let scalar = g.length_value(&|| false).unwrap();
+    assert!((scalar - expected).abs() < 5.1e-10, "{scalar:.16}");
+    assert_eq!(
+        scalar.to_bits(),
+        g.reversed().length_value(&|| false).unwrap().to_bits()
+    );
+    let abort = calls.get() + 2;
+    calls.set(0);
+    assert_eq!(
+        g.length_value(&|| {
+            calls.set(calls.get() + 1);
+            calls.get() == abort
+        })
+        .unwrap_err(),
+        "計算を停止しました。"
+    );
+    let ordinary = CurveGeometry::nurbs(n).subcurve(0.25, 0.75).unwrap();
+    assert!(!ordinary.short_quadratic_scalar_clock_risk(ordinary.as_nurbs().unwrap()));
+    assert_eq!(
+        ordinary.length_value(&|| false).unwrap().to_bits(),
+        ordinary.length_table(&|| false).unwrap().total().to_bits()
+    );
+}
+
+#[cfg(test)]
+mod narrow_quadratic_closest_tests {
+    use super::*;
+
+    #[test]
+    fn closest_query_refuses_unresolvable_quadratic_knot_clocks() {
+        let make = |lo, hi| {
+            NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [4., 3., 0.], [12., 0., 0.]],
+                vec![1., 3., 1.],
+                vec![lo, lo, lo, hi, hi, hi],
+            )
+            .unwrap()
+        };
+        let query = [3., 27. / 14., 0.];
+        let normal = CurveGeometry::nurbs(make(0., 1.));
+        for (curve, expected) in [(normal.clone(), 0.25), (normal.reversed(), 0.75)] {
+            let t = curve.closest_parameter(query, &|| false).unwrap();
+            assert!((t - expected).abs() <= 1e-9);
+            assert!(norm(sub(curve.point(t).unwrap(), query)) <= 1e-8);
+        }
+
+        let lo = 2_f64.powi(52);
+        let hi = lo.next_up();
+        let narrow = CurveGeometry::nurbs(make(lo, hi));
+        let trimmed =
+            CurveGeometry::nurbs_on_interval(make(lo, lo + 128.), [hi, hi.next_up()]).unwrap();
+        for curve in [
+            narrow.clone(),
+            narrow.reversed(),
+            trimmed.clone(),
+            trimmed.reversed(),
+        ] {
+            assert_eq!(
+                curve.closest_parameter(query, &|| false).unwrap_err(),
+                "ノット区間が狭すぎて最近点の精度を確認できません。"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod exact_reparam_divisor_tests {
+    use super::ExactReparamDivisor;
+
+    #[test]
+    fn quotient_requires_exact_dyadic_identity() {
+        let three = ExactReparamDivisor::new(3.).unwrap();
+        assert_eq!(three.quotient(-1.5), Some(-0.5));
+        assert_eq!(three.quotient(0.75), Some(0.25));
+        assert_eq!(three.quotient(1.), None);
+        assert_eq!(three.quotient(f64::INFINITY), None);
+        assert!(ExactReparamDivisor::new(0.).is_none());
+        assert!(ExactReparamDivisor::new(-3.).is_none());
+        let tiny = f64::from_bits(1);
+        let two = ExactReparamDivisor::new(2.).unwrap();
+        assert_eq!(two.quotient(tiny), None);
+        assert_eq!(two.quotient(2. * tiny), Some(tiny));
+        let half = ExactReparamDivisor::new(0.5).unwrap();
+        assert_eq!(half.quotient(f64::MAX), None);
+        assert_eq!(half.quotient(-0.).unwrap().to_bits(), (-0_f64).to_bits());
     }
 }

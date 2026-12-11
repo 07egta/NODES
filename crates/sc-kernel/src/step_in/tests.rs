@@ -2,9 +2,19 @@ use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
 
 use super::*;
 use crate::{BoolOp, boolean, box_solid, cylinder, extrude, fillet, measure, revolve, sphere, step_export, torus};
+use crate::{ExportBody, ExportProduct, StepHeader, step_export_bodies, step_export_products};
 
 fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
+}
+
+/// Reads a STEP fixture that is stored gzip-compressed so the corpus stays small in git.
+/// `tests/STEP_FIXTURES.md` records each uncompressed file's SHA-256, source and licence.
+fn step_fixture(gz: &[u8]) -> String {
+    use std::io::Read as _;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz).read_to_string(&mut text).expect("gzip-compressed STEP fixture");
+    text
 }
 
 /// A single spherical face bounded by one meridian edge used in both directions.
@@ -2277,27 +2287,27 @@ fn extruded_ellipse_patch_crossing_profile_seam_stays_trimmed() {
 fn step_conformance_parts_read_back_their_exact_shape() {
     // (file, exact volume (mm³), box (min, max), kernel faces, bodies)
     #[rustfmt::skip]
-    let parts: [(&str, &str, f64, [f64; 6], usize, usize); 17] = [
-        ("cone_point", include_str!("../../../../tests/step-conformance/cone_point.step"), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
-        ("cone_point_vertex", include_str!("../../../../tests/step-conformance/cone_point_vertex.step"), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
-        ("cylinder", include_str!("../../../../tests/step-conformance/cylinder.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_inch", include_str!("../../../../tests/step-conformance/cylinder_inch.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_nurbs", include_str!("../../../../tests/step-conformance/cylinder_nurbs.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_placed", include_str!("../../../../tests/step-conformance/cylinder_placed.step"), 9424.778, [31.835, -33.165, 1.835, 65.485, 0.485, 35.485], 3, 1),
-        ("cylinder_seam", include_str!("../../../../tests/step-conformance/cylinder_seam.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_twice", include_str!("../../../../tests/step-conformance/cylinder_twice.step"), 18849.556, [-10.0, -10.0, 0.0, 90.0, 10.0, 30.0], 6, 2),
-        ("dome", include_str!("../../../../tests/step-conformance/dome.step"), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
-        ("dome_nurbs", include_str!("../../../../tests/step-conformance/dome_nurbs.step"), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
-        ("far_cylinder", include_str!("../../../../tests/step-conformance/far_cylinder.step"), 9424.778, [99990.0, -10.0, 0.0, 100010.0, 10.0, 30.0], 3, 1),
-        ("grooved_shaft", include_str!("../../../../tests/step-conformance/grooved_shaft.step"), 153532.251, [-10.0, -10.0, 0.0, 10.0, 10.0, 501.0], 753, 1),
-        ("plate_100_holes", include_str!("../../../../tests/step-conformance/plate_100_holes.step"), 71588.321, [0.0, 0.0, 0.0, 100.0, 100.0, 10.0], 110, 1),
-        ("sheet_disc", include_str!("../../../../tests/step-conformance/sheet_disc.step"), 193396443.755, [-1800.0, -1800.0, 0.0, 1800.0, 1800.0, 19.0], 3, 1),
-        ("tiny_pin", include_str!("../../../../tests/step-conformance/tiny_pin.step"), std::f64::consts::FRAC_PI_8, [-0.25, -0.25, 0.0, 0.25, 0.25, 2.0], 3, 1),
-        ("torus_ring_nurbs", include_str!("../../../../tests/step-conformance/torus_ring_nurbs.step"), 4934.802, [-25.0, -25.0, 0.0, 25.0, 25.0, 5.0], 2, 1),
-        ("washer", include_str!("../../../../tests/step-conformance/washer.step"), 3534.292, [-20.0, -20.0, 0.0, 20.0, 20.0, 3.0], 4, 1),
+    let parts: [(&str, String, f64, [f64; 6], usize, usize); 17] = [
+        ("cone_point", step_fixture(include_bytes!("../../../../tests/step-conformance/cone_point.step.gz")), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
+        ("cone_point_vertex", step_fixture(include_bytes!("../../../../tests/step-conformance/cone_point_vertex.step.gz")), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
+        ("cylinder", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_inch", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_inch.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_nurbs.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_placed", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_placed.step.gz")), 9424.778, [31.835, -33.165, 1.835, 65.485, 0.485, 35.485], 3, 1),
+        ("cylinder_seam", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_seam.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_twice", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_twice.step.gz")), 18849.556, [-10.0, -10.0, 0.0, 90.0, 10.0, 30.0], 6, 2),
+        ("dome", step_fixture(include_bytes!("../../../../tests/step-conformance/dome.step.gz")), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
+        ("dome_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/dome_nurbs.step.gz")), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
+        ("far_cylinder", step_fixture(include_bytes!("../../../../tests/step-conformance/far_cylinder.step.gz")), 9424.778, [99990.0, -10.0, 0.0, 100010.0, 10.0, 30.0], 3, 1),
+        ("grooved_shaft", step_fixture(include_bytes!("../../../../tests/step-conformance/grooved_shaft.step.gz")), 153532.251, [-10.0, -10.0, 0.0, 10.0, 10.0, 501.0], 753, 1),
+        ("plate_100_holes", step_fixture(include_bytes!("../../../../tests/step-conformance/plate_100_holes.step.gz")), 71588.321, [0.0, 0.0, 0.0, 100.0, 100.0, 10.0], 110, 1),
+        ("sheet_disc", step_fixture(include_bytes!("../../../../tests/step-conformance/sheet_disc.step.gz")), 193396443.755, [-1800.0, -1800.0, 0.0, 1800.0, 1800.0, 19.0], 3, 1),
+        ("tiny_pin", step_fixture(include_bytes!("../../../../tests/step-conformance/tiny_pin.step.gz")), std::f64::consts::FRAC_PI_8, [-0.25, -0.25, 0.0, 0.25, 0.25, 2.0], 3, 1),
+        ("torus_ring_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/torus_ring_nurbs.step.gz")), 4934.802, [-25.0, -25.0, 0.0, 25.0, 25.0, 5.0], 2, 1),
+        ("washer", step_fixture(include_bytes!("../../../../tests/step-conformance/washer.step.gz")), 3534.292, [-20.0, -20.0, 0.0, 20.0, 20.0, 3.0], 4, 1),
     ];
     for (name, text, volume, bbox, faces, bodies) in parts {
-        let imp = step_import(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let imp = step_import(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(imp.warnings.is_empty(), "{name}: {:?}", imp.warnings);
         assert_eq!(imp.bodies.len(), bodies, "{name}");
         let (mut v, mut n) = (0.0, 0);
@@ -2323,10 +2333,199 @@ fn step_conformance_parts_read_back_their_exact_shape() {
 /// triangulation, not asserted on, so the face meshes a little off the exact rod.
 #[test]
 fn a_rim_that_runs_back_and_forth_imports_whole() {
-    let imp = step_import(include_str!("../../../../tests/step-regressions/rod_doubled_edge.step")).unwrap();
+    let imp = step_import(&step_fixture(include_bytes!("../../../../tests/step-regressions/rod_doubled_edge.step.gz"))).unwrap();
     assert_eq!(imp.bodies.len(), 1, "{:?}", imp.warnings);
     let m = measure(&imp.bodies[0].body).unwrap();
     // The exact rod is 74 898.5 mm³; the rim's crossings left out shave a little off.
     assert!(rel(m.volume, 74_898.5) < 2e-3, "volume {}", m.volume);
     assert_eq!(m.merged.faces, 5);
+}
+
+fn fixture(with_sibling: bool) -> String {
+    let outer = box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
+    let void = box_solid(Vec3::new(3., 3., 3.), Vec3::new(7., 7., 7.)).unwrap();
+    let hollow = boolean(&outer, &void, BoolOp::Cut).unwrap().unwrap();
+    let neighbor = box_solid(Vec3::new(20., 0., 0.), Vec3::new(22., 3., 5.)).unwrap();
+    let mut bodies = vec![ExportBody { name: "Hollow".into(), body: &hollow, color: None }];
+    if with_sibling {
+        bodies.push(ExportBody { name: "Control".into(), body: &neighbor, color: None });
+    }
+    step_export_bodies(&bodies, &StepHeader::default()).unwrap()
+}
+
+fn defect(text: &str, whole: bool) -> String {
+    let wrapper = text.lines().find(|l| l.contains("=ORIENTED_CLOSED_SHELL(")).unwrap();
+    let cavity = wrapper.split_once(",*,").unwrap().1.split(',').next().unwrap();
+    let shell = text.lines().find(|l| l.starts_with(&format!("{cavity}=CLOSED_SHELL("))).unwrap();
+    if whole {
+        text.replace(shell, "")
+    } else {
+        let face = shell.split_once(",(").unwrap().1.split(',').next().unwrap();
+        let def = text.lines().find(|l| l.starts_with(&format!("{face}=ADVANCED_FACE("))).unwrap();
+        text.replace(def, "")
+    }
+}
+
+#[test]
+fn missing_declared_cavity_must_not_turn_a_hollow_part_into_its_solid_outer_box() {
+    let complete = fixture(false);
+    let doc = step_import(&complete).unwrap();
+    let [body] = doc.bodies.as_slice() else { panic!("expected one hollow part") };
+    assert!(body.closed && body.file_faces == 12 && doc.warnings.is_empty());
+    assert!((measure(&body.body).unwrap().volume - 936.0).abs() < 1e-9);
+    for whole in [false, true] {
+        let error = match step_import(&defect(&complete, whole)) {
+            Ok(doc) => panic!("incomplete cavity was retained: {:?}", doc.warnings),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("void shell"), "{error}");
+    }
+}
+
+#[test]
+fn a_broken_cavity_skips_only_its_own_body() {
+    let complete = fixture(true);
+    assert_eq!(step_import(&complete).unwrap().bodies.len(), 2);
+    for whole in [false, true] {
+        let doc = step_import(&defect(&complete, whole)).unwrap();
+        let [body] = doc.bodies.as_slice() else { panic!("unexpected retained bodies: {:?}", doc.warnings) };
+        assert!(body.closed && body.file_faces == 6 && body.name == "Control");
+        assert!((measure(&body.body).unwrap().volume - 30.0).abs() < 1e-9);
+        assert!(doc.warnings.iter().any(|w| w.contains("Hollow") && w.contains("not imported") && w.contains("void shell")));
+    }
+}
+
+fn source() -> String {
+    let solid = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+    let transform = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [40., -3., 1., 1.]];
+    step_export_products(
+        &[
+            ExportProduct { name: "Parent".into(), bodies: vec![], children: vec![(1, transform, "placed".into())] },
+            ExportProduct { name: "Part".into(), bodies: vec![ExportBody { name: "Test".into(), body: &solid, color: None }], children: vec![] },
+        ],
+        0,
+        &StepHeader::default(),
+    )
+    .unwrap()
+}
+
+fn near_parallel_source() -> String {
+    let solid = box_solid(Vec3::ZERO, Vec3::new(2., 3., 5.)).unwrap();
+    let transform = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [40., -3., 1., 1.]];
+    step_export_products(
+        &[
+            ExportProduct { name: "Parent".into(), bodies: vec![], children: vec![(1, transform, "placed".into())] },
+            ExportProduct { name: "Part".into(), bodies: vec![ExportBody { name: "Test".into(), body: &solid, color: None }], children: vec![] },
+        ],
+        0,
+        &StepHeader::default(),
+    )
+    .unwrap()
+}
+
+fn placement(source: &str, axis: &str, hint: &str) -> String {
+    let (_, transform) = source.lines().find(|l| l.contains("=ITEM_DEFINED_TRANSFORMATION(")).unwrap().split_once('(').unwrap();
+    let target = transform.strip_suffix(");").unwrap().rsplit(',').next().unwrap();
+    let def = source.lines().find(|l| l.starts_with(&format!("{target}=AXIS2_PLACEMENT_3D"))).unwrap();
+    let location = def.split(',').nth(1).unwrap();
+    let definitions = format!(
+        "#9001=DIRECTION('',({axis}));\n#9002=DIRECTION('',(1.,0.,0.));\n#9003=DIRECTION('',(0.,1.,0.));\n{target}=AXIS2_PLACEMENT_3D('',{location},#9001,{hint});"
+    );
+    source.replace(def, &definitions)
+}
+
+#[test]
+fn omitted_placement_reference_matches_the_standard_world_axis_projection() {
+    let text = source();
+    for (axis, reference, expected_x) in [
+        ("10.,1.,2.", "#9002", Vec3::new(5., -10., -20.) / 525.0_f64.sqrt()),
+        ("1.,0.,0.", "#9003", Vec3::Y),
+        ("-1.,0.,0.", "#9003", Vec3::Y),
+        ("0.,0.,1.", "#9002", Vec3::X),
+    ] {
+        let explicit = step_import(&placement(&text, axis, reference)).unwrap();
+        let omitted = step_import(&placement(&text, axis, "$")).unwrap();
+        for doc in [&explicit, &omitted] {
+            let [b] = doc.bodies.as_slice() else { panic!("{:?}", doc.warnings) };
+            assert!(doc.warnings.is_empty() && b.closed && b.file_faces == 6);
+            assert!((measure(&b.body).unwrap().volume - 30.0).abs() < 1e-9);
+            let x = doc.tree[0].children[0].transform[0];
+            assert!(Vec3::new(x[0], x[1], x[2]).dist(expected_x) < 1e-14, "{axis}: {x:?}");
+        }
+        let a = measure(&explicit.bodies[0].body).unwrap().bbox;
+        let b = measure(&omitted.bodies[0].body).unwrap().bbox;
+        assert!(a.min.dist(b.min) < 1e-12 && a.max.dist(b.max) < 1e-12);
+    }
+}
+
+fn scale_direction_ratios(source: &str, scale: f64) -> String {
+    let mut count = 0;
+    let mut res = String::new();
+    for line in source.lines() {
+        if let Some((lhs, rest)) = line.split_once("=DIRECTION('',(") {
+            let xyz = rest.strip_suffix("));").unwrap().split(',').map(|x| x.parse::<f64>().unwrap());
+            let ratios = xyz.map(|x| format!("{:e}", scale * x)).collect::<Vec<_>>().join(",");
+            res.push_str(&format!("{lhs}=DIRECTION('',({ratios}));"));
+            count += 1;
+        } else {
+            res.push_str(line);
+        }
+        res.push('\n');
+    }
+    assert!(count > 4);
+    res
+}
+
+#[test]
+fn dimensionless_direction_magnitude_does_not_change_imported_geometry() {
+    let b = box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).unwrap();
+    let text = step_export(&[&b], "ratio scale").unwrap();
+    for scale in [1.0, 1e-15, 1e12, 1e250, 1e-250] {
+        let doc = step_import(&scale_direction_ratios(&text, scale)).unwrap_or_else(|e| panic!("{scale:e}: {e}"));
+        let [item] = doc.bodies.as_slice() else { panic!("{:?}", doc.warnings) };
+        assert!(item.closed && item.file_faces == 6 && doc.warnings.is_empty());
+        let m = measure(&item.body).unwrap();
+        assert!((m.volume - 6000.0).abs() < 1e-9);
+        assert!(m.bbox.max.dist(Vec3::new(10., 20., 30.)) < 1e-12);
+        assert!(m.bbox.min.dist(Vec3::ZERO) < 1e-12);
+    }
+}
+
+fn install_reference(source: &str, ref_ratios: &str) -> String {
+    let record = source.lines().find(|l| l.contains("=ITEM_DEFINED_TRANSFORMATION(")).unwrap();
+    let target = record.strip_suffix(");").unwrap().rsplit(',').next().unwrap();
+    let def = source.lines().find(|l| l.starts_with(&format!("{target}=AXIS2_PLACEMENT_3D"))).unwrap();
+    let (fields, _) = def.strip_suffix(");").unwrap().rsplit_once(',').unwrap();
+    source.replace(def, &format!("#9001=DIRECTION('',({ref_ratios}));\n{fields},#9001);"))
+}
+
+#[test]
+fn nonparallel_placement_reference_is_not_replaced_by_arbitrary_fallback() {
+    let text = near_parallel_source();
+    let explicit = step_import(&install_reference(&text, "0.,1.,0.")).unwrap();
+    let v = measure(&explicit.bodies[0].body).unwrap();
+    for reference in ["0.,1.E-12,1.", "0.,1.E-12,-1.", "0.,1.E-200,1."] {
+        let doc = step_import(&install_reference(&text, reference)).unwrap();
+        let [body] = doc.bodies.as_slice() else { panic!("{reference}: {:?}", doc.warnings) };
+        assert!(doc.warnings.is_empty() && body.closed && body.file_faces == 6);
+        let m = measure(&body.body).unwrap();
+        let x = doc.tree[0].children[0].transform[0];
+        assert!(Vec3::new(x[0], x[1], x[2]).dist(Vec3::Y) < 1e-12, "{reference}: {x:?}");
+        assert!(m.bbox.min.dist(v.bbox.min) < 1e-12 && m.bbox.max.dist(v.bbox.max) < 1e-12);
+        assert!((m.volume - 30.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn zero_direction_is_still_not_accepted() {
+    let b = box_solid(Vec3::ZERO, Vec3::new(10., 20., 30.)).unwrap();
+    let text = step_export(&[&b], "zero ratio").unwrap();
+    assert!(step_import(&scale_direction_ratios(&text, 0.0)).is_err());
+}
+
+#[test]
+fn exactly_parallel_placement_reports_an_error_instead_of_silently_choosing_an_axis() {
+    let text = near_parallel_source();
+    let doc = step_import(&install_reference(&text, "0.,0.,1.")).unwrap();
+    assert!(doc.warnings.iter().any(|w| w.contains("parallel placement axis")), "{:?}", doc.warnings);
 }

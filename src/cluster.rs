@@ -120,7 +120,9 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         }
         kind if crate::gcode_nodes::uses_script(kind) => node.script.clone(),
         // Path, modified time and size: editing the file on disk recomputes the node.
-        NodeKind::ImportMesh | NodeKind::ExactStepImport => crate::import::source_key(&node.script),
+        NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport => {
+            crate::import::source_key(&node.script)
+        }
         NodeKind::Cluster => node
             .cluster
             .map(|id| signature(&graph.clusters, id))
@@ -144,7 +146,10 @@ fn signature(defs: &[ClusterDef], root: u64) -> String {
 /// Only file reads depend on external state in the current evaluator. Exports
 /// calculate a preview/count; actual file writes are explicit user actions.
 fn reads_external_file(kind: NodeKind) -> bool {
-    matches!(kind, NodeKind::ImportMesh | NodeKind::ExactStepImport)
+    matches!(
+        kind,
+        NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport
+    )
 }
 
 fn definition_signature(def: &ClusterDef, evaluation: Option<u128>) -> String {
@@ -309,7 +314,7 @@ pub fn evaluate_any(
         NodeKind::RemoteSend | NodeKind::RemoteReceive if node.baked.is_none() => {
             crate::remote_nodes::evaluate(graph, node, outputs)
         }
-        NodeKind::Cluster => {
+        NodeKind::Cluster if node.baked.is_none() => {
             let budget = Cell::new(MAX_CLUSTER_EVAL_NODES);
             let mut stack = Vec::new();
             eval_cluster_node(

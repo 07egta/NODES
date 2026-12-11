@@ -38,6 +38,7 @@ Usage:
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
+  nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
@@ -57,6 +58,7 @@ apply preserves project metadata and supports saving back to the input project.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
+GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
@@ -125,6 +127,12 @@ fn read_request_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
         .map_err(|error| problem("request_io", error.to_string()))?;
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(problem("request_size", "Request exceeds the 1 MiB limit."));
+    }
+    // Some editors prepend a UTF-8 BOM to JSON. Count it toward the input limit,
+    // then discard exactly one initial marker before either CLI parser sees it.
+    const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+    if bytes.starts_with(UTF8_BOM) {
+        drop(bytes.drain(..UTF8_BOM.len()));
     }
     Ok(bytes)
 }
@@ -396,6 +404,17 @@ fn export_stl(
             "STL output must differ from the input project.",
         ));
     }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
@@ -496,7 +515,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" => 2,
+        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -583,6 +602,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let destination = Path::new(&arguments[1]);
             ghx::inspect_file(input, destination)
                 .map_err(|message| problem("ghx_inspection_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "evaluation_performed": false
+            }))
+        }
+        "migration-ghx" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            nodes::ghx_migration::write_report(input, destination)
+                .map_err(|message| problem("ghx_migration_failed", message))?;
             Ok(json!({
                 "destination": destination.to_string_lossy(),
                 "evaluation_performed": false
