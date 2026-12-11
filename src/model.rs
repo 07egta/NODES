@@ -2055,7 +2055,7 @@ impl NodeKind {
                     inputs: &[
                         n("start", "開始", 0., -1e5, 1e5, 1.),
                         n("step", "間隔", 10., -1e4, 1e4, 0.1),
-                        i("count", "個数", 8., 0., MAX_ITEMS as f64),
+                        i("count", "個数", 8., 0., 512.),
                     ],
                     output: DataType::Number,
                 };
@@ -2070,7 +2070,7 @@ impl NodeKind {
                     inputs: &[
                         n("start", "開始", 0., -1e5, 1e5, 1.),
                         n("end", "終了", 100., -1e5, 1e5, 1.),
-                        i("count", "個数", 11., 1., MAX_ITEMS as f64),
+                        i("count", "個数", 11., 1., 512.),
                     ],
                     output: DataType::Number,
                 };

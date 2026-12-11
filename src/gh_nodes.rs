@@ -141,7 +141,7 @@ static RANDOM: NodeSpec = NodeSpec {
     description: "最小〜最大の乱数のリストを作ります。同じシードなら毎回同じ数が並ぶので、作品を開き直しても形が変わりません。",
     keywords: "random noise jitter seed 乱数 ランダム シード ばらつき",
     inputs: &[
-        i("count", "個数", 10., 0., MAX_ITEMS as f64),
+        i("count", "個数", 10., 0., 512.),
         n("min", "最小", 0., -1e6, 1e6, 0.1),
         n("max", "最大", 1., -1e6, 1e6, 0.1),
         i("seed", "シード", 1., 0., 100000.),
@@ -154,7 +154,7 @@ static POPULATE: NodeSpec = NodeSpec {
     description: "幅×奥行×高さの箱（XY の中心が原点、底面 Z=0）の中に、決まったシードで点をばらまきます。高さ 0 なら平面上に置きます。",
     keywords: "populate random points scatter seed 点 ばらまく ランダム 散布 配置",
     inputs: &[
-        i("count", "個数", 30., 0., MAX_ITEMS as f64),
+        i("count", "個数", 30., 0., 512.),
         n("width", "幅 (X)", 100., 0., 2000., 1.),
         n("depth", "奥行 (Y)", 100., 0., 2000., 1.),
         n("height", "高さ (Z)", 0., 0., 2000., 1.),

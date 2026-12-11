@@ -327,7 +327,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 inputs: &[
                     n("start", "始点", 0.0, -1e12, 1e12, 0.01),
                     n("end", "終点", 1.0, -1e12, 1e12, 0.01),
-                    i("steps", "分割数", 10.0, 1.0, (MAX_ITEMS - 1) as f64),
+                    i("steps", "分割数", 10.0, 1.0, 512.0),
                 ],
                 output: DataType::Number,
             };
