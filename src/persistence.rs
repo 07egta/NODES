@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum UTF-8 byte length of a project name, as enforced by `validate`.
+pub const MAX_PROJECT_NAME_BYTES: usize = 1024;
 pub const MAX_CONTROLS: usize = 1024;
 pub const HISTORY_LIMIT: usize = 64;
 const MAX_EXPORT_VERTICES: usize = 2_000_000;
@@ -109,7 +111,7 @@ impl Project {
 
     pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         check_schema_version(self.schema_version)?;
-        if self.name.len() > 1024 || self.name.chars().any(|c| c == '\0') {
+        if !valid_project_name(&self.name) {
             return Err("作品名が長すぎるか、使えない文字が含まれています。".into());
         }
         if self.pan.iter().any(|v| !v.is_finite() || v.abs() > 1.0e7)
@@ -123,6 +125,12 @@ impl Project {
         }
         self.graph.validate_with_cancel(cancel)
     }
+}
+
+/// The same limits `Project::validate` applies. Editors use this predicate so
+/// they cannot accept a name that a later save would reject.
+pub fn valid_project_name(name: &str) -> bool {
+    name.len() <= MAX_PROJECT_NAME_BYTES && !name.chars().any(|c| c == '\0')
 }
 
 fn check_schema_version(version: u32) -> Result<(), String> {
@@ -424,11 +432,35 @@ fn atomic_write_after_staging(
 /// slot. Another NODES process can write to a different slot independently.
 pub struct RecoverySlot {
     path: PathBuf,
+    /// Directory that contains the per-session `recovery-*` folders.
+    root: PathBuf,
+    /// This session's earlier snapshots that could not be replaced and were
+    /// left on disk instead of being overwritten.
+    abandoned: Vec<PathBuf>,
+}
+
+/// Why one autosave attempt did not publish a new snapshot.
+enum SlotSaveError {
+    /// The current snapshot cannot be read or replaced. It stays on disk.
+    Unusable(String),
+    /// New bytes could not be prepared (size limit, full disk, ...).
+    Write(String),
+}
+
+impl SlotSaveError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Unusable(message) | Self::Write(message) => message,
+        }
+    }
 }
 
 impl RecoverySlot {
     pub fn new(legacy_path: &Path) -> Result<Self, String> {
-        let root = recovery_root(legacy_path);
+        Self::create_in(recovery_root(legacy_path))
+    }
+
+    fn create_in(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| format!("自動保存先を作成できませんでした: {e}"))?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -445,6 +477,8 @@ impl RecoverySlot {
                 Ok(()) => {
                     return Ok(Self {
                         path: directory.join("recovery.morph"),
+                        root: root.to_path_buf(),
+                        abandoned: Vec::new(),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -458,50 +492,104 @@ impl RecoverySlot {
         &self.path
     }
 
+    /// Move to a fresh slot, leaving the unusable snapshot and its fallback
+    /// untouched. The caller only reaches this after a read or replacement
+    /// failure on the current snapshot.
+    fn rotate_to_new_slot(&mut self) -> Result<(), String> {
+        let next = Self::create_in(&self.root)?;
+        self.abandoned
+            .push(std::mem::replace(&mut self.path, next.path));
+        Ok(())
+    }
+
     /// Retain one previous validated autosave in the same session. A corrupt
     /// latest snapshot is not copied over the known-good fallback. Unchanged
     /// snapshots need no rewrite, which also avoids rotating the fallback.
-    pub fn save(&self, project: &Project) -> Result<(), String> {
+    ///
+    /// If the current snapshot cannot be read or replaced (corrupt, unreadable,
+    /// read-only, or replaced by a directory), an autosave must not fail
+    /// forever: reserve a new slot, keep the old snapshot in place, and write
+    /// the new snapshot there.
+    pub fn save(&mut self, project: &Project) -> Result<(), String> {
         project.validate()?;
-        if writable_target(&self.path)? {
-            let bytes = read_project_bytes(&self.path)?;
-            let previous = decode_project(&bytes)
-                .map_err(|e| format!("既存の復旧ファイルを保持しました: {e}"))?;
-            if previous == *project
-                && same_parameter_bits(&previous.graph, &project.graph)
-                && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
-                && previous.zoom.to_bits() == project.zoom.to_bits()
-            {
-                return Ok(());
+        match self.save_current(project) {
+            Ok(()) => Ok(()),
+            Err(SlotSaveError::Write(error)) => Err(error),
+            Err(SlotSaveError::Unusable(reason)) => {
+                self.rotate_to_new_slot().map_err(|error| {
+                    format!("{reason} 新しい自動保存先を作成できませんでした: {error}")
+                })?;
+                self.save_current(project)
+                    .map_err(SlotSaveError::into_message)
             }
-            return save_after_staging(&self.path, project, || {
-                atomic_write(&self.path.with_file_name("previous.morph"), |file| {
-                    file.write_all(&bytes)
-                })
-            });
         }
-        save(&self.path, project)
+    }
+
+    fn save_current(&self, project: &Project) -> Result<(), SlotSaveError> {
+        match writable_target(&self.path) {
+            Err(error) => return Err(SlotSaveError::Unusable(error)),
+            Ok(true) => {
+                let bytes = read_project_bytes(&self.path).map_err(SlotSaveError::Unusable)?;
+                let previous = decode_project(&bytes).map_err(|e| {
+                    SlotSaveError::Unusable(format!("既存の復旧ファイルを保持しました: {e}"))
+                })?;
+                if previous == *project
+                    && same_parameter_bits(&previous.graph, &project.graph)
+                    && previous.pan.map(f32::to_bits) == project.pan.map(f32::to_bits)
+                    && previous.zoom.to_bits() == project.zoom.to_bits()
+                {
+                    return Ok(());
+                }
+                save_after_staging(&self.path, project, || {
+                    atomic_write(&self.path.with_file_name("previous.morph"), |file| {
+                        file.write_all(&bytes)
+                    })
+                })
+                .map_err(SlotSaveError::Write)
+            }
+            Ok(false) => save(&self.path, project).map_err(SlotSaveError::Write),
+        }
     }
 
     /// Called only after the corresponding manual save succeeded.
-    /// Never remove another session's or the old v1 recovery file.
+    /// Never remove another session's or the old v1 recovery file. Snapshots
+    /// abandoned because they could not be replaced are this session's own
+    /// and are removed only here, after the saved document is safely on disk.
     pub fn clear(self) -> Result<(), String> {
-        for path in [
+        let mut files = vec![
             self.path.clone(),
             self.path.with_file_name("previous.morph"),
-        ] {
+        ];
+        for abandoned in &self.abandoned {
+            files.push(abandoned.clone());
+            files.push(abandoned.with_file_name("previous.morph"));
+        }
+        let mut directories = BTreeSet::new();
+        for path in &files {
+            if let Some(directory) = path.parent() {
+                directories.insert(directory.to_path_buf());
+            }
+        }
+        let mut first_error = None;
+        for path in files {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("復旧ファイルを削除できませんでした: {e}")),
+                Err(e) => {
+                    first_error
+                        .get_or_insert_with(|| format!("復旧ファイルを削除できませんでした: {e}"));
+                }
             }
         }
-        if let Some(directory) = self.path.parent() {
+        for directory in directories {
             // No recursive deletion: other files (e.g. interrupted staging
             // writes) must not be removed by this cleanup.
             let _ = fs::remove_dir(directory);
         }
-        Ok(())
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
