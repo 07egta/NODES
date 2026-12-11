@@ -8,6 +8,15 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
 }
 
+/// Reads a STEP fixture that is stored gzip-compressed so the corpus stays small in git.
+/// `tests/STEP_FIXTURES.md` records each uncompressed file's SHA-256, source and licence.
+fn step_fixture(gz: &[u8]) -> String {
+    use std::io::Read as _;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz).read_to_string(&mut text).expect("gzip-compressed STEP fixture");
+    text
+}
+
 /// A single spherical face bounded by one meridian edge used in both directions.
 /// `end_angle` is measured from the north pole toward the seam; PI is the south pole.
 fn seam_sphere_step(center: Vec3, radius: f64, axis: Vec3, reference: Vec3, azimuth: f64, reverse_edge: bool, end_angle: f64) -> String {
@@ -2284,27 +2293,27 @@ fn extruded_ellipse_patch_crossing_profile_seam_stays_trimmed() {
 fn step_conformance_parts_read_back_their_exact_shape() {
     // (file, exact volume (mm³), box (min, max), kernel faces, bodies)
     #[rustfmt::skip]
-    let parts: [(&str, &str, f64, [f64; 6], usize, usize); 17] = [
-        ("cone_point", include_str!("../../../../tests/step-conformance/cone_point.step"), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
-        ("cone_point_vertex", include_str!("../../../../tests/step-conformance/cone_point_vertex.step"), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
-        ("cylinder", include_str!("../../../../tests/step-conformance/cylinder.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_inch", include_str!("../../../../tests/step-conformance/cylinder_inch.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_nurbs", include_str!("../../../../tests/step-conformance/cylinder_nurbs.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_placed", include_str!("../../../../tests/step-conformance/cylinder_placed.step"), 9424.778, [31.835, -33.165, 1.835, 65.485, 0.485, 35.485], 3, 1),
-        ("cylinder_seam", include_str!("../../../../tests/step-conformance/cylinder_seam.step"), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
-        ("cylinder_twice", include_str!("../../../../tests/step-conformance/cylinder_twice.step"), 18849.556, [-10.0, -10.0, 0.0, 90.0, 10.0, 30.0], 6, 2),
-        ("dome", include_str!("../../../../tests/step-conformance/dome.step"), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
-        ("dome_nurbs", include_str!("../../../../tests/step-conformance/dome_nurbs.step"), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
-        ("far_cylinder", include_str!("../../../../tests/step-conformance/far_cylinder.step"), 9424.778, [99990.0, -10.0, 0.0, 100010.0, 10.0, 30.0], 3, 1),
-        ("grooved_shaft", include_str!("../../../../tests/step-conformance/grooved_shaft.step"), 153532.251, [-10.0, -10.0, 0.0, 10.0, 10.0, 501.0], 753, 1),
-        ("plate_100_holes", include_str!("../../../../tests/step-conformance/plate_100_holes.step"), 71588.321, [0.0, 0.0, 0.0, 100.0, 100.0, 10.0], 110, 1),
-        ("sheet_disc", include_str!("../../../../tests/step-conformance/sheet_disc.step"), 193396443.755, [-1800.0, -1800.0, 0.0, 1800.0, 1800.0, 19.0], 3, 1),
-        ("tiny_pin", include_str!("../../../../tests/step-conformance/tiny_pin.step"), std::f64::consts::FRAC_PI_8, [-0.25, -0.25, 0.0, 0.25, 0.25, 2.0], 3, 1),
-        ("torus_ring_nurbs", include_str!("../../../../tests/step-conformance/torus_ring_nurbs.step"), 4934.802, [-25.0, -25.0, 0.0, 25.0, 25.0, 5.0], 2, 1),
-        ("washer", include_str!("../../../../tests/step-conformance/washer.step"), 3534.292, [-20.0, -20.0, 0.0, 20.0, 20.0, 3.0], 4, 1),
+    let parts: [(&str, String, f64, [f64; 6], usize, usize); 17] = [
+        ("cone_point", step_fixture(include_bytes!("../../../../tests/step-conformance/cone_point.step.gz")), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
+        ("cone_point_vertex", step_fixture(include_bytes!("../../../../tests/step-conformance/cone_point_vertex.step.gz")), 1000.0 * std::f64::consts::PI, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 2, 1),
+        ("cylinder", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_inch", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_inch.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_nurbs.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_placed", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_placed.step.gz")), 9424.778, [31.835, -33.165, 1.835, 65.485, 0.485, 35.485], 3, 1),
+        ("cylinder_seam", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_seam.step.gz")), 9424.778, [-10.0, -10.0, 0.0, 10.0, 10.0, 30.0], 3, 1),
+        ("cylinder_twice", step_fixture(include_bytes!("../../../../tests/step-conformance/cylinder_twice.step.gz")), 18849.556, [-10.0, -10.0, 0.0, 90.0, 10.0, 30.0], 6, 2),
+        ("dome", step_fixture(include_bytes!("../../../../tests/step-conformance/dome.step.gz")), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
+        ("dome_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/dome_nurbs.step.gz")), 16755.161, [-20.0, -20.0, 0.0, 20.0, 20.0, 20.0], 2, 1),
+        ("far_cylinder", step_fixture(include_bytes!("../../../../tests/step-conformance/far_cylinder.step.gz")), 9424.778, [99990.0, -10.0, 0.0, 100010.0, 10.0, 30.0], 3, 1),
+        ("grooved_shaft", step_fixture(include_bytes!("../../../../tests/step-conformance/grooved_shaft.step.gz")), 153532.251, [-10.0, -10.0, 0.0, 10.0, 10.0, 501.0], 753, 1),
+        ("plate_100_holes", step_fixture(include_bytes!("../../../../tests/step-conformance/plate_100_holes.step.gz")), 71588.321, [0.0, 0.0, 0.0, 100.0, 100.0, 10.0], 110, 1),
+        ("sheet_disc", step_fixture(include_bytes!("../../../../tests/step-conformance/sheet_disc.step.gz")), 193396443.755, [-1800.0, -1800.0, 0.0, 1800.0, 1800.0, 19.0], 3, 1),
+        ("tiny_pin", step_fixture(include_bytes!("../../../../tests/step-conformance/tiny_pin.step.gz")), std::f64::consts::FRAC_PI_8, [-0.25, -0.25, 0.0, 0.25, 0.25, 2.0], 3, 1),
+        ("torus_ring_nurbs", step_fixture(include_bytes!("../../../../tests/step-conformance/torus_ring_nurbs.step.gz")), 4934.802, [-25.0, -25.0, 0.0, 25.0, 25.0, 5.0], 2, 1),
+        ("washer", step_fixture(include_bytes!("../../../../tests/step-conformance/washer.step.gz")), 3534.292, [-20.0, -20.0, 0.0, 20.0, 20.0, 3.0], 4, 1),
     ];
     for (name, text, volume, bbox, faces, bodies) in parts {
-        let imp = step_import(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let imp = step_import(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(imp.warnings.is_empty(), "{name}: {:?}", imp.warnings);
         assert_eq!(imp.bodies.len(), bodies, "{name}");
         let (mut v, mut n) = (0.0, 0);
@@ -2330,7 +2339,7 @@ fn step_conformance_parts_read_back_their_exact_shape() {
 /// triangulation, not asserted on, so the face meshes a little off the exact rod.
 #[test]
 fn a_rim_that_runs_back_and_forth_imports_whole() {
-    let imp = step_import(include_str!("../../../../tests/step-regressions/rod_doubled_edge.step")).unwrap();
+    let imp = step_import(&step_fixture(include_bytes!("../../../../tests/step-regressions/rod_doubled_edge.step.gz"))).unwrap();
     assert_eq!(imp.bodies.len(), 1, "{:?}", imp.warnings);
     let m = measure(&imp.bodies[0].body).unwrap();
     // The exact rod is 74 898.5 mm³; the rim's crossings left out shave a little off.
