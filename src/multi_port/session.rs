@@ -209,7 +209,11 @@ impl PortSession {
 
     /// Disconnect every wire originating at exactly this authored endpoint.
     /// One validated edit means one Undo step, even for a large fan-out.
-    pub fn disconnect_output(&mut self, lease: &PortEditLease, from: PortRef) -> Result<usize, String> {
+    pub fn disconnect_output(
+        &mut self,
+        lease: &PortEditLease,
+        from: PortRef,
+    ) -> Result<usize, String> {
         if !self.lease_is_current(lease) {
             return Err("stale edit session".into());
         }
