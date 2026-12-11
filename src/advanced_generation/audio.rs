@@ -181,15 +181,11 @@ pub fn parse_wave(bytes: &[u8], stop: &dyn Fn() -> bool) -> Result<Pcm, String> 
         }
         let chunk = &bytes[start..end];
         match &bytes[pos..pos + 4] {
-            b"fmt " => {
-                if fmt.replace(chunk).is_some() {
-                    return Err("WAV fmt チャンクが重複しています。".into());
-                }
+            b"fmt " if fmt.replace(chunk).is_some() => {
+                return Err("WAV fmt チャンクが重複しています。".into());
             }
-            b"data" => {
-                if data.replace(chunk).is_some() {
-                    return Err("WAV data チャンクが重複しています。".into());
-                }
+            b"data" if data.replace(chunk).is_some() => {
+                return Err("WAV data チャンクが重複しています。".into());
             }
             _ => {}
         }
