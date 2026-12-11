@@ -1,7 +1,7 @@
 //! Independent native tagged-v2 persistence identity contract (not GH/GHX or v1 codec).
 //! The ordinary desktop writer is deliberately NOT assumed to support named wires.
 use nodes::model::{Graph, NodeId, NodeKind};
-use nodes::multi_port::{declared_outputs, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT};
+use nodes::multi_port::{PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs};
 use nodes::persistence::{self, Project};
 use std::collections::BTreeMap;
 use std::fs;
@@ -71,14 +71,25 @@ fn fixture() -> PortProject {
         (IDLE, "a", 17.),
         (IDLE, "b", -0.0),
     ] {
-        graph.node_mut(id).unwrap().params.insert(input.into(), value);
+        graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert(input.into(), value);
     }
-    let mut document = PortProject::from_legacy(Project::new("複数出力・未接続ポート", graph)).unwrap();
+    let mut document =
+        PortProject::from_legacy(Project::new("複数出力・未接続ポート", graph)).unwrap();
     // Same numeric port on different source nodes must never alias.
     // Intentionally connect out of declaration order; SECOND.a and IDLE.a/b are dormant.
-    document.connect(endpoint(VECTOR, Y_PORT), FIRST, "b").unwrap();
-    document.connect(endpoint(POINT, X_PORT), FIRST, "a").unwrap();
-    document.connect(endpoint(POINT, Y_PORT), SECOND, "b").unwrap();
+    document
+        .connect(endpoint(VECTOR, Y_PORT), FIRST, "b")
+        .unwrap();
+    document
+        .connect(endpoint(POINT, X_PORT), FIRST, "a")
+        .unwrap();
+    document
+        .connect(endpoint(POINT, Y_PORT), SECOND, "b")
+        .unwrap();
     document
 }
 
@@ -117,32 +128,89 @@ fn declared_identities(document: &PortProject) -> BTreeMap<NodeId, Vec<u32>> {
 fn assert_document_contract(document: &PortProject) {
     assert_eq!(document.project.graph.next_id, IDLE + 1);
     assert_eq!(document.project.graph.nodes.len(), 5);
-    assert!(document.project.graph.nodes.iter().all(|node| node.inputs.is_empty()));
+    assert!(
+        document
+            .project
+            .graph
+            .nodes
+            .iter()
+            .all(|node| node.inputs.is_empty())
+    );
     assert_eq!(
         document.wires,
         [
-            Wire { from: endpoint(VECTOR, Y_PORT), to: FIRST, input: "b".into() },
-            Wire { from: endpoint(POINT, X_PORT), to: FIRST, input: "a".into() },
-            Wire { from: endpoint(POINT, Y_PORT), to: SECOND, input: "b".into() },
+            Wire {
+                from: endpoint(VECTOR, Y_PORT),
+                to: FIRST,
+                input: "b".into()
+            },
+            Wire {
+                from: endpoint(POINT, X_PORT),
+                to: FIRST,
+                input: "a".into()
+            },
+            Wire {
+                from: endpoint(POINT, Y_PORT),
+                to: SECOND,
+                input: "b".into()
+            },
         ]
     );
-    assert_eq!(declared_outputs(NodeKind::Point).iter().map(|p| p.id).collect::<Vec<_>>(), [0, X_PORT, Y_PORT, Z_PORT]);
-    assert_eq!(declared_outputs(NodeKind::ConstructVector).iter().map(|p| p.id).collect::<Vec<_>>(), [0, X_PORT, Y_PORT, Z_PORT]);
+    assert_eq!(
+        declared_outputs(NodeKind::Point)
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [0, X_PORT, Y_PORT, Z_PORT]
+    );
+    assert_eq!(
+        declared_outputs(NodeKind::ConstructVector)
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [0, X_PORT, Y_PORT, Z_PORT]
+    );
     let identities = declared_identities(document);
     assert_eq!(identities[&POINT], [0, X_PORT, Y_PORT, Z_PORT]);
     assert_eq!(identities[&VECTOR], [0, X_PORT, Y_PORT, Z_PORT]);
     // Both source Z outputs, both primary outputs, and the two IDLE inputs
     // must stay declared/absent independently of which outputs were requested.
     for node in [POINT, VECTOR] {
-        assert!(!document.wires.iter().any(|wire| wire.from == endpoint(node, Z_PORT)));
-        assert!(!document.wires.iter().any(|wire| wire.from == PortRef::primary(node)));
+        assert!(
+            !document
+                .wires
+                .iter()
+                .any(|wire| wire.from == endpoint(node, Z_PORT))
+        );
+        assert!(
+            !document
+                .wires
+                .iter()
+                .any(|wire| wire.from == PortRef::primary(node))
+        );
     }
     for input in ["a", "b"] {
-        assert!(!document.wires.iter().any(|wire| wire.to == IDLE && wire.input == input));
+        assert!(
+            !document
+                .wires
+                .iter()
+                .any(|wire| wire.to == IDLE && wire.input == input)
+        );
     }
-    assert!(!document.wires.iter().any(|wire| wire.to == SECOND && wire.input == "a"));
-    assert_eq!(parameter_bits(document)[&(POINT, "y".into())], (-0.0_f64).to_bits());
-    assert_eq!(parameter_bits(document)[&(IDLE, "b".into())], (-0.0_f64).to_bits());
+    assert!(
+        !document
+            .wires
+            .iter()
+            .any(|wire| wire.to == SECOND && wire.input == "a")
+    );
+    assert_eq!(
+        parameter_bits(document)[&(POINT, "y".into())],
+        (-0.0_f64).to_bits()
+    );
+    assert_eq!(
+        parameter_bits(document)[&(IDLE, "b".into())],
+        (-0.0_f64).to_bits()
+    );
 }
 
 #[test]
@@ -187,11 +255,15 @@ fn unconnected_named_outputs_and_inputs_stay_dormant_after_reopen_and_local_edit
     let mut reopened = PortProject::decode(&persisted).unwrap();
     let original_params = parameter_bits(&reopened);
     // Add then remove a Z connection; the other named endpoints must be unchanged.
-    reopened.connect(endpoint(VECTOR, Z_PORT), IDLE, "a").unwrap();
+    reopened
+        .connect(endpoint(VECTOR, Z_PORT), IDLE, "a")
+        .unwrap();
     assert_eq!(reopened.wires.len(), original.wires.len() + 1);
-    assert!(reopened
-        .replace_input_wire(Some(endpoint(VECTOR, Z_PORT)), None, IDLE, "a")
-        .unwrap());
+    assert!(
+        reopened
+            .replace_input_wire(Some(endpoint(VECTOR, Z_PORT)), None, IDLE, "a")
+            .unwrap()
+    );
     assert_eq!(reopened.wires, original.wires);
     assert_eq!(parameter_bits(&reopened), original_params);
     assert_eq!(reopened.encode().unwrap(), persisted);
