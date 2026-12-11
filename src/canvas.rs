@@ -5723,14 +5723,23 @@ mod shelf_drop_coordinate_fixture {
             last_rect: Some(rect),
             ..Default::default()
         };
-        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(20., 20.)), None);
-        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(f32::NAN, 200.)), None);
+        assert_eq!(
+            canvas.empty_drop_world_at(&project, egui::pos2(20., 20.)),
+            None
+        );
+        assert_eq!(
+            canvas.empty_drop_world_at(&project, egui::pos2(f32::NAN, 200.)),
+            None
+        );
         let id = project.graph.add(NodeKind::Number, [150., 120.]).unwrap();
         assert!(project.graph.node(id).is_some());
         let occupied = to_screen([180., 150.], rect, project.pan, project.zoom);
         assert_eq!(canvas.empty_drop_world_at(&project, occupied), None);
         for i in 0..9 {
-            project.graph.add(NodeKind::Number, [2000. + i as f32 * 250., 100.]).unwrap();
+            project
+                .graph
+                .add(NodeKind::Number, [2000. + i as f32 * 250., 100.])
+                .unwrap();
         }
         let map = Rect::from_min_size(
             rect.right_bottom() - egui::vec2(166., 138.),
@@ -5740,6 +5749,9 @@ mod shelf_drop_coordinate_fixture {
         canvas.hide_minimap = true;
         assert!(canvas.empty_drop_world_at(&project, map.center()).is_some());
         project.zoom = 0.;
-        assert_eq!(canvas.empty_drop_world_at(&project, egui::pos2(400., 400.)), None);
+        assert_eq!(
+            canvas.empty_drop_world_at(&project, egui::pos2(400., 400.)),
+            None
+        );
     }
 }

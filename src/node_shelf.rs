@@ -525,11 +525,13 @@ impl Shelf {
             !i.focused
                 || i.key_pressed(egui::Key::Escape)
                 || i.events.iter().any(|event| {
-                    matches!(event, egui::Event::PointerGone | egui::Event::WindowFocused(false))
+                    matches!(
+                        event,
+                        egui::Event::PointerGone | egui::Event::WindowFocused(false)
+                    )
                 })
         });
-        (frame == ctx.cumulative_frame_nr() && !cancelled && pos.is_finite())
-            .then_some((kind, pos))
+        (frame == ctx.cumulative_frame_nr() && !cancelled && pos.is_finite()).then_some((kind, pos))
     }
 
     pub fn space_opens_search(&mut self, ctx: &egui::Context, canvas: Option<Rect>) -> bool {
@@ -695,7 +697,10 @@ impl Shelf {
                 let interrupted = !input.focused
                     || input.key_pressed(egui::Key::Escape)
                     || input.events.iter().any(|event| {
-                        matches!(event, egui::Event::WindowFocused(false) | egui::Event::PointerGone)
+                        matches!(
+                            event,
+                            egui::Event::WindowFocused(false) | egui::Event::PointerGone
+                        )
                     });
                 let released_at = input.events.iter().find_map(|event| match event {
                     egui::Event::PointerButton {
@@ -1018,7 +1023,11 @@ mod tests {
         let target = egui::pos2(400., 360.);
         for (events, focused, accepted) in [
             (vec![primary_button(target, false)], true, true),
-            (vec![primary_button(egui::pos2(400., 220.), false)], true, false),
+            (
+                vec![primary_button(egui::pos2(400., 220.), false)],
+                true,
+                false,
+            ),
             (
                 vec![
                     primary_button(target, false),
@@ -1033,7 +1042,11 @@ mod tests {
                 true,
                 false,
             ),
-            (vec![primary_button(target, false), egui::Event::PointerGone], true, false),
+            (
+                vec![primary_button(target, false), egui::Event::PointerGone],
+                true,
+                false,
+            ),
             (vec![primary_button(target, false)], false, false),
         ] {
             let ctx = egui::Context::default();
