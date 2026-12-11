@@ -67,8 +67,7 @@ fn check(text: &str, closed: bool, stage: &str) -> String {
     }
     let exported = step_export(&[body], "NODES").unwrap();
     assert!(
-        exported.contains("CONICAL_SURFACE(")
-            || exported.contains("SURFACE_OF_REVOLUTION("),
+        exported.contains("CONICAL_SURFACE(") || exported.contains("SURFACE_OF_REVOLUTION("),
         "{stage}: missing analytic conical support"
     );
     assert!(exported.contains("SI_UNIT(.MILLI.,.METRE.)"), "{stage}");
