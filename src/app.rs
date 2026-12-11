@@ -36,6 +36,9 @@ use std::time::{Duration, Instant};
 mod cold_open;
 mod release_info;
 
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
@@ -3327,6 +3330,12 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            let current = interactions_are_current(self.stale());
+                            self.viewport.selected_camera_controls(
+                                ui,
+                                &self.canvas.selected,
+                                current,
+                            );
                         });
                         ui.horizontal_wrapped(|ui| {
                             if ui

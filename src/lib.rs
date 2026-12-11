@@ -42,6 +42,7 @@ pub mod import;
 pub mod kernel_bridge;
 pub mod kernel_ops;
 pub mod latest_channel;
+pub mod mass_outputs;
 mod mathematical_surfaces;
 pub mod matter;
 pub mod mechanism_nodes;
