@@ -106,7 +106,11 @@ fn dispatch_point_payloads_and_numeric_axes_remain_distinct_through_fanout() {
     expect(&initial, PortRef::primary(numeric_sink), &x_numbers);
     expect(&initial, PortRef::primary(left), &numbers(&[2., 7.]));
     expect(&initial, PortRef::primary(right), &numbers(&[17., 31.]));
-    expect(&initial, PortRef::primary(difference), &numbers(&[-15., -24.]));
+    expect(
+        &initial,
+        PortRef::primary(difference),
+        &numbers(&[-15., -24.]),
+    );
     assert!(!initial.outputs.contains_key(&y));
     assert!(!initial.outputs.contains_key(&z));
 
@@ -124,7 +128,11 @@ fn dispatch_point_payloads_and_numeric_axes_remain_distinct_through_fanout() {
     expect(&rewired, PortRef::primary(point_sink), &a_points);
     expect(&rewired, PortRef::primary(numeric_sink), &x_numbers);
     expect(&rewired, PortRef::primary(right), &numbers(&[11., 23.]));
-    expect(&rewired, PortRef::primary(difference), &numbers(&[-9., -16.]));
+    expect(
+        &rewired,
+        PortRef::primary(difference),
+        &numbers(&[-9., -16.]),
+    );
 
     // Observation is not an authored wire. Request an unconnected point
     // payload and two unconnected numeric axes, including duplicate B.
@@ -137,7 +145,11 @@ fn dispatch_point_payloads_and_numeric_axes_remain_distinct_through_fanout() {
     expect(&observed, z, &numbers(&[101., 103., 107., 109.]));
     expect(&observed, PortRef::primary(point_sink), &a_points);
     expect(&observed, PortRef::primary(numeric_sink), &x_numbers);
-    expect(&observed, PortRef::primary(difference), &numbers(&[-9., -16.]));
+    expect(
+        &observed,
+        PortRef::primary(difference),
+        &numbers(&[-9., -16.]),
+    );
     let released = engine.evaluate_safe(&doc, &[], &|| false).unwrap();
     assert_eq!(released.outputs, rewired.outputs);
 
