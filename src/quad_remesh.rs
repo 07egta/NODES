@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 type P = [f64; 3];
 type Uv = [f64; 2];
 type Edge = (u32, u32);
+/// Chart UVs, boundary vertex loop and boundary polyline edge lengths.
+type BoundaryChart = (Vec<Uv>, Vec<u32>, [f64; 4]);
 const WORK_LIMIT: usize = 60_000_000;
 const UV_EPS: f64 = 1e-12;
 
@@ -227,13 +229,17 @@ fn inspect(m: &Mesh, angle: f64, stop: Stop) -> Result<Topology, String> {
     })
 }
 
+struct ReportInput {
+    requested: Option<usize>,
+    deviation: Option<f64>,
+    boundary_deviation: f64,
+}
+
 fn finish(
     vertices: Vec<P>,
     quads: Vec<[u32; 4]>,
     features: BTreeSet<Edge>,
-    requested: Option<usize>,
-    deviation: Option<f64>,
-    boundary_deviation: f64,
+    report_input: ReportInput,
     start: Instant,
     stop: Stop,
 ) -> Result<QuadMesh, String> {
@@ -305,7 +311,7 @@ fn finish(
         return Err("出力に存在しない特徴辺があります。".into());
     }
     let report = QuadReport {
-        requested_quads: requested,
+        requested_quads: report_input.requested,
         quad_count: quads.len(),
         quad_fraction: 1.0,
         min_edge_ratio: min_ratio,
@@ -318,8 +324,8 @@ fn finish(
             .count(),
         boundary_edges,
         feature_edges: features.len(),
-        sampled_max_deviation: deviation,
-        max_boundary_deviation: boundary_deviation,
+        sampled_max_deviation: report_input.deviation,
+        max_boundary_deviation: report_input.boundary_deviation,
         elapsed: start.elapsed(),
     };
     Ok(QuadMesh {
@@ -382,7 +388,18 @@ pub fn partition_triangles(
             [c, ca, center, bc],
         ]);
     }
-    finish(vertices, quads, features, None, None, 0.0, start, stop)
+    finish(
+        vertices,
+        quads,
+        features,
+        ReportInput {
+            requested: None,
+            deviation: None,
+            boundary_deviation: 0.0,
+        },
+        start,
+        stop,
+    )
 }
 
 fn boundary_chart(
@@ -390,7 +407,7 @@ fn boundary_chart(
     t: &Topology,
     corners: [u32; 4],
     stop: Stop,
-) -> Result<(Vec<Uv>, Vec<u32>, [f64; 4]), String> {
+) -> Result<BoundaryChart, String> {
     let n = m.vertices.len();
     if corners
         .iter()
@@ -663,9 +680,11 @@ pub fn remesh_disk(m: &Mesh, options: ChartOptions, stop: Stop) -> Result<QuadMe
         vertices,
         quads,
         BTreeSet::new(),
-        Some(target),
-        Some(deviation),
-        boundary_deviation,
+        ReportInput {
+            requested: Some(target),
+            deviation: Some(deviation),
+            boundary_deviation,
+        },
         start,
         stop,
     )
