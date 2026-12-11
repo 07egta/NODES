@@ -135,9 +135,10 @@ mod tests {
 
     #[test]
     fn screen_size_fixtures() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/sidebar_screen_sizes.json"))
-                .expect("fixture JSON");
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sidebar_screen_sizes.json"
+        ))
+        .expect("fixture JSON");
         for case in cases.as_array().expect("fixture array") {
             let width = case["screen_px"].as_f64().unwrap() as f32
                 / case["pixels_per_point"].as_f64().unwrap() as f32;
@@ -153,7 +154,10 @@ mod tests {
                 assert!(
                     (actual - want).abs() < 0.01,
                     "{}: {} actual={} expected={}",
-                    case["id"], field, actual, want
+                    case["id"],
+                    field,
+                    actual,
+                    want
                 );
             };
             check("min", bounds.min);
@@ -167,9 +171,10 @@ mod tests {
     #[test]
     fn actual_egui_sidepanel_respects_screen_and_dpi_bounds() {
         let ctx = egui::Context::default();
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/sidebar_screen_sizes.json"))
-                .expect("fixture JSON");
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sidebar_screen_sizes.json"
+        ))
+        .expect("fixture JSON");
         for (index, case) in cases.as_array().unwrap().iter().enumerate() {
             let physical_width = case["screen_px"].as_f64().unwrap() as f32;
             let ppp = case["pixels_per_point"].as_f64().unwrap() as f32;
@@ -204,11 +209,10 @@ mod tests {
                             ui.allocate_space(egui::vec2(1.0, 1.0));
                         });
                     egui::CentralPanel::default().show(ctx, |_ui| {});
-                    got =
-                        egui::containers::panel::PanelState::load(ctx, egui::Id::new(&panel_id))
-                            .unwrap()
-                            .size()
-                            .x;
+                    got = egui::containers::panel::PanelState::load(ctx, egui::Id::new(&panel_id))
+                        .unwrap()
+                        .size()
+                        .x;
                 },
             );
             assert!(
@@ -237,7 +241,10 @@ mod tests {
         // Growing the window restores the last unconstrained drag width.
         widths.prepare(&ctx, "library", library(1200.));
         assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            egui::containers::panel::PanelState::load(&ctx, id)
+                .unwrap()
+                .size()
+                .x,
             260.
         );
         // An intentional change at full size becomes the new preference.
@@ -247,7 +254,10 @@ mod tests {
         ctx.data_mut(|data| data.insert_persisted(id, state_with_width(180.)));
         widths.prepare(&ctx, "library", library(1200.));
         assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            egui::containers::panel::PanelState::load(&ctx, id)
+                .unwrap()
+                .size()
+                .x,
             275.
         );
     }
@@ -270,7 +280,9 @@ mod tests {
         ctx.data_mut(|data| data.insert_persisted(id, compact));
         widths.prepare(&ctx, "workspace", workspace(300.));
         assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, id).unwrap().rect,
+            egui::containers::panel::PanelState::load(&ctx, id)
+                .unwrap()
+                .rect,
             compact.rect
         );
         widths.prepare(&ctx, "workspace", workspace(1200.));
@@ -306,7 +318,10 @@ mod tests {
         ctx.data_mut(|data| data.insert_persisted(id, shrunk));
         widths.prepare(&ctx, "library", library(300.));
         assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, id).unwrap().size().x,
+            egui::containers::panel::PanelState::load(&ctx, id)
+                .unwrap()
+                .size()
+                .x,
             140.,
         );
         // After returning to a wide window, the user's 260-point drag resumes.
@@ -314,7 +329,9 @@ mod tests {
         let got = egui::containers::panel::PanelState::load(&ctx, id).unwrap();
         assert_eq!(got.size().x, 260.);
         assert_eq!(
-            egui::containers::panel::PanelState::load(&ctx, right).unwrap().rect,
+            egui::containers::panel::PanelState::load(&ctx, right)
+                .unwrap()
+                .rect,
             right_state.rect
         );
     }
