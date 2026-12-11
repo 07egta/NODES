@@ -2956,12 +2956,47 @@ fn wire_control_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
     [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b]
 }
 
-// A cubic lies inside its control hull. Keep the midpoint interaction margin
-// as well as the stroke and antialiasing margin, even for reverse wires.
-fn wire_control_bounds([a, b, c, d]: [Pos2; 4]) -> Rect {
-    Rect::from_two_pos(a, d)
-        .union(Rect::from_two_pos(b, c))
-        .expand(14.)
+// A cubic lies inside its control hull, but a reverse wire's horizontal handles
+// can bend back outside the endpoint span. Bound the curve itself so distant
+// reverse wires are culled instead of expanding towards the viewport.
+fn wire_control_bounds([p0, p1, p2, p3]: [Pos2; 4]) -> Rect {
+    // Exact axis extrema of the cubic. Derivative roots give the turning points;
+    // endpoints cover monotone spans.
+    fn extents(p0: f32, p1: f32, p2: f32, p3: f32) -> (f32, f32) {
+        let (p0, p1, p2, p3) = (f64::from(p0), f64::from(p1), f64::from(p2), f64::from(p3));
+        let (mut lo, mut hi) = (p0.min(p3), p0.max(p3));
+        let a = p1 - p0;
+        let b = p2 - p1;
+        let c = p3 - p2;
+        let q2 = a - 2.0 * b + c;
+        let q1 = 2.0 * (b - a);
+        let q0 = a;
+        let mut visit = |t: f64| {
+            if t > 0.0 && t < 1.0 {
+                let u = 1.0 - t;
+                let value =
+                    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                lo = lo.min(value);
+                hi = hi.max(value);
+            }
+        };
+        if q2 == 0.0 {
+            if q1 != 0.0 {
+                visit(-q0 / q1);
+            }
+        } else {
+            let discriminant = q1 * q1 - 4.0 * q2 * q0;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                visit((-q1 - root) / (2.0 * q2));
+                visit((-q1 + root) / (2.0 * q2));
+            }
+        }
+        (lo as f32, hi as f32)
+    }
+    let (x0, x1) = extents(p0.x, p1.x, p2.x, p3.x);
+    let (y0, y1) = extents(p0.y, p1.y, p2.y, p3.y);
+    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)).expand(14.)
 }
 
 #[cfg(test)]
