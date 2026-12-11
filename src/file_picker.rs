@@ -1078,7 +1078,9 @@ mod directory_listing_tests {
             ("my work 2026", "my work 2026.morph"),
         ] {
             let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
-            assert!(matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected)));
+            assert!(
+                matches!(picker.choose(), Some(PickerEvent::Chosen(path)) if path == directory.0.join(expected))
+            );
             assert!(picker.overwrite.is_none());
         }
 
@@ -1086,7 +1088,10 @@ mod directory_listing_tests {
             let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), name.into());
             assert!(picker.choose().is_none());
             assert_eq!(picker.overwrite.as_deref(), Some(existing.as_path()));
-            assert_eq!(fs::read(&existing).unwrap(), b"do not change before confirmation");
+            assert_eq!(
+                fs::read(&existing).unwrap(),
+                b"do not change before confirmation"
+            );
         }
 
         for name in ["other.stl", "trailing.morph.bak", "invalid.txt"] {
