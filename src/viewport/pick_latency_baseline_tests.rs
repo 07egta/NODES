@@ -254,9 +254,8 @@ fn stock_viewport_pick_latency_baseline() {
         std::thread::available_parallelism(),
         cfg!(debug_assertions),
     );
-    const {
-        assert!(!cfg!(debug_assertions), "run with --release");
-    }
+    let release_build = !cfg!(debug_assertions);
+    assert!(release_build, "run with --release");
     let mut timer: Vec<_> = (0..2048)
         .map(|_| {
             let start = Instant::now();
