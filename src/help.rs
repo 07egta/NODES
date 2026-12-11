@@ -386,17 +386,51 @@ struct ExampleGuide {
 fn guided_example(kind: NodeKind) -> Option<ExampleGuide> {
     use NodeKind::*;
     let (path, title, focus) = match kind {
-        Box | LinearArray | Wave => ("examples/05.morph", "波打つブロック", "配列の間隔・個数と波の振幅"),
-        Star | Extrude => ("examples/03.morph", "星のトーテム", "頂点数と押し出しの高さ"),
+        Box | LinearArray | Wave => (
+            "examples/05.morph",
+            "波打つブロック",
+            "配列の間隔・個数と波の振幅",
+        ),
+        Star | Extrude => (
+            "examples/03.morph",
+            "星のトーテム",
+            "頂点数と押し出しの高さ",
+        ),
         Helix => ("examples/04.morph", "螺旋のスケッチ", "半径・巻数・高さ"),
-        Circle | Loft | Series => ("examples/06.morph", "輪郭からロフト", "円の半径と高さの数列"),
-        Sine | Range | Cylinder => ("examples/07.morph", "サイン波の塔", "範囲と波の振幅・周波数・位相"),
-        Power | Cone | Mirror => ("examples/08.morph", "べき乗の山脈", "指数・円錐の分割数とミラー軸"),
-        NoiseDeform | Shell | Twist => ("examples/09.morph", "ノイズの花器", "ノイズ・ねじり・厚み"),
-        Populate | Remap => ("examples/10.morph", "引力点のパターン", "点の個数と再マップ範囲"),
-        Pipe => ("examples/11.morph", "パイプのらせんランプ", "管の半径と周の分割"),
+        Circle | Loft | Series => (
+            "examples/06.morph",
+            "輪郭からロフト",
+            "円の半径と高さの数列",
+        ),
+        Sine | Range | Cylinder => (
+            "examples/07.morph",
+            "サイン波の塔",
+            "範囲と波の振幅・周波数・位相",
+        ),
+        Power | Cone | Mirror => (
+            "examples/08.morph",
+            "べき乗の山脈",
+            "指数・円錐の分割数とミラー軸",
+        ),
+        NoiseDeform | Shell | Twist => {
+            ("examples/09.morph", "ノイズの花器", "ノイズ・ねじり・厚み")
+        }
+        Populate | Remap => (
+            "examples/10.morph",
+            "引力点のパターン",
+            "点の個数と再マップ範囲",
+        ),
+        Pipe => (
+            "examples/11.morph",
+            "パイプのらせんランプ",
+            "管の半径と周の分割",
+        ),
         Vase => ("examples/01.morph", "ねじれの花器", "半径・高さ・ねじり角"),
-        Sphere | RadialArray | Move => ("examples/02.morph", "光のリング", "球の大きさ・移動量・円形配列"),
+        Sphere | RadialArray | Move => (
+            "examples/02.morph",
+            "光のリング",
+            "球の大きさ・移動量・円形配列",
+        ),
         _ => return None,
     };
     Some(ExampleGuide { path, title, focus })
@@ -446,7 +480,9 @@ pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
     if spec.inputs.is_empty() {
-        ui.label(theme::small("登録上の入力ポートはありません。ノード固有の設定が必要な場合があります。"));
+        ui.label(theme::small(
+            "登録上の入力ポートはありません。ノード固有の設定が必要な場合があります。",
+        ));
     } else {
         egui::Grid::new(("help_inputs", spec.label))
             .num_columns(4)
