@@ -1099,7 +1099,8 @@ impl NodesApp {
                 if partial {
                     self.partial_3dm_notices.push((path, message));
                     self.partial_3dm_notice_open = true;
-                    self.toast.remove_message("3DM を書き出しています…", Instant::now());
+                    self.toast
+                        .remove_message("3DM を書き出しています…", Instant::now());
                 } else {
                     if self.partial_3dm_notices.is_empty() {
                         self.partial_3dm_notice_open = false;

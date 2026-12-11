@@ -113,11 +113,7 @@ impl ToastQueue {
     /// Cancel a presentation-only progress message without touching other notices.
     pub fn remove_message(&mut self, message: &str, now: Instant) {
         self.pending.retain(|t| t.message != message);
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|t| t.message == message)
-        {
+        if self.active.as_ref().is_some_and(|t| t.message == message) {
             self.dismiss(now);
         }
     }
