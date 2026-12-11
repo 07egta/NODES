@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 struct Scratch(PathBuf);
@@ -169,6 +169,12 @@ fn read_only_save_failure_preserves_the_last_good_project_byte_for_byte() {
 
     // Windows refuses to remove a read-only file during scratch cleanup.
     let mut writable = fs::metadata(&path).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        writable.set_mode(writable.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
     writable.set_readonly(false);
     fs::set_permissions(&path, writable).expect("restore scratch file permissions");
 }
