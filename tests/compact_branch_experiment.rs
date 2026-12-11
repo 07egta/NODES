@@ -105,7 +105,8 @@ fn dense_fallback_moves_the_existing_allocation_and_limits_are_logical() {
     let ptr = values.as_ptr();
     let compressed = CompactBranch::from_owned(values).unwrap();
     assert!(matches!(compressed.get(0), Some(Cow::Borrowed(_))));
-    assert_eq!(compressed.into_dense().as_ptr(), ptr);
+    let dense = compressed.into_dense();
+    assert_eq!(dense.as_ptr(), ptr);
     assert!(CompactBranch::from_owned(vec![Value::Number(0.); MAX_ITEMS + 1]).is_err());
     assert!(matches!(
         CompactBranch::from_owned(vec![Value::Number(-0.); MAX_ITEMS]).unwrap(),
