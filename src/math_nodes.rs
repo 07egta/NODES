@@ -1478,15 +1478,6 @@ pub fn mapper(x: f64, mode: usize, controls: [f64; 4]) -> Result<f64, String> {
 fn flag(x: bool) -> f64 {
     if x { 1.0 } else { 0.0 }
 }
-fn bool_value(x: f64) -> Result<bool, String> {
-    if x == 0.0 {
-        Ok(false)
-    } else if x == 1.0 {
-        Ok(true)
-    } else {
-        Err("論理値は 0 または 1 です。".into())
-    }
-}
 
 /// Match ParamBoolean: zero (including negative zero) is false; every finite
 /// nonzero number is true. The numeric accessor rejects NaN and infinities.
