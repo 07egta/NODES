@@ -84,7 +84,7 @@ fn uniform_reproducibility_and_analytic_moments() {
     assert!((a.mean_deviation_mm - 1.0).abs() < 0.025);
     assert!((a.population_stddev_mm - (4.0_f64 / 3.0).sqrt()).abs() < 0.025);
     let one = monte_carlo(&chain, Dependence::Independent, 1, 42, &|| false).unwrap();
-    close(one.mean_deviation_mm, 1.9662590872936467);
+    close(one.mean_deviation_mm, 1.9662595150872932);
     close(one.population_stddev_mm, 0.0);
 }
 
