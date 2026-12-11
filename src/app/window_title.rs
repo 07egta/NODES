@@ -109,10 +109,9 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let scratch = Scratch(std::env::temp_dir().join(format!(
-            "nodes-window-title-{}-{nonce}",
-            std::process::id()
-        )));
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("nodes-window-title-{}-{nonce}", std::process::id())),
+        );
         std::fs::create_dir(&scratch.0).unwrap();
         let original = scratch.0.join("original.morph");
         persistence::save(&original, &Project::new("保存前", Graph::default())).unwrap();
@@ -175,7 +174,10 @@ mod tests {
             &mut native_frame,
             vec![key(egui::Key::Y, egui::Modifiers::COMMAND, false)],
         );
-        assert!(titles(&output).is_empty(), "opening the picker is not a save");
+        assert!(
+            titles(&output).is_empty(),
+            "opening the picker is not a save"
+        );
         let output = frame(
             &mut app,
             &ctx,
