@@ -6043,7 +6043,13 @@ fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Opti
 /// No-default and connected inputs are deliberately ineligible; this never
 /// changes wires, sibling parameters or saved parameter representations.
 fn reset_unconnected_input(node: &mut Node, key: &str) -> bool {
-    let Some(input) = node.kind.spec().inputs.iter().find(|input| input.key == key) else {
+    let Some(input) = node
+        .kind
+        .spec()
+        .inputs
+        .iter()
+        .find(|input| input.key == key)
+    else {
         return false;
     };
     if input.default.is_none() || node.inputs.contains_key(key) || node.baked.is_some() {
