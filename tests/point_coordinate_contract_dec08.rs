@@ -9,11 +9,9 @@ use nodes::multi_port::{
 use nodes::persistence::Project;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-fn call_item(
-    run: fn(K, &[&Value], &dyn Fn() -> bool) -> Result<Vec<Value>, String>,
-    kind: K,
-    args: &[Value],
-) -> Result<Vec<Value>, String> {
+type ItemFn = fn(K, &[&Value], &dyn Fn() -> bool) -> Result<Vec<Value>, String>;
+
+fn call_item(run: ItemFn, kind: K, args: &[Value]) -> Result<Vec<Value>, String> {
     let refs: Vec<_> = args.iter().collect();
     run(kind, &refs, &|| false)
 }
