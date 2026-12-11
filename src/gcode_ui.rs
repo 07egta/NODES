@@ -650,7 +650,11 @@ mod tests {
             fixture.dialog.settings = GcodeSettings::for_preset(Preset::BambuA1);
             fixture.reach("選択中: Bambu Lab A1");
             let (frame, _) = fixture.frame(vec![]);
-            assert!(fixture.visible(&frame, "選択中: Bambu Lab A1 mini").is_none());
+            assert!(
+                fixture
+                    .visible(&frame, "選択中: Bambu Lab A1 mini")
+                    .is_none()
+            );
 
             fixture.reach("保存不可: 有効な見積もりが必要です。");
             let save = fixture.reach("G-code として保存…");
