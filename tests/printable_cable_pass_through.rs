@@ -80,7 +80,7 @@ fn inspect_stl(path: &Path, dims: [i64; 5], reported_triangles: u64) {
     let mut twice_caps = 0;
     let mut twice_inner = 0;
 
-    for facet in bytes[84..].chunks_exact(50) {
+    for facet in bytes[84..].as_chunks::<50>().0 {
         let points: [Point; 3] = std::array::from_fn(|i| {
             std::array::from_fn(|j| {
                 let offset = 12 + 12 * i + 4 * j;
