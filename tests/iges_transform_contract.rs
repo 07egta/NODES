@@ -146,8 +146,10 @@ fn tilted_cylinder_export_contains_analytic_topology_and_preserves_mm_geometry()
         .lines()
         .filter(|l| l.as_bytes()[72] == b'D')
         .collect();
-    let entries: Vec<_> = dir
-        .chunks_exact(2)
+    let entries: Vec<_> = dir[..]
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let line = pair[0];
             let typ: usize = line[..8].trim().parse().unwrap();
