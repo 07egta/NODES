@@ -2,7 +2,7 @@
 //! independent of the implementation, and retain the current NODES contract.
 //! GH1 SDK: https://developer.rhino3d.com/api/grasshopper/html/M_Grasshopper_DataTree_1_Flatten.htm
 use nodes::data_tree::{PortTransform, apply_transform, flatten, flatten_owned};
-use nodes::model::{Curve, MAX_ITEMS, Mesh, Tree, Value};
+use nodes::model::{Curve, MAX_ITEMS, Tree, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
