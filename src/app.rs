@@ -3392,7 +3392,7 @@ impl NodesApp {
                     {
                         self.canvas.select_only(id);
                     }
-                    if let Some((id, action)) = context_action.filter(|(id, _)| {
+                    if let Some((_id, action)) = context_action.filter(|(id, _)| {
                         context_live(*id) && self.canvas.selected.contains(id)
                     }) {
                         match action {
