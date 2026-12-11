@@ -22,11 +22,17 @@ impl LaneBudget {
     }
 
     fn try_acquire(&self, lanes: usize, limit: usize) -> Option<LanePermit<'_>> {
-        self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(lanes).filter(|&total| total <= limit)
-            })
-            .ok()?;
+        let mut used = self.0.load(Ordering::Acquire);
+        loop {
+            let total = used.checked_add(lanes).filter(|&total| total <= limit)?;
+            match self
+                .0
+                .compare_exchange_weak(used, total, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(actual) => used = actual,
+            }
+        }
         Some(LanePermit {
             budget: self,
             lanes,
