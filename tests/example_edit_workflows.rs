@@ -101,6 +101,7 @@ example_cases! {
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
+    (scalar_compiler, "optimization/02-scalar-compiler.morph", 4, "b", 7.0, 4, Number, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
@@ -219,6 +220,10 @@ fn every_committed_example_has_an_explicit_parameter_edit_fixture() {
     );
 }
 
+// The scalar-compiler example deliberately demonstrates that division by zero is
+// an error. Keep asserting that exact failure while evaluating everything else.
+const EXPECTED_ERRORS: &[(&str, NodeId)] = &[("optimization/02-scalar-compiler.morph", 5)];
+
 fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, phase: &str) {
     assert!(!result.cancelled, "{}: {phase} cancelled", fixture.path);
     assert_eq!(
@@ -228,6 +233,17 @@ fn verify_evaluation(project: &Project, result: &Evaluation, fixture: Fixture, p
         fixture.path
     );
     for (id, output) in &result.outputs {
+        if EXPECTED_ERRORS
+            .iter()
+            .any(|(path, node)| *path == fixture.path && node == id)
+        {
+            assert!(
+                output.is_err(),
+                "{}: {phase} node {id} must keep failing: {output:?}",
+                fixture.path
+            );
+            continue;
+        }
         assert!(
             output.is_ok(),
             "{}: {phase} node {id} failed: {output:?}",
