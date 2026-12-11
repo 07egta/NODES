@@ -63,11 +63,12 @@ fn add(graph: &mut Graph, kind: NodeKind) -> NodeId {
 }
 
 fn root(report: &Value, id: NodeId) -> &Value {
+    let id_text = id.to_string();
     report["roots"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|node| node["node_id"] == id.to_string())
+        .find(|node| node["node_id"] == id_text)
         .unwrap()
 }
 
@@ -168,10 +169,11 @@ fn actual_failures_show_node_port_source_and_operation_evidence() {
             json!({"accepted": false, "applied": false})
         );
     }
+    let blocked_text = blocked.to_string();
     assert!(
         !proposals
             .iter()
-            .any(|p| p["evidence"]["node_id"] == blocked.to_string())
+            .any(|p| p["evidence"]["node_id"] == blocked_text)
     );
 }
 
