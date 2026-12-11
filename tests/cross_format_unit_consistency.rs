@@ -304,7 +304,9 @@ fn check_ply(bytes: &[u8]) {
     assert!(header.contains("property double x\nproperty double y\nproperty double z\n"));
     assert_eq!(bytes.len(), start + 8 * 24 + 12 * 13);
     let points: Vec<[f64; 3]> = bytes[start..start + 8 * 24]
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|record| {
             std::array::from_fn(|i| {
                 f64::from_le_bytes(record[i * 8..(i + 1) * 8].try_into().unwrap())
