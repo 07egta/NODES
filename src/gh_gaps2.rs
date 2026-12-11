@@ -1523,17 +1523,16 @@ mod tests {
             panic!("expected arc");
         };
         let end = *original.points.last().unwrap();
-        let joined = join_curves(
-            &[arc, polyline(&[end, [0., 101., 0.]], false)],
-            0.001,
-            &|| false,
-        )
-        .unwrap();
+        let chord = polyline(&original.points, false);
+        let line = polyline(&[end, [0., 101., 0.]], false);
+        // Joining an exact smooth curve would have to discard its geometry.
+        assert!(join_curves(&[arc, line.clone()], 0.001, &|| false).is_err());
+        let joined = join_curves(&[chord, line], 0.001, &|| false).unwrap();
         let [Value::Curve(chain)] = joined.as_slice() else {
             panic!("expected joined curve");
         };
         assert_eq!(chain.points.len(), 10);
-        assert!(chain.geometry.is_none());
+        assert!(chain.geometry.is_some());
 
         let almost_loop = polyline(
             &[[0.; 3], [2., 0., 0.], [1., 2., 0.], [0.0001, 0., 0.]],
