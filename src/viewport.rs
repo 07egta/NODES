@@ -3662,14 +3662,12 @@ mod rendering_tests {
                         let bounds = axis_label_rect(mark.label);
                         assert!(rect.contains(bounds.min) && rect.contains(bounds.max));
                         assert!(
-                            mark.label.distance(overlay.origin)
-                                + bounds.size().length() * 0.5
+                            mark.label.distance(overlay.origin) + bounds.size().length() * 0.5
                                 <= AXIS_OVERLAY_RADIUS
                         );
                         // The label backing must not cover any projected axis tip.
                         assert!(
-                            mark.label.distance(overlay.origin)
-                                - bounds.size().length() * 0.5
+                            mark.label.distance(overlay.origin) - bounds.size().length() * 0.5
                                 > AXIS_RAY_LENGTH + 2.8
                         );
                         for previous in &overlay.marks[..i] {
@@ -3743,9 +3741,7 @@ mod rendering_tests {
                     ((value + 0.055) / 1.055).powf(2.4)
                 }
             };
-            0.2126 * linear(color.r())
-                + 0.7152 * linear(color.g())
-                + 0.0722 * linear(color.b())
+            0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
         }
         for dark in [false, true] {
             let (background, colors) = axis_overlay_palette(dark);
