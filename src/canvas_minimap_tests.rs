@@ -124,7 +124,10 @@ fn minimap_drag_grab_offset_and_edge_clamp() {
         map.pan_for(outside, offset, canvas, zoom),
         map.pan_for(map.inner.max, offset, canvas, zoom)
     );
-    assert_eq!(map.drag_offset(map.inner.min, canvas, pan, zoom), Vec2::ZERO);
+    assert_eq!(
+        map.drag_offset(map.inner.min, canvas, pan, zoom),
+        Vec2::ZERO
+    );
 }
 
 fn button(pos: Pos2, pressed: bool) -> egui::Event {
@@ -203,7 +206,10 @@ fn minimap_headless_click_drag_release_and_empty_graph() {
     frame(
         &mut canvas,
         &mut project,
-        vec![button(moved, false), egui::Event::PointerMoved(rect.center())],
+        vec![
+            button(moved, false),
+            egui::Event::PointerMoved(rect.center()),
+        ],
     );
     close(project.pan.into(), before_release.into(), 1e-2);
     assert!(canvas.minimap_drag_offset.is_none());
