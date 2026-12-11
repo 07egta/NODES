@@ -150,10 +150,7 @@ fn edge_segments(mesh: &Mesh, kind: K) -> Result<Vec<([f64; 3], [f64; 3])>, Stri
         .collect()
 }
 
-fn edge_ids(
-    mesh: &Mesh,
-    kind: K,
-) -> Result<std::collections::BTreeSet<(u32, u32)>, String> {
+fn edge_ids(mesh: &Mesh, kind: K) -> Result<std::collections::BTreeSet<(u32, u32)>, String> {
     let segments = edge_segments(mesh, kind)?;
     let mut keys = std::collections::BTreeSet::new();
     for (a, b) in segments {
@@ -198,7 +195,8 @@ fn mesh_edge_classes_closed_and_open_fixtures() {
     assert_eq!(edge_ids(&open, K::MeshEdges).unwrap(), all);
     assert_eq!(edge_ids(&open, K::MeshBoundary).unwrap(), boundary);
     assert_eq!(
-        edge_ids(&open, K::MeshEdges).unwrap()
+        edge_ids(&open, K::MeshEdges)
+            .unwrap()
             .difference(&boundary)
             .copied()
             .collect::<std::collections::BTreeSet<_>>(),
@@ -213,7 +211,10 @@ fn mesh_edge_classes_closed_and_open_fixtures() {
         face.swap(1, 2);
     }
     for kind in [K::MeshEdges, K::MeshBoundary, K::MeshNonManifold] {
-        assert_eq!(edge_ids(&open, kind).unwrap(), edge_ids(&reverse, kind).unwrap());
+        assert_eq!(
+            edge_ids(&open, kind).unwrap(),
+            edge_ids(&reverse, kind).unwrap()
+        );
     }
 }
 
@@ -260,9 +261,12 @@ fn mesh_edge_classes_nonmanifold_duplicate_and_components() {
 
     // Two disconnected closed tetrahedra, separate indices, 12 interior edges.
     let mut shells = tetra();
-    shells
-        .vertices
-        .extend(tetra().vertices.into_iter().map(|p| [p[0] + 5., p[1], p[2]]));
+    shells.vertices.extend(
+        tetra()
+            .vertices
+            .into_iter()
+            .map(|p| [p[0] + 5., p[1], p[2]]),
+    );
     shells
         .triangles
         .extend(tetra().triangles.into_iter().map(|f| f.map(|v| v + 4)));
