@@ -67,22 +67,8 @@ fn check(
 #[test]
 fn interior_edge_vertex_and_on_surface() {
     let m = triangle();
-    check(
-        &m,
-        [0.5, 0.5, 3.],
-        [0.5, 0.5, 0.],
-        0,
-        [0.5, 0.25, 0.25],
-        3.,
-    );
-    check(
-        &m,
-        [1., -2., 0.],
-        [1., 0., 0.],
-        0,
-        [0.5, 0.5, 0.],
-        2.,
-    );
+    check(&m, [0.5, 0.5, 3.], [0.5, 0.5, 0.], 0, [0.5, 0.25, 0.25], 3.);
+    check(&m, [1., -2., 0.], [1., 0., 0.], 0, [0.5, 0.5, 0.], 2.);
     check(
         &m,
         [2., 2., 1.],
@@ -91,37 +77,17 @@ fn interior_edge_vertex_and_on_surface() {
         [0., 0.5, 0.5],
         3f64.sqrt(),
     );
-    check(
-        &m,
-        [-1., -2., -2.],
-        [0., 0., 0.],
-        0,
-        [1., 0., 0.],
-        3.,
-    );
-    check(
-        &m,
-        [0.5, 0.5, 0.],
-        [0.5, 0.5, 0.],
-        0,
-        [0.5, 0.25, 0.25],
-        0.,
-    );
+    check(&m, [-1., -2., -2.], [0., 0., 0.], 0, [1., 0., 0.], 3.);
+    check(&m, [0.5, 0.5, 0.], [0.5, 0.5, 0.], 0, [0.5, 0.25, 0.25], 0.);
 }
 
 #[test]
 fn face_index_is_original_and_weights_follow_winding() {
     let mut m = triangle();
-    m.vertices.extend([[10., 0., 0.], [12., 0., 0.], [10., 2., 0.]]);
+    m.vertices
+        .extend([[10., 0., 0.], [12., 0., 0.], [10., 2., 0.]]);
     m.triangles = vec![[3, 4, 5], [0, 2, 1]];
-    check(
-        &m,
-        [0.5, 1., 2.],
-        [0.5, 1., 0.],
-        1,
-        [0.25, 0.5, 0.25],
-        2.,
-    );
+    check(&m, [0.5, 1., 2.], [0.5, 1., 0.], 1, [0.25, 0.5, 0.25], 2.);
     check(
         &m,
         [10.5, 0.5, -1.],
@@ -137,23 +103,9 @@ fn equal_distance_keeps_first_face_and_corresponding_weights() {
     let mut m = triangle();
     m.vertices.push([2., 2., 0.]);
     m.triangles.push([1, 3, 2]);
-    check(
-        &m,
-        [1., 1., 4.],
-        [1., 1., 0.],
-        0,
-        [0., 0.5, 0.5],
-        4.,
-    );
+    check(&m, [1., 1., 4.], [1., 1., 0.], 0, [0., 0.5, 0.5], 4.);
     m.triangles.swap(0, 1);
-    check(
-        &m,
-        [1., 1., 4.],
-        [1., 1., 0.],
-        0,
-        [0.5, 0., 0.5],
-        4.,
-    );
+    check(&m, [1., 1., 4.], [1., 1., 0.], 0, [0.5, 0., 0.5], 4.);
 }
 
 fn assert_rejected(m: Mesh) {
@@ -194,7 +146,11 @@ fn malformed_query_and_cancellation_do_not_publish_partial_hits() {
     let invalid = Value::Point([f64::NAN, 0., 0.]);
     let wrong_type = Value::Number(1.);
     let point = Value::Point([0.5, 0.5, 1.]);
-    for args in [[&mesh, &invalid], [&mesh, &wrong_type], [&wrong_type, &point]] {
+    for args in [
+        [&mesh, &invalid],
+        [&mesh, &wrong_type],
+        [&wrong_type, &point],
+    ] {
         assert!(run_mesh_closest_item(&args, &no).is_err());
         assert!(run_item(NodeKind::MeshClosest, &args, &no).is_err());
     }
