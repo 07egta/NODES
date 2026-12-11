@@ -101,7 +101,10 @@ fn child() {
     let recovery = profile.join("NODES").join("recovery.morph");
 
     if case == "absolute" {
-        assert_eq!(ui_polish::settings_path().as_deref(), Some(settings.as_path()));
+        assert_eq!(
+            ui_polish::settings_path().as_deref(),
+            Some(settings.as_path())
+        );
         assert_eq!(recovery_path().as_deref(), Some(recovery.as_path()));
         assert!(!profile.exists());
 
@@ -162,7 +165,10 @@ fn child() {
         assert_no_staging_files(&profile);
         assert_no_staging_files(&temp);
     } else if case == "blocked" {
-        assert_eq!(ui_polish::settings_path().as_deref(), Some(settings.as_path()));
+        assert_eq!(
+            ui_polish::settings_path().as_deref(),
+            Some(settings.as_path())
+        );
         assert_eq!(recovery_path().as_deref(), Some(recovery.as_path()));
         assert!(ui_polish::save_setting_line("theme=dark").is_err());
         assert!(ui_polish::save_favorites(&BTreeSet::new()).is_err());
