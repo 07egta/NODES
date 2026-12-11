@@ -907,7 +907,8 @@ impl GraphCanvas {
         in_flight: bool,
         worker_failed: bool,
     ) {
-        self.evaluation_activity = EvaluationActivity::from_flags(pending, in_flight, worker_failed);
+        self.evaluation_activity =
+            EvaluationActivity::from_flags(pending, in_flight, worker_failed);
     }
 
     pub(crate) fn allow_keyboard_zoom_once(&mut self, focus_free: bool) {

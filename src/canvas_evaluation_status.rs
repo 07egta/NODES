@@ -139,7 +139,11 @@ impl NodeEvaluationStatus {
             }
         } else if matches!(
             self,
-            Self::Queued | Self::Running | Self::RunningWithPending | Self::Updating | Self::Stopped
+            Self::Queued
+                | Self::Running
+                | Self::RunningWithPending
+                | Self::Updating
+                | Self::Stopped
         ) && report.is_some_and(|r| !r.cancelled && r.outputs.contains_key(&id))
         {
             text.push_str("\n前回の結果は最新ではありません。");
@@ -201,8 +205,8 @@ mod tests {
             (false, false, true, true, Some(&cached), Status::Stopped),
         ];
         for (pending, running, failed, stale, result, expected) in cases {
-            let actual =
-                Activity::from_flags(pending, running, failed).node_status(result, stale, id, false);
+            let actual = Activity::from_flags(pending, running, failed)
+                .node_status(result, stale, id, false);
             assert_eq!(actual, expected);
             if stale {
                 assert!(!actual.footer(result, id).contains("枝"));
