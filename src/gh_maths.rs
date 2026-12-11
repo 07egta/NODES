@@ -794,15 +794,10 @@ pub fn run_list(
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
         K::MathMassMultiplication => cumulative_products(list, stop),
-        K::MathMassAddition => {
-            let mut total = 0.;
-            let mut out = Vec::with_capacity(list.len());
-            for v in numbers(list)? {
-                total += v;
-                out.push(total);
-            }
-            many(out)
-        }
+        K::MathMassAddition => many(crate::number_aggregates::prefix_sums(
+            &numbers(list)?,
+            stop,
+        )?),
         K::MathRelativeDifferences => {
             let v = numbers(list)?;
             many(v.windows(2).map(|w| w[1] - w[0]).collect())
