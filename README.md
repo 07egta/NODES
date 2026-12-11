@@ -74,7 +74,7 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 ## ソースからビルドする
 
-- **Rust 1.100.0** をCIで使用します。`Cargo.toml` の宣言下限は1.88ですが、固定された依存関係全体の1.88でのビルドは未確認です。
+- **Rust 1.100.0** をCIで使用します。物理演算の依存関係に合わせて `Cargo.toml` の宣言下限は1.89です。依存関係全体を含む1.89でのビルドは未確認です。配布版の実行にはRustは不要です。
 - Windows MSVCではVisual Studio C++ Build ToolsとWindows SDKが必要です。[Rust公式の手順](https://rust-lang.github.io/rustup/installation/windows.html)
 - Linuxのデスクトップ用開発パッケージは [CI workflow](https://github.com/07egta/NODES/blob/main/.github/workflows/windows.yml) を参照してください。
 - 初回の依存取得にはネット接続が必要な場合があります。実行時の基本機能にクラウドサービスは必要ありません。
