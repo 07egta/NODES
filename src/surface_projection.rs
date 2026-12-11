@@ -1,9 +1,7 @@
 //! Independent surface projection. Analytic primitives use closed forms;
 //! general NURBS use bounded, multi-start local minimization on native knot cells.
 //! The NURBS result is a numerical candidate, not a certified global minimum.
-use super::{
-    Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, finite, sub,
-};
+use super::{Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, sub};
 
 const MAX_STARTS: usize = 32;
 const MAX_ITERATIONS: usize = 64;
@@ -279,7 +277,10 @@ impl Surface {
     /// optimality is not guaranteed. Does not project onto a trimmed B-rep face.
     pub fn closest_point_cancellable(&self, p: Point3, stop: &dyn Fn() -> bool) -> R<Point3> {
         check_cancel(stop)?;
-        if !finite(p) {
+        // This projection compares residuals by differences and uses hypot for
+        // lengths, so a finite but very distant target is valid input. Keep the
+        // stricter 1e9 absolute bound on the other Surface APIs.
+        if !p.iter().all(|x| x.is_finite()) {
             return fail("点の座標が無効です。");
         }
         match &self.0 {
@@ -299,7 +300,7 @@ impl Surface {
             return Ok(None);
         };
         check_cancel(stop)?;
-        if !finite(p) {
+        if !p.iter().all(|x| x.is_finite()) {
             return fail("点の座標が無効です。");
         }
         let seed = project_nurbs(surface, p, stop)?;
