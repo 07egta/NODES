@@ -115,7 +115,10 @@ impl Fixture {
         };
         assert!(!result, "a failed write reported success");
         let (message, is_error, _) = self.app.toast.as_ref().expect("missing save error");
-        assert!(*is_error, "save failure was presented as success: {message}");
+        assert!(
+            *is_error,
+            "save failure was presented as success: {message}"
+        );
         assert!(message.contains(expected), "unexpected error: {message}");
         assert!(!message.contains("作品を保存しました"));
         assert!(self.app.dirty);
@@ -293,6 +296,9 @@ fn windows_live_handle_blocks_replacement_but_retry_saves_the_same_edit() {
     // a transaction. Only the current document and recovery are guaranteed here.
     drop(handle);
     f.retry(None);
-    let backup = f.root.0.join(".nodes-backups/original.morph/previous.morph");
+    let backup = f
+        .root
+        .0
+        .join(".nodes-backups/original.morph/previous.morph");
     assert_eq!(fs::read(backup).unwrap(), f.original);
 }
