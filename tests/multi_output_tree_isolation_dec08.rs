@@ -26,11 +26,25 @@ fn port(node: u64, output: u32) -> PortRef {
 }
 
 fn assert_exact(result: &PortEvaluation, endpoint: PortRef, expected: &Tree) {
-    let actual = result.outputs.get(&endpoint).expect("output endpoint must exist");
+    let actual = result
+        .outputs
+        .get(&endpoint)
+        .expect("output endpoint must exist");
     let actual = actual.as_ref().expect("output must be successful");
-    assert_eq!(&actual.branches, &expected.branches, "path/item mismatch at {endpoint:?}");
-    assert_eq!(actual.branches.len(), expected.branches.len(), "branch count at {endpoint:?}");
-    assert_eq!(actual.item_count(), expected.item_count(), "item count at {endpoint:?}");
+    assert_eq!(
+        &actual.branches, &expected.branches,
+        "path/item mismatch at {endpoint:?}"
+    );
+    assert_eq!(
+        actual.branches.len(),
+        expected.branches.len(),
+        "branch count at {endpoint:?}"
+    );
+    assert_eq!(
+        actual.item_count(),
+        expected.item_count(),
+        "item count at {endpoint:?}"
+    );
     let counts: Vec<_> = actual
         .branches
         .iter()
@@ -41,7 +55,10 @@ fn assert_exact(result: &PortEvaluation, endpoint: PortRef, expected: &Tree) {
         .iter()
         .map(|(path, items)| (path.clone(), items.len()))
         .collect();
-    assert_eq!(counts, expected_counts, "empty branches / branch lengths at {endpoint:?}");
+    assert_eq!(
+        counts, expected_counts,
+        "empty branches / branch lengths at {endpoint:?}"
+    );
 }
 
 struct Fixture {
@@ -64,9 +81,10 @@ fn fixture(list_tree: &Tree, mask_tree: &Tree) -> Fixture {
     let b_sink = graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
     graph.bake_node(list, list_tree).unwrap();
     graph.bake_node(pattern, mask_tree).unwrap();
-    let mut doc = PortProject::from_legacy(Project::new("Independent output tree topology", graph))
+    let mut doc =
+        PortProject::from_legacy(Project::new("Independent output tree topology", graph)).unwrap();
+    doc.connect(PortRef::primary(list), dispatch, "list")
         .unwrap();
-    doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
     doc.connect(PortRef::primary(pattern), dispatch, "pattern")
         .unwrap();
     let a = port(dispatch, DISPATCH_A_PORT);
@@ -135,11 +153,7 @@ fn asymmetrical_named_outputs_keep_full_paths_empty_branches_and_per_port_counts
 
 #[test]
 fn one_lane_without_items_does_not_flatten_or_erase_other_lane() {
-    let list = tree(&[
-        (&[3, 2], &[1., 2.]),
-        (&[7], &[]),
-        (&[8, 4, 1], &[3.]),
-    ]);
+    let list = tree(&[(&[3, 2], &[1., 2.]), (&[7], &[]), (&[8, 4, 1], &[3.])]);
     let mask = tree(&[(&[0], &[1.])]);
     let f = fixture(&list, &mask);
     let expected_a = list.clone();
@@ -156,7 +170,11 @@ fn one_lane_without_items_does_not_flatten_or_erase_other_lane() {
     }
     assert_eq!(expected_b.branches.len(), 3);
     assert_eq!(expected_b.item_count(), 0);
-    assert_ne!(expected_b, Tree::default(), "explicit empty branches are not absent");
+    assert_ne!(
+        expected_b,
+        Tree::default(),
+        "explicit empty branches are not absent"
+    );
 
     // Change only the mask and demand the same endpoints through reused cache.
     // B now gets all items while A retains the same paths, all explicitly empty.
@@ -166,7 +184,9 @@ fn one_lane_without_items_does_not_flatten_or_erase_other_lane() {
         .graph
         .bake_node(f.pattern, &tree(&[(&[0], &[0.])]))
         .unwrap();
-    let second = evaluator.evaluate_safe(&modified, &[f.b, f.a], &|| false).unwrap();
+    let second = evaluator
+        .evaluate_safe(&modified, &[f.b, f.a], &|| false)
+        .unwrap();
     for (endpoint, expected) in [
         (f.a, &expected_b),
         (f.b, &expected_a),
@@ -176,7 +196,10 @@ fn one_lane_without_items_does_not_flatten_or_erase_other_lane() {
         assert_exact(&second, endpoint, expected);
     }
     // No source mutation, and fresh evaluator agrees with cached evaluator.
-    assert_eq!(f.doc.project.graph.node(f.list).unwrap().baked, modified.project.graph.node(f.list).unwrap().baked);
+    assert_eq!(
+        f.doc.project.graph.node(f.list).unwrap().baked,
+        modified.project.graph.node(f.list).unwrap().baked
+    );
     let fresh = PortEvaluator::default()
         .evaluate_safe(&modified, &[f.a, f.b], &|| false)
         .unwrap();
@@ -192,16 +215,8 @@ fn requested_named_lane_and_downstream_tree_are_not_implicitly_flattened() {
         (&[8], &[20., 21.]),
     ]);
     let f = fixture(&list, &tree(&[(&[0], &[1., 0.])]));
-    let a = tree(&[
-        (&[1, 2], &[12., 14.]),
-        (&[4, 0, 6], &[]),
-        (&[8], &[20.]),
-    ]);
-    let b = tree(&[
-        (&[1, 2], &[13.]),
-        (&[4, 0, 6], &[]),
-        (&[8], &[21.]),
-    ]);
+    let a = tree(&[(&[1, 2], &[12., 14.]), (&[4, 0, 6], &[]), (&[8], &[20.])]);
+    let b = tree(&[(&[1, 2], &[13.]), (&[4, 0, 6], &[]), (&[8], &[21.])]);
     let mut doc = f.doc.clone();
     // The legacy primary is a third observation, not the named-output
     // topology authority. Changing side must not alter A, B or their sinks.
