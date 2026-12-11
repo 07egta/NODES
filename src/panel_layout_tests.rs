@@ -30,7 +30,11 @@ fn fixture_window(
                 ui.selectable_value(selected, 0, "First");
                 ui.selectable_value(selected, 1, "Second");
             });
-            ui.label(if *selected == 0 { "First content" } else { "Second content" });
+            ui.label(if *selected == 0 {
+                "First content"
+            } else {
+                "Second content"
+            });
         })
         .map(|response| response.response.rect)
 }
