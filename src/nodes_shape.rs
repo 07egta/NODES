@@ -1957,7 +1957,7 @@ mod tests {
         assert_eq!(out, weld_reference(&mesh, 0.01, &|| false).unwrap());
         assert_eq!(out.vertices.len(), 80_000);
         assert_eq!(out.triangles.len(), 80_000);
-        for (i, faces) in out.triangles.chunks_exact(4).enumerate() {
+        for (i, faces) in out.triangles.as_chunks::<4>().0.iter().enumerate() {
             let a = 4 * i as u32;
             assert_eq!(
                 faces,
