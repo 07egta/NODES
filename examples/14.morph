@@ -95,9 +95,11 @@
         ],
         "params": {
           "bottom_layers": 2.0,
+          "density": 0.0,
           "inset": 1.0,
           "order": 0.0,
           "spacing": 1.5,
+          "top_layers": 0.0,
           "walls": 1.0
         },
         "inputs": {
