@@ -40,7 +40,7 @@ fn add_reference(graph: &mut Graph, kind: NodeKind, path: &Path) -> NodeId {
     id
 }
 
-fn result<'a>(outputs: &'a nodes::engine::Evaluation, id: NodeId) -> &'a Result<Tree, String> {
+fn result(outputs: &nodes::engine::Evaluation, id: NodeId) -> &Result<Tree, String> {
     outputs.outputs.get(&id).expect("node must be evaluated")
 }
 
