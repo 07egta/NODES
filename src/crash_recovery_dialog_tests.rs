@@ -163,7 +163,10 @@ fn published_checkpoint_recovery_dialog() {
     let expected = vec![latest.clone(), fallback.clone(), other.clone()];
     assert_eq!(persistence::list_recovery_paths(&legacy).unwrap(), expected);
     assert!(persistence::load(&latest).is_err());
-    assert_eq!(persistence::load(&fallback).unwrap(), project("fallback", 10.));
+    assert_eq!(
+        persistence::load(&fallback).unwrap(),
+        project("fallback", 10.)
+    );
     assert_eq!(persistence::load(&other).unwrap(), project("other", 30.));
 
     let source = scratch.0.join("source.morph");
@@ -182,7 +185,11 @@ fn published_checkpoint_recovery_dialog() {
         // A scratch explicit-open path and screenshot mode prevent discovery
         // against the real user profile. Only the discovered list is injected.
         // Calling the real modal directly also avoids autosave/update side effects.
-        let mut app = NodesApp::new(&cc, Some(source.clone()), Some(scratch.0.join("unused.png")));
+        let mut app = NodesApp::new(
+            &cc,
+            Some(source.clone()),
+            Some(scratch.0.join("unused.png")),
+        );
         assert!(app.recovery.is_empty());
         assert_eq!(app.project, original);
         assert!(!app.dirty);
@@ -220,7 +227,10 @@ fn published_checkpoint_recovery_dialog() {
         } else {
             click(&mut app, &ctx, "復旧ファイル 2 を開く");
             assert_eq!(app.project, project("fallback", 10.));
-            assert!(app.file_path.is_none(), "recover as a separate unsaved work");
+            assert!(
+                app.file_path.is_none(),
+                "recover as a separate unsaved work"
+            );
             assert!(app.dirty);
             assert!(!app.history.can_undo());
             assert!(app.recovery.is_empty());
