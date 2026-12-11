@@ -335,10 +335,16 @@ mod tests {
     fn native_box_and_open_face() {
         let body = sk::box_solid(Vec3::ZERO, Vec3::new(2., 3., 4.)).unwrap();
         let closed = body.topology_snapshot().unwrap();
-        assert_eq!(counts(&solve_snapshot(&closed, &|| false).unwrap()), [0, 12, 0]);
+        assert_eq!(
+            counts(&solve_snapshot(&closed, &|| false).unwrap()),
+            [0, 12, 0]
+        );
         let face = sk::nodes_topology::copy_face(&body, 0).unwrap();
         let open = face.topology_snapshot().unwrap();
-        assert_eq!(counts(&solve_snapshot(&open, &|| false).unwrap()), [4, 0, 0]);
+        assert_eq!(
+            counts(&solve_snapshot(&open, &|| false).unwrap()),
+            [4, 0, 0]
+        );
 
         let value = Value::Brep(Arc::new(kb::BrepValue::new(body, &|| false).unwrap()));
         let result = solve(&Tree::single(value), &|| false).unwrap();
@@ -413,7 +419,10 @@ mod tests {
         for (i, (port, tree)) in output.iter().enumerate() {
             assert_eq!(*port, PORTS[i]);
             assert_eq!(tree.branches.len(), 2);
-            assert_eq!(tree.branches[&vec![2, 0]].len(), if i == 1 { 12 } else { 0 });
+            assert_eq!(
+                tree.branches[&vec![2, 0]].len(),
+                if i == 1 { 12 } else { 0 }
+            );
             assert!(tree.branches[&vec![2, 0, 0]].is_empty());
         }
     }
