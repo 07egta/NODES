@@ -2885,14 +2885,13 @@ fn pointer_zoom(
     }
     // In the trackpad preset ordinary scroll belongs exclusively to pan,
     // even when a previous scroll's smoothing overlaps a modifier change.
-    let wheel = if preset != ui_polish::NavPreset::Trackpad
-        && scroll_y.is_finite()
-        && scroll_y.abs() > 0.1
-    {
-        scroll_y
-    } else {
-        0.
-    };
+    let wheel =
+        if preset != ui_polish::NavPreset::Trackpad && scroll_y.is_finite() && scroll_y.abs() > 0.1
+        {
+            scroll_y
+        } else {
+            0.
+        };
     // zoom_delta already includes modified-wheel smoothing, even after the
     // modifier is released. Do not discard it or count raw_scroll_delta again.
     let gesture = if gesture_zoom.is_finite() && gesture_zoom > 0. {
