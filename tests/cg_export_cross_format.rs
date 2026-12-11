@@ -126,7 +126,7 @@ fn check_ply(path: &Path, colored: bool) {
             assert_eq!(&row[24..27], &COLORS[index / 4]);
         }
     }
-    for (row, expected) in face_data.chunks_exact(13).zip(FACES) {
+    for (row, expected) in face_data.as_chunks::<13>().0.iter().zip(FACES) {
         assert_eq!(row[0], 3, "triangle list count");
         let indices: [u32; 3] = std::array::from_fn(|i| {
             u32::from_le_bytes(row[1 + 4 * i..5 + 4 * i].try_into().unwrap())
@@ -145,7 +145,7 @@ fn export_and_verify(dir: &Path) {
         let path = dir.join(name);
         let summary = write_bodies_colored(format, &path, &bodies, false, colored).unwrap();
         assert_eq!(summary.triangles, 8);
-        assert_eq!(summary.files, [path.clone()]);
+        assert_eq!(summary.files, std::slice::from_ref(&path));
         match format {
             OutputFormat::Obj => check_obj(&path),
             OutputFormat::Ply => check_ply(&path, colored),
