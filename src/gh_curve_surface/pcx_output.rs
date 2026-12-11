@@ -9,13 +9,8 @@ use crate::model::Value;
 /// not a normalized traversal or a Bezier-piece-local parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PcxEvent {
-    Point {
-        point: [f64; 3],
-        parameter: f64,
-    },
-    Overlap {
-        curve_interval: [f64; 2],
-    },
+    Point { point: [f64; 3], parameter: f64 },
+    Overlap { curve_interval: [f64; 2] },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,8 +109,7 @@ mod tests {
         // origin (10,-3,7), U along +Y, V along +Z. At t=6, UV=(2,4).
         let events = [point([10., -1., 11.], 6.)];
         assert_eq!(
-            convert_pcx_outputs(&events, [10., -3., 7.], [0., 1., 0.], [0., 0., 1.])
-                .unwrap(),
+            convert_pcx_outputs(&events, [10., -3., 7.], [0., 1., 0.], [0., 0., 1.]).unwrap(),
             [
                 vec![Value::Point([10., -1., 11.])],
                 vec![Value::Number(6.)],
@@ -130,8 +124,7 @@ mod tests {
         // U=(0.6,0.8,0), V=(-0.8,0.6,0), origin=(10,20,30).
         let events = [point([13.6, 19.8, 30.], -4.)];
         let [p, t, uv] =
-            convert_pcx_outputs(&events, [10., 20., 30.], [0.6, 0.8, 0.], [-0.8, 0.6, 0.])
-                .unwrap();
+            convert_pcx_outputs(&events, [10., 20., 30.], [0.6, 0.8, 0.], [-0.8, 0.6, 0.]).unwrap();
         assert_eq!(p, vec![Value::Point([13.6, 19.8, 30.])]);
         assert_eq!(t, vec![Value::Number(-4.)]);
         let [Value::Point(actual)] = uv.as_slice() else {
@@ -182,10 +175,7 @@ mod tests {
         let overlap = PcxEvent::Overlap {
             curve_interval: [2., 6.],
         };
-        assert_eq!(
-            xy(&[overlap]),
-            Err(PcxOutputError::OverlapPolicyUnverified)
-        );
+        assert_eq!(xy(&[overlap]), Err(PcxOutputError::OverlapPolicyUnverified));
         assert_eq!(
             xy(&[point([1., 0., 0.], 1.), overlap]),
             Err(PcxOutputError::OverlapPolicyUnverified)
