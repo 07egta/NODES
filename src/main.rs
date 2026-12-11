@@ -2,6 +2,7 @@
 mod app;
 mod cage_edit;
 mod canvas;
+mod canvas_touch;
 mod command_palette;
 mod control_panel;
 mod data_view;
