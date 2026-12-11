@@ -1049,8 +1049,7 @@ mod tests {
             node: point,
             port: Z_PORT,
         };
-        let mut document =
-            PortProject::from_legacy(Project::new("rewire fixture", graph)).unwrap();
+        let mut document = PortProject::from_legacy(Project::new("rewire fixture", graph)).unwrap();
         document.connect(x, first, "a").unwrap();
         document.connect(z, first, "b").unwrap();
         document.connect(x, second, "b").unwrap();
