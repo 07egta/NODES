@@ -128,7 +128,7 @@ fn check_stl(path: &Path, dimensions: Point, report: &Value) {
     let mut faces = BTreeSet::new();
     let mut edges = BTreeMap::<(VertexKey, VertexKey), (usize, i32)>::new();
     let mut volume = 0.0;
-    for facet in bytes[84..].chunks_exact(50) {
+    for facet in bytes[84..].as_chunks::<50>().0 {
         let normal = point(&facet[..12]);
         let points = [
             point(&facet[12..24]),
