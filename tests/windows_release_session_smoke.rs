@@ -214,7 +214,11 @@ fn assert_box_stl(path: &Path, width: i32) {
 fn two_executable_release_session_preserves_geometry_and_previous_save() {
     let scratch = Scratch::new();
     let (app, console) = binaries();
-    eprintln!("headless app: {}; CLI: {}", app.display(), console.display());
+    eprintln!(
+        "headless app: {}; CLI: {}",
+        app.display(),
+        console.display()
+    );
     let request = scratch.path("新規 箱.json");
     let original = scratch.path("原本 20.morph");
     let edit = scratch.path("寸法 編集.json");
@@ -316,7 +320,13 @@ fn two_executable_release_session_preserves_geometry_and_previous_save() {
     assert_eq!(response["ok"], false);
     assert_eq!(fs::read(&edited).unwrap(), edited_bytes);
     assert_eq!(fs::read(&original).unwrap(), original_bytes);
-    gui_headless(&scratch, "09-final-validate", &app, "--validate", &[&edited]);
+    gui_headless(
+        &scratch,
+        "09-final-validate",
+        &app,
+        "--validate",
+        &[&edited],
+    );
     assert_box_stl(&before_stl, 20);
     assert_box_stl(&after_stl, 24);
 }
