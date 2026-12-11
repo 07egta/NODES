@@ -107,7 +107,7 @@ pub fn euclidean_clusters(
                                 if pairs > 200_000_000 {
                                     return Err("クラスタ探索の計算量上限に達しました。".into());
                                 }
-                                if pairs % 4096 == 0 {
+                                if pairs.is_multiple_of(4096) {
                                     check_stop(stop)?;
                                 }
                                 if squared(points[i], points[j]) <= radius2 {
@@ -285,10 +285,10 @@ fn rigid_fit(pairs: &[(Point, Point)]) -> Result<RigidTransform, String> {
         let mut p = 0;
         let mut q = 1;
         let mut maximum = 0.;
-        for i in 0..4 {
-            for j in i + 1..4 {
-                if qmat[i][j].abs() > maximum {
-                    maximum = qmat[i][j].abs();
+        for (i, row) in qmat.iter().enumerate() {
+            for (j, value) in row.iter().enumerate().skip(i + 1) {
+                if value.abs() > maximum {
+                    maximum = value.abs();
                     p = i;
                     q = j;
                 }
