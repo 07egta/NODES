@@ -216,7 +216,7 @@ fn run() -> Result<(), String> {
             return Err("normal evaluation failed during soak".into());
         }
 
-        if iterations % 17 == 0 {
+        if iterations.is_multiple_of(17) {
             let polls = AtomicUsize::new(0);
             let interrupted = evaluator.evaluate(&project.graph, &|| {
                 polls.fetch_add(1, Ordering::Relaxed) >= 2
