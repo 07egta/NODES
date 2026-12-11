@@ -81,7 +81,9 @@ impl Project {
         let Some(index) = self.controls.iter().position(|&control| control == id) else {
             return false;
         };
-        let target = (index as isize + offset).clamp(0, self.controls.len() as isize - 1) as usize;
+        let target = (index as isize)
+            .saturating_add(offset)
+            .clamp(0, self.controls.len() as isize - 1) as usize;
         if target == index {
             return false;
         }
