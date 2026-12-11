@@ -12,7 +12,7 @@ manifold-rust = "=0.19.6"
 bytemuck = "1"
 wgpu = { version = "=27.0.1", default-features = false, features = ["std", "gles", "wgsl"] }
 cadmpeg-codec-rhino = "=0.6.12"
-cadmpeg-core = "=0.6.12"
+cadmpeg-core = "=0.7.0"
 cadmpeg-ir = "=0.6.12"
 rapier3d-f64 = { version = "=0.32.0", features = ["enhanced-determinism"] }
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "x11"] }
