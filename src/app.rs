@@ -4568,7 +4568,9 @@ impl eframe::App for NodesApp {
             &self.project.graph,
             stale,
             self.revision,
-            self.viewport.scene_diagnostics().filter(|_| self.preview_revision.is_some()),
+            self.viewport
+                .scene_diagnostics()
+                .filter(|_| self.preview_revision.is_some()),
         ) {
             self.canvas.select_only(id);
             self.canvas.fit_selection_requested = true;

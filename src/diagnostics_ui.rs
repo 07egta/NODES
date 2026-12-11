@@ -817,7 +817,15 @@ mod tests {
                 ..Default::default()
             };
             let _ = ctx.run(input, |ctx| {
-                window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1, None);
+                window.show(
+                    ctx,
+                    Some(&report),
+                    Some(&evaluation),
+                    &graph,
+                    false,
+                    1,
+                    None,
+                );
             });
             widths.push(ctx.memory(|memory| {
                 memory
