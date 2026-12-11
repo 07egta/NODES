@@ -348,18 +348,18 @@ fn box_shell(lo: f64, hi: f64, inward: bool) -> Mesh {
     };
     // Outward-oriented triangles of a cube with corners numbered by bit (x, y, z).
     let faces: [[u32; 3]; 12] = [
-        [0, 2, 1],
-        [0, 3, 2],
-        [4, 5, 6],
-        [4, 6, 7],
+        [0, 2, 3],
+        [0, 3, 1],
+        [4, 5, 7],
+        [4, 7, 6],
         [0, 1, 5],
         [0, 5, 4],
-        [1, 2, 6],
-        [1, 6, 5],
-        [2, 3, 7],
-        [2, 7, 6],
-        [3, 0, 4],
-        [3, 4, 7],
+        [2, 6, 7],
+        [2, 7, 3],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 4, 6],
+        [0, 6, 2],
     ];
     let mut m = Mesh {
         vertices: (0..8).map(corner).collect(),
