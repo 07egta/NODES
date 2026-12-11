@@ -80,7 +80,13 @@ fn check_initial_profile(profile: &Path) {
     assert!(app.recovery.is_empty());
     assert!(app.toast.is_none());
     assert!(!app.dirty);
-    let kinds: Vec<_> = app.project.graph.nodes.iter().map(|node| node.kind).collect();
+    let kinds: Vec<_> = app
+        .project
+        .graph
+        .nodes
+        .iter()
+        .map(|node| node.kind)
+        .collect();
     assert_eq!(kinds, [NodeKind::Vase, NodeKind::Twist, NodeKind::Output]);
     let vase = &app.project.graph.nodes[0];
     assert!(app.canvas.selected.contains(&vase.id));
@@ -99,7 +105,10 @@ fn check_initial_profile(profile: &Path) {
             "first screen missing {label}"
         );
     }
-    assert!(!settings.exists(), "idle first launch must not write defaults");
+    assert!(
+        !settings.exists(),
+        "idle first launch must not write defaults"
+    );
     assert!(!app.dirty);
 
     // Use the existing first-run dismissal, not a new onboarding or reset API.
@@ -163,10 +172,9 @@ fn fresh_profile_startup_contract() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = Scratch(std::env::temp_dir().join(format!(
-        "nodes-first-launch-{}-{nonce}",
-        std::process::id()
-    )));
+    let root = Scratch(
+        std::env::temp_dir().join(format!("nodes-first-launch-{}-{nonce}", std::process::id())),
+    );
     std::fs::create_dir(&root.0).unwrap();
     let profile = root.0.join("profile");
     std::fs::create_dir(&profile).unwrap();
