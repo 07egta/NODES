@@ -495,9 +495,13 @@ const SMALL_TEXT_SIZE: f32 = 12.0;
 
 pub fn reduced_motion_enabled() -> bool {
     #[cfg(not(test))]
-    { REDUCED_MOTION.load(Ordering::Relaxed) }
+    {
+        REDUCED_MOTION.load(Ordering::Relaxed)
+    }
     #[cfg(test)]
-    { REDUCED_MOTION.get() }
+    {
+        REDUCED_MOTION.get()
+    }
 }
 
 /// Decorative UI transitions only: does not affect graph or viewport evaluation.
@@ -512,7 +516,11 @@ pub fn set_reduced_motion(ctx: &egui::Context, enabled: bool) {
 
 /// Built-in egui menu, panel and fading widget transitions use this value.
 pub fn decorative_animation_time(seconds: f32) -> f32 {
-    if reduced_motion_enabled() { 0.0 } else { seconds }
+    if reduced_motion_enabled() {
+        0.0
+    } else {
+        seconds
+    }
 }
 
 fn apply_shared_layout(style: &mut egui::Style) {
@@ -690,7 +698,10 @@ mod tests {
         for enabled in [false, true, false] {
             set_reduced_motion(&ctx, enabled);
             assert_eq!(reduced_motion_enabled(), enabled);
-            assert_eq!(decorative_animation_time(0.10), if enabled { 0.0 } else { 0.10 });
+            assert_eq!(
+                decorative_animation_time(0.10),
+                if enabled { 0.0 } else { 0.10 }
+            );
             for mode in Mode::ALL {
                 set_mode(mode);
                 apply_style(&ctx);

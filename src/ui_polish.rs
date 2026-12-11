@@ -1185,7 +1185,10 @@ mod tests {
             ("reduced_motion=invalid\n", false),
             ("reduced_motion=ON\n", false),
         ] {
-            assert_eq!(load_reduced_motion(&SettingsSnapshot::from_text(input)), expected);
+            assert_eq!(
+                load_reduced_motion(&SettingsSnapshot::from_text(input)),
+                expected
+            );
         }
         let old = "theme=dark\nrecent=box\nreduced_motion=off\n";
         let saved = replace_settings(old, &["reduced_motion=on"]).unwrap();
