@@ -23,7 +23,11 @@ fn axis(node: NodeId, port: u32) -> PortRef {
 
 fn assert_number(out: &PortEvaluation, endpoint: PortRef, expected: f64) {
     let actual = out.outputs.get(&endpoint).unwrap().as_ref().unwrap();
-    assert_eq!(actual, &Tree::single(Value::Number(expected)), "{endpoint:?}");
+    assert_eq!(
+        actual,
+        &Tree::single(Value::Number(expected)),
+        "{endpoint:?}"
+    );
 }
 
 #[test]
