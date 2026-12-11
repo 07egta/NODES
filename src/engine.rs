@@ -541,8 +541,17 @@ pub(crate) fn node_inputs<'a>(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
-    let mut inputs = Vec::with_capacity(specs.len());
-    for spec in specs {
+    let mut inputs: Vec<Cow<'a, Tree>> = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        // An unconnected, unselected Stream Filter arm is not a required input.
+        // Keep a vacant slot for the whole-tree adapter; this is not lazy scheduling.
+        if node.kind == NodeKind::StreamFilter && index > 0 && !node.inputs.contains_key(spec.key) {
+            let gate = inputs.first().ok_or("ゲートの値がありません。")?;
+            if index != crate::gh_sets::stream_filter_input(gate)? {
+                inputs.push(Cow::Owned(Tree::default()));
+                continue;
+            }
+        }
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
