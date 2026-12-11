@@ -389,7 +389,7 @@ fn reference_stl(path: &Path) -> RawStlSummary {
     assert_eq!(bytes.len() as u64, 84 + u64::from(count) * 50);
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    for record in bytes[84..].chunks_exact(50) {
+    for record in bytes[84..].as_chunks::<50>().0 {
         for offset in [12, 24, 36] {
             for axis in 0..3 {
                 let start = offset + axis * 4;
