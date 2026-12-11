@@ -547,7 +547,12 @@ pub fn solve(
         stop,
     };
     let it = pcg(&mut op, &force, &fixed, &diagonal, options)?;
-    let displacement = it.u.chunks_exact(2).map(|v| [v[0], v[1]]).collect();
+    let displacement =
+        it.u.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| [v[0], v[1]])
+            .collect();
     let reaction_flat: Vec<f64> = it
         .ku
         .iter()
@@ -559,7 +564,9 @@ pub fn solve(
         return Err(Error::Numerical);
     }
     let reaction = reaction_flat
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|v| [v[0], v[1]])
         .collect();
     let mut strain = Vec::with_capacity(elements.len());
