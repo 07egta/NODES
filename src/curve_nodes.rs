@@ -673,7 +673,7 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
     }
     let normal = |i: usize| frames[i].0;
     let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, point) in p.iter().enumerate() {
         cancelled(cancel)?;
         let shift = if !c.closed && i == 0 {
             cg::scale(normal(0), d)
@@ -688,7 +688,7 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
             }
             cg::scale(cg::add(a, b), d / den)
         };
-        let point = cg::add(p[i], shift);
+        let point = cg::add(*point, shift);
         if point.iter().any(|v| !v.is_finite()) {
             return Err("オフセット結果が有限ではありません。".into());
         }
