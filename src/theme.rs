@@ -2,6 +2,7 @@ use eframe::egui::{
     self, Color32, FontData, FontDefinitions, FontFamily, FontId, RichText, Stroke, TextStyle,
     Visuals,
 };
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // Light-theme values. Files that do not read the mode (and the light branch of the
@@ -73,13 +74,28 @@ impl Mode {
     }
 }
 
+#[cfg(not(test))]
 static MODE: AtomicU8 = AtomicU8::new(0);
 
+// Test fixtures create independent egui contexts on parallel harness threads.
+// Their selected palette must not leak into another fixture's token lookups.
+#[cfg(test)]
+thread_local! {
+    static MODE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
 pub fn set_mode(mode: Mode) {
+    #[cfg(not(test))]
     MODE.store(mode.code(), Ordering::Relaxed);
+    #[cfg(test)]
+    MODE.set(mode.code());
 }
 pub fn mode() -> Mode {
-    match MODE.load(Ordering::Relaxed) {
+    #[cfg(not(test))]
+    let code = MODE.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let code = MODE.get();
+    match code {
         1 => Mode::Dark,
         2 => Mode::Light,
         3 => Mode::Oled,
@@ -149,6 +165,23 @@ pub fn teal() -> Color32 {
         Mode::Oled => c(91, 210, 157),
         Mode::HighContrast => c(116, 220, 255),
         _ => pick3(TEAL, c(96, 200, 174), MELT_ACCENT),
+    }
+}
+/// Rectangle selection that will take fully-contained nodes (left-to-right).
+pub fn box_select_contains() -> Color32 {
+    match mode() {
+        Mode::Oled => c(91, 210, 157),
+        Mode::HighContrast => c(0, 255, 198),
+        _ => pick3(TEAL, c(96, 200, 174), MELT_ACCENT),
+    }
+}
+/// Rectangle selection that will take crossing nodes (right-to-left).
+pub fn box_select_intersects() -> Color32 {
+    match mode() {
+        Mode::Oled => c(245, 196, 92),
+        Mode::HighContrast => c(255, 214, 92),
+        Mode::Light => c(158, 98, 12),
+        _ => c(226, 168, 74),
     }
 }
 pub fn line() -> Color32 {
@@ -567,6 +600,32 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_egui_fixtures_keep_their_own_palette() {
+        use std::sync::Barrier;
+
+        let melt_configured = Barrier::new(2);
+        let dark_configured = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let melt = scope.spawn(|| {
+                let ctx = egui::Context::default();
+                configure(&ctx, Mode::Melt);
+                melt_configured.wait();
+                dark_configured.wait();
+                (mode(), muted())
+            });
+            let dark = scope.spawn(|| {
+                let ctx = egui::Context::default();
+                melt_configured.wait();
+                configure(&ctx, Mode::Dark);
+                dark_configured.wait();
+                (mode(), muted())
+            });
+            assert_eq!(dark.join().unwrap(), (Mode::Dark, c(140, 158, 160)));
+            assert_eq!(melt.join().unwrap(), (Mode::Melt, MELT_DIM));
+        });
+    }
+
+    #[test]
     fn melt_text_tokens_have_normal_text_contrast() {
         for (text, surface) in [
             (MELT_TEXT, MELT_PANEL),
@@ -632,4 +691,72 @@ mod tests {
             FontId::proportional(SMALL_TEXT_SIZE)
         );
     }
+}
+
+/// Paint a noninteractive object label fully within the active viewport clip.
+pub fn paint_hover_label(painter: &egui::Painter, at: egui::Pos2, text: &str) {
+    let color = ink();
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.0), color);
+    let clip = painter.clip_rect().shrink(2.0);
+    let padding = egui::vec2(4.0, 3.0);
+    let size = galley.size() + 2.0 * padding;
+    let anchor = at + egui::vec2(12.0, -16.0);
+    let Some(origin) = hover_label_origin(clip, anchor, size) else {
+        return;
+    };
+    painter.rect_filled(egui::Rect::from_min_size(origin, size), 4, panel_bg());
+    painter.galley(origin + padding, galley, color);
+}
+
+fn hover_label_origin(clip: egui::Rect, at: egui::Pos2, size: egui::Vec2) -> Option<egui::Pos2> {
+    // Comparing widths can round differently from max - size. Check the
+    // actual clamp bounds so even an almost fitting fractional clip is safe.
+    let max = clip.max - size;
+    (clip.min.is_finite()
+        && max.is_finite()
+        && at.is_finite()
+        && clip.min.x <= max.x
+        && clip.min.y <= max.y)
+        .then(|| egui::pos2(at.x.clamp(clip.min.x, max.x), at.y.clamp(clip.min.y, max.y)))
+}
+
+#[cfg(test)]
+#[test]
+fn fractional_hover_label_fit_never_inverts_clamp_bounds() {
+    let clip = egui::Rect::from_min_max(egui::pos2(0.02, 0.), egui::pos2(68.3, 30.)).shrink(2.);
+    let almost = egui::vec2(clip.width(), 8.);
+    assert!(clip.max.x - almost.x < clip.min.x);
+    assert_eq!(hover_label_origin(clip, clip.min, almost), None);
+    let fits = egui::vec2(20., 8.);
+    assert_eq!(hover_label_origin(clip, clip.min, fits), Some(clip.min));
+}
+
+#[cfg(test)]
+#[test]
+fn hover_label_plate_stays_inside_clip_at_viewport_edges() {
+    let context = egui::Context::default();
+    let clip = egui::Rect::from_min_size(egui::pos2(27., 33.), egui::vec2(120., 58.));
+    let result = context.run(egui::RawInput::default(), |ctx| {
+        let painter = ctx
+            .layer_painter(egui::LayerId::background())
+            .with_clip_rect(clip);
+        for point in [clip.left_top(), clip.right_bottom()] {
+            paint_hover_label(&painter, point, "曲線・経路");
+        }
+        let tiny = egui::Rect::from_min_size(clip.min, egui::vec2(6., 6.));
+        paint_hover_label(&painter.with_clip_rect(tiny), tiny.center(), "点");
+    });
+    let plates: Vec<_> = result
+        .shapes
+        .iter()
+        .filter_map(|shape| {
+            if let egui::Shape::Rect(r) = &shape.shape {
+                Some(r.rect)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(plates.len(), 2);
+    assert!(plates.iter().all(|r| clip.contains_rect(*r)));
 }

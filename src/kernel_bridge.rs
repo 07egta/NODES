@@ -118,11 +118,13 @@ pub struct BrepValue {
     preview: Arc<Mesh>,
     closed: bool,
     native_closed: bool,
+    recovered_boolean_preview: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
         self.native_closed == other.native_closed
+            && self.recovered_boolean_preview == other.recovered_boolean_preview
             && self.closed == other.closed
             && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
@@ -157,6 +159,7 @@ impl BrepValue {
             preview,
             closed,
             native_closed,
+            recovered_boolean_preview: false,
         })
     }
     pub fn body(&self) -> &Body {
@@ -196,8 +199,8 @@ impl BrepValue {
         if !self.closed {
             return None;
         }
-        match sk::guard("体積", || sk::measure_mass(&self.body)) {
-            Ok(m) if m.volume.is_finite() => Some(m.volume.abs()),
+        match sk::guard("体積", || sk::measure_volume(&self.body)) {
+            Ok(volume) if volume.is_finite() => Some(volume.abs()),
             _ => {
                 let volume = mesh_volume(&self.preview).abs();
                 volume.is_finite().then_some(volume)
@@ -674,7 +677,7 @@ fn to2(plane: &Plane, p: P3) -> Vec2 {
 }
 
 /// Sketch segments of pieces on a plane, each starting exactly where the one before it ends.
-fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
+pub fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
     let mut raw: Vec<(Vec<Vec2>, Vec<f64>)> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let pts = piece.points();
@@ -1262,6 +1265,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                     faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop)?;
                 result.preview = Arc::new(preview);
                 result.closed = true;
+                result.recovered_boolean_preview = true;
             }
             require_closed_preview(what, &result, stop)?;
             Ok(result)
@@ -1295,10 +1299,17 @@ fn faceted_boolean_preview(
             return Err("入力の表示メッシュが閉じていません。".into());
         }
     }
-    let faceted = kernel("ブーリアンの表示メッシュ", stop, || {
+    let Some(faceted) = kernel("ブーリアンの表示メッシュ", stop, || {
         sk::faceted_boolean(&a, &tool, op, chord)
     })?
-    .ok_or("ブーリアンの表示メッシュが空です。")?;
+    else {
+        if op == sk::BoolOp::Intersect
+            && let Some(preview) = tiny_far_intersection_preview(result, chord, stop)?
+        {
+            return Ok(preview);
+        }
+        return Err("ブーリアンの表示メッシュが空です。".into());
+    };
     let raw = kernel("メッシュ化", stop, || faceted.tessellate(chord))?;
     let bounds = raw.bounds();
     let mesh = weld_tessellation(&raw, result.size(), stop)?;
@@ -1319,6 +1330,64 @@ fn faceted_boolean_preview(
         return Err("表示メッシュがブーリアンの形状と一致しません。".into());
     }
     Ok(mesh)
+}
+
+/// Re-tessellate a very thin, distant, five-face native intersection in
+/// a local frame if the separate faceted intersection returned no surface.
+/// Only the display mesh is placed back; the world B-rep is never replaced.
+fn tiny_far_intersection_preview(result: &Body, chord: f64, stop: Stop) -> R<Option<Mesh>> {
+    let bounds = result.outline_bounds();
+    let span = bounds.max - bounds.min;
+    let origin = bounds.min + span * 0.5;
+    let mut dimensions = [span.x, span.y, span.z];
+    dimensions.sort_by(f64::total_cmp);
+    if result.is_mesh()
+        || result.face_count() != 5
+        || result.shell_count() != 1
+        || !origin.is_finite()
+        || !dimensions.iter().all(|v| *v > 0. && v.is_finite())
+        || dimensions[1] >= chord
+        || origin.len() <= 64. * result.size()
+    {
+        return Ok(None);
+    }
+    let centered = match kernel("ブーリアンの表示メッシュ", stop, || {
+        sk::transform(result, -origin, Vec3::ZERO, Vec3::Z, 0.)
+    }) {
+        Ok(body) => body,
+        Err(e) if e == STOPPED => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let detail = chord.min(dimensions[0] / 4.);
+    let Some(mut mesh) = planned_native_boolean_preview(&centered, detail, stop)? else {
+        return Ok(None);
+    };
+    for vertex in &mut mesh.vertices {
+        let moved = Vec3::new(vertex[0], vertex[1], vertex[2]) + origin;
+        if !moved.is_finite() {
+            return Ok(None);
+        }
+        *vertex = [moved.x, moved.y, moved.z];
+    }
+    let actual: solidcraft_geom::Aabb3 = mesh
+        .triangles
+        .iter()
+        .flatten()
+        .map(|&index| {
+            let [x, y, z] = mesh.vertices[index as usize];
+            Vec3::new(x, y, z)
+        })
+        .collect();
+    let volume = crate::mesh_fabrication::signed_volume(&mesh, stop)?;
+    let expected = kernel("体積", stop, || sk::measure_mass(result))?.volume;
+    let keep = is_watertight(&mesh)
+        && volume > 0.
+        && expected.is_finite()
+        && expected > 0.
+        && (volume - expected).abs() <= expected * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
+        && actual.min.dist(bounds.min).max(actual.max.dist(bounds.max)) <= detail * 4.;
+    stopped(stop)?;
+    Ok(keep.then_some(mesh))
 }
 
 /// Recover the display of a small native result when a separate faceted Boolean
@@ -1559,6 +1628,45 @@ fn point_segment_distance(p: P3, a: P3, b: P3) -> f64 {
     dist(p, add(a, scale(ab, t)))
 }
 
+/// Error-free TwoSum: the residual must be zero before reusing a preview.
+/// Rounded coordinates could otherwise collapse an edge even with the same indices.
+fn exact_preview_coordinate(value: f64, offset: f64) -> Option<f64> {
+    let sum = value + offset;
+    let part = sum - value;
+    let residual = (value - (sum - part)) + (offset - part);
+    (sum.is_finite() && sum.abs() <= limits::MAX_COORDINATE && residual == 0.).then_some(sum)
+}
+
+fn move_recovered_preview(preview: &Mesh, d: P3, stop: Stop) -> R<Option<Mesh>> {
+    stopped(stop)?;
+    let mut vertices = Vec::with_capacity(preview.vertices.len());
+    for (i, &[x, y, z]) in preview.vertices.iter().enumerate() {
+        if i % 1024 == 0 {
+            stopped(stop)?;
+        }
+        let (Some(x), Some(y), Some(z)) = (
+            exact_preview_coordinate(x, d[0]),
+            exact_preview_coordinate(y, d[1]),
+            exact_preview_coordinate(z, d[2]),
+        ) else {
+            return Ok(None);
+        };
+        vertices.push([x, y, z]);
+    }
+    let moved = Mesh {
+        vertices,
+        triangles: preview.triangles.clone(),
+    };
+    if !is_watertight(&moved) {
+        return Ok(None);
+    }
+    let volume = crate::mesh_fabrication::signed_volume(&moved, stop);
+    stopped(stop)?;
+    Ok(volume
+        .is_ok_and(|value| value.is_finite() && value > 0.)
+        .then_some(moved))
+}
+
 /// Move a body.
 pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     if !finite(d) {
@@ -1567,7 +1675,37 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     let body = kernel("移動", stop, || {
         sk::transform(b.body(), v3(d), Vec3::ZERO, Vec3::Z, 0.)
     })?;
-    brep(body, stop)
+    let mut moved = brep(body, stop)?;
+    // Prefer the fresh native tessellation. If it has gaps, reuse only a
+    // previously checked Boolean fallback, under exact rigid translation.
+    // The new native body, its topology, and its analytic data stay intact.
+    if b.recovered_boolean_preview
+        && b.is_closed()
+        && b.native_is_closed()
+        && moved.native_is_closed()
+        && !moved.is_closed()
+        && let Some(preview) = move_recovered_preview(b.preview(), d, stop)?
+    {
+        moved.preview = Arc::new(preview);
+        moved.closed = true;
+        moved.recovered_boolean_preview = true;
+    }
+    Ok(moved)
+}
+
+#[cfg(test)]
+mod recovered_boolean_motion_tests {
+    use super::*;
+
+    #[test]
+    fn recentering_is_exact_but_a_rounded_move_is_refused() {
+        let x = 65_536.;
+        assert_eq!(exact_preview_coordinate(x + 0.25, -x), Some(0.25));
+        assert_eq!(exact_preview_coordinate(x - 0.25, -x), Some(-0.25));
+        assert_eq!(exact_preview_coordinate(0.25, x), Some(x + 0.25));
+        assert_eq!(exact_preview_coordinate(2_f64.powi(-40), x), None);
+        assert_eq!(exact_preview_coordinate(x, f64::INFINITY), None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1686,17 +1824,160 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
 // The kernel also supports best-effort import for inspection. NODES' exact CAD node
 // must instead fail closed when the importer reports discarded geometry or repairs.
 // Do not return any of the successfully read bodies if another one was lost.
+const STEP_UNIT_CONFLICT: &str = "conflicting STEP length and angle units";
+
+// step_in emits these diagnostics with numeric entity IDs. Do not search the
+// entire string: other warnings can quote user-supplied product or solid names.
+fn step_unit_conflict_warning(warning: &str) -> bool {
+    let count = |text: &str| {
+        if text.is_empty() || !text.bytes().all(|x| x.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u64>().ok()
+    };
+    let warning = warning
+        .rsplit_once(" (×")
+        .and_then(|(w, n)| (count(n.strip_suffix(')')?)? > 1).then_some(w))
+        .unwrap_or(warning);
+    for (prefix, suffix) in [
+        ("representation #", ""),
+        ("mapped item #", ""),
+        ("component placement #", " (placed at the origin)"),
+    ] {
+        let Some((id, detail)) = warning
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            continue;
+        };
+        if count(id).is_some()
+            && detail.strip_suffix(suffix).is_some_and(|detail| {
+                detail
+                    .strip_prefix(STEP_UNIT_CONFLICT)
+                    .is_some_and(|rest| matches!(rest, "" | " in geometry uncertainty"))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn step_units_guidance(detail: &str) -> String {
+    format!(
+        "STEPの単位指定が矛盾しています。元のCADで長さ・角度の単位と許容差を確認し、STEPを書き出し直してください。形状は読み込んでいません。詳細: {detail}"
+    )
+}
+
+fn step_read_error(error: KernelError) -> String {
+    match error {
+        KernelError::Failed(detail)
+            if detail
+                .strip_prefix("STEP import: no bodies (")
+                .and_then(|warning| warning.strip_suffix(')'))
+                .is_some_and(step_unit_conflict_warning) =>
+        {
+            step_units_guidance(&detail)
+        }
+        other => kernel_error("STEP 読み込み", other),
+    }
+}
+
 fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
     stopped(stop)?;
     if !import.warnings.is_empty() {
         let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
         let details = details.join(" / ");
-        return Err(format!(
+        let summary = format!(
             "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
             import.warnings.len()
-        ));
+        );
+        if format == "STEP"
+            && let Some(conflict) = import
+                .warnings
+                .iter()
+                .find(|message| step_unit_conflict_warning(message))
+        {
+            return Err(format!("{}\n{summary}", step_units_guidance(conflict)));
+        }
+        return Err(summary);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod step_unit_guidance_tests {
+    use super::*;
+
+    #[test]
+    fn only_canonical_unit_diagnostics_get_localized() {
+        let good = [
+            format!("representation #109: {STEP_UNIT_CONFLICT}"),
+            format!("mapped item #312: {STEP_UNIT_CONFLICT} in geometry uncertainty"),
+            format!("component placement #99: {STEP_UNIT_CONFLICT} (placed at the origin) (×3)"),
+        ];
+        let bad = [
+            format!("solid '{STEP_UNIT_CONFLICT}': 1 face(s) could not be meshed"),
+            format!("solid 'mapped item #7: {STEP_UNIT_CONFLICT}' could not be read"),
+            format!("representation #+7: {STEP_UNIT_CONFLICT}"),
+            format!("representation #: {STEP_UNIT_CONFLICT}"),
+            format!("representation #18446744073709551616: {STEP_UNIT_CONFLICT}"),
+            format!("representation #109: {STEP_UNIT_CONFLICT} in another context"),
+            format!("component placement #99: {STEP_UNIT_CONFLICT}"),
+            format!("representation #7: {STEP_UNIT_CONFLICT} (×1)"),
+            format!("representation #7: {STEP_UNIT_CONFLICT} (×+2)"),
+            format!("mapped item #7: {STEP_UNIT_CONFLICT}\nrepresentation #7"),
+        ];
+        for warning in &good {
+            assert!(step_unit_conflict_warning(warning), "{warning}");
+            let detail = format!("STEP import: no bodies ({warning})");
+            assert!(
+                step_read_error(KernelError::Failed(detail)).starts_with("STEPの単位指定"),
+                "{warning}"
+            );
+        }
+        for warning in &bad {
+            assert!(!step_unit_conflict_warning(warning), "{warning}");
+            let detail = format!("STEP import: no bodies ({warning})");
+            let text = step_read_error(KernelError::Failed(detail));
+            assert!(!text.starts_with("STEPの単位指定"), "{text}");
+            assert!(text.contains(warning), "{text}");
+        }
+    }
+
+    #[test]
+    fn late_unit_conflict_keeps_representation_id_and_format_and_stop_are_unchanged() {
+        let mut warnings: Vec<_> = (0..8).map(|i| format!("OTHER_NOTICES_{i}")).collect();
+        warnings.push(format!(
+            "representation #109: {STEP_UNIT_CONFLICT} in geometry uncertainty"
+        ));
+        let import = sk::StepImport {
+            bodies: Vec::new(),
+            tree: Vec::new(),
+            warnings,
+            schema: String::new(),
+            system: String::new(),
+            preprocessor: String::new(),
+            description: String::new(),
+        };
+        let msg = require_complete_exchange(&import, "STEP", &|| false).unwrap_err();
+        assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
+        assert!(
+            msg.contains("representation #109")
+                && msg.contains("警告 9 件")
+                && msg.contains("OTHER_NOTICES_7"),
+            "{msg}"
+        );
+        let iges = require_complete_exchange(&import, "IGES", &|| false).unwrap_err();
+        assert!(
+            !iges.contains("STEPの単位指定") && !iges.contains("representation #109"),
+            "{iges}"
+        );
+        assert_eq!(
+            require_complete_exchange(&import, "STEP", &|| true).unwrap_err(),
+            STOPPED
+        );
+    }
 }
 
 /// Exact IGES document, including names, assembly metadata, colours and source identifiers
@@ -1734,7 +2015,10 @@ pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
             limits::MAX_STEP_BYTES >> 20
         ));
     }
-    let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    stopped(stop)?;
+    let import = sk::guard("STEP 読み込み", || sk::step_import(text)).map_err(step_read_error);
+    stopped(stop)?;
+    let import = import?;
     require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
@@ -2390,6 +2674,48 @@ mod native_closure_tests {
             require_brep_topology(what, &solid, &|| true),
             Err(STOPPED.to_owned())
         );
+    }
+
+    #[test]
+    fn cancel_after_planning_or_at_publication_preserves_native_body() {
+        use std::cell::Cell;
+        let sphere = sk::sphere(Vec3::ZERO, 5.).unwrap();
+        let cutter = sk::cylinder(Vec3::new(0., 0., -10.), Vec3::Z, 4.875, 20.).unwrap();
+        let raw = sk::boolean(&sphere, &cutter, sk::BoolOp::Cut)
+            .unwrap()
+            .unwrap();
+        let chord = tol::chord(raw.size());
+        let native = sk::encode_native_body(&raw).unwrap();
+        let reference = Cell::new(0usize);
+        let baseline = planned_native_boolean_preview(&raw, chord, &|| {
+            reference.set(reference.get() + 1);
+            false
+        })
+        .unwrap()
+        .expect("valid recovery control");
+        assert!(is_watertight(&baseline));
+        let audit = Cell::new(0usize);
+        let signed = crate::mesh_fabrication::signed_volume(&baseline, &|| {
+            audit.set(audit.get() + 1);
+            false
+        })
+        .unwrap();
+        assert!(signed > 0.);
+        // Count the final publication guard independently of the baseline's
+        // observed count, so deleting the guard cannot shift the test earlier.
+        let last = audit.get() + 9;
+        assert_eq!(reference.get(), last, "independently counted phase drift");
+        // Plan complete, evaluation complete, weld complete, audit entry, publication.
+        for phase in [3, 5, 6, 7, last] {
+            let seen = Cell::new(0usize);
+            let stopped = planned_native_boolean_preview(&raw, chord, &|| {
+                seen.set(seen.get() + 1);
+                seen.get() == phase
+            });
+            assert_eq!(seen.get(), phase);
+            assert_eq!(stopped.unwrap_err(), STOPPED);
+            assert_eq!(sk::encode_native_body(&raw).unwrap(), native);
+        }
     }
 }
 

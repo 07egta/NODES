@@ -3,7 +3,7 @@
 //! so the ranking and persistence rules can be unit tested on their own.
 
 use crate::theme;
-use nodes::model::{DataType, Graph, NodeId, NodeKind};
+use nodes::model::{DataType, Graph, Node, NodeId, NodeKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -421,6 +421,43 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
         .collect()
 }
 
+/// Effective type for wire-drop search and insertion. Only an enabled, unbaked
+/// reroute is known to pass its source unchanged. Keep unknown branches as Any.
+pub fn wire_output_type(graph: &Graph, source: NodeId) -> Option<DataType> {
+    wire_output_type_with(source, |id| graph.node(id))
+}
+
+/// The canvas already indexes node IDs; reuse that index on pointer frames.
+pub(crate) fn wire_output_type_with<'a>(
+    source: NodeId,
+    lookup: impl Fn(NodeId) -> Option<&'a Node>,
+) -> Option<DataType> {
+    let mut node = lookup(source)?;
+    let declared = node.kind.spec().output;
+    if node.kind != NodeKind::Reroute {
+        return Some(declared);
+    }
+
+    // Bound per-frame work and tolerate cycles while the graph is being edited.
+    const MAX_RELAY_HOPS: usize = 8;
+    for depth in 0..=MAX_RELAY_HOPS {
+        if node.off || node.baked.is_some() {
+            return Some(declared);
+        }
+        if node.kind != NodeKind::Reroute {
+            return Some(node.kind.spec().output);
+        }
+        if depth == MAX_RELAY_HOPS {
+            break;
+        }
+        let Some(upstream) = node.inputs.get("value").and_then(|&id| lookup(id)) else {
+            return Some(declared);
+        };
+        node = upstream;
+    }
+    Some(declared)
+}
+
 /// True when some input of `kind` accepts a value of type `source`.
 pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
     kind.spec().inputs.iter().any(|s| s.kind.accepts(source))
@@ -830,6 +867,33 @@ fn parse_ui_scale(value: &str) -> Option<f32> {
     UI_SCALE_RANGE.contains(&scale).then_some(scale)
 }
 
+/// Seconds the pointer must rest on a target before its name appears (#675).
+pub const HOVER_LABEL_DELAY: f64 = 0.35;
+
+/// Whether the name of the object under the pointer is shown. On unless the settings say off.
+static HOVER_LABELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn hover_labels_enabled() -> bool {
+    HOVER_LABELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_hover_labels(on: bool) {
+    HOVER_LABELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads `hover_labels=on|off`. A missing or unknown value keeps the labels on.
+pub fn load_hover_labels(settings: &SettingsSnapshot) -> bool {
+    !matches!(settings.get("hover_labels").as_deref(), Some("off"))
+}
+
+pub fn save_hover_labels(on: bool) -> Result<(), String> {
+    save_setting_line(if on {
+        "hover_labels=on"
+    } else {
+        "hover_labels=off"
+    })
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -966,6 +1030,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+S", "保存"),
     ("Ctrl+Shift+S", "名前を付けて保存"),
     ("Ctrl+O", "開く"),
+    (
+        "Ctrl+Shift+P",
+        "アプリの操作を検索（保存・書き出し・表示・診断など）",
+    ),
     ("Ctrl+Z / Ctrl+Y", "元に戻す / やり直す"),
     ("Ctrl+D", "選択ノードを複製"),
     ("Ctrl+R", "直前に追加した種類のノードを未接続で再配置"),
@@ -1016,11 +1084,74 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "キャンバスの拡大・縮小（トラックパッド設定では2本指で移動）",
     ),
     ("3D: 左ドラッグ / Shift+ドラッグ", "回転 / 移動"),
+    (
+        "3D: Alt+ドラッグ（左→右 / 右→左）",
+        "矩形選択（完全内包 / 交差）。Shiftで追加、Ctrlで除外",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_drop_uses_a_reroutes_effective_type_for_search_and_connection() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let first = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(number, first, "value").unwrap();
+        graph.connect(first, second, "value").unwrap();
+
+        let number_type = wire_output_type(&graph, second);
+        assert_eq!(number_type, Some(DataType::Number));
+        let available = [NodeKind::CurveLength, NodeKind::Add];
+        let recent = Recent::default();
+        assert!(rank(&available, "曲線長", &recent, number_type).is_empty());
+        assert_eq!(
+            first_compatible_input(NodeKind::Add, DataType::Number),
+            Some("a")
+        );
+        assert_eq!(
+            first_compatible_input(NodeKind::CurveLength, DataType::Number),
+            None
+        );
+
+        let line = graph.add(NodeKind::CurveLine, [0.; 2]).unwrap();
+        let curve_relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(line, curve_relay, "value").unwrap();
+        assert_eq!(wire_output_type(&graph, curve_relay), Some(DataType::Curve));
+        assert_eq!(
+            rank(
+                &available,
+                "曲線長",
+                &recent,
+                wire_output_type(&graph, curve_relay)
+            ),
+            vec![NodeKind::CurveLength]
+        );
+
+        let add_relay = |graph: &mut Graph, upstream| {
+            let relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+            graph.connect(upstream, relay, "value").unwrap();
+            relay
+        };
+        let eight = (0..8).fold(number, |upstream, _| add_relay(&mut graph, upstream));
+        assert_eq!(wire_output_type(&graph, eight), Some(DataType::Number));
+        let nine = add_relay(&mut graph, eight);
+        assert_eq!(wire_output_type(&graph, nine), Some(DataType::Any));
+
+        graph.node_mut(first).unwrap().off = true;
+        assert_eq!(wire_output_type(&graph, second), Some(DataType::Any));
+        let disconnected = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+        graph
+            .node_mut(disconnected)
+            .unwrap()
+            .inputs
+            .insert("value".into(), disconnected);
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+    }
 
     #[test]
     fn find_in_graph_matches_name_kind_and_numbers_in_node_order() {
@@ -1428,6 +1559,19 @@ mod tests {
         assert_eq!(load_nav_preset(&settings), NavPreset::Mouse);
         let missing = SettingsSnapshot::from_text("theme=dark\n");
         assert_eq!(load_nav_preset(&missing), NavPreset::Standard);
+    }
+
+    #[test]
+    fn hover_labels_default_on_and_read_the_off_setting() {
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "theme=dark\n"
+        )));
+        assert!(!load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=off\n"
+        )));
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=on\n"
+        )));
     }
 
     #[test]

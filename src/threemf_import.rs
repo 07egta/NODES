@@ -370,8 +370,8 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     let mut stack: Vec<String> = Vec::new();
     let mut triangle_sets_seen = false;
     let mut ids = HashSet::new();
-    let mut objects = HashMap::new();
-    let mut current: Option<(u32, Mesh)> = None;
+    let mut objects: HashMap<u32, Option<Mesh>> = HashMap::new();
+    let mut current: Option<(u32, Mesh, bool)> = None;
     let mut out = empty_mesh();
     let mut unit = 1.0;
     let mut resources = false;
@@ -379,6 +379,8 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     let mut mesh_seen = false;
     let mut vertices_seen = false;
     let mut triangles_seen = false;
+    let mut metadata_group_seen = false;
+    let mut metadata_entry_seen = false;
     let mut raw_vertices = 0usize;
     let mut raw_triangles = 0usize;
     for (i, event) in EventReader::new(bytes).into_iter().enumerate() {
@@ -444,16 +446,33 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                             return Err(BAD_XML.into());
                         }
                         if name.local_name == "object" {
-                            if attr(&attributes, "type").unwrap_or("model") != "model" {
-                                return Err(UNSUPPORTED.into());
-                            }
-                            current = Some((resource, empty_mesh()));
+                            let is_model = match attr(&attributes, "type").unwrap_or("model") {
+                                "model" => true,
+                                "support" | "solidsupport" | "surface" | "other" => false,
+                                _ => return Err(UNSUPPORTED.into()),
+                            };
+                            current = Some((resource, empty_mesh(), is_model));
                             mesh_seen = false;
                             vertices_seen = false;
                             triangles_seen = false;
+                            metadata_group_seen = false;
                         }
                     }
                     ("basematerials", "base") | ("model" | "object", "metadata") => {}
+                    // Optional Core metadata may annotate objects and build items;
+                    // it carries no geometry. Do not skip arbitrary subtrees.
+                    ("object" | "item", "metadatagroup")
+                        if !metadata_group_seen && (parent == "item" || !mesh_seen) =>
+                    {
+                        metadata_group_seen = true;
+                        metadata_entry_seen = false;
+                    }
+                    ("metadatagroup", "metadata") => {
+                        if trim_xml_whitespace(required(&attributes, "name")?).is_empty() {
+                            return Err(BAD_XML.into());
+                        }
+                        metadata_entry_seen = true;
+                    }
                     ("object", "mesh") if !mesh_seen => mesh_seen = true,
                     ("mesh", "vertices") if !vertices_seen && !triangles_seen => {
                         vertices_seen = true
@@ -467,7 +486,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         if raw_vertices > MAX_VERTICES {
                             return Err(LIMIT.into());
                         }
-                        let (_, mesh) = current.as_mut().ok_or(BAD_XML)?;
+                        let (_, mesh, _) = current.as_mut().ok_or(BAD_XML)?;
                         mesh.vertices.push([
                             number(required(&attributes, "x")?)?,
                             number(required(&attributes, "y")?)?,
@@ -479,7 +498,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         if raw_triangles > MAX_TRIANGLES {
                             return Err(LIMIT.into());
                         }
-                        let (_, mesh) = current.as_mut().ok_or(BAD_XML)?;
+                        let (_, mesh, _) = current.as_mut().ok_or(BAD_XML)?;
                         let face = [
                             id(&attributes, "v1")?,
                             id(&attributes, "v2")?,
@@ -495,23 +514,32 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         mesh.triangles.push(face);
                     }
                     ("build", "item") => {
+                        metadata_group_seen = false;
                         let object = id(&attributes, "objectid")?;
-                        let mesh = objects.get(&object).ok_or(BAD_XML)?;
+                        // An auxiliary resource that is not built has no output.
+                        // Do not silently omit or reinterpret a referenced one.
+                        let mesh = objects
+                            .get(&object)
+                            .ok_or(BAD_XML)?
+                            .as_ref()
+                            .ok_or(UNSUPPORTED)?;
                         append_instance(&mut out, mesh, &attributes, unit, stop)?;
                     }
                     _ => return Err(UNSUPPORTED.into()),
                 }
                 stack.push(name.local_name);
             }
-            XmlEvent::EndElement { .. } => {
-                if stack.pop().ok_or(BAD_XML)? == "object" {
-                    let (id, mesh) = current.take().ok_or(BAD_XML)?;
+            XmlEvent::EndElement { .. } => match stack.pop().ok_or(BAD_XML)?.as_str() {
+                "object" => {
+                    let (id, mesh, is_model) = current.take().ok_or(BAD_XML)?;
                     if !mesh_seen || mesh.vertices.is_empty() || mesh.triangles.is_empty() {
                         return Err(BAD_XML.into());
                     }
-                    objects.insert(id, mesh);
+                    objects.insert(id, is_model.then_some(mesh));
                 }
-            }
+                "metadatagroup" if !metadata_entry_seen => return Err(BAD_XML.into()),
+                _ => {}
+            },
             XmlEvent::Characters(s) | XmlEvent::Whitespace(s) | XmlEvent::CData(s) => {
                 if !s.trim().is_empty() && stack.last().map(String::as_str) != Some("metadata") {
                     return Err(BAD_XML.into());
@@ -530,7 +558,9 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
 }
 
 /// Import a simple core 3MF archive into one indexed mesh in millimetres.
-/// Build instances remain separate index ranges. Names, colours, materials,
+/// Build instances of model objects remain separate index ranges. Unused
+/// non-model mesh resources are validated structurally and not imported; a build
+/// that references one is unsupported. Names, colours, materials,
 /// print settings and other non-geometry metadata are not retained.
 pub fn parse_3mf(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     if bytes.len() > MAX_BYTES {

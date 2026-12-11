@@ -60,7 +60,7 @@ impl LibraryPurpose {
     pub fn of(kind: NodeKind) -> Self {
         use NodeKind::*;
         match kind {
-            ImportMesh | Output | ExactStepImport | ExactStepExport => Self::Files,
+            ImportMesh | Output | ExactStepImport | ExactStepExport | Exact3dmImport => Self::Files,
             Distance
             | ClosestPoint
             | VectorLength

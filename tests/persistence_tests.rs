@@ -3,7 +3,7 @@ use nodes::gh_nodes;
 use nodes::ghx::{convert, inspect};
 use nodes::model::{Graph, Mesh, NodeId, NodeKind, Tree, Value};
 use nodes::persistence::{
-    self, HISTORY_LIMIT, History, MAX_PROJECT_BYTES, Project, decode_project,
+    self, HISTORY_LIMIT, History, MAX_CONTROLS, MAX_PROJECT_BYTES, Project, decode_project,
 };
 use nodes::templates;
 use std::fs;
@@ -351,11 +351,13 @@ fn every_template_is_valid_and_names_and_defaults_are_preserved() {
             .iter()
             .filter(|n| n.kind == NodeKind::Output)
             .collect();
-        assert_eq!(outputs.len(), 1);
+        // The three Loom examples show vertical and horizontal ribbons side by side.
+        let expected_outputs = if index >= 20 { 2 } else { 1 };
+        assert_eq!(outputs.len(), expected_outputs);
         // The G-code examples show the toolpath (パスプレビュー) instead of the model.
         let gcode = |n: &&nodes::model::Node| nodes::gcode_nodes::is_kind(n.kind);
         let has_gcode = project.graph.nodes.iter().any(|n| gcode(&n));
-        assert_eq!(outputs[0].preview, !has_gcode);
+        assert!(outputs.iter().all(|output| output.preview == !has_gcode));
         assert!(
             project
                 .graph
@@ -2447,4 +2449,77 @@ mod port_graph_bake_compat_regressions {
             );
         }
     }
+}
+
+#[test]
+fn project_without_controls_loads_and_keeps_the_old_graph() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let project = Project::new("操作盤なし", graph);
+    let mut json = serde_json::to_value(&project).unwrap();
+    json.as_object_mut().unwrap().remove("controls");
+    let loaded = decode_project(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(loaded.controls.is_empty());
+    assert_eq!(loaded.graph, project.graph);
+    assert_eq!(loaded, project);
+    assert!(loaded.graph.node(number).is_some());
+}
+
+#[test]
+fn control_marks_roundtrip_in_order_with_stale_and_duplicate_ids() {
+    let temp = TempDir::new();
+    let path = temp.file("操作盤.morph");
+    let mut project = Project::new("操作盤", Graph::default());
+    let first = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = project.graph.add(NodeKind::Number, [0., 120.]).unwrap();
+    let add = project.graph.add(NodeKind::Add, [220., 0.]).unwrap();
+    project.controls = vec![second, 999_999, add, first, second];
+    persistence::save(&path, &project).unwrap();
+    let loaded = persistence::load(&path).unwrap();
+    assert_eq!(loaded.controls, project.controls);
+    assert_eq!(loaded.graph, project.graph);
+    assert!(loaded.controls.contains(&999_999));
+    assert!(loaded.controls.contains(&add));
+}
+
+#[test]
+fn control_helpers_keep_order_stable_and_deduplicated() {
+    let mut project = Project::new("並び", Graph::default());
+    let first = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+    let second = project.graph.add(NodeKind::Number, [0., 60.]).unwrap();
+    let third = project.graph.add(NodeKind::Number, [0., 120.]).unwrap();
+
+    project.toggle_control(first);
+    project.toggle_control(second);
+    project.toggle_control(third);
+    assert_eq!(project.controls, vec![first, second, third]);
+    assert!(project.is_control(second));
+
+    project.toggle_control(second);
+    assert_eq!(project.controls, vec![first, third]);
+    project.toggle_control(second);
+    assert_eq!(project.controls, vec![first, third, second]);
+
+    assert!(project.move_control(second, -1));
+    assert_eq!(project.controls, vec![first, second, third]);
+    assert!(!project.move_control(first, -1));
+    assert!(project.move_control(first, 2));
+    assert_eq!(project.controls, vec![second, third, first]);
+
+    project.controls = vec![first, second, first, third, second];
+    assert!(project.remove_control(second));
+    assert_eq!(project.controls, vec![first, third]);
+    assert!(!project.remove_control(second));
+}
+
+#[test]
+fn control_list_length_is_bounded_without_requiring_live_nodes() {
+    let mut project = Project::new("上限", Graph::default());
+    project.controls = (0..=MAX_CONTROLS).map(|id| id as NodeId).collect();
+    assert_eq!(
+        project.validate().unwrap_err(),
+        format!("操作盤の登録は {MAX_CONTROLS} 件までです。")
+    );
+    project.controls.pop();
+    assert!(project.validate().is_ok());
 }

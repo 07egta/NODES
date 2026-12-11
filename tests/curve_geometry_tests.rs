@@ -68,6 +68,39 @@ fn rational_quarter_circle_has_exact_locus_and_analytic_curvature() {
     close(g.length_table(&|| false).unwrap().total(), PI / 2., 1e-9);
 }
 #[test]
+fn rational_tangent_is_stable_for_a_tiny_translated_span() {
+    let delta = 2.0_f64.powi(-30);
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    for x in [0., 65_536.] {
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                1,
+                vec![[x, 0., 0.], [x + delta, delta, 0.]],
+                vec![1., 0.5],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap(),
+        );
+        near(curve.tangent(0.5).unwrap(), [diagonal, diagonal, 0.], 1e-12);
+        near(
+            curve.reversed().tangent(0.5).unwrap(),
+            [-diagonal, -diagonal, 0.],
+            1e-12,
+        );
+        assert!(curve.tangent(f64::NAN).is_err());
+    }
+}
+
+#[test]
+fn tangent_keeps_the_native_right_side_at_a_trimmed_knot() {
+    let curve =
+        NurbsCurve::polyline(vec![[0., 0., 0.], [1., 0., 0.], [1., 2., 0.]], false).unwrap();
+    let trimmed = CurveGeometry::nurbs(curve).subcurve(0., 0.5).unwrap();
+    assert_eq!(trimmed.tangent(1.).unwrap(), [0., 1., 0.]);
+    assert_eq!(trimmed.reversed().tangent(0.).unwrap(), [0., -1., 0.]);
+}
+
+#[test]
 fn de_boor_knot_insertion_preserves_points_and_derivatives() {
     let g = CurveGeometry::arc([1., 2., 3.], [4., 0., 0.], [0., 4., 0.], 0., PI / 2.).unwrap();
     let old = g.as_nurbs().unwrap();
@@ -670,5 +703,290 @@ fn cubic_torsion_witness_retains_resolved_small_curvature_in_both_directions() {
     let expected = 12. / (36. * delta.powi(2) * t.powi(4) + 36. * t.powi(2) + 4.);
     for (c, parameter) in [(refined.clone(), t), (refined.reversed(), 1. - t)] {
         assert!((c.torsion(parameter).unwrap() - expected).abs() < 2e-10);
+    }
+}
+
+// Regression: sampled curve-plane contacts are reported once on each side and without duplicates.
+mod curve_plane_contacts {
+    use nodes::engine::Evaluator;
+    use nodes::gh_curve_surface::run_item;
+    use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Tree, Value};
+    use nodes::persistence::{Project, decode_project};
+    use std::sync::Arc;
+
+    fn node(graph: &mut Graph, kind: K) -> NodeId {
+        graph.add(kind, [0.; 2]).unwrap()
+    }
+
+    fn points(values: &[Value]) -> Vec<[f64; 3]> {
+        values
+            .iter()
+            .map(|v| match v {
+                Value::Point(p) => *p,
+                _ => panic!("unexpected {v:?}"),
+            })
+            .collect()
+    }
+
+    fn contact(path: &[[f64; 3]], closed: bool) -> Vec<[f64; 3]> {
+        let c = Value::Curve(Arc::new(Curve {
+            points: path.to_vec(),
+            closed,
+            geometry: None,
+        }));
+        let args = [&c, &Value::Number(0.), &Value::Number(0.)];
+        points(&run_item(K::CurvePlaneIntersect, &args, &|| false).unwrap())
+    }
+
+    #[test]
+    fn contacts_are_ordered_and_not_side_dependent() {
+        let p = [0., 1., 0.];
+        for sign in [-1., 1.] {
+            let a = [sign, 0., 0.];
+            let b = [sign, 2., 0.];
+            assert_eq!(contact(&[a, p, b], false), [p]);
+            assert_eq!(contact(&[a, p], false), [p]);
+            assert_eq!(contact(&[p, a], false), [p]);
+            assert_eq!(contact(&[p, a, b], true), [p]);
+            // Same spatial point can be visited again at another curve parameter.
+            assert_eq!(contact(&[a, p, b, p], false), [p, p]);
+        }
+
+        assert_eq!(
+            contact(&[[-2., 0., 0.], [2., 6., 0.], [-2., 8., 0.]], false),
+            [[0., 3., 0.], [0., 7., 0.]]
+        );
+        let q = [0., 2., 0.];
+        assert_eq!(contact(&[[-1., 0., 0.], p, q, [1., 3., 0.]], false), [p, q]);
+        assert!(contact(&[p, q], false).is_empty());
+    }
+
+    #[test]
+    fn saved_graph_returns_one_point_for_either_tangent_side() {
+        for sign in [-1., 1.] {
+            let mut graph = Graph::default();
+            let ids = [sign, 0., sign].map(|x| {
+                let id = node(&mut graph, K::Point);
+                graph.node_mut(id).unwrap().params.insert("x".into(), x);
+                id
+            });
+            for (id, y) in ids.into_iter().zip([0., 1., 2.]) {
+                graph.node_mut(id).unwrap().params.insert("y".into(), y);
+            }
+            let merge = node(&mut graph, K::MergeTree);
+            graph.connect(ids[0], merge, "a").unwrap();
+            graph.connect(ids[1], merge, "b").unwrap();
+            let merged = node(&mut graph, K::MergeTree);
+            graph.connect(merge, merged, "a").unwrap();
+            graph.connect(ids[2], merged, "b").unwrap();
+            let curve = node(&mut graph, K::CurvePolyline);
+            graph.connect(merged, curve, "points").unwrap();
+            let hit = node(&mut graph, K::CurvePlaneIntersect);
+            graph
+                .node_mut(hit)
+                .unwrap()
+                .params
+                .insert("axis".into(), 0.);
+            graph.connect(curve, hit, "curve").unwrap();
+            let project = Project::new("Curve plane tangent QA", graph);
+            let stored = serde_json::to_vec(&project).unwrap();
+            let graph = decode_project(&stored).unwrap().graph;
+            let result = Evaluator::default().evaluate(&graph, &|| false);
+            let point_tree: &Tree = result.outputs[&hit].as_ref().unwrap();
+            assert_eq!(point_tree.branches.len(), 1);
+            assert_eq!(points(&point_tree.branches[&vec![0]]), [[0., 1., 0.]]);
+        }
+    }
+}
+
+/// Regression tests moved from curve_extend_end_tangents.rs.
+mod curve_extend_end_tangents {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Value};
+    use nodes::persistence::{Project, decode_project};
+    use std::sync::Arc;
+
+    fn add_node(g: &mut Graph, kind: K, params: &[(&str, f64)]) -> NodeId {
+        let id = g.add(kind, [0.; 2]).unwrap();
+        for &(key, value) in params {
+            g.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        id
+    }
+
+    fn validate(p: [f64; 3], expected: [f64; 3]) {
+        for (axis, (value, want)) in p.into_iter().zip(expected).enumerate() {
+            assert!(
+                (value - want).abs() < 1e-10,
+                "axis {axis}: {value} != {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_quarter_arc_extends_tangent_at_both_ends_in_either_direction() {
+        let mut g = Graph::default();
+        let center = add_node(&mut g, K::Point, &[]);
+        let arc = add_node(
+            &mut g,
+            K::CurveArc,
+            &[("radius", 20.), ("start", 0.), ("sweep", 90.)],
+        );
+        g.connect(center, arc, "center").unwrap();
+        let reverse = add_node(&mut g, K::CurveReverse, &[]);
+        g.connect(arc, reverse, "curve").unwrap();
+        let mut targets = Vec::new();
+        for (src, ext, expected) in [
+            (arc, [10., 10.], [[20., -10., 0.], [-10., 20., 0.]]),
+            (reverse, [10., 10.], [[-10., 20., 0.], [20., -10., 0.]]),
+            (arc, [0., 10.], [[20., 0., 0.], [-10., 20., 0.]]),
+        ] {
+            let extend = add_node(
+                &mut g,
+                K::CurveExtend,
+                &[("start", ext[0]), ("end", ext[1])],
+            );
+            g.connect(src, extend, "curve").unwrap();
+            let start = add_node(&mut g, K::CurveStart, &[]);
+            let end = add_node(&mut g, K::CurveEnd, &[]);
+            g.connect(extend, start, "curve").unwrap();
+            g.connect(extend, end, "curve").unwrap();
+            targets.push((src, ext, [start, end], expected));
+        }
+        let data = serde_json::to_vec(&Project::new("Arc tangent extension QA", g)).unwrap();
+        let graph = decode_project(&data).unwrap().graph;
+        let r = Evaluator::default().evaluate(&graph, &|| false);
+        for (_, _, ids, expected) in targets {
+            for (id, wanted) in ids.into_iter().zip(expected) {
+                let pts = &r.outputs[&id].as_ref().unwrap().branches[&vec![0]];
+                let [Value::Point(actual)] = pts.as_slice() else {
+                    panic!("expected one endpoint");
+                };
+                validate(*actual, wanted);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_bent_polyline_extends_along_its_first_and_last_edges() {
+        let input = Value::Curve(Arc::new(Curve {
+            points: vec![[0., 0., 0.], [10., 0., 0.], [10., 5., 0.]],
+            closed: false,
+            geometry: None,
+        }));
+        let values = nodes::gh_curve_surface::run_item(
+            K::CurveExtend,
+            &[&input, &Value::Number(2.), &Value::Number(3.)],
+            &|| false,
+        )
+        .unwrap();
+        let [Value::Curve(curve)] = values.as_slice() else {
+            panic!("expected one curve");
+        };
+        assert!(!curve.closed);
+        assert_eq!(
+            curve.points,
+            [
+                [-2., 0., 0.],
+                [0., 0., 0.],
+                [10., 0., 0.],
+                [10., 5., 0.],
+                [10., 8., 0.]
+            ]
+        );
+    }
+}
+
+/// Regression tests moved from curve_tween_identity.rs.
+mod curve_tween_identity {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Curve, Graph, NodeId, NodeKind as K, Value};
+    use nodes::persistence::{Project, decode_project};
+    use std::f64::consts::{SQRT_2, TAU};
+    use std::sync::Arc;
+
+    fn add_node(g: &mut Graph, kind: K, params: &[(&str, f64)]) -> NodeId {
+        let id = g.add(kind, [0.; 2]).unwrap();
+        for &(key, value) in params {
+            g.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        id
+    }
+
+    fn length_node(g: &mut Graph, source: NodeId) -> NodeId {
+        let id = add_node(g, K::CurveLength, &[]);
+        g.connect(source, id, "curve").unwrap();
+        id
+    }
+
+    #[test]
+    fn saved_tween_factors_zero_and_one_keep_exact_source_circles() {
+        let mut g = Graph::default();
+        let a = add_node(&mut g, K::Circle, &[("radius", 20.), ("segments", 64.)]);
+        let b = add_node(&mut g, K::Circle, &[("radius", 40.), ("segments", 48.)]);
+        let lengths = [length_node(&mut g, a), length_node(&mut g, b)];
+        let mut cases = Vec::new();
+        for factor in [0., 0.5, 1.] {
+            let target = add_node(
+                &mut g,
+                K::CurveTween,
+                &[("factor", factor), ("samples", 4.)],
+            );
+            g.connect(a, target, "a").unwrap();
+            g.connect(b, target, "b").unwrap();
+            let length = length_node(&mut g, target);
+            cases.push((factor, target, length));
+        }
+        let data = serde_json::to_vec(&Project::new("CurveTween exact endpoints", g)).unwrap();
+        let graph = decode_project(&data).unwrap().graph;
+        let r = Evaluator::default().evaluate(&graph, &|| false);
+        let get = |id| &r.outputs[&id].as_ref().unwrap().branches[&vec![0]][0];
+        for (factor, target, length) in cases {
+            let (expected, source) = match factor {
+                0. => (20. * TAU, Some((a, lengths[0]))),
+                1. => (40. * TAU, Some((b, lengths[1]))),
+                _ => (4. * 30. * SQRT_2, None),
+            };
+            let measured = get(length).number().unwrap();
+            assert!(
+                (measured - expected).abs() < 1e-8,
+                "{measured} != {expected}"
+            );
+            let Value::Curve(actual) = get(target) else {
+                panic!("expected one curve");
+            };
+            if let Some((src, source_length)) = source {
+                assert_eq!(measured, get(source_length).number().unwrap());
+                let Value::Curve(original) = get(src) else {
+                    panic!("expected source curve");
+                };
+                assert!(Arc::ptr_eq(actual, original));
+            } else {
+                assert_eq!(actual.points.len(), 4);
+            }
+            assert!(actual.closed);
+        }
+    }
+
+    #[test]
+    fn open_closed_incompatibility_is_checked_even_at_blend_boundaries() {
+        let shape = |closed| {
+            Value::Curve(Arc::new(Curve {
+                points: vec![[0., 0., 0.], [10., 0., 0.], [10., 10., 0.]],
+                closed,
+                geometry: None,
+            }))
+        };
+        let open = shape(false);
+        let closed = shape(true);
+        for factor in [0., 0.5, 1.] {
+            let err = nodes::gh_curve_surface::run_item(
+                K::CurveTween,
+                &[&open, &closed, &Value::Number(factor), &Value::Number(4.)],
+                &|| false,
+            )
+            .unwrap_err();
+            assert!(err.contains("両方とも"));
+        }
     }
 }

@@ -2,6 +2,8 @@ use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
     canvas::{CoordinateIntent, GraphCanvas},
+    command_palette::{self, AppCommandContext, CommandAction, CommandPalette},
+    control_panel::ControlPanelWindow,
     data_view,
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
@@ -32,6 +34,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod release_info;
+
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
@@ -228,6 +234,61 @@ struct PreviewCache {
     items: Arc<Vec<PreviewItem>>,
 }
 
+/// A result may be shown when it belongs to the current revision, or when it is
+/// a newer intermediate snapshot inside the same document. While no result has
+/// been adopted yet, only the snapshot we submitted may pass: that covers the
+/// first `u64::MAX` sentinel without letting a replaced document's result in.
+fn adoptable_result(
+    current_revision: u64,
+    last_result_revision: u64,
+    result_revision: u64,
+    evaluation_present: bool,
+    result_was_in_flight: bool,
+) -> bool {
+    if result_revision > current_revision {
+        return false;
+    }
+    if result_revision == current_revision {
+        return true;
+    }
+    if evaluation_present {
+        result_revision > last_result_revision
+    } else {
+        // The submitted snapshot proves this belongs to the current document,
+        // even when the previous document left a lower result revision behind.
+        result_was_in_flight
+            && (last_result_revision == u64::MAX || result_revision > last_result_revision)
+    }
+}
+
+/// Keeping one snapshot in flight is what lets a drag coalesce into the next
+/// request instead of cancelling the running one on every frame.
+fn may_submit(pending_compute: bool, in_flight: Option<u64>, elapsed: Duration) -> bool {
+    pending_compute && in_flight.is_none() && elapsed >= Duration::from_millis(35)
+}
+
+/// Ordinary edits coalesce while a snapshot runs. A document boundary clears
+/// `in_flight` first, so its first edit publishes the new revision and cancels
+/// the previous document's work.
+fn queue_publishes_latest(evaluation_present: bool, in_flight: Option<u64>) -> bool {
+    !evaluation_present && in_flight.is_none()
+}
+
+/// The viewport always renders the last adopted result, but only a result that
+/// matches the latest revision is safe to pick or edit.
+fn interactions_are_current(stale: bool) -> bool {
+    !stale
+}
+
+fn stale_state(
+    worker_failed: bool,
+    result_revision: u64,
+    revision: u64,
+    pending_compute: bool,
+) -> bool {
+    worker_failed || result_revision != revision || pending_compute
+}
+
 pub struct NodesApp {
     project: Project,
     history: History,
@@ -241,8 +302,10 @@ pub struct NodesApp {
     preview_cache: Option<PreviewCache>,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
+    control_panel: ControlPanelWindow,
     revision: u64,
     result_revision: u64,
+    in_flight: Option<u64>,
     pending_compute: bool,
     /// The evaluator thread is gone; nothing can be recomputed until restart.
     worker_failed: bool,
@@ -285,6 +348,10 @@ pub struct NodesApp {
     cage_edit: crate::cage_edit::CageEdit,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
+    /// Selected geometry waiting for the 3DM write, after the status toast paints.
+    pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
+    partial_3dm_notices: Vec<(PathBuf, String)>,
+    partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -324,6 +391,8 @@ pub struct NodesApp {
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
     shelf: node_shelf::Shelf,
+    /// Ctrl+Shift+P operation search. Separate from the Ctrl+K node search.
+    command_palette: CommandPalette,
     /// Favourites and recent nodes as last written to the settings file.
     saved_lists: (Vec<NodeKind>, Vec<NodeKind>),
     /// First-run guide (3 steps).
@@ -340,6 +409,7 @@ impl NodesApp {
         let settings = ui_polish::SettingsSnapshot::load();
         let theme_mode = ui_polish::load_theme_from(&settings);
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
+        ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
         let ui_scale = if screenshot.is_some() {
             1.
@@ -419,8 +489,10 @@ impl NodesApp {
             preview_cache: None,
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
+            control_panel: ControlPanelWindow::default(),
             revision: 0,
             result_revision: u64::MAX,
+            in_flight: None,
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
@@ -457,6 +529,9 @@ impl NodesApp {
             gcode_node: None,
             cage_edit: Default::default(),
             step_export: None,
+            pending_3dm_export: None,
+            partial_3dm_notices: Vec::new(),
+            partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
             toast: None,
             confirm_action: None,
@@ -484,6 +559,7 @@ impl NodesApp {
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
+            command_palette: CommandPalette::default(),
             tutorial: crate::tutorial::Tutorial::first_run_from(show_tutorial, &settings),
         };
         app.canvas.hide_grid = settings.get("grid").is_some_and(|v| v == "off");
@@ -500,11 +576,22 @@ impl NodesApp {
         self.toast = Some((message.into(), error, Instant::now()));
     }
     fn stale(&self) -> bool {
-        self.worker_failed || self.result_revision != self.revision || self.pending_compute
+        stale_state(
+            self.worker_failed,
+            self.result_revision,
+            self.revision,
+            self.pending_compute,
+        )
     }
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.worker.latest.store(self.revision, Ordering::Relaxed);
+        // Edits while an evaluation runs only mark the latest revision pending.
+        // Publishing here would cancel the running snapshot and starve previews.
+        // Document replacement clears `in_flight` before calling this, so its
+        // first edit still publishes enough to cancel the old document's work.
+        if queue_publishes_latest(self.evaluation.is_some(), self.in_flight) {
+            self.worker.latest.store(self.revision, Ordering::Relaxed);
+        }
         self.pending_compute = !self.worker_failed;
     }
     fn compute_tick(&mut self, ctx: &egui::Context) {
@@ -514,8 +601,19 @@ impl NodesApp {
         loop {
             match self.worker.receiver.try_recv() {
                 Ok(result) => {
-                    if result.revision == self.revision {
-                        self.result_revision = result.revision;
+                    let result_was_in_flight = self.in_flight == Some(result.revision);
+                    if result_was_in_flight {
+                        self.in_flight = None;
+                    }
+                    // Adopt intermediate snapshots monotonically so a drag keeps
+                    // advancing, but never let a slower older result win.
+                    if adoptable_result(
+                        self.revision,
+                        self.result_revision,
+                        result.revision,
+                        self.evaluation.is_some(),
+                        result_was_in_flight,
+                    ) {
                         let primary_busy = ctx.input(|i| {
                             i.pointer.primary_down()
                                 || i.pointer.button_released(egui::PointerButton::Primary)
@@ -529,6 +627,7 @@ impl NodesApp {
                         self.evaluation = Some(result.evaluation);
                         self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
                         self.diagnostics = Some(result.diagnostics);
+                        self.result_revision = result.revision;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -540,7 +639,11 @@ impl NodesApp {
                 }
             }
         }
-        if self.pending_compute && self.last_submit.elapsed() >= Duration::from_millis(35) {
+        if may_submit(
+            self.pending_compute,
+            self.in_flight,
+            self.last_submit.elapsed(),
+        ) {
             self.worker.latest.store(self.revision, Ordering::Relaxed);
             if self
                 .worker
@@ -552,6 +655,7 @@ impl NodesApp {
                 .is_ok()
             {
                 self.pending_compute = false;
+                self.in_flight = Some(self.revision);
                 self.last_submit = Instant::now();
             } else {
                 self.mark_worker_failed();
@@ -564,6 +668,7 @@ impl NodesApp {
     }
     fn mark_worker_failed(&mut self) {
         self.worker_failed = true;
+        self.in_flight = None;
         self.pending_compute = false;
         self.notify(
             "計算スレッドが停止しました。作品を保存して再起動してください。",
@@ -592,13 +697,13 @@ impl NodesApp {
         };
         collect_export_trees(&self.project.graph, e, &self.canvas.selected)
     }
-    /// Pending has no new snapshot; a completed empty/error result is Some([]).
+    /// Render the last adopted result even while a newer revision is pending, so
+    /// a drag never blanks the scene. A completed empty/error result is Some([])
+    /// and clears it. None only before any result has been adopted (initial load
+    /// or document switch), which keeps the viewport's reset/previous behavior.
     fn previews(&mut self) -> Option<Arc<Vec<PreviewItem>>> {
-        if self.stale() {
-            return None;
-        }
         let Some(e) = &self.evaluation else {
-            return Some(Arc::new(Vec::new()));
+            return None;
         };
         let ids: Vec<_> = match self.preview_mode {
             1 => self.canvas.selected.iter().copied().collect(),
@@ -753,6 +858,7 @@ impl NodesApp {
         if let Some((project, path)) = new {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
+            self.close_unaccepted_3dm_picker();
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -775,6 +881,9 @@ impl NodesApp {
             self.viewport = Viewport::default();
             self.preview_revision = None;
             self.evaluation = None;
+            // The next queue_compute must publish the new revision even though
+            // the old document may still have a snapshot in flight.
+            self.in_flight = None;
             self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
             self.preview_cache = None;
             self.diagnostics = None;
@@ -783,6 +892,17 @@ impl NodesApp {
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
             }
+        }
+    }
+    /// The suggested destination belongs to the previously visible document.
+    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
+    fn close_unaccepted_3dm_picker(&mut self) {
+        if self
+            .file_picker
+            .as_ref()
+            .is_some_and(|picker| picker.task == FileTask::Export3dm)
+        {
+            self.file_picker = None;
         }
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
@@ -862,12 +982,12 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::ImportMesh | FileTask::ImportStep => {
+                    FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
                         let target = self.import_target.take();
-                        let kind = if task == FileTask::ImportStep {
-                            NodeKind::ExactStepImport
-                        } else {
-                            NodeKind::ImportMesh
+                        let kind = match task {
+                            FileTask::ImportStep => NodeKind::ExactStepImport,
+                            FileTask::Import3dmBrep => NodeKind::Exact3dmImport,
+                            _ => NodeKind::ImportMesh,
                         };
                         self.set_import_file(&path, kind, target, None);
                     }
@@ -882,6 +1002,19 @@ impl NodesApp {
                                 self.notify(format!("STEP を保存しました（{bytes} バイト）"), false)
                             }
                             Err(e) => self.notify(e, true),
+                        }
+                    }
+                    FileTask::Export3dm => {
+                        let result = self.result_trees().and_then(|trees| {
+                            nodes::export_3dm::SceneSelection::from_trees(&trees)
+                        });
+                        match result {
+                            Ok(scene) => {
+                                self.pending_3dm_export = Some((path, scene));
+                                self.notify("3DM を書き出しています…", false);
+                                ctx.request_repaint();
+                            }
+                            Err(error) => self.notify(error, true),
                         }
                     }
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
@@ -933,6 +1066,57 @@ impl NodesApp {
                     }
                 },
             }
+        }
+    }
+    fn finish_pending_3dm_export(&mut self) {
+        let Some((path, scene)) = self.pending_3dm_export.take() else {
+            return;
+        };
+        match scene.write(&path) {
+            Ok((bytes, summary)) => {
+                let mut message = format!(
+                    "3DM に書き出しました（メッシュ {} 件・B-rep {} 件・{bytes} バイト）",
+                    summary.meshes_written, summary.breps_written
+                );
+                if summary.meshes_skipped > 0 {
+                    message.push_str(&format!(
+                        "。メッシュ {} 件を省略しました",
+                        summary.meshes_skipped
+                    ));
+                }
+                if summary.breps_skipped > 0 {
+                    message.push_str(&format!(
+                        "。B-rep {} 件を省略しました",
+                        summary.breps_skipped
+                    ));
+                }
+                for warning in &summary.warnings {
+                    message.push(' ');
+                    message.push_str(warning);
+                }
+                let partial = summary.meshes_skipped > 0
+                    || summary.breps_skipped > 0
+                    || !summary.warnings.is_empty();
+                self.partial_3dm_notices
+                    .retain(|(reported, _)| reported != &path);
+                if partial {
+                    self.partial_3dm_notices.push((path, message));
+                    self.partial_3dm_notice_open = true;
+                    if self
+                        .toast
+                        .as_ref()
+                        .is_some_and(|(text, _, _)| text == "3DM を書き出しています…")
+                    {
+                        self.toast = None;
+                    }
+                } else {
+                    if self.partial_3dm_notices.is_empty() {
+                        self.partial_3dm_notice_open = false;
+                    }
+                    self.notify(message, false);
+                }
+            }
+            Err(error) => self.notify(error, true),
         }
     }
     fn save_step(&self, path: &Path, id: NodeId, revision: u64) -> Result<usize, String> {
@@ -993,6 +1177,9 @@ impl NodesApp {
             }
         };
         if let Some(node) = self.project.graph.node_mut(id) {
+            // Dropping a project later in this frame must see the import as
+            // unsaved, before the end-of-frame tracker records its undo entry.
+            self.dirty |= valid_target.is_none() || node.script != text;
             node.script = text;
         }
         self.notify(
@@ -1014,11 +1201,7 @@ impl NodesApp {
         match self.project.graph.add(kind, at) {
             Ok(id) => {
                 if let Some(source) = wire {
-                    let output = self
-                        .project
-                        .graph
-                        .node(source)
-                        .map(|n| n.kind.spec().output);
+                    let output = ui_polish::wire_output_type(&self.project.graph, source);
                     match output.and_then(|t| ui_polish::first_compatible_input(kind, t)) {
                         Some(key) => {
                             if let Err(e) = self.project.graph.connect(source, id, key) {
@@ -1273,6 +1456,25 @@ impl NodesApp {
             .filter(|n| self.canvas.selected.contains(&n.id))
             .cloned()
             .collect()
+    }
+    /// Apply a finished box selection from the current 3D preview, ignoring
+    /// any node IDs no longer present in the graph.
+    fn apply_box_selection(&mut self, selection: crate::viewport::BoxSelection) {
+        let live: BTreeSet<_> = self.project.graph.nodes.iter().map(|n| n.id).collect();
+        let nodes: BTreeSet<_> = selection
+            .nodes
+            .into_iter()
+            .filter(|id| live.contains(id))
+            .collect();
+        match selection.mode {
+            crate::viewport::BoxSelectMode::Replace => self.canvas.selected = nodes,
+            crate::viewport::BoxSelectMode::Add => self.canvas.selected.extend(nodes),
+            crate::viewport::BoxSelectMode::Subtract => {
+                for id in nodes {
+                    self.canvas.selected.remove(&id);
+                }
+            }
+        }
     }
     fn copy_selected(&mut self, ctx: &egui::Context) {
         let nodes = self.selected_nodes();
@@ -1615,7 +1817,7 @@ impl NodesApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.open_dialog(ctx);
         }
-        // Finds nodes already in the work; Tab / Ctrl+K still add new nodes.
+        // Finds nodes already in the work; Tab / Ctrl+K add new nodes.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_open = true;
             self.find_focus = true;
@@ -1739,6 +1941,18 @@ impl NodesApp {
                 || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
             {
                 self.open_palette(self.palette_anchor(ctx), None);
+            }
+            if command_palette::shortcut_allowed(
+                ctx.input(|i| i.focused),
+                wants,
+                self.command_palette.open,
+            ) && ctx.input_mut(|i| {
+                i.consume_key(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::P,
+                )
+            }) {
+                self.command_palette.request_open();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
                 self.select_adjacent_node(true);
@@ -1870,6 +2084,14 @@ impl NodesApp {
                                 self.stl_export.open_dialog();
                                 ui.close();
                             }
+                            if ui.button("3DM に書き出す").clicked() {
+                                self.file_picker = Some(FilePicker::new(
+                                    FileTask::Export3dm,
+                                    self.start_directory(),
+                                    export_3dm_file_name(&self.project.name),
+                                ));
+                                ui.close();
+                            }
                             if ui.button("G-code（花瓶モード・未検証）").clicked() {
                                 self.gcode.open();
                                 ui.close();
@@ -1951,6 +2173,17 @@ impl NodesApp {
                             ui.separator();
                             ui.checkbox(&mut self.focus_mode, "ノード編集に集中")
                                 .on_hover_text("一時的に棚・ライブラリ・3Dを隠す。解除すると元の配置へ");
+                            let mut hover_labels = ui_polish::hover_labels_enabled();
+                            if ui
+                                .checkbox(&mut hover_labels, "カーソル下の種類を表示")
+                                .on_hover_text("3Dの点・曲線や経路・面と、ノードやポートの種類を表示")
+                                .changed()
+                            {
+                                ui_polish::set_hover_labels(hover_labels);
+                                if let Err(error) = ui_polish::save_hover_labels(hover_labels) {
+                                    self.notify(error, true);
+                                }
+                            }
                             ui.add_enabled_ui(!self.focus_mode, |ui| {
                                 ui.checkbox(&mut self.show_library, "ノードライブラリ");
                                 ui.checkbox(&mut self.show_workspace, "3D と設定");
@@ -1994,6 +2227,10 @@ impl NodesApp {
                                     self.workspace_mode.panels();
                                 self.show_inspector =
                                     self.workspace_mode != WorkspaceMode::Presentation;
+                                ui.close();
+                            }
+                            if ui.button("操作盤").clicked() {
+                                self.control_panel.open = true;
                                 ui.close();
                             }
                             if ui.button("診断と処理時間").clicked() {
@@ -2042,6 +2279,8 @@ impl NodesApp {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
+                            ui.separator();
+                            release_info::show(ui);
                         });
                         ui.separator();
                         if melt::tool_button(
@@ -2378,6 +2617,37 @@ impl NodesApp {
                 }
             });
     }
+    fn show_partial_3dm_notice(&mut self, ctx: &egui::Context) {
+        let Some((path, details)) = self.partial_3dm_notices.last() else {
+            return;
+        };
+        if !self.partial_3dm_notice_open {
+            return;
+        }
+        let mut open = true;
+        let mut acknowledged = false;
+        egui::Window::new("3DM は一部のみ書き出しました")
+            .id(egui::Id::new("partial-3dm-export"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(480.)
+            .show(ctx, |ui| {
+                let unresolved = self.partial_3dm_notices.len();
+                if unresolved > 1 {
+                    ui.label(format!("未確認の書き出し: {unresolved} 件"));
+                }
+                ui.label(path.to_string_lossy().into_owned());
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| ui.label(details));
+                ui.label("省略された形状は、書き出したファイルには含まれません。");
+                acknowledged = ui.button("確認しました").clicked();
+            });
+        if acknowledged {
+            self.partial_3dm_notices.pop();
+        }
+        self.partial_3dm_notice_open = open && !self.partial_3dm_notices.is_empty();
+    }
     fn statusbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status")
             .exact_height(30.)
@@ -2431,6 +2701,17 @@ impl NodesApp {
                         {
                             self.diagnostics_window.open = true;
                         }
+                        if !self.partial_3dm_notices.is_empty()
+                            && ui
+                                .small_button("3DM 一部省略")
+                                .on_hover_text(format!(
+                                    "未確認の書き出し: {} 件",
+                                    self.partial_3dm_notices.len()
+                                ))
+                                .clicked()
+                        {
+                            self.partial_3dm_notice_open = true;
+                        }
                         if ui.available_width() > 260. {
                             ui.label(theme::small("mm / °"));
                             ui.separator();
@@ -2450,16 +2731,19 @@ impl NodesApp {
             });
     }
     fn import_panel(&mut self, ui: &mut egui::Ui, node: &Node) {
-        let (task, hint) = if node.kind == NodeKind::ExactStepImport {
-            (
+        let (task, hint) = match node.kind {
+            NodeKind::ExactStepImport => (
                 FileTask::ImportStep,
                 ".step または .stp ファイルを選んでください",
-            )
-        } else {
-            (
+            ),
+            NodeKind::Exact3dmImport => (
+                FileTask::Import3dmBrep,
+                ".3dm ファイルの平面 B-rep（立体またはシート）を選びます。曲面・NURBS と複数シェルは読み込めません",
+            ),
+            _ => (
                 FileTask::ImportMesh,
                 "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
-            )
+            ),
         };
         let file = node.script.as_str();
         ui.add_space(6.);
@@ -2603,6 +2887,21 @@ impl NodesApp {
                     });
             }
         }
+        if node.kind == NodeKind::Number {
+            let mut marked = self.project.is_control(id);
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut marked, "操作盤に出す")
+                    .on_hover_text("よく使う数値を「表示 → 操作盤」にまとめます")
+                    .changed()
+                {
+                    self.project.toggle_control(id);
+                }
+                if marked && ui.small_button("操作盤を開く").clicked() {
+                    self.control_panel.open = true;
+                }
+            });
+        }
         if let Some(timing) = self
             .evaluation
             .as_ref()
@@ -2701,8 +3000,10 @@ impl NodesApp {
                                 disconnect = Some(input.key);
                             }
                         } else if let (Some(default), false) = (input.default, needs_link) {
+                            let control = inspector_numeric_spec(&self.project.graph, &node, input);
+                            let edit_spec = control.as_ref().unwrap_or(input);
                             if let Some(n) = self.project.graph.node_mut(id) {
-                                inspector_numeric_parameter(ui, n, input, default);
+                                inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
                             ui.label(theme::small("つながなくても動きます（任意）"));
@@ -2730,7 +3031,7 @@ impl NodesApp {
             egui::CollapsingHeader::new("データツリー設定")
                 .id_salt(("tree_settings", id))
                 .show(ui, |ui| {
-                    use nodes::data_tree::{MATCH_PARAM, PORT_PREFIX};
+                    use nodes::data_tree::MATCH_PARAM;
                     if let Some(n) = self.project.graph.node_mut(id) {
                         if nodes::data_tree_nodes::supports_matching(node.kind) {
                             let mut choice =
@@ -2759,30 +3060,13 @@ impl NodesApp {
                             }
                         }
                         for (index, input) in spec.inputs.iter().enumerate().take(shown) {
-                            let key = format!("{PORT_PREFIX}{}", input.key);
-                            let mut choice = n.params.get(&key).copied().unwrap_or(0.) as usize;
-                            let previous = choice;
-                            let names = ["そのまま", "Flatten", "Graft", "Simplify", "Reverse"];
                             ui.label(format!(
                                 "{} · {} · {}",
                                 input.label,
                                 input.kind.label(),
                                 nodes::data_tree_nodes::access_label(node.kind, index)
                             ));
-                            egui::ComboBox::from_id_salt(("tree_port", id, input.key))
-                                .selected_text(names[choice.min(4)])
-                                .show_ui(ui, |ui| {
-                                    for (i, name) in names.iter().enumerate() {
-                                        ui.selectable_value(&mut choice, i, *name);
-                                    }
-                                });
-                            if choice != previous {
-                                if choice == 0 {
-                                    n.params.remove(&key);
-                                } else {
-                                    n.params.insert(key, choice as f64);
-                                }
-                            }
+                            inspector_input_transform(ui, n, input.key);
                         }
                     }
                 });
@@ -2795,7 +3079,7 @@ impl NodesApp {
         }
         if node.kind == NodeKind::SplitTree {
             ui.label(theme::small(
-                "例: {0;*}（番号か * を、パスの段数だけ ; で並べる）",
+                "例: {0;*} は同じ段数。GH1:{0;*;9} は * が0段以上、? が1段。",
             ));
             if let Some(n) = self.project.graph.node_mut(id) {
                 ui.add(egui::TextEdit::singleline(&mut n.script).char_limit(1024));
@@ -2892,7 +3176,10 @@ impl NodesApp {
         {
             crate::math_mapper_ui::show(ui, n);
         }
-        if matches!(node.kind, NodeKind::ImportMesh | NodeKind::ExactStepImport) {
+        if matches!(
+            node.kind,
+            NodeKind::ImportMesh | NodeKind::ExactStepImport | NodeKind::Exact3dmImport
+        ) {
             self.import_panel(ui, &node);
         }
         if node.kind == NodeKind::ExactSketch {
@@ -3043,11 +3330,37 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            let current = interactions_are_current(self.stale());
+                            self.viewport.selected_camera_controls(
+                                ui,
+                                &self.canvas.selected,
+                                current,
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button("表示切替")
+                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
+                                .clicked()
+                            {
+                                self.viewport.wireframe = !self.viewport.wireframe;
+                            }
+                            let current = if self.viewport.wireframe {
+                                "現在: ワイヤー（面＋辺）"
+                            } else {
+                                "現在: シェーディング"
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
                 let items = self.previews();
+                // Rendering follows the last adopted result even while a newer
+                // revision is pending; interaction and picking stay on the
+                // latest revision only.
+                let current = interactions_are_current(self.stale());
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
@@ -3056,12 +3369,13 @@ impl NodesApp {
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if items.is_some() {
+                    self.viewport.cage_overlay = if current {
                         self.cage_edit
                             .overlay(&self.project.graph, self.evaluation.as_ref())
                     } else {
                         None
                     };
+                    self.viewport.box_select_enabled = current;
                     let picked = if let Some(items) = &items {
                         let picked = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
@@ -3069,8 +3383,12 @@ impl NodesApp {
                     } else {
                         self.viewport.show_previous(ui)
                     };
+                    let box_selection = self.viewport.take_box_selection();
+                    if current && let Some(selection) = box_selection {
+                        self.apply_box_selection(selection);
+                    }
                     let events = std::mem::take(&mut self.viewport.cage_events);
-                    if items.is_some() && !events.is_empty() {
+                    if current && !events.is_empty() {
                         self.cage_edit.handle(
                             events,
                             &mut self.project.graph,
@@ -3079,8 +3397,8 @@ impl NodesApp {
                     }
                     // Undo can reuse a previous shape's node ID for a different
                     // node. Only a completed current preview may select nodes;
-                    // camera controls remain live while showing previous geometry.
-                    if items.is_some()
+                    // camera controls remain live while showing adopted geometry.
+                    if current
                         && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
                     {
                         self.canvas.select_only(id);
@@ -3468,7 +3786,9 @@ impl NodesApp {
         let mut star: Option<NodeKind> = None;
         let ordered = ordered_kinds();
         let wire_source = self.wire_source.and_then(|id| self.project.graph.node(id));
-        let wire_type: Option<DataType> = wire_source.map(|n| n.kind.spec().output);
+        let wire_type: Option<DataType> = self
+            .wire_source
+            .and_then(|id| ui_polish::wire_output_type(&self.project.graph, id));
         let wire_name: Option<String> = wire_source.map(|n| n.name.clone());
         let mut ime_event = false;
         ctx.input(|i| {
@@ -3624,6 +3944,158 @@ impl NodesApp {
                 self.canvas.fit_requested = true;
                 self.fit_preview();
             }
+        }
+    }
+
+    fn command_context(&self) -> AppCommandContext {
+        let single = if self.canvas.selected.len() == 1 {
+            self.canvas.selected.iter().next().copied()
+        } else {
+            None
+        };
+        let step_export_ready = single.is_some_and(|id| {
+            self.project
+                .graph
+                .node(id)
+                .is_some_and(|node| node.kind == NodeKind::ExactStepExport && !node.off)
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        AppCommandContext {
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+            has_selection: !self.canvas.selected.is_empty(),
+            stale: self.stale(),
+            step_export_ready,
+        }
+    }
+
+    fn cycle_theme(&mut self, ctx: &egui::Context) {
+        let all = theme::Mode::ALL;
+        let next = all
+            .iter()
+            .position(|mode| *mode == self.theme_mode)
+            .and_then(|index| all.get((index + 1) % all.len()))
+            .copied()
+            .unwrap_or(theme::Mode::Melt);
+        self.set_theme(next, ctx);
+    }
+
+    fn toggle_canvas_grid(&mut self) {
+        self.canvas.hide_grid = !self.canvas.hide_grid;
+        let line = if self.canvas.hide_grid {
+            "grid=off"
+        } else {
+            "grid=on"
+        };
+        if let Err(error) = ui_polish::save_setting_line(line) {
+            self.notify(error, true);
+        }
+    }
+
+    fn open_3dm_export(&mut self) {
+        self.file_picker = Some(FilePicker::new(
+            FileTask::Export3dm,
+            self.start_directory(),
+            export_3dm_file_name(&self.project.name),
+        ));
+    }
+
+    fn open_step_export_from_selection(&mut self) {
+        let mut selected = self.canvas.selected.iter().copied();
+        let Some(id) = selected.next() else {
+            self.notify("STEP 書き出しノードを1つ選んでください。", false);
+            return;
+        };
+        if selected.next().is_some() {
+            self.notify("STEP 書き出しノードを1つだけ選んでください。", false);
+            return;
+        }
+        let ready = self.project.graph.node(id).is_some_and(|node| {
+            node.kind == NodeKind::ExactStepExport
+                && !node.off
+                && !self.stale()
+                && self
+                    .evaluation
+                    .as_ref()
+                    .and_then(|evaluation| evaluation.outputs.get(&id))
+                    .is_some_and(Result::is_ok)
+        });
+        if !ready {
+            self.notify(
+                "STEP 書き出しノードを選び、計算が終わってから実行してください。",
+                false,
+            );
+            return;
+        }
+        self.step_export = Some((id, self.revision));
+        self.file_picker = Some(FilePicker::new(
+            FileTask::ExportStep,
+            self.start_directory(),
+            format!("{}.step", safe_name(&self.project.name)),
+        ));
+    }
+
+    fn execute_command(&mut self, action: CommandAction, ctx: &egui::Context) {
+        use CommandAction::*;
+        match action {
+            NewProject => self.request(PendingAction::New, ctx),
+            OpenProject => self.open_dialog(ctx),
+            SaveProject => {
+                self.save(false);
+            }
+            SaveProjectAs => {
+                self.save(true);
+            }
+            ExportStl => self.stl_export.open_dialog(),
+            ExportStep => self.open_step_export_from_selection(),
+            Export3dm => self.open_3dm_export(),
+            Templates => self.template_open = true,
+            Undo => self.undo(ctx),
+            Redo => self.redo(ctx),
+            Duplicate => self.duplicate_selected(),
+            Delete => self.delete_selected(),
+            FitAll => {
+                self.canvas.fit_requested = true;
+                self.fit_preview();
+            }
+            FitSelection => self.canvas.fit_selection_requested = true,
+            ToggleCanvasGrid => self.toggle_canvas_grid(),
+            ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
+            ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
+            ToggleSnap => self.toggle_snap(),
+            ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
+            ToggleLibrary => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_library = true;
+                } else {
+                    self.show_library = !self.show_library;
+                }
+            }
+            ToggleWorkspacePanel => {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                    self.show_workspace = true;
+                } else {
+                    self.show_workspace = !self.show_workspace;
+                }
+            }
+            ToggleInspector => self.show_inspector = !self.show_inspector,
+            ToggleFocusMode => self.focus_mode = !self.focus_mode,
+            PresentationMode => self.switch_workspace(WorkspaceMode::Presentation),
+            CycleTheme => self.cycle_theme(ctx),
+            Diagnostics => self.diagnostics_window.open = true,
+            ControlPanel => self.control_panel.open = true,
+            ValuesWindow => self.values_open = true,
+            HelpDictionary => self.help_window.open_index(),
+            HelpGettingStarted => self.help_open = true,
+            Shortcuts => self.shortcuts_open = true,
+            Tutorial => self.tutorial.start(),
         }
     }
     /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
@@ -3910,6 +4382,7 @@ impl NodesApp {
                 Ok(recovery) => {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
+                    self.close_unaccepted_3dm_picker();
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -3925,6 +4398,9 @@ impl NodesApp {
                     self.viewport = Viewport::default();
                     self.preview_revision = None;
                     self.evaluation = None;
+                    // Do not let the previous document's in-flight revision
+                    // block (or be mistaken for) the recovery document's work.
+                    self.in_flight = None;
                     self.diagnostics = None;
                     self.recovery.clear();
                     self.recovery_slot = None;
@@ -4025,6 +4501,7 @@ impl eframe::App for NodesApp {
             .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
+        self.finish_pending_3dm_export();
         self.cage_edit
             .begin_viewport_frame(ctx.input(|i| i.pointer.primary_down()));
         self.suppress_history = false;
@@ -4036,6 +4513,7 @@ impl eframe::App for NodesApp {
             && self.recovery.is_empty()
             && self.external_open_failure.is_none()
             && !self.palette_open
+            && !self.command_palette.open
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4049,6 +4527,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,
             self.show_library,
@@ -4063,6 +4542,21 @@ impl eframe::App for NodesApp {
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
+        // A dialog or native close can arrive after the palette was opened.
+        // Do not let its explicit Enter/Escape routing run behind the dialog.
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            self.command_palette.close();
+        } else {
+            let command_context = self.command_context();
+            if let Some(action) = self.command_palette.show(ctx, &command_context) {
+                self.execute_command(action, ctx);
+            }
+        }
         self.find_window(ctx);
         self.persist_shelf_lists();
         if self.screenshot.is_none()
@@ -4108,6 +4602,7 @@ impl eframe::App for NodesApp {
             self.focus_mode = false;
             self.show_workspace = true;
         }
+        self.control_panel.show(ctx, &mut self.project);
         self.confirm_dialog(ctx);
         let showing_recovery = !self.recovery.is_empty();
         self.recovery_dialog(ctx);
@@ -4122,8 +4617,10 @@ impl eframe::App for NodesApp {
                 self.open_dialog(ctx);
             }
         }
-        // Dropped files run before the change check below, so a node they add is
-        // checkpointed and computed in this frame.
+        // Handle geometry drops on the visible document before a project
+        // replacement can change it. The OS order of a mixed drop should not
+        // decide which project receives the geometry or discard the new node.
+        let mut project_drops = Vec::new();
         for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = dropped.path {
                 if let Some(kind) = FileTask::dropped_import_kind(&path) {
@@ -4133,9 +4630,15 @@ impl eframe::App for NodesApp {
                         .and_then(|p| self.canvas.world_at(&self.project, p));
                     self.set_import_file(&path, kind, None, at);
                 } else {
-                    self.request(PendingAction::Open(path), ctx);
+                    project_drops.push(path);
                 }
             }
+        }
+        for path in project_drops {
+            if self.confirm_action.is_some() {
+                break;
+            }
+            self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
         let allowed = self.coordinate_popup_allowed()
@@ -4163,6 +4666,16 @@ impl eframe::App for NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
+        // The script editor defers changes while it has focus. Commit valid
+        // keyboard-save drafts before taking the edit/history snapshot.
+        let save_shortcut = save_shortcut.filter(|_| {
+            !self.replaced_document_this_frame
+                && self.confirm_action.is_none()
+                && self.file_picker.is_none()
+        });
+        if save_shortcut.is_some() {
+            crate::gcode_ui::apply_valid_script_drafts(ctx, &mut self.project.graph);
+        }
         let (edited, recalculate) = self.edits.finish(
             &self.project,
             ctx.input(|i| i.pointer.any_down()),
@@ -4176,11 +4689,7 @@ impl eframe::App for NodesApp {
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.
-        if let Some(save_as) = save_shortcut
-            && !self.replaced_document_this_frame
-            && self.confirm_action.is_none()
-            && self.file_picker.is_none()
-        {
+        if let Some(save_as) = save_shortcut {
             self.save(save_as);
             ctx.request_repaint();
         }
@@ -4572,7 +5081,10 @@ impl EditTracker {
 }
 
 fn document_changed(a: &Project, b: &Project) -> bool {
-    a.name != b.name || a.graph != b.graph || !persistence::same_parameter_bits(&a.graph, &b.graph)
+    a.name != b.name
+        || a.graph != b.graph
+        || a.controls != b.controls
+        || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
@@ -4695,6 +5207,9 @@ fn category_rank(category: &str) -> usize {
     .position(|s| *s == category)
     .unwrap_or(99)
 }
+fn export_3dm_file_name(name: &str) -> String {
+    format!("{}.3dm", safe_name(name))
+}
 fn safe_name(name: &str) -> String {
     let result: String = name
         .chars()
@@ -4707,6 +5222,226 @@ fn safe_name(name: &str) -> String {
         result
     }
 }
+#[cfg(test)]
+mod export_3dm_ui_tests {
+    use super::*;
+
+    #[test]
+    fn default_3dm_file_name_ends_with_the_3dm_extension() {
+        assert_eq!(export_3dm_file_name("作品"), "作品.3dm");
+        assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
+        assert_eq!(export_3dm_file_name(""), "NODES.3dm");
+    }
+
+    #[test]
+    fn partial_3dm_export_details_outlive_the_toast_without_changing_the_file() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-export-notice-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let partial = root.0.join("partial.3dm");
+        let complete = root.0.join("complete.3dm");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+        let mesh = nodes::model::Value::Mesh(std::sync::Arc::new(nodes::model::Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }));
+        let source = nodes::export_3dm::SceneSelection::from_trees(&[
+            Tree::single(mesh.clone()),
+            Tree::single(nodes::model::Value::Point([0., 0., 1.])),
+        ])
+        .unwrap();
+        app.notify("3DM を書き出しています…", false);
+        app.pending_3dm_export = Some((partial.clone(), source));
+        app.finish_pending_3dm_export();
+
+        let (path, info) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &partial);
+        assert!(info.contains("未対応の形状 1 件"), "{info}");
+        assert!(app.partial_3dm_notice_open);
+        assert!(app.toast.is_none());
+        app.notify("別の操作", false);
+        assert!(app.partial_3dm_notice_open);
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+
+        // Closing details without acknowledgment leaves a usable status badge.
+        app.partial_3dm_notice_open = false;
+        let status = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.statusbar(ctx),
+            )
+        };
+        fn badge(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "3DM 一部省略" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(badge),
+                _ => None,
+            }
+        }
+        let target = status(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| badge(&shape.shape))
+            .expect("a partial export remains visible in the status bar");
+        status(&mut app, vec![egui::Event::PointerMoved(target)]);
+        for pressed in [true, false] {
+            status(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(app.partial_3dm_notice_open);
+
+        let next =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
+        app.pending_3dm_export = Some((complete.clone(), next));
+        app.finish_pending_3dm_export();
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            std::fs::read(&complete).unwrap()
+        );
+
+        let second = nodes::export_3dm::SceneSelection::from_trees(&[
+            Tree::single(mesh.clone()),
+            Tree::single(nodes::model::Value::Point([0., 0., 1.])),
+            Tree::single(nodes::model::Value::Point([0., 0., 2.])),
+        ])
+        .unwrap();
+        app.pending_3dm_export = Some((complete.clone(), second));
+        app.finish_pending_3dm_export();
+        assert_eq!(app.partial_3dm_notices.len(), 2);
+        let (path, details) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &complete);
+        assert!(details.contains("未対応の形状 2 件"), "{details}");
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            std::fs::read(&complete).unwrap()
+        );
+
+        let complete_scene =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
+        app.pending_3dm_export = Some((complete, complete_scene));
+        app.finish_pending_3dm_export();
+        assert!(app.partial_3dm_notice_open);
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+        let (path, details) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &partial);
+        assert!(details.contains("未対応の形状 1 件"), "{details}");
+
+        let replacement =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh)]).unwrap();
+        app.pending_3dm_export = Some((partial, replacement));
+        app.finish_pending_3dm_export();
+        assert!(!app.partial_3dm_notice_open);
+        assert!(app.partial_3dm_notices.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod export_3dm_project_drop_tests {
+    use super::*;
+
+    #[test]
+    fn project_drop_closes_old_3dm_destination_only_after_a_successful_open() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-3dm-drop-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let current = root.0.join("Current.morph");
+        let other = root.0.join("Other.morph");
+        let broken = root.0.join("Broken.morph");
+        let target = root.0.join("Current.3dm");
+        let sentinel = b"existing 3DM must not be overwritten";
+        persistence::save(&current, &Project::new("Current", Graph::default())).unwrap();
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        std::fs::write(&broken, b"not a project").unwrap();
+        std::fs::write(&target, sentinel).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.0.join("unused.png")));
+        app.recovery.clear();
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut frame = |app: &mut NodesApp, dropped: Option<PathBuf>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800., 900.),
+                    )),
+                    dropped_files: dropped
+                        .into_iter()
+                        .map(|path| egui::DroppedFile {
+                            path: Some(path),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            );
+        };
+        frame(&mut app, None);
+        assert!(!app.dirty);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::Export3dm,
+            root.0.clone(),
+            "Current.3dm".to_owned(),
+        ));
+        frame(&mut app, None);
+        frame(&mut app, Some(broken));
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.file_picker.is_some());
+        frame(&mut app, Some(other.clone()));
+        assert_eq!(app.file_path.as_ref(), Some(&other));
+        assert!(app.file_picker.is_none());
+        frame(&mut app, None);
+        assert!(app.pending_3dm_export.is_none());
+        assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
+    }
+}
+
 #[cfg(test)]
 mod save_shortcut_ui_tests {
     use super::*;
@@ -4807,6 +5542,91 @@ mod save_shortcut_ui_tests {
         assert_eq!(std::fs::read(backup).unwrap(), after);
     }
     #[test]
+    fn mixed_file_drop_keeps_import_in_current_document_until_open_is_confirmed() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("nodes-mixed-drop-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&scratch.0).unwrap();
+        let current = scratch.0.join("編集中.morph");
+        let other = scratch.0.join("別の作品.morph");
+        let mesh = scratch.0.join("三角形.stl");
+        persistence::save(&current, &Project::new("Visible", Graph::default())).unwrap();
+        persistence::save(&other, &Project::new("Other", Graph::default())).unwrap();
+        std::fs::write(
+            &mesh,
+            b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
+        )
+        .unwrap();
+        let current_bytes = std::fs::read(&current).unwrap();
+        let other_bytes = std::fs::read(&other).unwrap();
+        let mesh_bytes = std::fs::read(&mesh).unwrap();
+        for reverse in [false, true] {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                Some(current.clone()),
+                Some(scratch.0.join("unused.png")),
+            );
+            let mut app_frame = eframe::Frame::_new_kittest();
+            let mut frame = |app: &mut NodesApp, paths: Vec<PathBuf>| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1800., 900.),
+                        )),
+                        dropped_files: paths
+                            .into_iter()
+                            .map(|path| egui::DroppedFile {
+                                path: Some(path),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                    |ctx| eframe::App::update(app, ctx, &mut app_frame),
+                );
+            };
+            frame(&mut app, vec![]);
+            assert!(!app.dirty);
+            frame(
+                &mut app,
+                if reverse {
+                    vec![other.clone(), mesh.clone()]
+                } else {
+                    vec![mesh.clone(), other.clone()]
+                },
+            );
+            assert_eq!(app.file_path.as_ref(), Some(&current));
+            assert_eq!(app.project.name, "Visible");
+            assert_eq!(app.project.graph.nodes.len(), 1);
+            assert_eq!(app.project.graph.nodes[0].kind, NodeKind::ImportMesh);
+            assert_eq!(app.project.graph.nodes[0].script, mesh.to_str().unwrap());
+            assert!(app.dirty && app.history.can_undo());
+            assert!(matches!(
+                app.confirm_action.as_ref(),
+                Some(PendingAction::Open(path)) if path == &other
+            ));
+            assert_eq!(std::fs::read(&current).unwrap(), current_bytes);
+            assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
+            assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
+        }
+    }
+
+    #[test]
     fn save_shortcut_writes_text_entered_in_the_same_frame() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -4885,6 +5705,345 @@ mod save_shortcut_ui_tests {
         assert_eq!(persistence::load(&path).unwrap().name, app.project.name);
         assert!(!app.dirty, "the saved edit should not remain dirty");
     }
+
+    #[test]
+    fn save_shortcut_writes_the_still_focused_gcode_script() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-gcode-draft-save-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("draft.morph");
+        const BEFORE: &str = "; before save";
+        const AFTER: &str = "; save the focused edit";
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GcodeStart, [0., 0.]).unwrap();
+        graph.node_mut(id).unwrap().script = BEFORE.into();
+        persistence::save(&path, &Project::new("Script draft", graph)).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        app.show_workspace = true;
+        app.show_inspector = true;
+        app.canvas.select_only(id);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 1400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut frame),
+            )
+        };
+        run(&mut app, vec![]);
+        let widget = crate::gcode_ui::rendered_script_widget_id(&ctx, id)
+            .expect("the G-code script editor must be rendered");
+        ctx.memory_mut(|memory| memory.request_focus(widget));
+        run(&mut app, vec![]);
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![
+                key(
+                    egui::Key::A,
+                    egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+                ),
+                egui::Event::Paste(AFTER.into()),
+            ],
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
+        assert_eq!(app.project.graph.node(id).unwrap().script, BEFORE);
+        run(&mut app, vec![key(egui::Key::S, egui::Modifiers::COMMAND)]);
+        assert_eq!(app.project.graph.node(id).unwrap().script, AFTER);
+        let saved = persistence::load(&path).unwrap();
+        assert_eq!(saved.graph.node(id).unwrap().script, AFTER);
+        assert!(app.history.can_undo());
+        assert!(!app.dirty);
+    }
+
+    #[test]
+    fn node_search_keeps_ctrl_k_and_command_palette_uses_ctrl_shift_p() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        let open_with = |events: Vec<egui::Event>| -> (bool, bool) {
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+            let mut app = NodesApp::new(
+                &cc,
+                None,
+                Some(std::env::temp_dir().join("nodes-shortcut-test.png")),
+            );
+            let mut viewport = eframe::Frame::_new_kittest();
+            let mut run = |events| {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        focused: true,
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1400., 800.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| eframe::App::update(&mut app, ctx, &mut viewport),
+                );
+            };
+            run(vec![]);
+            run(events);
+            (app.palette_open, app.command_palette.open)
+        };
+
+        let (node_search, command_palette) =
+            open_with(vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(node_search, "Ctrl+K must keep opening the node search");
+        assert!(!command_palette);
+
+        let (node_search, command_palette) = open_with(vec![key(
+            egui::Key::P,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        )]);
+        assert!(
+            command_palette,
+            "Ctrl+Shift+P must open the command palette"
+        );
+        assert!(!node_search);
+    }
+
+    #[test]
+    fn native_close_confirmation_takes_keys_away_from_open_command_palette() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = (0..64)
+            .find_map(|attempt| {
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-command-palette-close-{}-{nonce}-{attempt}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(Scratch(path)),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(err) => panic!("create test directory: {err}"),
+                }
+            })
+            .expect("reserve an exclusive test directory");
+        assert!(root.0.is_dir());
+        let path = root.0.join("close.morph");
+        persistence::save(&path, &Project::new("閉じる確認", Graph::default())).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events, close| {
+            let mut input = egui::RawInput {
+                focused: true,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400., 800.),
+                )),
+                events,
+                ..Default::default()
+            };
+            if close {
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .events
+                    .push(egui::ViewportEvent::Close);
+            }
+            ctx.run(input, |ctx| eframe::App::update(app, ctx, &mut frame))
+        };
+        let key = |key, pressed, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let command = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let plain = egui::Modifiers::NONE;
+        let has_cancel_close = |output: &egui::FullOutput| {
+            output
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|viewport| {
+                    viewport
+                        .commands
+                        .iter()
+                        .any(|command| matches!(command, egui::ViewportCommand::CancelClose))
+                })
+        };
+
+        run(&mut app, vec![], false);
+        run(&mut app, vec![key(egui::Key::P, true, command)], false);
+        run(&mut app, vec![key(egui::Key::P, false, command)], false);
+        assert!(app.command_palette.open);
+        app.project.graph.add(NodeKind::Add, [100., 100.]).unwrap();
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let edited = app.project.graph.clone();
+
+        let close = run(&mut app, vec![], true);
+        assert!(has_cancel_close(&close));
+        assert!(matches!(
+            app.confirm_action.as_ref(),
+            Some(PendingAction::Exit)
+        ));
+        run(&mut app, vec![], false); // Let egui register the confirmation as the top modal.
+        run(&mut app, vec![key(egui::Key::Enter, true, plain)], false);
+        assert!(
+            matches!(app.confirm_action.as_ref(), Some(PendingAction::Exit)),
+            "Enter must not execute the palette's default New command behind Exit"
+        );
+        assert!(!app.command_palette.open);
+        run(&mut app, vec![key(egui::Key::Enter, false, plain)], false);
+        run(&mut app, vec![key(egui::Key::Escape, true, plain)], false);
+        assert!(
+            app.confirm_action.is_none(),
+            "Escape belongs to the confirmation"
+        );
+        run(&mut app, vec![key(egui::Key::Escape, false, plain)], false);
+
+        let simultaneous = run(&mut app, vec![key(egui::Key::P, true, command)], true);
+        assert!(has_cancel_close(&simultaneous));
+        assert!(matches!(
+            app.confirm_action.as_ref(),
+            Some(PendingAction::Exit)
+        ));
+        assert!(!app.command_palette.open);
+        assert_eq!(app.project.graph, edited);
+        assert!(app.dirty);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn text_editing_blocks_both_search_shortcuts() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-shortcut-text-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let path = root.0.join("text.morph");
+        persistence::save(&path, &Project::new("テキスト入力中", Graph::default())).unwrap();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(path.clone()), Some(root.0.join("unused.png")));
+        let mut viewport = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(2200., 850.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            )
+        };
+        fn find_title(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "テキスト入力中" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(find_title),
+                _ => None,
+            }
+        }
+        let title = run(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| find_title(&shape.shape))
+            .expect("the workspace title TextEdit must be visible");
+        run(&mut app, vec![egui::Event::PointerMoved(title)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: title,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                    pressed,
+                }],
+            );
+        }
+        assert!(ctx.wants_keyboard_input());
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers,
+            pressed: true,
+            repeat: false,
+        };
+        run(
+            &mut app,
+            vec![key(
+                egui::Key::P,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+        );
+        assert!(
+            !app.command_palette.open,
+            "a text field must keep Ctrl+Shift+P for typing"
+        );
+        run(&mut app, vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        assert!(
+            !app.palette_open,
+            "a text field must keep the old Ctrl+K behavior"
+        );
+    }
 }
 
 fn recovery_path() -> Option<PathBuf> {
@@ -4898,6 +6057,14 @@ fn recovery_path() -> Option<PathBuf> {
             .map(|p| p.join("morphlet/recovery.morph"))
     }
 }
+/// A Number's own value row inherits the agreed numeric contract of its
+/// downstream inputs. Every other row keeps its declared metadata.
+fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Option<InputSpec> {
+    (node.kind == NodeKind::Number && input.key == "value")
+        .then(|| graph.number_control_spec(node.id))
+        .flatten()
+}
+
 // Reading a parameter must not quantize it or change a loaded document. The
 // metadata step is interaction speed, not an origin-offset grid of valid values.
 /// A bulk edit is available only for a real, unconnected numeric parameter
@@ -4907,10 +6074,11 @@ fn inspector_numeric_parameter(
     node: &mut Node,
     input: &InputSpec,
     default: f64,
-) {
+) -> egui::Response {
     let mut value = node.params.get(input.key).copied().unwrap_or(default);
     let before = value.to_bits();
-    parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
+    let response =
+        parameter_editor(ui, &mut value, input).on_hover_text("数式入力: pi/4, 20*3, sin(30deg)");
     if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
         // Inherit the metadata default again, including when the explicit
         // override already had the same numeric value.
@@ -4918,6 +6086,7 @@ fn inspector_numeric_parameter(
     } else if value.to_bits() != before {
         node.params.insert(input.key.into(), value);
     }
+    response
 }
 
 fn batch_parameter_state(
@@ -4983,6 +6152,32 @@ fn apply_batch_parameter(
         }
     }
     changed
+}
+
+/// Only a deliberate choice changes the saved transform; rendering does not repair invalid codes.
+fn inspector_input_transform(ui: &mut egui::Ui, node: &mut Node, input: &str) {
+    use crate::canvas::{INPUT_TRANSFORM_OPTIONS, input_transform_label};
+    use nodes::data_tree::PORT_PREFIX;
+
+    let key = format!("{PORT_PREFIX}{input}");
+    let current = node.params.get(&key).copied().unwrap_or(0.);
+    let mut choice = None;
+    egui::ComboBox::from_id_salt(("tree_port", node.id, input))
+        .selected_text(input_transform_label(current))
+        .show_ui(ui, |ui| {
+            for (value, label) in INPUT_TRANSFORM_OPTIONS {
+                if ui.selectable_label(value == current, label).clicked() {
+                    choice = Some(value);
+                }
+            }
+        });
+    if let Some(value) = choice {
+        if value == 0. {
+            node.params.remove(&key);
+        } else {
+            node.params.insert(key, value);
+        }
+    }
 }
 
 /// A display name must fit the UTF-8 byte limit enforced by Graph::validate.
@@ -5236,6 +6431,94 @@ mod inspector_name_tests {
     }
 
     #[test]
+    fn inspector_selects_and_reopens_reparameterize_without_relabeling_reverse() {
+        use crate::canvas::input_transform_label;
+        use nodes::data_tree::{PORT_PREFIX, PortTransform};
+
+        let mut graph = Graph::default();
+        let curve = graph.add(NodeKind::Circle, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::CurveLength, [300., 0.]).unwrap();
+        let input = NodeKind::CurveLength.spec().inputs[0].key;
+        graph.connect(curve, target, input).unwrap();
+        let key = format!("{PORT_PREFIX}{input}");
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), 4.);
+        let mut project = Project::new("曲線のパラメータ", graph);
+        let ctx = egui::Context::default();
+        let frame = |project: &mut Project, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(700., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        inspector_input_transform(
+                            ui,
+                            project.graph.node_mut(target).unwrap(),
+                            input,
+                        );
+                    });
+                },
+            )
+        };
+        let click = |project: &mut Project, pos| {
+            frame(project, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(
+                    project,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        let reverse = input_transform_label(4.);
+        let reparameterize = input_transform_label(5.);
+        let reversed = frame(&mut project, vec![]);
+        assert!(find_text(&reversed, reparameterize).is_none());
+        click(&mut project, find_text(&reversed, reverse).unwrap());
+        let opened = frame(&mut project, vec![]);
+        click(&mut project, find_text(&opened, reparameterize).unwrap());
+        let selected = project.graph.node(target).unwrap().params[&key];
+        assert_eq!(
+            PortTransform::from_number(selected),
+            Ok(PortTransform::Reparameterize)
+        );
+
+        let bytes = persistence::encode_normal_copy(&project).unwrap();
+        let mut reopened = persistence::decode_project(&bytes).unwrap();
+        let visible = frame(&mut reopened, vec![]);
+        assert!(find_text(&visible, reparameterize).is_some());
+        assert!(find_text(&visible, reverse).is_none());
+        assert_eq!(reopened.graph.node(target).unwrap().params[&key], 5.);
+
+        let invalid = f64::NAN;
+        reopened
+            .graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(key.clone(), invalid);
+        let visible = frame(&mut reopened, vec![]);
+        assert!(find_text(&visible, input_transform_label(invalid)).is_some());
+        assert_eq!(
+            reopened.graph.node(target).unwrap().params[&key].to_bits(),
+            invalid.to_bits()
+        );
+    }
+
+    #[test]
     fn inspector_oversized_japanese_name_keeps_project_saveable() {
         let mut editor = NameEditor::new();
         editor.focus();
@@ -5291,6 +6574,10 @@ mod inspector_name_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "live_preview_tests.rs"]
+mod live_preview_tests;
 
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]
@@ -5399,6 +6686,84 @@ mod tests {
     }
 
     #[test]
+    fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
+        let mut graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        for i in 0..50 {
+            let id = graph.add(NodeKind::Number, [i as f32 * 10.0, 0.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("value".into(), i as f64);
+            selected.insert(id);
+        }
+        let mut project = Project::new("batch", graph.clone());
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+        let mut recalc_count = 0usize;
+
+        // Press: begin gesture.
+        edits.begin(&project, true);
+        // First changed frame: apply batch edit to all 50 nodes at once.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.0,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate, "batch param change must trigger recalculation");
+        recalc_count += usize::from(recalculate);
+        assert!(
+            !history.can_undo(),
+            "drag in progress must not commit undo yet"
+        );
+
+        // Second changed frame: drag moves to a different value.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            12.5,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate);
+        recalc_count += usize::from(recalculate);
+        assert!(!history.can_undo(), "still dragging: no undo commit yet");
+
+        // Release frame: no value change, pointer up.
+        let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+        assert!(!edited);
+        assert!(!recalculate);
+        assert_eq!(
+            recalc_count, 2,
+            "one recalc per changed frame, not per node"
+        );
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+
+        // All 50 nodes got the final value.
+        for id in &selected {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], 12.5);
+        }
+
+        // Single undo restores the whole selection to original values.
+        assert!(history.undo(&mut project));
+        for (i, id) in selected.iter().enumerate() {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], i as f64);
+        }
+        assert!(
+            !history.can_undo(),
+            "only one undo entry for the whole batch drag"
+        );
+    }
+
+    #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
@@ -5483,6 +6848,144 @@ mod tests {
         assert!(!matches_search(NodeKind::Circle, "box"));
     }
     #[test]
+    fn materialized_xyz_paste_save_and_unbake_keep_axis_and_new_source_ids() {
+        use nodes::multi_port::{PortProject, PortRef, X_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let vector = graph.add(NodeKind::ConstructVector, [0., 0.]).unwrap();
+        let [x_receiver, z_receiver, frozen] = [0., 200., 400.].map(|y| {
+            let node = graph.add(NodeKind::Add, [820., y]).unwrap();
+            graph
+                .node_mut(node)
+                .unwrap()
+                .params
+                .insert("b".into(), 100.);
+            node
+        });
+        for (key, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
+            graph
+                .node_mut(vector)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        let mut tagged = PortProject::from_legacy(Project::new("XYZ コピー", graph)).unwrap();
+        for (id, port) in [(x_receiver, X_PORT), (z_receiver, Z_PORT), (frozen, Z_PORT)] {
+            tagged
+                .connect(PortRef { node: vector, port }, id, "a")
+                .unwrap();
+        }
+        let tagged_bytes = tagged.encode().unwrap();
+        let reopened = PortProject::decode(&tagged_bytes).unwrap();
+        let mut ordinary = reopened.materialize_point_ports_for_legacy_copy().unwrap();
+        let graph = &mut ordinary.graph;
+        let x = graph.node(x_receiver).unwrap().inputs["a"];
+        let z = graph.node(z_receiver).unwrap().inputs["a"];
+        assert_ne!(x, z);
+        assert_eq!(graph.node(frozen).unwrap().inputs["a"], z);
+        let value = |out: &Evaluation, id| {
+            out.outputs[&id].as_ref().unwrap().branches[&vec![0]][0]
+                .number()
+                .unwrap()
+        };
+        let before = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [value(&before, x_receiver), value(&before, z_receiver)],
+            [102., 119.]
+        );
+        graph
+            .bake_node(frozen, before.outputs[&frozen].as_ref().unwrap())
+            .unwrap();
+
+        let selected = [vector, x_receiver, z_receiver, frozen, x, z]
+            .map(|id| graph.node(id).unwrap().clone());
+        let new: Vec<_> = insert_nodes(graph, &selected, [20., 800.], false)
+            .unwrap()
+            .into_iter()
+            .collect();
+        let [vector2, x_receiver2, z_receiver2, frozen2, x2, z2] =
+            <[NodeId; 6]>::try_from(new).unwrap();
+        let copied = graph.node_mut(vector2).unwrap();
+        copied.params.insert("x".into(), 5.);
+        copied.params.insert("z".into(), 31.);
+        assert_eq!(graph.node(x2).unwrap().params["axis"], 0.);
+        assert_eq!(graph.node(z2).unwrap().params["axis"], 2.);
+        assert_eq!(graph.node(x2).unwrap().inputs["point"], vector2);
+        assert_eq!(graph.node(z2).unwrap().inputs["point"], vector2);
+        assert_eq!(
+            graph.node(frozen2).unwrap().baked.as_ref().unwrap().inputs["a"],
+            z2
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "nodes-xyz-clipboard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Cleanup(dir);
+        let target = dir.0.join("pasted.morph");
+        persistence::save(&target, &ordinary).unwrap();
+        let mut reopened = persistence::load(&target).unwrap();
+        let graph = &mut reopened.graph;
+        let mixed = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [
+                value(&mixed, x_receiver2),
+                value(&mixed, z_receiver2),
+                value(&mixed, frozen2)
+            ],
+            [105., 131., 119.]
+        );
+        graph.unbake_node(frozen2).unwrap();
+        assert_eq!(graph.node(frozen2).unwrap().inputs["a"], z2);
+        let after = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [
+                value(&after, x_receiver),
+                value(&after, z_receiver),
+                value(&after, frozen),
+                value(&after, frozen2)
+            ],
+            [102., 119., 119., 131.]
+        );
+
+        // Normal Paste drops an external edge, even when held by a frozen
+        // receiver; Duplicate keeps it. Neither may bind to a same-axis node
+        // from a different vector by accident.
+        let partial = [z_receiver, frozen].map(|id| graph.node(id).unwrap().clone());
+        let detached: Vec<_> = insert_nodes(graph, &partial, [20., 1200.], false)
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(!graph.node(detached[0]).unwrap().inputs.contains_key("a"));
+        graph.unbake_node(detached[1]).unwrap();
+        assert!(!graph.node(detached[1]).unwrap().inputs.contains_key("a"));
+        let duplicate: Vec<_> = insert_nodes(graph, &partial, [20., 1600.], true)
+            .unwrap()
+            .into_iter()
+            .collect();
+        graph.unbake_node(duplicate[1]).unwrap();
+        assert_eq!(graph.node(duplicate[0]).unwrap().inputs["a"], z);
+        assert_eq!(graph.node(duplicate[1]).unwrap().inputs["a"], z);
+        let checked = Evaluator::default().evaluate(graph, &|| false);
+        assert_eq!(
+            [value(&checked, duplicate[0]), value(&checked, duplicate[1])],
+            [119., 119.]
+        );
+        assert_eq!(tagged.encode().unwrap(), tagged_bytes);
+    }
+
+    #[test]
     fn copy_paste_remaps_internal_edges_and_drops_external_links() {
         let mut graph = Graph::default();
         let a = graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -5519,6 +7022,70 @@ mod tests {
         let before = graph.clone();
         assert!(insert_nodes(&mut graph, &[node], [0., 0.], false).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
+        let mut project = Project::new("メモ編集", Graph::default());
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
+        let initial_nodes = project.graph.nodes.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        let index = annotations::add_note(&mut project.graph, "", [20., 40.]).unwrap();
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
+            tracker.begin(&project, false);
+            project.graph.notes[index].text = text;
+            assert_eq!(
+                tracker.finish(&project, false, false, &mut history),
+                (true, false)
+            );
+        }
+        tracker.begin(&project, true);
+        project.graph.notes[index].position = [100., -30.];
+        assert_eq!(
+            tracker.finish(&project, true, false, &mut history),
+            (true, false)
+        );
+        tracker.begin(&project, false);
+        project.graph.notes[index].position = [110., -35.];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph.nodes, initial_nodes);
+        assert!(project.graph.validate().is_ok());
+
+        // An unchanged annotation is neither a document edit nor a calculation.
+        tracker.begin(&project, false);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+        // Positive control: a real input change still schedules evaluation.
+        tracker.begin(&project, false);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, true)
+        );
     }
 
     #[test]
