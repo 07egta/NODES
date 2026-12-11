@@ -962,8 +962,11 @@ impl GraphCanvas {
         // A cancelled or multi-contact touch must not leak a synthetic click.
         // Single-contact pen/touch remains handled by existing egui widgets.
         let touch_blocked = ui.input(|input| {
-            self.touch_gate
-                .observe(&input.raw.events, input.raw.focused, input.pointer.any_down())
+            self.touch_gate.observe(
+                &input.raw.events,
+                input.raw.focused,
+                input.pointer.any_down(),
+            )
         });
         if touch_blocked {
             self.connecting = None;

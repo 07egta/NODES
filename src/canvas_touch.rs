@@ -14,7 +14,12 @@ impl TouchGate {
         let mut saw_touch = false;
         for event in events {
             match event {
-                Event::Touch { device_id, id, phase, .. } => {
+                Event::Touch {
+                    device_id,
+                    id,
+                    phase,
+                    ..
+                } => {
                     saw_touch = true;
                     let key = (*device_id, *id);
                     match phase {
@@ -53,7 +58,8 @@ impl TouchGate {
         }
         // Never re-arm on the same frame as the final Touch::End/cancel.
         // Consume an additional clean mouse frame before accepting input.
-        if self.suppressed && self.active.is_empty() && !pointer_down && !interrupted && !saw_touch {
+        if self.suppressed && self.active.is_empty() && !pointer_down && !interrupted && !saw_touch
+        {
             self.suppressed = false;
             return true;
         }
