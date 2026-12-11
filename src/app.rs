@@ -7372,7 +7372,7 @@ mod selected_export_scope_fixtures {
         assert_eq!(count, expected.len());
         assert_eq!(bytes.len(), 84 + 50 * count);
         let mut actual = Vec::new();
-        for facet in bytes[84..].chunks_exact(50) {
+        for facet in bytes[84..].as_chunks::<50>().0 {
             let x =
                 |offset: usize| f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap());
             let left = x(12).min(x(24)).min(x(36));
