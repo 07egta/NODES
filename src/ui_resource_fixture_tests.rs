@@ -54,10 +54,7 @@ fn preview_texture_handles_release_after_document_switch() {
         // A thumbnail-sized texture, independently owned by a document UI.
         let texture = context.load_texture(
             format!("ui-resource-audit-thumbnail-{index}"),
-            egui::ColorImage::new(
-                [32, 32],
-                vec![egui::Color32::from_rgb(30, 50, 70); 32 * 32],
-            ),
+            egui::ColorImage::new([32, 32], vec![egui::Color32::from_rgb(30, 50, 70); 32 * 32]),
             egui::TextureOptions::LINEAR,
         );
         assert_eq!(texture.size(), [32, 32]);
