@@ -34,6 +34,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod release_info;
+
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
@@ -344,13 +348,10 @@ pub struct NodesApp {
     cage_edit: crate::cage_edit::CageEdit,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
-    /// Meshes and exact B-rep values waiting for the 3DM write, processed after the status
-    /// toast paints.
-    pending_3dm_export: Option<(
-        PathBuf,
-        Vec<nodes::model::Mesh>,
-        Vec<std::sync::Arc<nodes::kernel_bridge::BrepValue>>,
-    )>,
+    /// Selected geometry waiting for the 3DM write, after the status toast paints.
+    pending_3dm_export: Option<(PathBuf, nodes::export_3dm::SceneSelection)>,
+    partial_3dm_notices: Vec<(PathBuf, String)>,
+    partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
     toast: Option<(String, bool, Instant)>,
     confirm_action: Option<PendingAction>,
@@ -529,6 +530,8 @@ impl NodesApp {
             cage_edit: Default::default(),
             step_export: None,
             pending_3dm_export: None,
+            partial_3dm_notices: Vec::new(),
+            partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
             toast: None,
             confirm_action: None,
@@ -1065,24 +1068,18 @@ impl NodesApp {
         if !same_calculation(&self.edits.previous.graph, &self.project.graph) {
             return Err("形状を更新中です。更新が終わってから書き出してください。".into());
         }
-        let trees = self.result_trees()?;
-        let meshes = nodes::export_3dm::meshes_from_trees(&trees);
-        let breps = nodes::export_3dm::breps_from_trees(&trees);
-        if meshes.is_empty() && breps.is_empty() {
-            return Err(
-                "3DM: 書き出せるメッシュまたは平面 B-rep がありません。曲面・NURBS の B-rep と複数の B-rep は未対応です。"
-                    .into(),
-            );
-        }
-        self.pending_3dm_export = Some((path, meshes, breps));
+        let scene = self
+            .result_trees()
+            .and_then(|trees| nodes::export_3dm::SceneSelection::from_trees(&trees))?;
+        self.pending_3dm_export = Some((path, scene));
         Ok(())
     }
 
     fn finish_pending_3dm_export(&mut self) {
-        let Some((path, meshes, breps)) = self.pending_3dm_export.take() else {
+        let Some((path, scene)) = self.pending_3dm_export.take() else {
             return;
         };
-        match nodes::export_3dm::write_scene(&path, &meshes, &breps) {
+        match scene.write(&path) {
             Ok((bytes, summary)) => {
                 let mut message = format!(
                     "3DM に書き出しました（メッシュ {} 件・B-rep {} 件・{bytes} バイト）",
@@ -1104,7 +1101,27 @@ impl NodesApp {
                     message.push(' ');
                     message.push_str(warning);
                 }
-                self.notify(message, false);
+                let partial = summary.meshes_skipped > 0
+                    || summary.breps_skipped > 0
+                    || !summary.warnings.is_empty();
+                self.partial_3dm_notices
+                    .retain(|(reported, _)| reported != &path);
+                if partial {
+                    self.partial_3dm_notices.push((path, message));
+                    self.partial_3dm_notice_open = true;
+                    if self
+                        .toast
+                        .as_ref()
+                        .is_some_and(|(text, _, _)| text == "3DM を書き出しています…")
+                    {
+                        self.toast = None;
+                    }
+                } else {
+                    if self.partial_3dm_notices.is_empty() {
+                        self.partial_3dm_notice_open = false;
+                    }
+                    self.notify(message, false);
+                }
             }
             Err(error) => self.notify(error, true),
         }
@@ -2269,6 +2286,8 @@ impl NodesApp {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
+                            ui.separator();
+                            release_info::show(ui);
                         });
                         ui.separator();
                         if melt::tool_button(
@@ -2605,6 +2624,37 @@ impl NodesApp {
                 }
             });
     }
+    fn show_partial_3dm_notice(&mut self, ctx: &egui::Context) {
+        let Some((path, details)) = self.partial_3dm_notices.last() else {
+            return;
+        };
+        if !self.partial_3dm_notice_open {
+            return;
+        }
+        let mut open = true;
+        let mut acknowledged = false;
+        egui::Window::new("3DM は一部のみ書き出しました")
+            .id(egui::Id::new("partial-3dm-export"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(480.)
+            .show(ctx, |ui| {
+                let unresolved = self.partial_3dm_notices.len();
+                if unresolved > 1 {
+                    ui.label(format!("未確認の書き出し: {unresolved} 件"));
+                }
+                ui.label(path.to_string_lossy().into_owned());
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| ui.label(details));
+                ui.label("省略された形状は、書き出したファイルには含まれません。");
+                acknowledged = ui.button("確認しました").clicked();
+            });
+        if acknowledged {
+            self.partial_3dm_notices.pop();
+        }
+        self.partial_3dm_notice_open = open && !self.partial_3dm_notices.is_empty();
+    }
     fn statusbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("status")
             .exact_height(30.)
@@ -2657,6 +2707,17 @@ impl NodesApp {
                             .clicked()
                         {
                             self.diagnostics_window.open = true;
+                        }
+                        if !self.partial_3dm_notices.is_empty()
+                            && ui
+                                .small_button("3DM 一部省略")
+                                .on_hover_text(format!(
+                                    "未確認の書き出し: {} 件",
+                                    self.partial_3dm_notices.len()
+                                ))
+                                .clicked()
+                        {
+                            self.partial_3dm_notice_open = true;
                         }
                         if ui.available_width() > 260. {
                             ui.label(theme::small("mm / °"));
@@ -3276,6 +3337,28 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            let current = interactions_are_current(self.stale());
+                            self.viewport.selected_camera_controls(
+                                ui,
+                                &self.canvas.selected,
+                                current,
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button("表示切替")
+                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
+                                .clicked()
+                            {
+                                self.viewport.wireframe = !self.viewport.wireframe;
+                            }
+                            let current = if self.viewport.wireframe {
+                                "現在: ワイヤー（面＋辺）"
+                            } else {
+                                "現在: シェーディング"
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses
@@ -4451,6 +4534,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,
             self.show_library,
@@ -5155,6 +5239,138 @@ mod export_3dm_ui_tests {
         assert!(export_3dm_file_name("a/b:c").ends_with(".3dm"));
         assert_eq!(export_3dm_file_name(""), "NODES.3dm");
     }
+
+    #[test]
+    fn partial_3dm_export_details_outlive_the_toast_without_changing_the_file() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-export-notice-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let partial = root.0.join("partial.3dm");
+        let complete = root.0.join("complete.3dm");
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, None, Some(root.0.join("unused.png")));
+        let mesh = nodes::model::Value::Mesh(std::sync::Arc::new(nodes::model::Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }));
+        let source = nodes::export_3dm::SceneSelection::from_trees(&[
+            Tree::single(mesh.clone()),
+            Tree::single(nodes::model::Value::Point([0., 0., 1.])),
+        ])
+        .unwrap();
+        app.notify("3DM を書き出しています…", false);
+        app.pending_3dm_export = Some((partial.clone(), source));
+        app.finish_pending_3dm_export();
+
+        let (path, info) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &partial);
+        assert!(info.contains("未対応の形状 1 件"), "{info}");
+        assert!(app.partial_3dm_notice_open);
+        assert!(app.toast.is_none());
+        app.notify("別の操作", false);
+        assert!(app.partial_3dm_notice_open);
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+
+        // Closing details without acknowledgment leaves a usable status badge.
+        app.partial_3dm_notice_open = false;
+        let status = |app: &mut NodesApp, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.statusbar(ctx),
+            )
+        };
+        fn badge(shape: &egui::Shape) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == "3DM 一部省略" => {
+                    Some(text.pos + text.galley.size() * 0.5)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(badge),
+                _ => None,
+            }
+        }
+        let target = status(&mut app, vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| badge(&shape.shape))
+            .expect("a partial export remains visible in the status bar");
+        status(&mut app, vec![egui::Event::PointerMoved(target)]);
+        for pressed in [true, false] {
+            status(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        assert!(app.partial_3dm_notice_open);
+
+        let next =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
+        app.pending_3dm_export = Some((complete.clone(), next));
+        app.finish_pending_3dm_export();
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            std::fs::read(&complete).unwrap()
+        );
+
+        let second = nodes::export_3dm::SceneSelection::from_trees(&[
+            Tree::single(mesh.clone()),
+            Tree::single(nodes::model::Value::Point([0., 0., 1.])),
+            Tree::single(nodes::model::Value::Point([0., 0., 2.])),
+        ])
+        .unwrap();
+        app.pending_3dm_export = Some((complete.clone(), second));
+        app.finish_pending_3dm_export();
+        assert_eq!(app.partial_3dm_notices.len(), 2);
+        let (path, details) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &complete);
+        assert!(details.contains("未対応の形状 2 件"), "{details}");
+        assert_eq!(
+            std::fs::read(&partial).unwrap(),
+            std::fs::read(&complete).unwrap()
+        );
+
+        let complete_scene =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh.clone())]).unwrap();
+        app.pending_3dm_export = Some((complete, complete_scene));
+        app.finish_pending_3dm_export();
+        assert!(app.partial_3dm_notice_open);
+        assert_eq!(app.partial_3dm_notices.len(), 1);
+        let (path, details) = app.partial_3dm_notices.last().unwrap();
+        assert_eq!(path, &partial);
+        assert!(details.contains("未対応の形状 1 件"), "{details}");
+
+        let replacement =
+            nodes::export_3dm::SceneSelection::from_trees(&[Tree::single(mesh)]).unwrap();
+        app.pending_3dm_export = Some((partial, replacement));
+        app.finish_pending_3dm_export();
+        assert!(!app.partial_3dm_notice_open);
+        assert!(app.partial_3dm_notices.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -5289,7 +5505,8 @@ mod export_3dm_project_drop_tests {
 
         settle(&mut app);
         app.stage_3dm_export(target.clone()).unwrap();
-        let (_, meshes, _) = app.pending_3dm_export.as_ref().unwrap();
+        let trees = app.result_trees().unwrap();
+        let meshes = nodes::export_3dm::meshes_from_trees(&trees);
         let (lo, hi) = meshes[0]
             .vertices
             .iter()
@@ -6547,6 +6764,84 @@ mod tests {
     }
 
     #[test]
+    fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
+        let mut graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        for i in 0..50 {
+            let id = graph.add(NodeKind::Number, [i as f32 * 10.0, 0.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("value".into(), i as f64);
+            selected.insert(id);
+        }
+        let mut project = Project::new("batch", graph.clone());
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+        let mut recalc_count = 0usize;
+
+        // Press: begin gesture.
+        edits.begin(&project, true);
+        // First changed frame: apply batch edit to all 50 nodes at once.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.0,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate, "batch param change must trigger recalculation");
+        recalc_count += usize::from(recalculate);
+        assert!(
+            !history.can_undo(),
+            "drag in progress must not commit undo yet"
+        );
+
+        // Second changed frame: drag moves to a different value.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            12.5,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate);
+        recalc_count += usize::from(recalculate);
+        assert!(!history.can_undo(), "still dragging: no undo commit yet");
+
+        // Release frame: no value change, pointer up.
+        let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+        assert!(!edited);
+        assert!(!recalculate);
+        assert_eq!(
+            recalc_count, 2,
+            "one recalc per changed frame, not per node"
+        );
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+
+        // All 50 nodes got the final value.
+        for id in &selected {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], 12.5);
+        }
+
+        // Single undo restores the whole selection to original values.
+        assert!(history.undo(&mut project));
+        for (i, id) in selected.iter().enumerate() {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], i as f64);
+        }
+        assert!(
+            !history.can_undo(),
+            "only one undo entry for the whole batch drag"
+        );
+    }
+
+    #[test]
     fn workspace_modes_keep_the_preview_accessible() {
         assert_eq!(WorkspaceMode::Easy.panels(), (false, true));
         assert_eq!(WorkspaceMode::Advanced.panels(), (true, true));
@@ -6805,6 +7100,70 @@ mod tests {
         let before = graph.clone();
         assert!(insert_nodes(&mut graph, &[node], [0., 0.], false).is_err());
         assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
+        let mut project = Project::new("メモ編集", Graph::default());
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
+        let initial_nodes = project.graph.nodes.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        let index = annotations::add_note(&mut project.graph, "", [20., 40.]).unwrap();
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
+            tracker.begin(&project, false);
+            project.graph.notes[index].text = text;
+            assert_eq!(
+                tracker.finish(&project, false, false, &mut history),
+                (true, false)
+            );
+        }
+        tracker.begin(&project, true);
+        project.graph.notes[index].position = [100., -30.];
+        assert_eq!(
+            tracker.finish(&project, true, false, &mut history),
+            (true, false)
+        );
+        tracker.begin(&project, false);
+        project.graph.notes[index].position = [110., -35.];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph.nodes, initial_nodes);
+        assert!(project.graph.validate().is_ok());
+
+        // An unchanged annotation is neither a document edit nor a calculation.
+        tracker.begin(&project, false);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+        // Positive control: a real input change still schedules evaluation.
+        tracker.begin(&project, false);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, true)
+        );
     }
 
     #[test]
