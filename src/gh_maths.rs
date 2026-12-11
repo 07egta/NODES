@@ -770,11 +770,11 @@ pub fn run_list(
     cancelled(stop)?;
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     match kind {
+        K::MathMassMultiplication => cumulative_products(list, stop),
         K::MathMassAddition => many(crate::number_aggregates::prefix_sums(
             &numbers(list)?,
             stop,
         )?),
-        K::MathMassMultiplication => cumulative_products(list, stop),
         K::MathRelativeDifferences => {
             let v = numbers(list)?;
             many(v.windows(2).map(|w| w[1] - w[0]).collect())
@@ -871,18 +871,18 @@ pub fn run_list(
                         neighbours += 1.;
                     }
                     if neighbours > 0. {
-                        let mixed = old[k] * (1. - strength) + strength * sum / neighbours;
-                        *slot = if mixed.is_finite() {
-                            mixed
+                        let blended = old[k] * (1. - strength) + strength * sum / neighbours;
+                        *slot = if blended.is_finite() {
+                            blended
                         } else {
-                            // A convex blend of finite values is finite, even
-                            // if adding the two neighbours overflowed first.
-                            let average = if neighbours == 2. {
+                            // The mean and its convex blend are finite even if
+                            // the legacy intermediate sum or blend overflowed.
+                            let mean = if neighbours == 2. {
                                 old[k - 1].midpoint(old[k + 1])
                             } else {
                                 sum
                             };
-                            lerp(old[k], average, strength)
+                            lerp(old[k], mean, strength)
                         };
                     }
                 }

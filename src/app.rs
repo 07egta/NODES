@@ -36,6 +36,9 @@ use std::time::{Duration, Instant};
 mod cold_open;
 mod release_info;
 
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
+
 struct ComputeRequest {
     revision: u64,
     graph: Graph,
@@ -4065,6 +4068,10 @@ impl NodesApp {
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
             ToggleSnap => self.toggle_snap(),
+            ViewTop => self.viewport.set_view("top"),
+            ViewFront => self.viewport.set_view("front"),
+            ViewRight => self.viewport.set_view("right"),
+            ViewIso => self.viewport.set_view("iso"),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
                 if self.focus_mode {
@@ -6579,6 +6586,10 @@ mod live_preview_tests;
 #[cfg(test)]
 #[path = "numeric_editor_tests.rs"]
 mod numeric_editor_tests;
+
+#[cfg(test)]
+#[path = "recovery_lifecycle_tests.rs"]
+mod recovery_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "viewport_cache_tests.rs"]

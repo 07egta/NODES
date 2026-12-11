@@ -606,7 +606,7 @@ pub(crate) fn node_inputs<'a>(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 {
+                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,

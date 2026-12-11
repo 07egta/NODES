@@ -122,19 +122,62 @@ pub(crate) fn push_faces_exact(b: &Body, n: Vec3, d: f64, delta: f64) -> Result<
                     vmap.entry(v.id()).or_insert_with(|| builder::vertex(p3(from_p3(v.point()) + shift)));
                 }
             }
-            for i in &moving {
-                let f = faces.get(*i).ok_or_else(|| fail("face"))?;
-                for e in f.edge_iter() {
-                    if emap.contains_key(&e.id()) {
+            // Edges in the plane running on from a moving face between faces that stay, such as the
+            // seam an earlier boolean left across a curved side along the face's edge (#2077): they
+            // move with the face, and so do their far ends, or the side would be bent where the
+            // seam meets the face. Taken until none is left.
+            let in_plane = |e: &mt::Edge| {
+                use mt::{BoundedCurve, ParametricCurve};
+                let near = |p: mt::Point3| (n.dot(from_p3(p)) - d).abs() < tol * 10.0;
+                let c = e.curve();
+                let (t0, t1) = c.range_tuple();
+                near(e.absolute_front().point())
+                    && near(e.absolute_back().point())
+                    && [0.25, 0.5, 0.75].iter().all(|k| near(c.subs(t0 + (t1 - t0) * k)))
+            };
+            let mut seams: Vec<mt::Edge> = Vec::new();
+            loop {
+                let mut grew = false;
+                for (i, f) in faces.iter().enumerate() {
+                    if moving.contains(&i) {
                         continue;
                     }
-                    let (a, bb) = (
-                        vmap.get(&e.absolute_front().id()).ok_or_else(|| fail("vertex"))?,
-                        vmap.get(&e.absolute_back().id()).ok_or_else(|| fail("vertex"))?,
-                    );
-                    let curve = mt::Transformed::transformed(&e.curve(), mat);
-                    emap.insert(e.id(), mt::Edge::new(a, bb, curve));
+                    for e in f.edge_iter() {
+                        let (fa, fb) = (e.absolute_front(), e.absolute_back());
+                        let reached = vmap.contains_key(&fa.id()) || vmap.contains_key(&fb.id());
+                        if !reached || seams.iter().any(|s| s.id() == e.id()) || !in_plane(&e) {
+                            continue;
+                        }
+                        if moving.iter().any(|m| faces.get(*m).is_some_and(|mf| mf.edge_iter().any(|x| x.id() == e.id()))) {
+                            continue;
+                        }
+                        for v in [fa, fb] {
+                            vmap.entry(v.id()).or_insert_with(|| builder::vertex(p3(from_p3(v.point()) + shift)));
+                        }
+                        seams.push(e.absolute_clone());
+                        grew = true;
+                    }
                 }
+                if !grew {
+                    break;
+                }
+            }
+            let moving_edges: Vec<mt::Edge> = moving
+                .iter()
+                .filter_map(|i| faces.get(*i))
+                .flat_map(|f| f.edge_iter().map(|e| e.absolute_clone()).collect::<Vec<_>>())
+                .chain(seams)
+                .collect();
+            for e in &moving_edges {
+                if emap.contains_key(&e.id()) {
+                    continue;
+                }
+                let (a, bb) = (
+                    vmap.get(&e.absolute_front().id()).ok_or_else(|| fail("vertex"))?,
+                    vmap.get(&e.absolute_back().id()).ok_or_else(|| fail("vertex"))?,
+                );
+                let curve = mt::Transformed::transformed(&e.curve(), mat);
+                emap.insert(e.id(), mt::Edge::new(a, bb, curve));
             }
             // Edges leaving the plane at moved vertices: straight, along n.
             for f in &faces {
@@ -201,6 +244,11 @@ pub(crate) fn push_faces_exact(b: &Body, n: Vec3, d: f64, delta: f64) -> Result<
                 let surface = if moving.contains(&i) {
                     mt::Transformed::transformed(&f.surface(), mat)
                 } else if matches!(f.surface(), mt::Surface::Plane(_)) {
+                    f.surface()
+                } else if !f.edge_iter().any(|e| emap.contains_key(&e.id()) && in_plane(&e)) {
+                    // Only a corner in the plane, on a straight edge along n that runs through it
+                    // (where a seam in the plane ends on a side's own seam): the corner slides
+                    // along the edge, the side keeps its outline and its surface.
                     f.surface()
                 } else {
                     // A curved side: sweep its edge in the plane along the new height.

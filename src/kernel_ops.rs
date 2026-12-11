@@ -1384,34 +1384,12 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
     brep(body, stop)
 }
 
-/// Weld the open (naked) edges of one B-rep: vertices and edges that lie within `tolerance`
-/// of each other become shared (SolidCraft `stitch` over the one body). A closed body is
-/// returned as it is. An error says why when nothing could be welded.
+mod heal_workflow;
+pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
+
+/// Run the same conservative, non-mutating repair used by the report node.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
-    stopped(stop)?;
-    if b.body().is_mesh() {
-        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
-    }
-    if b.face_count() > 512 {
-        return Err("修復する面は512面以下にしてください。".into());
-    }
-    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
-    if b.is_closed() {
-        return Ok(b.clone());
-    }
-    let before = kb::boundary_edges(b.preview()).len();
-    let body = kernel("開いた稜線の溶接", stop, || {
-        sk::stitch(&[b.body()], tolerance)
-    })?;
-    let healed = brep(body, stop)?;
-    let after = kb::boundary_edges(healed.preview()).len();
-    if healed.is_closed() || after < before {
-        Ok(healed)
-    } else {
-        Err(format!(
-            "許容差 {tolerance} mm 以内で溶接できる開いた稜線がありませんでした（開いた稜線 {before} 本）。許容差を大きくするか、隙間の大きさを確認してください。"
-        ))
-    }
+    preview_brep_heal(b, tolerance, stop).map(|(candidate, _)| candidate)
 }
 
 pub fn offset_selected_surface(
