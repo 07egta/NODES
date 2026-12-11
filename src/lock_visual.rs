@@ -64,19 +64,12 @@ pub(crate) fn paint_value_lock(
         stroke,
     ));
     painter.rect_stroke(
-        egui::Rect::from_center_size(
-            at + egui::vec2(0., 3.) * zoom,
-            egui::vec2(12., 9.) * zoom,
-        ),
+        egui::Rect::from_center_size(at + egui::vec2(0., 3.) * zoom, egui::vec2(12., 9.) * zoom),
         1.5 * zoom,
         stroke,
         egui::StrokeKind::Inside,
     );
-    painter.circle_filled(
-        at + egui::vec2(0., 3.) * zoom,
-        (1.1 * zoom).max(0.5),
-        ink,
-    );
+    painter.circle_filled(at + egui::vec2(0., 3.) * zoom, (1.1 * zoom).max(0.5), ink);
 }
 
 #[cfg(test)]
@@ -159,12 +152,7 @@ mod tests {
                 let output = ctx.run(egui::RawInput::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         if graph.node(id).unwrap().baked.is_some() {
-                            paint_value_lock(
-                                ui.painter(),
-                                egui::pos2(20., 20.),
-                                1.,
-                                theme::ink(),
-                            );
+                            paint_value_lock(ui.painter(), egui::pos2(20., 20.), 1., theme::ink());
                         }
                     });
                 });
