@@ -100,7 +100,10 @@ fn isolated_phase(root: &Path, phase: &str) {
         root.join("morphlet")
     };
     let settings = expected_dir.join("settings.txt");
-    assert_eq!(ui_polish::settings_path().as_deref(), Some(settings.as_path()));
+    assert_eq!(
+        ui_polish::settings_path().as_deref(),
+        Some(settings.as_path())
+    );
 
     match phase {
         "initial" => assert!(!expected_dir.exists()),
@@ -143,7 +146,10 @@ fn isolated_phase(root: &Path, phase: &str) {
         assert!(!settings.exists());
         assert_initial_frame(&mut app, &ctx);
         // Existing settings are sparse and written on change, not on startup.
-        assert!(!settings.exists(), "idle startup unexpectedly wrote settings");
+        assert!(
+            !settings.exists(),
+            "idle startup unexpectedly wrote settings"
+        );
         app.set_theme(theme::Mode::Melt, &ctx);
         app.switch_workspace(WorkspaceMode::Easy);
         assert!(!settings.exists(), "no-op settings action created a file");
@@ -176,10 +182,8 @@ fn clean_profile_first_launch() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "nodes-first-launch-{}-{nonce}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("nodes-first-launch-{}-{nonce}", std::process::id()));
     // Never reuse or remove a pre-existing profile.
     fs::create_dir(&root).unwrap();
     let root = Scratch(root);
