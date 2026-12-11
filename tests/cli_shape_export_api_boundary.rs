@@ -158,7 +158,7 @@ fn assert_export(report: &Json, file: &Path, argument: &Path, multiple: bool) {
     assert_eq!(stored_facets, facets);
     let mut small = 0;
     let mut large = 0;
-    for facet in bytes[84..].chunks_exact(50) {
+    for facet in bytes[84..].as_chunks::<50>().0 {
         let x = [12, 24, 36]
             .map(|offset| f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap()).abs());
         if x == [3.0; 3] {
