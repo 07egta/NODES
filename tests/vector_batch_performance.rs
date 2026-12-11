@@ -5,6 +5,7 @@ use nodes::data_tree::{ItemMatches, MATCH_PARAM, MatchMode};
 use nodes::engine::Evaluator;
 use nodes::math_nodes;
 use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Value};
+use nodes::node_access::supports_item_matching;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -65,16 +66,18 @@ fn fixture(kind: NodeKind, count: usize, mode: MatchMode) -> (Graph, NodeId, Vec
     for &(port, source) in &inputs {
         graph.connect(source, target, port).unwrap();
     }
-    let mode_value = match mode {
-        MatchMode::Longest => 0.,
-        MatchMode::Shortest => 1.,
-        MatchMode::Cross => 2.,
-    };
-    graph
-        .node_mut(target)
-        .unwrap()
-        .params
-        .insert(MATCH_PARAM.into(), mode_value);
+    if supports_item_matching(kind) {
+        let mode_value = match mode {
+            MatchMode::Longest => 0.,
+            MatchMode::Shortest => 1.,
+            MatchMode::Cross => 2.,
+        };
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(MATCH_PARAM.into(), mode_value);
+    }
     graph.validate().unwrap();
     (
         graph,
@@ -114,11 +117,20 @@ fn check(graph: &Graph, target: NodeId, inputs: &[NodeId], kind: NodeKind, mode:
     assert!(!matches.next_into(&mut args));
 }
 
+fn modes_for(kind: NodeKind) -> &'static [MatchMode] {
+    if supports_item_matching(kind) {
+        &[MatchMode::Longest, MatchMode::Shortest, MatchMode::Cross]
+    } else {
+        // Single-input adapters cannot change their data matching.
+        &[MatchMode::Longest]
+    }
+}
+
 #[test]
 fn vector_graph_matches_scalar_at_batch_boundaries_and_matching_modes() {
     for kind in KINDS {
         for count in [1, 63, 64, 65, 257, 512] {
-            for mode in [MatchMode::Longest, MatchMode::Shortest, MatchMode::Cross] {
+            for &mode in modes_for(kind) {
                 let (graph, target, inputs) = fixture(kind, count, mode);
                 check(&graph, target, &inputs, kind, mode);
             }
