@@ -47,7 +47,10 @@ fn assert_ends(curve: &Value, start: [f64; 3], end: [f64; 3]) {
 fn open_line_and_polyline_keep_direction_and_do_not_sort_points() {
     let a = [9., -3., 5.];
     let b = [-7., 11., -2.];
-    let line = run_item(K::CurveLine, &[&Value::Point(a), &Value::Point(b)], &|| false).unwrap();
+    let line = run_item(K::CurveLine, &[&Value::Point(a), &Value::Point(b)], &|| {
+        false
+    })
+    .unwrap();
     assert_ends(&line[0], a, b);
     let reversed = run_item(K::CurveReverse, &[&line[0]], &|| false).unwrap();
     assert_ends(&reversed[0], b, a);
