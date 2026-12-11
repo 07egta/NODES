@@ -103,10 +103,7 @@ fn valid_miss_is_distinct_from_invalid_direction_and_input() {
     let mesh = layers(&[4.]);
     let origin = Value::Point([0.; 3]);
     let up = Value::Point([0., 0., 1.]);
-    expect(
-        &run(&mesh, [0.; 3], [0., 0., 1.]).unwrap(),
-        &[[0., 0., 4.]],
-    );
+    expect(&run(&mesh, [0.; 3], [0., 0., 1.]).unwrap(), &[[0., 0., 4.]]);
     for direction in [[0., 0., -1.], [1., 0., 0.]] {
         assert!(run(&mesh, [0.; 3], direction).unwrap().is_empty());
     }
@@ -122,10 +119,7 @@ fn valid_miss_is_distinct_from_invalid_direction_and_input() {
         assert!(run(&mesh, [0.; 3], direction).is_err());
     }
     let wrong_type = Value::Number(1.);
-    for args in [
-        [&mesh, &origin, &wrong_type],
-        [&wrong_type, &origin, &up],
-    ] {
+    for args in [[&mesh, &origin, &wrong_type], [&wrong_type, &origin, &up]] {
         assert!(gh_params_mesh::run_item(K::MeshRayHits, &args, &|| false).is_err());
     }
     assert!(gh_params_mesh::run_item(K::MeshRayHits, &[&mesh, &origin], &|| false).is_err());
@@ -148,7 +142,9 @@ fn set_point(graph: &mut Graph, id: NodeId, point: [f64; 3]) {
 fn graph_recomputes_hit_miss_error_and_recovery_without_stale_points() {
     let mut graph = Graph::default();
     let mesh = graph.add(K::ParamMesh, [0., 0.]).unwrap();
-    graph.bake_node(mesh, &Tree::single(layers(&[8., 4.]))).unwrap();
+    graph
+        .bake_node(mesh, &Tree::single(layers(&[8., 4.])))
+        .unwrap();
     let origin = add_point(&mut graph, [0.; 3]);
     let direction = add_point(&mut graph, [3., 0., 4.]);
     let ray = graph.add(K::MeshRayHits, [200., 0.]).unwrap();
