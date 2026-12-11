@@ -8,8 +8,7 @@ use crate::{
     diagnostics_ui::DiagnosticsWindow,
     gcode_ui::GcodeDialog,
     help::HelpWindow,
-    melt, node_icons,
-    node_search_view,
+    melt, node_icons, node_search_view,
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
@@ -3832,7 +3831,11 @@ impl NodesApp {
                     self.palette_cursor = 0;
                 }
                 if let Some(name) = &wire_name {
-                    ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
+                    ui.label(theme::small(format!(
+                        "{} · {} と接続できる候補のみ",
+                        name,
+                        wire_type.map(DataType::label).unwrap_or("データ")
+                    )));
                 }
                 if wire_type.is_none()
                     && let Some(commands) = ui_polish::rank_commands(&self.palette_query)
@@ -3848,32 +3851,49 @@ impl NodesApp {
                     if enter && !query_changed {
                         command = commands.get(self.palette_cursor).copied();
                     }
-                    ui.label(theme::small(format!("操作 {} 件 · ↑↓ / Enter", commands.len())));
-                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                        for (index, item) in commands.iter().enumerate() {
-                            let response = ui.selectable_label(index == self.palette_cursor, item.label());
-                            if index == self.palette_cursor && (first || up || down || query_changed) {
-                                response.scroll_to_me(None);
+                    ui.label(theme::small(format!(
+                        "操作 {} 件 · ↑↓ / Enter",
+                        commands.len()
+                    )));
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .show(ui, |ui| {
+                            for (index, item) in commands.iter().enumerate() {
+                                let response =
+                                    ui.selectable_label(index == self.palette_cursor, item.label());
+                                if index == self.palette_cursor
+                                    && (first || up || down || query_changed)
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    command = Some(*item);
+                                }
                             }
-                            if response.clicked() {
-                                command = Some(*item);
+                            if commands.is_empty() {
+                                ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
                             }
-                        }
-                        if commands.is_empty() {
-                            ui.label("操作が見つかりません。「>」だけで一覧を表示します。");
-                        }
-                    });
+                        });
                     return;
                 }
                 if wire_type.is_none() {
-                    ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
+                    ui.label(theme::small(
+                        "「>」から保存・書き出しなどの操作を検索できます。",
+                    ));
                 }
-                let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
+                let matches =
+                    ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !query_changed { self.palette_cursor = (self.palette_cursor + 1).min(last); }
-                if up && !query_changed { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
+                if down && !query_changed {
+                    self.palette_cursor = (self.palette_cursor + 1).min(last);
+                }
+                if up && !query_changed {
+                    self.palette_cursor = self.palette_cursor.saturating_sub(1);
+                }
                 self.palette_cursor = self.palette_cursor.min(last);
-                if enter && !query_changed { add = matches.get(self.palette_cursor).copied(); }
+                if enter && !query_changed {
+                    add = matches.get(self.palette_cursor).copied();
+                }
                 let state = node_search_view::view(false, matches.len());
                 node_search_view::show_status(ui, state, wire_type.is_some());
                 let cursor = self.palette_cursor;
@@ -3881,25 +3901,50 @@ impl NodesApp {
                     for (index, kind) in matches.iter().enumerate() {
                         let spec = kind.spec();
                         let favorite = self.favorites.contains(kind);
-                        let response = ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
-                            node_icons::paint(ui.painter(), r, *kind, spec.category, theme::category_color(spec.category));
-                            let star = if favorite { "★ " } else { "" };
-                            let row = ui.selectable_label(index == cursor, format!("{star}{}", spec.label))
-                                .on_hover_text(spec.description);
-                            theme::pill(ui, spec.category, theme::category_color(spec.category));
-                            ui.label(theme::small(ui_polish::signature(*kind)));
-                            row
-                        }).inner;
+                        let response = ui
+                            .horizontal(|ui| {
+                                let (r, _) =
+                                    ui.allocate_exact_size(egui::vec2(26., 26.), Sense::hover());
+                                node_icons::paint(
+                                    ui.painter(),
+                                    r,
+                                    *kind,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                let star = if favorite { "★ " } else { "" };
+                                let row = ui
+                                    .selectable_label(
+                                        index == cursor,
+                                        format!("{star}{}", spec.label),
+                                    )
+                                    .on_hover_text(spec.description);
+                                theme::pill(
+                                    ui,
+                                    spec.category,
+                                    theme::category_color(spec.category),
+                                );
+                                ui.label(theme::small(ui_polish::signature(*kind)));
+                                row
+                            })
+                            .inner;
                         response.context_menu(|ui| {
-                            let text = if favorite { "★ お気に入りから外す" } else { "★ お気に入りに追加" };
+                            let text = if favorite {
+                                "★ お気に入りから外す"
+                            } else {
+                                "★ お気に入りに追加"
+                            };
                             if ui.button(text).clicked() {
                                 star = Some(*kind);
                                 ui.close();
                             }
                         });
-                        if index == cursor && (first || up || down || query_changed) { response.scroll_to_me(None); }
-                        if response.clicked() { add = Some(*kind); }
+                        if index == cursor && (first || up || down || query_changed) {
+                            response.scroll_to_me(None);
+                        }
+                        if response.clicked() {
+                            add = Some(*kind);
+                        }
                     }
                 });
             });

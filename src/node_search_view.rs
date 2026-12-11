@@ -52,7 +52,11 @@ pub fn show_status(ui: &mut egui::Ui, state: SearchView, connected: bool) {
 pub fn results_scroll(ui: &mut egui::Ui, max_height: f32, add_rows: impl FnOnce(&mut egui::Ui)) {
     egui::ScrollArea::vertical()
         .id_salt("node_search_results")
-        .max_height(max_height.min(VISIBLE_ROWS as f32 * ROW_HEIGHT).max(ROW_HEIGHT))
+        .max_height(
+            max_height
+                .min(VISIBLE_ROWS as f32 * ROW_HEIGHT)
+                .max(ROW_HEIGHT),
+        )
         .auto_shrink([false, true])
         .show(ui, add_rows);
 }
@@ -121,12 +125,7 @@ mod tests {
             view(false, many.len()),
             SearchView::Results { count: many.len() }
         );
-        let empty = crate::ui_polish::rank(
-            &catalog,
-            "zzzxxyy_unmatched_987654321",
-            &recent,
-            None,
-        );
+        let empty = crate::ui_polish::rank(&catalog, "zzzxxyy_unmatched_987654321", &recent, None);
         assert!(empty.is_empty());
         assert_eq!(view(false, empty.len()), SearchView::Empty);
         let after_clear = crate::ui_polish::rank(&catalog, "", &recent, None);
@@ -136,7 +135,10 @@ mod tests {
     #[test]
     fn existing_result_order_is_never_rewritten() {
         let ranked = [NodeKind::Box, NodeKind::Point, NodeKind::Circle];
-        assert!(matches!(view(false, ranked.len()), SearchView::Results { count: 3 }));
+        assert!(matches!(
+            view(false, ranked.len()),
+            SearchView::Results { count: 3 }
+        ));
         assert_eq!(ranked[0], NodeKind::Box);
         assert_eq!(ranked[1], NodeKind::Point);
         assert_eq!(ranked[2], NodeKind::Circle);
