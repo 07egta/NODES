@@ -1540,36 +1540,37 @@ mod tests {
         ));
     }
 
-    /// Outer box from `lo` to `hi`, with an inward cavity from `ilo` to `ihi` (two closed shells).
+    /// Outer box from `lo` to `hi`, with a through cavity from `ilo` to `ihi` in X/Y
+    /// (two closed shells sharing the same Z range).
     fn hollow_box(lo: f64, hi: f64, ilo: f64, ihi: f64) -> Mesh {
         let faces: [[u32; 3]; 12] = [
-            [0, 2, 1],
-            [0, 3, 2],
-            [4, 5, 6],
-            [4, 6, 7],
+            [0, 2, 3],
+            [0, 3, 1],
+            [4, 5, 7],
+            [4, 7, 6],
             [0, 1, 5],
             [0, 5, 4],
-            [1, 2, 6],
-            [1, 6, 5],
-            [2, 3, 7],
-            [2, 7, 6],
-            [3, 0, 4],
-            [3, 4, 7],
+            [2, 6, 7],
+            [2, 7, 3],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 4, 6],
+            [0, 6, 2],
         ];
-        let corners = |a: f64, b: f64| -> Vec<[f64; 3]> {
+        let corners = |a: f64, b: f64, z0: f64, z1: f64| -> Vec<[f64; 3]> {
             (0..8)
                 .map(|k| {
                     [
                         if k & 1 == 0 { a } else { b },
                         if k & 2 == 0 { a } else { b },
-                        if k & 4 == 0 { a } else { b },
+                        if k & 4 == 0 { z0 } else { z1 },
                     ]
                 })
                 .collect()
         };
-        let mut vertices = corners(lo, hi);
+        let mut vertices = corners(lo, hi, lo, hi);
         let mut triangles = faces.to_vec();
-        vertices.extend(corners(ilo, ihi));
+        vertices.extend(corners(ilo, ihi, lo, hi));
         triangles.extend(faces.iter().map(|t| {
             // The cavity shell faces into the cavity: flip winding and offset indices.
             [t[0] + 8, t[2] + 8, t[1] + 8]
@@ -1649,7 +1650,7 @@ mod tests {
         let job = GcodeJob::new(printer);
         let mesh = torus_mesh(48, 16);
         let tree = Tree::single(Value::Mesh(Arc::new(mesh.clone())));
-        let slices = slice_mesh(&tree, &mesh, &job, 1.0, false, &never).unwrap();
+        let slices = slice_mesh(&tree, &mesh, &job, 1.0, true, &never).unwrap();
         let two_loop_layers: Vec<usize> = slices
             .iter()
             .enumerate()
