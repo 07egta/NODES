@@ -130,6 +130,7 @@ impl PreviewTest {
         self.results
             .send(ComputeResult {
                 revision: self.app.revision,
+                import_reports: ImportReports::new(),
                 diagnostics: nodes::diagnostics::diagnose(&self.app.project.graph, &evaluation),
                 evaluation,
             })
@@ -257,6 +258,7 @@ fn pending_camera_controls_work_and_stale_worker_results_are_not_published() {
     test.results
         .send(ComputeResult {
             revision: test.app.revision.wrapping_sub(1),
+            import_reports: ImportReports::new(),
             diagnostics: nodes::diagnostics::diagnose(
                 &test.app.project.graph,
                 &Evaluation::default(),
@@ -401,6 +403,7 @@ fn intermediate_result_renders_but_is_not_pickable_until_latest() {
     test.results
         .send(ComputeResult {
             revision: 1,
+            import_reports: ImportReports::new(),
             diagnostics: nodes::diagnostics::diagnose(&test.app.project.graph, &intermediate),
             evaluation: intermediate,
         })
@@ -451,6 +454,7 @@ fn document_switch_cancels_in_flight_and_ignores_the_previous_result() {
     test.results
         .send(ComputeResult {
             revision: 0,
+            import_reports: ImportReports::new(),
             diagnostics,
             evaluation: previous,
         })
