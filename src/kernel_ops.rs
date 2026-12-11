@@ -1384,34 +1384,12 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
     brep(body, stop)
 }
 
-/// Weld the open (naked) edges of one B-rep: vertices and edges that lie within `tolerance`
-/// of each other become shared (SolidCraft `stitch` over the one body). A closed body is
-/// returned as it is. An error says why when nothing could be welded.
+mod heal_workflow;
+pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
+
+/// Run the same conservative, non-mutating repair used by the report node.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
-    stopped(stop)?;
-    if b.body().is_mesh() {
-        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
-    }
-    if b.face_count() > 512 {
-        return Err("修復する面は512面以下にしてください。".into());
-    }
-    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
-    if b.is_closed() {
-        return Ok(b.clone());
-    }
-    let before = kb::boundary_edges(b.preview()).len();
-    let body = kernel("開いた稜線の溶接", stop, || {
-        sk::stitch(&[b.body()], tolerance)
-    })?;
-    let healed = brep(body, stop)?;
-    let after = kb::boundary_edges(healed.preview()).len();
-    if healed.is_closed() || after < before {
-        Ok(healed)
-    } else {
-        Err(format!(
-            "許容差 {tolerance} mm 以内で溶接できる開いた稜線がありませんでした（開いた稜線 {before} 本）。許容差を大きくするか、隙間の大きさを確認してください。"
-        ))
-    }
+    preview_brep_heal(b, tolerance, stop).map(|(candidate, _)| candidate)
 }
 
 pub fn offset_selected_surface(
@@ -1656,6 +1634,180 @@ pub fn trim_by_face_regions(
     })
     .map_err(trim_regions_refusal)?;
     brep(body, stop)
+}
+
+/// Cut `b` by the surface a planar curve sweeps along `along` (zero: the curve's plane normal),
+/// keeping every region a point in `keep` picks. The curve may be open or closed. A straight
+/// curve leaves its plane free: with no direction it is swept along the world axis nearest Z,
+/// and with a direction its plane is chosen so the direction crosses it. The result may be an
+/// open trimmed sheet; it is returned as it is (not refused for being open).
+pub fn trim_by_curve(
+    b: &BrepValue,
+    curve: &Curve,
+    along: P3,
+    keep: &[P3],
+    stop: Stop,
+) -> R<BrepValue> {
+    if keep.is_empty() || keep.len() > 64 {
+        return Err(format!(
+            "残す点は 1〜64 個にしてください（{} 個指定されました）。",
+            keep.len()
+        ));
+    }
+    if keep.iter().any(|p| {
+        p.iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    }) {
+        return Err(
+            "残す点が無効です。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。".into(),
+        );
+    }
+    if along.iter().any(|v| !v.is_finite()) {
+        return Err(
+            "掃引方向が無効です。X・Y・Z を有限の数値にしてください（0,0,0 で曲線の平面の法線）。"
+                .into(),
+        );
+    }
+    if !keep.iter().all(|p| within_extent(b, *p)) {
+        return Err(
+            "残す点が対象の範囲外です。対象の B-rep の上、または残したい領域の内側に点を置いてください。"
+                .into(),
+        );
+    }
+    let points = kb::sample_curve(curve, 8, stop)?;
+    let (pieces, closed) = kb::curve_pieces(curve, stop)?;
+    let (plane, sweep) = curve_plane(&points, along)?;
+    let segs = kb::pieces_to_segs(&plane, &pieces, closed)?;
+    let at: Vec<Vec3> = keep.iter().map(|p| v3(*p)).collect();
+    // One point is a side of the curve, which stays exact for a closed loop; several points need
+    // the kernel's region grouping.
+    let wanted = match keep {
+        [p] => sk::TrimKeep::Side(v3(*p)),
+        _ => sk::TrimKeep::Regions(&at),
+    };
+    let body = kernel("曲線でトリム", stop, || {
+        sk::trim_keep(
+            b.body(),
+            &sk::SplitTool::Curves {
+                plane,
+                curves: vec![segs],
+                along: Some(sweep),
+            },
+            wanted,
+        )
+    })
+    .map_err(trim_curve_refusal)?;
+    brep(body, stop)
+}
+
+/// Whether `p` is within the body's display-mesh bounds, so it can pick a region there.
+fn within_extent(b: &BrepValue, p: P3) -> bool {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for q in &b.preview().vertices {
+        for (k, value) in q.iter().enumerate() {
+            lo[k] = lo[k].min(*value);
+            hi[k] = hi[k].max(*value);
+        }
+    }
+    if !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return true;
+    }
+    let size = (0..3).fold(0f64, |m, k| m.max(hi[k] - lo[k]));
+    let margin = tol::ABS.max(size * 1e-9);
+    (0..3).all(|k| p[k] >= lo[k] - margin && p[k] <= hi[k] + margin)
+}
+
+/// The sketch plane of `points` and the direction to sweep it. A straight curve has no single
+/// plane; one containing it is chosen through the world axis nearest Z when `along` is zero.
+fn curve_plane(points: &[P3], along: P3) -> R<(Plane, Vec3)> {
+    if points.len() < 2 {
+        return Err("曲線に長さがありません。点が重なっていないか確認してください。".into());
+    }
+    if points.iter().any(|p| {
+        p.iter()
+            .any(|v| !v.is_finite() || v.abs() > kb::limits::MAX_COORDINATE)
+    }) {
+        return Err(
+            "曲線に無効な座標があります。X・Y・Z を有限の範囲（±1000000 mm）で指定してください。"
+                .into(),
+        );
+    }
+    let p0 = points[0];
+    let far = points.iter().copied().fold(p0, |best, p| {
+        if norm(sub(p0, p)) > norm(sub(p0, best)) {
+            p
+        } else {
+            best
+        }
+    });
+    let Some(line) = unit(sub(far, p0)) else {
+        return Err("曲線の点が重なっていて、平面を決められません。".into());
+    };
+    let size = points.iter().fold(0f64, |m, p| m.max(norm(sub(*p, p0))));
+    let allowed = tol::PLANAR.max(size * 1e-7);
+    let straight = points
+        .iter()
+        .all(|p| norm(cross(sub(*p, p0), line)) <= allowed);
+    let hint = if norm(along) > 0. {
+        Some(unit(along).ok_or("掃引方向が無効です。0 以外の長さにしてください。")?)
+    } else {
+        None
+    };
+    if straight {
+        let base = match hint {
+            Some(d) => d,
+            None if line[2].abs() < 0.9 => [0., 0., 1.],
+            None => [0., 1., 0.],
+        };
+        let n = unit(sub(base, scale(line, dot(line, base)))).ok_or_else(|| {
+            "曲線でトリム: 掃引方向が直線と平行です。直線を横切る向きを指定してください。"
+                .to_string()
+        })?;
+        let plane = Plane::from_normal(v3(p0), v3(n))
+            .ok_or_else(|| "曲線でトリム: 曲線の平面を作れません。".to_string())?;
+        return Ok((plane, v3(hint.unwrap_or(n))));
+    }
+    let plane = kb::fit_plane(points, hint).map_err(|e| format!("曲線でトリム: {e}"))?;
+    let n = p3(plane.normal());
+    let sweep = hint.unwrap_or(n);
+    if dot(sweep, n).abs() < 1e-6 {
+        return Err(
+            "曲線でトリム: 掃引方向が曲線の平面と平行です。平面を横切る向き（例: 平面の法線方向）にしてください。"
+                .into(),
+        );
+    }
+    Ok((plane, v3(sweep)))
+}
+
+/// Japanese advice for a trim-by-curve refusal. The kernel's own message stays appended so a
+/// developer can see exactly why it stopped.
+fn trim_curve_refusal(e: String) -> String {
+    if e == kb::STOPPED {
+        return e;
+    }
+    let advice = if e.contains("nothing is left on that side of the tool")
+        || e.contains("no face there")
+    {
+        "曲線でトリム: 指定した点のある領域を残せませんでした。残したい側の内側へ点を置いてください。"
+    } else if e.contains("does not cross") || e.contains("does not meet") {
+        "曲線でトリム: 曲線を掃引した面が対象と交差していません。曲線の位置と掃引方向を確認してください。"
+    } else if e.contains("runs along the sketch plane")
+        || e.contains("projection direction")
+        || e.contains("zero-length split line")
+    {
+        "曲線でトリム: 掃引方向が曲線の平面または曲線と平行で、切る面ができません。平面を横切る向きにしてください。"
+    } else if e.contains("needs a solid body")
+        || e.contains("requires a B-rep")
+        || e.contains("not a B-rep")
+    {
+        "曲線でトリム: メッシュではなく B-rep が必要です。B-rep の面か立体を接続してください。"
+    } else if e.contains("finite") {
+        "曲線でトリム: 曲線または掃引方向に無効な座標があります。有限の値にしてください。"
+    } else {
+        "曲線でトリム: 計算できませんでした。曲線の平面・掃引方向・残す点を確認してください。"
+    };
+    format!("{advice}（詳細: {e}）")
 }
 
 /// Cut two one-face sheets by each other, keeping the sides that `keep_a` and `keep_b` are on.
@@ -2349,5 +2501,166 @@ mod shell_faces_tests {
         );
         assert_eq!(b.face_count(), before_faces);
         assert_eq!(b.volume().unwrap(), before_volume);
+    }
+}
+
+#[cfg(test)]
+mod trim_by_curve_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Region2, Vec2};
+
+    fn sheet_xy(x0: f64, y0: f64, x1: f64, y1: f64) -> BrepValue {
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(x0, y0),
+                Vec2::new(x1, y0),
+                Vec2::new(x1, y1),
+                Vec2::new(x0, y1),
+            ]),
+            holes: Vec::new(),
+        };
+        let body = sk::patch_region(&Plane::XY, &region).unwrap();
+        kb::brep(body, &|| false).unwrap()
+    }
+
+    fn line(a: P3, b: P3) -> Curve {
+        Curve {
+            points: vec![a, b],
+            closed: false,
+            geometry: None,
+        }
+    }
+
+    fn chain(points: Vec<P3>, closed: bool) -> Curve {
+        Curve {
+            points,
+            closed,
+            geometry: None,
+        }
+    }
+
+    fn area(b: &BrepValue) -> f64 {
+        b.body().faces(1e-3).unwrap().iter().map(|f| f.area).sum()
+    }
+
+    #[test]
+    fn a_straight_sketch_line_swept_along_the_normal_keeps_one_side() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let cut = line([40., -10., 0.], [40., 110., 0.]);
+        let out = trim_by_curve(&sheet, &cut, [0., 0., 0.], &[[60., 50., 0.]], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert!(!out.native_is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 6000.).abs() < 1e-6, "area {}", area(&out));
+        assert!(out.volume().is_none());
+        // The inputs are untouched by the operation.
+        assert_eq!(sheet.face_count(), 1);
+        assert!((area(&sheet) - 10000.).abs() < 1e-6);
+
+        // Two keep points pick both regions of the same cut.
+        let both = trim_by_curve(
+            &sheet,
+            &cut,
+            [0., 0., 0.],
+            &[[20., 50., 0.], [80., 50., 0.]],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(both.face_count(), 2);
+        assert!((area(&both) - 10000.).abs() < 1e-6, "area {}", area(&both));
+    }
+
+    #[test]
+    fn a_closed_rectangular_loop_keeps_the_inner_region() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let loop_curve = chain(
+            vec![
+                [30., 30., 10.],
+                [70., 30., 10.],
+                [70., 70., 10.],
+                [30., 70., 10.],
+            ],
+            true,
+        );
+        let out = trim_by_curve(
+            &sheet,
+            &loop_curve,
+            [0., 0., 0.],
+            &[[50., 50., 0.]],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!out.is_closed());
+        // The split line is a curve fitted through the kernel's traced loop, so the rectangle's
+        // corners are a hair rounded: 1599.25 mm² here, within 1 mm² of the ideal 1600.
+        assert!(
+            (area(&out) - 1600.).abs() < 1.,
+            "faces {} area {}",
+            out.face_count(),
+            area(&out)
+        );
+        assert_eq!(
+            out.face_count(),
+            1,
+            "faces {} area {}",
+            out.face_count(),
+            area(&out)
+        );
+    }
+
+    #[test]
+    fn an_aslant_sweep_moves_where_the_curve_meets_the_sheet() {
+        let sheet = sheet_xy(0., 0., 20., 20.);
+        let cut = line([5., -5., 10.], [5., 25., 10.]);
+        let out = trim_by_curve(&sheet, &cut, [1., 0., -1.], &[[1., 5., 0.]], &|| false).unwrap();
+        assert!(!out.is_closed());
+        assert_eq!(out.face_count(), 1);
+        assert!((area(&out) - 300.).abs() < 1e-6, "area {}", area(&out));
+    }
+
+    #[test]
+    fn trim_by_curve_refuses_bad_inputs_without_changing_them() {
+        let sheet = sheet_xy(0., 0., 100., 100.);
+        let before = area(&sheet);
+        let faces = sheet.face_count();
+
+        let bent = chain(vec![[0., 0., 0.], [50., 0., 0.], [50., 50., 10.]], false);
+        let err = trim_by_curve(&sheet, &bent, [0.; 3], &[[50., 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("平面"), "{err}");
+
+        let arc = chain(
+            vec![
+                [20., 10., 0.],
+                [30., 40., 0.],
+                [50., 50., 0.],
+                [70., 40., 0.],
+            ],
+            false,
+        );
+        let err =
+            trim_by_curve(&sheet, &arc, [1., 0., 0.], &[[50., 50., 0.]], &|| false).unwrap_err();
+        assert!(err.contains("平行"), "{err}");
+
+        let straight = line([40., -10., 0.], [40., 110., 0.]);
+        let err =
+            trim_by_curve(&sheet, &straight, [0.; 3], &[[50., 50., 500.]], &|| false).unwrap_err();
+        assert!(err.contains("残す点"), "{err}");
+
+        let err = trim_by_curve(
+            &sheet,
+            &straight,
+            [f64::NAN, 0., 0.],
+            &[[60., 50., 0.]],
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.contains("掃引方向"), "{err}");
+
+        assert_eq!(
+            trim_by_curve(&sheet, &straight, [0.; 3], &[[60., 50., 0.]], &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+        assert_eq!(sheet.face_count(), faces);
+        assert!((area(&sheet) - before).abs() < 1e-12);
     }
 }
