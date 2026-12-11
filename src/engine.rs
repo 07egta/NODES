@@ -1,5 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+mod order_cache;
+
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
@@ -151,6 +153,7 @@ struct Cache {
 }
 #[derive(Default)]
 pub struct Evaluator {
+    order_cache: order_cache::OrderCache,
     cache: BTreeMap<NodeId, Cache>,
     // Match the previous oldest-revision eviction policy, with logarithmic removal.
     cache_order: BTreeSet<(u64, NodeId)>,
@@ -206,7 +209,7 @@ impl Evaluator {
             out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
             return out;
         }
-        let order = match graph.topological_nodes() {
+        let order = match self.order_cache.order(graph) {
             Ok(o) => o,
             Err(e) => {
                 for n in &graph.nodes {
