@@ -1,6 +1,6 @@
 //! Editing session for the experimental typed-port project. This is not
 //! desktop Undo. Saved snapshots contain authored routes, never gesture leases.
-use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs};
+use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs, resolve_output};
 use crate::model::NodeId;
 use std::{collections::VecDeque, sync::Arc};
 
@@ -152,12 +152,7 @@ impl PortSession {
             .graph
             .node(from.node)
             .ok_or("unknown source node")?;
-        if !declared_outputs(source.kind)
-            .iter()
-            .any(|p| p.id == from.port)
-        {
-            return Err("unknown source output port".into());
-        }
+        resolve_output(declared_outputs(source.kind), from.port)?;
         Ok(WireGesture {
             lease: self.lease(),
             from,
