@@ -87,11 +87,18 @@ pub struct Sample {
 impl Sample {
     pub fn normal(self) -> R<Point3> {
         // The direction of a cross product is independent of positive
-        // rescaling of either tangent. Normalize each by its largest absolute
-        // component before multiplying: raw products can overflow or vanish
-        // even when the surface is regular and the normal is representable.
+        // rescaling of either tangent. Keep the raw product for the ordinary
+        // case so skew tangents retain the analytic normal accuracy, and fall
+        // back to per-tangent scaling only when that product overflows or
+        // vanishes even though the surface is regular.
         if self.du.iter().chain(&self.dv).any(|x| !x.is_finite()) {
             return fail("曲面の接線が特異なため法線を決定できません。");
+        }
+        let n = cross(self.du, self.dv);
+        let len = norm(n);
+        let scale = norm(self.du) * norm(self.dv);
+        if len.is_finite() && scale.is_finite() && scale > 0. && len > scale * 1e-12 {
+            return Ok(n.map(|x| x / len));
         }
         let u_scale = self.du.iter().map(|x| x.abs()).fold(0., f64::max);
         let v_scale = self.dv.iter().map(|x| x.abs()).fold(0., f64::max);
