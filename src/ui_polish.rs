@@ -55,7 +55,9 @@ fn normalize_node_search(text: &str) -> String {
             (kana, Some('ﾞ')) if "カキクケコサシスセソタチツテトハヒフヘホ".contains(kana) => {
                 char::from_u32(kana as u32 + 1)
             }
-            (kana, Some('ﾟ')) if "ハヒフヘホ".contains(kana) => char::from_u32(kana as u32 + 2),
+            (kana, Some('ﾟ')) if "ハヒフヘホ".contains(kana) => {
+                char::from_u32(kana as u32 + 2)
+            }
             _ => None,
         };
         if let Some(voiced) = voiced {
