@@ -131,15 +131,21 @@ mod tests {
     #[test]
     fn japanese_english_windows_and_duplicates() {
         let entries = rows();
-        assert!(search(&entries, "保存 ctrl+s")
-            .iter()
-            .any(|row| row.id == "project.save"));
-        assert!(search(&entries, "save ctrl+s")
-            .iter()
-            .any(|row| row.id == "project.save"));
-        assert!(search(&entries, "ショートカット")
-            .iter()
-            .any(|row| row.id == "help.shortcuts"));
+        assert!(
+            search(&entries, "保存 ctrl+s")
+                .iter()
+                .any(|row| row.id == "project.save")
+        );
+        assert!(
+            search(&entries, "save ctrl+s")
+                .iter()
+                .any(|row| row.id == "project.save")
+        );
+        assert!(
+            search(&entries, "ショートカット")
+                .iter()
+                .any(|row| row.id == "help.shortcuts")
+        );
         assert!(entries.iter().all(|row| !row.keys.contains('⌘')));
         let key = ShortcutHelpRow {
             id: "a".into(),
@@ -158,8 +164,10 @@ mod tests {
                 .keys,
             "未割当"
         );
-        assert!(entries
-            .iter()
-            .any(|row| row.keys == "?" && row.label_ja.contains("ノード")));
+        assert!(
+            entries
+                .iter()
+                .any(|row| row.keys == "?" && row.label_ja.contains("ノード"))
+        );
     }
 }
