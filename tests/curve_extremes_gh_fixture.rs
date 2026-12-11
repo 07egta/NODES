@@ -18,7 +18,11 @@ fn poly(points: &[[f64; 3]]) -> Value {
 fn nurbs(points: Vec<[f64; 3]>, degree: usize) -> Value {
     let geometry = CurveGeometry::nurbs(NurbsCurve::uniform(points, degree, false).unwrap());
     let points = geometry.preview(96, &|| false).unwrap();
-    Value::Curve(Arc::new(Curve { points, closed: false, geometry: Some(geometry) }))
+    Value::Curve(Arc::new(Curve {
+        points,
+        closed: false,
+        geometry: Some(geometry),
+    }))
 }
 
 fn extreme(curve: &Value, direction: [f64; 3], mode: f64) -> Result<Value, String> {
@@ -38,7 +42,10 @@ fn point(v: Value, expected: [f64; 3]) {
     match v {
         Value::Point(actual) => {
             for k in 0..3 {
-                assert!((actual[k] - expected[k]).abs() < 1e-9, "axis {k}: actual={actual:?} expected={expected:?}");
+                assert!(
+                    (actual[k] - expected[k]).abs() < 1e-9,
+                    "axis {k}: actual={actual:?} expected={expected:?}"
+                );
             }
         }
         other => panic!("expected point, got {other:?}"),
@@ -46,7 +53,10 @@ fn point(v: Value, expected: [f64; 3]) {
 }
 fn parameter(v: Value, expected: f64) {
     match v {
-        Value::Number(t) => assert!((t - expected).abs() < 1e-9, "actual={t} expected={expected}"),
+        Value::Number(t) => assert!(
+            (t - expected).abs() < 1e-9,
+            "actual={t} expected={expected}"
+        ),
         other => panic!("expected parameter, got {other:?}"),
     }
 }
@@ -74,7 +84,13 @@ fn line_extrema_and_normal_reversal() {
 
 #[test]
 fn multiple_equal_maxima_choose_first_curve_parameter() {
-    let wave = poly(&[[0., 0., 0.], [1., 0., 3.], [2., 0., 0.], [3., 0., 3.], [4., 0., -1.]]);
+    let wave = poly(&[
+        [0., 0., 0.],
+        [1., 0., 3.],
+        [2., 0., 0.],
+        [3., 0., 3.],
+        [4., 0., -1.],
+    ]);
     point(extreme(&wave, [0., 0., 1.], 0.).unwrap(), [1., 0., 3.]);
     point(extreme(&wave, [0., 0., 1.], 1.).unwrap(), [4., 0., -1.]);
     parameter(extreme(&wave, [0., 0., 1.], 2.).unwrap(), 0.25);
@@ -104,18 +120,45 @@ fn quadratic_interior_extremum_is_not_merely_a_control_point() {
 #[test]
 fn unsupported_circle_higher_order_invalid_normal_and_cancel_are_explicit() {
     // A rational quadratic circle must not silently degrade to its preview polyline.
-    let circle = CurveGeometry::arc([0., 0., 0.], [2., 0., 0.], [0., 2., 0.], 0., std::f64::consts::TAU).unwrap();
+    let circle = CurveGeometry::arc(
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [0., 2., 0.],
+        0.,
+        std::f64::consts::TAU,
+    )
+    .unwrap();
     let curve = Value::Curve(Arc::new(Curve {
         points: circle.preview(64, &|| false).unwrap(),
         closed: true,
         geometry: Some(circle),
     }));
-    assert!(extreme(&curve, [0., 1., 0.], 0.).unwrap_err().contains("有理NURBS"));
-    let cubic = nurbs(vec![[0., 0., 0.], [1., 1., 5.], [2., 1., 3.], [3., 0., 0.]], 3);
-    assert!(extreme(&cubic, [0., 0., 1.], 0.).unwrap_err().contains("3次以上"));
+    assert!(
+        extreme(&curve, [0., 1., 0.], 0.)
+            .unwrap_err()
+            .contains("有理NURBS")
+    );
+    let cubic = nurbs(
+        vec![[0., 0., 0.], [1., 1., 5.], [2., 1., 3.], [3., 0., 0.]],
+        3,
+    );
+    assert!(
+        extreme(&cubic, [0., 0., 1.], 0.)
+            .unwrap_err()
+            .contains("3次以上")
+    );
     assert!(extreme(&cubic, [0., 0., 0.], 0.).is_err());
     let line = poly(&[[0., 0., 0.], [1., 0., 1.]]);
-    let args = [line, Value::Point([0.; 3]), Value::Point([0., 0., 1.]), Value::Number(0.)];
+    let args = [
+        line,
+        Value::Point([0.; 3]),
+        Value::Point([0., 0., 1.]),
+        Value::Number(0.),
+    ];
     let refs = args.iter().collect::<Vec<_>>();
-    assert!(run_item(NodeKind::CurveExtremes, &refs, &|| true).unwrap_err().contains("停止"));
+    assert!(
+        run_item(NodeKind::CurveExtremes, &refs, &|| true)
+            .unwrap_err()
+            .contains("停止")
+    );
 }

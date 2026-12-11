@@ -433,7 +433,12 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
 /// piecewise polynomial curve. GH1 only has H/L point outputs; t modes are
 /// NODES-specific adapters until the engine exposes two typed output trees.
 /// This intentionally does not invoke the bounding-box or general analysis APIs.
-fn curve_extremes(c: &Curve, normal: Point3, mode: usize, cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
+fn curve_extremes(
+    c: &Curve,
+    normal: Point3,
+    mode: usize,
+    cancel: &dyn Fn() -> bool,
+) -> R<Vec<Value>> {
     let normal = cg::unit(normal)?;
     let g = geometry(c)?;
     let nurbs = g
