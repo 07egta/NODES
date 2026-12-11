@@ -4068,6 +4068,10 @@ impl NodesApp {
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
             ToggleSnap => self.toggle_snap(),
+            ViewTop => self.viewport.set_view("top"),
+            ViewFront => self.viewport.set_view("front"),
+            ViewRight => self.viewport.set_view("right"),
+            ViewIso => self.viewport.set_view("iso"),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
                 if self.focus_mode {
