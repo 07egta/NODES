@@ -11,6 +11,9 @@
 //! values twice produces identical bytes.
 
 mod brep;
+mod selection;
+
+pub use selection::SceneSelection;
 
 use crate::kernel_bridge::BrepValue;
 use crate::model::{Mesh, Tree, Value};
@@ -392,12 +395,14 @@ mod tests {
         assert_eq!(model.faces.len(), 6);
         assert_eq!(model.edges.len(), 12);
         assert_eq!(model.coedges.len(), 24);
+        assert_eq!(model.pcurves.len(), 24);
         assert!(model.surfaces.iter().all(|surface| matches!(
-            surface.geometry,
+            &surface.geometry,
             cadmpeg_ir::geometry::SurfaceGeometry::Solved(
-                cadmpeg_ir::geometry::SolvedSurfaceGeometry::Plane(_)
-            )
+                cadmpeg_ir::geometry::SolvedSurfaceGeometry::Nurbs(nurbs)
+            ) if nurbs.u_degree() == 1 && nurbs.v_degree() == 1
         )));
+        assert!(model.coedges.iter().all(|coedge| coedge.pcurves.len() == 1));
         let volume = decoded_volume(model);
         assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
     }

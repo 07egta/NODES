@@ -307,16 +307,28 @@ fn principal_curvatures(s: &mt::Surface, u: f64, v: f64) -> Option<(f64, f64)> {
     if !(n.magnitude2() > 0.5) {
         return None;
     }
-    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
-    let (l, m, nn) = (s.uuder(u, v).dot(n), s.uvder(u, v).dot(n), s.vvder(u, v).dot(n));
-    let det = e * g - f * f;
-    if det.abs() < 1e-18 {
+    let (lu, lv) = (su.magnitude(), sv.magnitude());
+    if !(lu.is_finite() && lv.is_finite() && lu > 0.0 && lv > 0.0) {
         return None;
     }
-    let k = (l * nn - m * m) / det;
-    let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * det);
-    let disc = (h * h - k).max(0.0).sqrt();
-    Some((h + disc, h - disc))
+    // First remove the parameter units, then express the second fundamental form
+    // in an orthonormal tangent basis. A slow but regular chart is not singular.
+    let (tu, tv) = (su / lu, sv / lv);
+    let sin = tu.cross(tv).magnitude();
+    if !(sin > 1e-9) {
+        return None;
+    }
+    let cos = tu.dot(tv).clamp(-1.0, 1.0);
+    let a = s.uuder(u, v).dot(n) / lu / lu;
+    let m = s.uvder(u, v).dot(n) / lu / lv;
+    let q = s.vvder(u, v).dot(n) / lv / lv;
+    // Start with tu, then take the component of tv perpendicular to tu.
+    let b = (m - cos * a) / sin;
+    let c = (q - cos * (m + (m - cos * a))) / (sin * sin);
+    let mean = 0.5 * a + 0.5 * c;
+    let spread = (0.5 * a - 0.5 * c).hypot(b);
+    let (hi, lo) = (mean + spread, mean - spread);
+    (hi.is_finite() && lo.is_finite()).then_some((hi, lo))
 }
 
 /// `s` (on [0, 1]²) with its knots stretched onto `u` × `v`.
@@ -339,6 +351,32 @@ mod tests {
     }
     fn edges(b: &Body) -> usize {
         b.solid.edge_iter().map(|e| e.id()).collect::<std::collections::HashSet<_>>().len()
+    }
+
+    #[test]
+    fn principal_curvatures_of_a_sheared_saddle_are_signed_and_unit_independent() {
+        let surface = |u: f64, y_scale: f64| {
+            let ku = mt::KnotVec::from(vec![0.0, 0.0, 0.0, u, u, u]);
+            let kv = mt::KnotVec::bezier_knot(2);
+            // x = 2s+t, y = t, z = x²-y² = 4s²+4st, where s and t are the unit-box parameters.
+            let rows = (0..3)
+                .map(|i| {
+                    (0..3)
+                        .map(|j| {
+                            let t = j as f64 / 2.0;
+                            mt::Point3::new(i as f64 + t, y_scale * t, 4.0 * f64::from(i == 2) + 2.0 * i as f64 * t)
+                        })
+                        .collect()
+                })
+                .collect();
+            mt::Surface::BSplineSurface(mt::BSplineSurface::new((ku, kv), rows))
+        };
+        for u_span in [1.0, 1e10] {
+            let (hi, lo) = principal_curvatures(&surface(u_span, 1.0), 0.0, 0.0).unwrap();
+            assert!((hi - 2.0).abs() < 1e-12 && (lo + 2.0).abs() < 1e-12, "{hi} {lo}");
+        }
+        // Both tangents in the same direction: no regular normal and no curvature claimed.
+        assert!(principal_curvatures(&surface(1.0, 0.0), 0.0, 0.0).is_none());
     }
 
     /// Planes move exactly: a box's top 5 up is a 10 × 10 square at z = 15. Two faces across a
