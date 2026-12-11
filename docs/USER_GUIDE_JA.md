@@ -2,9 +2,9 @@
 
 NODES は、ノードをつないで形や数値を作る独立型のパラメトリック CAD です。Rhino・Grasshopper のインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで使えます。実行ファイル名は互換性のため **`NODES.exe`** を維持しています。
 
-このガイドは **2026-11-27 の Ω 開発版**を対象にしています。メッシュ、数値、Data Tree に加え、数学的な NURBS 曲線・曲面と B-rep を扱います。登録は Cluster を含めて **370 種類**で、このうち SolidCraft を使う精密曲面は **33 種類**です。各ノードが対応する入力や操作は、設定欄やノード辞典で確認できます。
+このガイドは **2026-11-27 の Ω 開発版**を対象にしています。メッシュ、数値、Data Tree に加え、数学的な NURBS 曲線・曲面と B-rep を扱います。配布物の `nodes-cli.exe catalog` は、重複のない **723 種類**のノード `kind`（15 カテゴリ）を返します。これは CLI の許可リストであり、GUI の登録数や完全実装数、Grasshopper との互換性を示すものではありません。GUI 側の登録数と完全実装の内訳は未集計です。SolidCraft を使う精密曲面は **33 種類**です。各ノードが対応する入力や操作は、設定欄やノード辞典で確認できます。
 
-[最新の検証結果](../TEST_RESULTS.md) · [ノード対応表](../NODE_COVERAGE.md) · [開発状況](development/STATUS.md)
+[最新の検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) · [ノード対応表](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) · [開発状況](development/STATUS.md)
 
 ## 1. まず花器を編集して保存する
 
@@ -493,7 +493,7 @@ out
 
 リポジトリの [examples](../examples) には **37 個の `.morph` グラフ**があり、曲線・NURBS・曲面・生成デザインなども含みます。内蔵の一覧にない作例は **ファイル → 開く**から読み込みます。数値を変え、別名で保存して、再度開いて編集できます。
 
-曲線だけの作例はそのまま STL へ出せません。開いた曲面の作例には閉じた印刷用形状にするための追加処理が必要です。各作例の編集・保存・再読み込み・再評価を対象とする自動テストがあり、その実行結果は [TEST_RESULTS.md](../TEST_RESULTS.md) に記録しています。すべての作例の実機印刷を確認したという意味ではありません。
+曲線だけの作例はそのまま STL へ出せません。開いた曲面の作例には閉じた印刷用形状にするための追加処理が必要です。各作例の編集・保存・再読み込み・再評価を対象とする自動テストがあり、その実行結果は [TEST_RESULTS.md](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) に記録しています。すべての作例の実機印刷を確認したという意味ではありません。
 
 ## 11. GHX と外部連携の範囲
 
@@ -608,4 +608,4 @@ GH binary、IGES、glTF / GLB、Grasshopper の GHA plugin の読み込みは未
 
 機能・ラベル・保存/出力の説明は、Ω のソース checkpoint **`0aa286a93a8b61f23ce691b1d15a025780ec1fc8`**を基点に、現行メニューと実装に合わせて更新しました。この checkpoint では Linux の全 target 自動テスト **520 passed / 0 failed / 3 ignored**と fmt / check / strict Clippy の成功を記録しています。旧ガイドに残っていた「追加ノードはまだコンパイルしていない」という過去の記述は、現在の検証状態として扱いません。
 
-この件数は Grasshopper の全標準ノードの期待値比較、全 GUI 操作、Windows / Intel Arc / 全 DPI、実機造形を検証した件数ではありません。自動テスト、OS ごとの build、実画面操作、未完了事項は別々に [検証結果](../TEST_RESULTS.md) と [開発状況](development/STATUS.md) に記録します。保存・出力の詳しい仕様は [IO_NOTES.md](IO_NOTES.md)、各ノードの限定・近似対応は [NODE_COVERAGE.md](../NODE_COVERAGE.md) を参照してください。
+この件数は Grasshopper の全標準ノードの期待値比較、全 GUI 操作、Windows / Intel Arc / 全 DPI、実機造形を検証した件数ではありません。自動テスト、OS ごとの build、実画面操作、未完了事項は別々に [検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) と [開発状況](development/STATUS.md) に記録します。保存・出力の詳しい仕様は [IO_NOTES.md](IO_NOTES.md)、各ノードの限定・近似対応は [NODE_COVERAGE.md](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) を参照してください。
