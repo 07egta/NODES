@@ -6588,6 +6588,10 @@ mod live_preview_tests;
 mod numeric_editor_tests;
 
 #[cfg(test)]
+#[path = "number_slider_contract_tests.rs"]
+mod number_slider_contract_tests;
+
+#[cfg(test)]
 #[path = "recovery_lifecycle_tests.rs"]
 mod recovery_lifecycle_tests;
 
