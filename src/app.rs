@@ -6584,6 +6584,10 @@ mod live_preview_tests;
 mod numeric_editor_tests;
 
 #[cfg(test)]
+#[path = "recovery_lifecycle_tests.rs"]
+mod recovery_lifecycle_tests;
+
+#[cfg(test)]
 #[path = "viewport_cache_tests.rs"]
 mod viewport_cache_tests;
 
