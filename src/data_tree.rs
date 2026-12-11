@@ -377,31 +377,75 @@ pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String>
         PortTransform::Reverse => reverse(tree),
         PortTransform::Reparameterize => {
             validate_topology(tree)?;
-            Ok(reparameterize_curves(tree))
+            reparameterize_curves(tree)
         }
     }
 }
 
 /// Reparameterize: each curve with exact geometry gets the parameter range [0, 1].
 /// Curves without exact geometry (legacy polylines) and other values are kept.
-fn reparameterize_curves(tree: &Tree) -> Tree {
+fn reparameterize_curves(tree: &Tree) -> Result<Tree, String> {
     let mut out = tree.clone();
-    for values in out.branches.values_mut() {
-        for value in values.iter_mut() {
-            let replaced = match value {
-                Value::Curve(curve) => curve.geometry.as_ref().map(|geometry| {
-                    let mut next = (**curve).clone();
-                    next.geometry = Some(geometry.unit_domain());
-                    Value::Curve(std::sync::Arc::new(next))
-                }),
-                _ => None,
-            };
-            if let Some(next) = replaced {
-                *value = next;
+    let mut preview_budget = 16_384usize;
+    // The input keeps its Arc values alive, so a pointer key remains valid for
+    // this pass. Repeated values need only one rebuilt knot basis.
+    let mut normalized_curves = std::collections::HashMap::new();
+    for (path, values) in &mut out.branches {
+        for (index, value) in values.iter_mut().enumerate() {
+            if let Value::Curve(curve) = value
+                && let Some(geometry) = &curve.geometry
+            {
+                let key = std::sync::Arc::as_ptr(curve);
+                let normalized = match normalized_curves.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let at_item = |error: String| {
+                            format!("枝 {} 項目 {}: {error}", path_text(path), index + 1)
+                        };
+                        let normalized = geometry.unit_domain().map_err(at_item)?;
+                        let curve = if normalized == *geometry {
+                            curve.clone()
+                        } else {
+                            let mut next = (**curve).clone();
+                            let [a, b] = geometry.domain();
+                            let (lo, hi) = (a.min(b), a.max(b));
+                            let span = hi - lo;
+                            // A coarse native clock can give many identical
+                            // display samples even when exact geometry bends.
+                            // Keep existing approximation on well-conditioned
+                            // clocks; rebuild once per shared Arc in this pass.
+                            let spacing = (lo.next_up() - lo).max(hi - hi.next_down());
+                            if spacing >= span * 1e-6 {
+                                let segments = next
+                                    .points
+                                    .len()
+                                    .saturating_sub(1)
+                                    .clamp(4, crate::curve_geometry::MAX_PREVIEW);
+                                let knots = normalized.as_nurbs().map_or(0, |n| n.knots().len());
+                                let work = knots.saturating_add(segments).saturating_add(48);
+                                preview_budget = preview_budget.checked_sub(work).ok_or_else(|| {
+                                    at_item("再パラメータ化後の表示を安全に更新できる上限を超えました。".into())
+                                })?;
+                                next.closed = normalized.closed().map_err(at_item)?;
+                                next.points =
+                                    normalized.preview(segments, &|| false).map_err(at_item)?;
+                                if next.points.len() < 2 {
+                                    return Err(at_item(
+                                        "再パラメータ化後の表示点が不足しています。".into(),
+                                    ));
+                                }
+                            }
+                            next.geometry = Some(normalized);
+                            std::sync::Arc::new(next)
+                        };
+                        entry.insert(curve)
+                    }
+                };
+                *value = Value::Curve(normalized.clone());
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Paths and borrowed input lists for one branch invocation. No geometry is cloned.
@@ -889,6 +933,283 @@ mod reparameterize_tests {
             }
             other => panic!("expected a curve, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reparameterize_preserves_precise_trimmed_profile_in_both_directions() {
+        let points = vec![
+            [-5., -5., 0.],
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+            [0., 0., 0.],
+            [-5., 0., 0.],
+        ];
+        let native = NurbsCurve::new(
+            1,
+            points.clone(),
+            vec![1.; 7],
+            vec![0., 0., 0.25, 0.375, 0.5, 0.625, 0.75, 1., 1.],
+        )
+        .unwrap();
+        for (old, expected) in [([0.25, 0.75], [0., 1.]), ([0.75, 0.25], [1., 0.])] {
+            let input = Tree::single(Value::Curve(Arc::new(Curve {
+                points: points[1..6].to_vec(),
+                closed: false,
+                geometry: Some(CurveGeometry::nurbs_on_interval(native.clone(), old).unwrap()),
+            })));
+            let out = apply_transform(&input, PortTransform::Reparameterize).unwrap();
+            let Value::Curve(curve) = &out.branches[&vec![0]][0] else {
+                panic!("expected normalized NURBS");
+            };
+            assert_eq!(curve.geometry.as_ref().unwrap().domain(), expected);
+            let face = crate::kernel_ops::planar_patch(curve, &|| false).unwrap();
+            let area = crate::kernel_ops::exact_area(&face, &|| false).unwrap();
+            assert!((area - 4.).abs() < 1e-11);
+        }
+    }
+
+    #[test]
+    fn reparameterize_far_clock_bakes_and_reopens_without_switching_evaluator() {
+        use crate::model::{Graph, NodeKind};
+
+        let a = 2_f64.powi(52);
+        let b = a + 1.;
+        let basis = NurbsCurve::new(
+            1,
+            vec![[10., 0., 0.], [11., 0., 0.]],
+            vec![1.; 2],
+            vec![a, a, b, b],
+        )
+        .unwrap();
+        let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
+        let out = apply_transform(&input, PortTransform::Reparameterize).unwrap();
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Circle, [0., 0.]).unwrap();
+        graph.bake_node(id, &out).unwrap();
+        let data = &graph.node(id).unwrap().baked.as_ref().unwrap().data;
+        let reopened = crate::baked::decode_tree(data, &|| false).unwrap();
+        for t in [&out, &reopened] {
+            let Value::Curve(curve) = &t.branches[&vec![0]][0] else {
+                panic!("expected normalized NURBS");
+            };
+            let g = curve.geometry.as_ref().unwrap();
+            assert_eq!(g.domain(), [0., 1.]);
+            assert_eq!(g.point(0.5).unwrap(), [10.5, 0., 0.]);
+        }
+    }
+
+    #[test]
+    fn reparameterize_rejects_loss_of_a_distinct_native_knot() {
+        let basis = NurbsCurve::new(
+            2,
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 0.],
+                [4., 0., 0.],
+            ],
+            vec![1.; 5],
+            vec![-1., -1., -1., 0., 2_f64.powi(-55), 1., 1., 1.],
+        )
+        .unwrap();
+        let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
+        let before = input.clone();
+        let error = apply_transform(&input, PortTransform::Reparameterize).unwrap_err();
+        assert!(error.contains("項目 1"), "{error}");
+        assert_eq!(input, before);
+    }
+
+    #[test]
+    fn reparameterize_rejects_an_overflowing_outer_knot_span() {
+        let m = f64::from_bits(0x7fd8_0000_0000_0000);
+        let knots = vec![-m, -m, 0., m, m, m];
+        let basis = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+            vec![1.; 3],
+            knots,
+        )
+        .unwrap();
+        let original = CurveGeometry::nurbs_on_interval(basis, [0., 0.5]).unwrap();
+        assert!(original.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_rejects_unusable_derivative_controls_after_remap() {
+        let a = 2_f64.powi(-1020);
+        let b = 2_f64.powi(20);
+        let basis = NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [2_f64.powi(-30), 0., 0.], [1., 0., 0.]],
+            vec![1.; 3],
+            vec![0., 0., a, b, b],
+        )
+        .unwrap();
+        let original = CurveGeometry::nurbs(basis);
+        assert_eq!(original.tangent(0.).unwrap(), [1., 0., 0.]);
+        // This would map the first positive span to an exact subnormal.
+        // The existing first-control evaluator cannot compute its reciprocal.
+        assert!(original.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_only_accepts_unchanged_unit_helix_intervals() {
+        let helix = CurveGeometry::helix(
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 2.],
+            2.,
+            -0.25,
+        )
+        .unwrap();
+        for curve in [helix.clone(), helix.reversed()] {
+            let input = Tree::single(curve_value(Some(curve)));
+            assert_eq!(
+                apply_transform(&input, PortTransform::Reparameterize).unwrap(),
+                input
+            );
+        }
+        let trimmed = helix.subcurve(0.25, 0.75).unwrap();
+        assert!(trimmed.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_shares_repeated_rebuilt_curve_values() {
+        let basis = NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [2., 0., 0.]],
+            vec![1.; 2],
+            vec![2., 2., 6., 6.],
+        )
+        .unwrap();
+        let curve = curve_value(Some(CurveGeometry::nurbs(basis)));
+        let mut t = Tree::single(curve.clone());
+        t.branches.insert(vec![1], vec![curve]);
+        let out = apply_transform(&t, PortTransform::Reparameterize).unwrap();
+        let (Value::Curve(first), Value::Curve(second)) =
+            (&out.branches[&vec![0]][0], &out.branches[&vec![1]][0])
+        else {
+            panic!("expected normalized NURBS");
+        };
+        assert!(Arc::ptr_eq(first, second));
+    }
+
+    #[test]
+    fn reparameterize_refreshes_preview_when_the_old_clock_skips_the_curve_interior() {
+        let lo = 2_f64.powi(52);
+        let hi = lo + 1.;
+        let basis = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [10., 20., 0.], [20., 0., 0.]],
+            vec![1.; 3],
+            vec![lo, lo, lo, hi, hi, hi],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs(basis);
+        let old_points = geometry.preview(4, &|| false).unwrap();
+        assert!(old_points.iter().all(|p| p[1] == 0.));
+        let source = Tree::single(Value::Curve(Arc::new(Curve {
+            points: old_points.clone(),
+            closed: false,
+            geometry: Some(geometry),
+        })));
+        let out = apply_transform(&source, PortTransform::Reparameterize).unwrap();
+        let Value::Curve(c) = &out.branches[&vec![0]][0] else {
+            panic!("expected remapped curve");
+        };
+        let center = [10., 10., 0.];
+        assert_eq!(c.geometry.as_ref().unwrap().point(0.5).unwrap(), center);
+        assert!(c.points.contains(&center));
+        let Value::Curve(original) = &source.branches[&vec![0]][0] else {
+            panic!("expected original");
+        };
+        assert_eq!(original.points, old_points);
+    }
+
+    #[test]
+    fn reparameterize_refuses_preview_budget_overflow_without_editing_source() {
+        let a = 2_f64.powi(52);
+        let b = a + 1.;
+        let g = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [10., 20., 0.], [20., 0., 0.]],
+                vec![1.; 3],
+                vec![a, a, a, b, b, b],
+            )
+            .unwrap(),
+        );
+        let points = g.preview(256, &|| false).unwrap();
+        let items = (0..80)
+            .map(|_| {
+                Value::Curve(Arc::new(Curve {
+                    points: points.clone(),
+                    closed: false,
+                    geometry: Some(g.clone()),
+                }))
+            })
+            .collect();
+        let input = Tree {
+            branches: BTreeMap::from([(vec![0], items)]),
+        };
+        let before = input.clone();
+        let error = apply_transform(&input, PortTransform::Reparameterize).unwrap_err();
+        assert!(error.contains("表示を安全に更新できる上限"), "{error}");
+        assert_eq!(input, before);
+    }
+
+    #[test]
+    fn reparameterize_accepts_exact_non_power_of_two_rational_windows() {
+        let points = (0..8).map(|i| [i as f64, (i % 3) as f64, 0.]).collect();
+        let basis = NurbsCurve::new(
+            2,
+            points,
+            vec![1., 0.75, 0.5, 0.875, 1., 1., 0.5, 1.],
+            vec![
+                100., 100., 100., 103., 104.5, 106., 107.5, 109., 112., 112., 112.,
+            ],
+        )
+        .unwrap();
+        for (source, exposed) in [([103., 109.], [0., 1.]), ([109., 103.], [1., 0.])] {
+            let old = CurveGeometry::nurbs_on_interval(basis.clone(), source).unwrap();
+            let new = old.unit_domain().unwrap();
+            assert_eq!(new.domain(), exposed);
+            assert_eq!(
+                new.as_nurbs().unwrap().knots(),
+                &[-0.5, -0.5, -0.5, 0., 0.25, 0.5, 0.75, 1., 1.5, 1.5, 1.5]
+            );
+            for i in 0..=8 {
+                let u = f64::from(i) / 8.;
+                let a = old.point(u).unwrap();
+                let b = new.point(u).unwrap();
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12));
+            }
+        }
+    }
+
+    #[test]
+    fn reparameterize_refuses_inexact_interior_knot_without_changing_the_tree() {
+        let points = vec![[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]];
+        let basis = NurbsCurve::new(
+            2,
+            points.clone(),
+            vec![1., 0.75, 0.5, 1.],
+            vec![0., 0., 0., 1., 3., 3., 3.],
+        )
+        .unwrap();
+        let source = Tree::single(Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: Some(CurveGeometry::nurbs(basis)),
+        })));
+        let before = source.clone();
+        let refused = apply_transform(&source, PortTransform::Reparameterize).unwrap_err();
+        assert!(refused.contains("形状を保ったまま"));
+        assert_eq!(source, before);
     }
 
     #[test]
