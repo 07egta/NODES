@@ -166,10 +166,10 @@ fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
-fn encode_item(value: &Value) -> Result<ItemJson, String> {
+fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
     match value {
-        Value::Number(v) if v.is_finite() => Ok(ItemJson::Number { value: *v }),
-        Value::Point(p) if finite(*p) => Ok(ItemJson::Point { point: *p }),
+        Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
+        Value::Point(p) if finite(*p) => Ok(ItemRef::Point { point: *p }),
         Value::Mesh(m) => {
             // Refuse a single oversized mesh before scanning its coordinates.
             // Each JSON triplet plus its separators needs about eight bytes.
@@ -180,9 +180,9 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if !m.vertices.iter().all(|p| finite(*p)) {
                 return Err("メッシュの座標が有限の数値ではありません。".into());
             }
-            Ok(ItemJson::Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
+            Ok(ItemRef::Mesh {
+                vertices: m.vertices.as_slice(),
+                triangles: m.triangles.as_slice(),
             })
         }
         Value::Path(p) => {
