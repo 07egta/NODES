@@ -146,7 +146,9 @@ fn shared_point_failure_differs_from_disabled_empty_and_invalid_request() {
     let mut evaluator = PortEvaluator::default();
     let requested = [x, healthy_x];
 
-    let warm = evaluator.evaluate_safe(&doc, &requested, &|| false).unwrap();
+    let warm = evaluator
+        .evaluate_safe(&doc, &requested, &|| false)
+        .unwrap();
     assert!(!warm.cancelled);
     success(&warm, primary, Tree::single(Value::Point([3., -7., 19.])));
     success(&warm, x, numbers(&[3.]));
@@ -156,7 +158,9 @@ fn shared_point_failure_differs_from_disabled_empty_and_invalid_request() {
     absent(&warm, z);
 
     param(&mut doc.project.graph, divide, "b", 0.);
-    let failed = evaluator.evaluate_safe(&doc, &requested, &|| false).unwrap();
+    let failed = evaluator
+        .evaluate_safe(&doc, &requested, &|| false)
+        .unwrap();
     assert!(!failed.cancelled);
     for endpoint in [primary, x, y, sink_port] {
         failure(&failed, endpoint, "入力元にエラー");
@@ -189,7 +193,9 @@ fn shared_point_failure_differs_from_disabled_empty_and_invalid_request() {
         .unwrap_err();
     assert!(error.contains("unknown source output port"), "{error}");
 
-    let again = evaluator.evaluate_safe(&doc, &requested, &|| false).unwrap();
+    let again = evaluator
+        .evaluate_safe(&doc, &requested, &|| false)
+        .unwrap();
     assert!(!again.cancelled);
     for endpoint in [primary, x, y, sink_port] {
         failure(&again, endpoint, "入力元にエラー");
@@ -202,7 +208,11 @@ fn shared_point_failure_differs_from_disabled_empty_and_invalid_request() {
         .evaluate_safe(&doc, &[x, z, healthy_x], &|| false)
         .unwrap();
     assert!(!repaired.cancelled);
-    success(&repaired, primary, Tree::single(Value::Point([2., -7., 19.])));
+    success(
+        &repaired,
+        primary,
+        Tree::single(Value::Point([2., -7., 19.])),
+    );
     for (endpoint, value) in [(x, 2.), (y, -7.), (z, 19.), (sink_port, -7.)] {
         success(&repaired, endpoint, numbers(&[value]));
     }
