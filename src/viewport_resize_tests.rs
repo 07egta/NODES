@@ -29,10 +29,7 @@ impl ResizeFixture {
     fn frame(&mut self, size: [f32; 2], reserved: f32) {
         let _ = self.ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    Pos2::ZERO,
-                    Vec2::new(size[0], size[1]),
-                )),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]))),
                 ..Default::default()
             },
             |ctx| {
@@ -70,7 +67,10 @@ fn resize_updates_bounds_and_camera_aspect_without_rebuilding_geometry() {
         let camera = fixture.view.camera(rect);
         let center = camera.project([0.0, 0.0, 0.0]);
         assert!(center.x.is_finite() && center.y.is_finite());
-        assert!(rect.contains(center), "camera target {center:?} escaped {rect:?}");
+        assert!(
+            rect.contains(center),
+            "camera target {center:?} escaped {rect:?}"
+        );
         // The camera uses the latest rectangle and equal point scaling on both axes.
         let horizontal = camera.project([1.0, 0.0, 0.0]);
         assert!(horizontal.x.is_finite() && horizontal.y.is_finite());
@@ -94,7 +94,10 @@ fn minimize_and_restore_do_not_keep_a_stale_projection() {
 
     // A near-zero content rectangle represents the minimized / collapsed view.
     fixture.frame([1.0, 1.0], 0.0);
-    assert!(fixture.view.projected.is_none(), "hidden frame must not be pickable");
+    assert!(
+        fixture.view.projected.is_none(),
+        "hidden frame must not be pickable"
+    );
 
     fixture.frame([360.0, 560.0], 20.0);
     let (restored_rect, restored_hash) = fixture.snapshot();
