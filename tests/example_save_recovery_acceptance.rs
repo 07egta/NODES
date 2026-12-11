@@ -42,7 +42,7 @@ impl Drop for TempDir {
 }
 
 fn flat_name(relative: &str) -> String {
-    relative.replace('/', "_").replace('\\', "_")
+    relative.replace(['/', '\\'], "_")
 }
 
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
