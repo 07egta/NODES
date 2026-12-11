@@ -284,7 +284,7 @@ impl PrecisionMeasure {
         {
             return;
         }
-        let stroke = Stroke::new(2.0, color);
+        let stroke = Stroke::new(2.0_f32, color);
         painter.line_segment([screen[0], screen[1]], stroke);
         if count == 3 {
             painter.line_segment([screen[0], screen[2]], stroke);

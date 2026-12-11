@@ -1122,7 +1122,7 @@ impl Viewport {
                 if rect.contains(pos) {
                     measurement_hit = Some((hit.position, hit.approximate));
                     let color = ui.visuals().selection.stroke.color;
-                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, color));
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
                         &painter,
                         pos,
