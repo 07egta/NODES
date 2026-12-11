@@ -673,7 +673,6 @@ mod tests {
         }
     }
 
-
     // WCAG 2.x relative-luminance fixtures for semantic pairs. UI borders
     // require 3:1; body, muted, warning and disabled labels require 4.5:1.
     #[test]
@@ -714,12 +713,10 @@ mod tests {
             // Non-colour cues: active/open edges are thicker; noninteractive
             // surface remains distinct. Interaction semantics are unchanged.
             assert!(
-                visuals.widgets.active.bg_stroke.width
-                    > visuals.widgets.inactive.bg_stroke.width
+                visuals.widgets.active.bg_stroke.width > visuals.widgets.inactive.bg_stroke.width
             );
             assert!(
-                visuals.widgets.open.bg_stroke.width
-                    > visuals.widgets.inactive.bg_stroke.width
+                visuals.widgets.open.bg_stroke.width > visuals.widgets.inactive.bg_stroke.width
             );
             assert_ne!(
                 visuals.widgets.noninteractive.bg_fill,
