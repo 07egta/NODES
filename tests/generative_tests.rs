@@ -512,7 +512,7 @@ mod spatial_noise_contracts {
             ],
         );
         deform_graph.connect(source, deform, "geometry").unwrap();
-        let moved = point(one_value(&deform_graph, deform));
+        let moved = point_value(one_value(&deform_graph, deform));
         close(moved[0], p[0], 1e-12);
         close(moved[1], p[1], 1e-12);
         close(moved[2], p[2] + amplitude * scalar, 1e-12);
