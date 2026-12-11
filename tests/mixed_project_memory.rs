@@ -193,7 +193,7 @@ fn check_evaluated(project: &Project, result: &Evaluation, name: &str) -> (usize
                     for (i, vertex) in mesh.vertices.iter().enumerate() {
                         assert_eq!(*vertex, [offset + (i % SIDE) as f64, (i / SIDE) as f64, 0.]);
                     }
-                    for (i, pair) in mesh.triangles.chunks_exact(2).enumerate() {
+                    for (i, pair) in mesh.triangles.as_chunks::<2>().0.iter().enumerate() {
                         let a = (i / (SIDE - 1) * SIDE + i % (SIDE - 1)) as u32;
                         let b = a + 1;
                         let c = a + SIDE as u32;
