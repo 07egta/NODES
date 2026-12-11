@@ -783,7 +783,9 @@ pub fn run_list(
                 return Err("割合は 0〜1 にしてください。".into());
             }
             v.sort_by(f64::total_cmp);
-            let cut = (v.len() as f64 * factor / 2.).round() as usize;
+            // Each cut removes a pair. Odd lists cannot remove their center
+            // while taking the same number from both ends.
+            let cut = ((v.len() as f64 * factor / 2.).round() as usize).min(v.len() / 2);
             if v.is_empty() {
                 return Ok(Vec::new());
             }
