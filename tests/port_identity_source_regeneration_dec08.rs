@@ -32,8 +32,7 @@ fn numbers(doc: &PortProject, endpoints: &[PortRef]) -> Vec<Vec<f64>> {
 fn vector_bake_and_unbake_regenerate_values_without_reassigning_output_ids() {
     let mut graph = Graph::default();
     let vector = graph.add(NodeKind::ConstructVector, [0., 0.]).unwrap();
-    let sinks = [0., 200., 400.]
-        .map(|y| graph.add(NodeKind::Reroute, [400., y]).unwrap());
+    let sinks = [0., 200., 400.].map(|y| graph.add(NodeKind::Reroute, [400., y]).unwrap());
     let set_live = |graph: &mut Graph, values: [f64; 3]| {
         let node = graph.node_mut(vector).unwrap();
         for (axis, value) in ["x", "y", "z"].into_iter().zip(values) {
@@ -91,7 +90,9 @@ fn frozen_dispatch_refuses_named_gestures_without_aliasing_the_primary() {
         )]),
     };
     graph.bake_node(dispatch, &values(&[97.])).unwrap();
-    graph.bake_node(list, &values(&[11., 23., 37., 53.])).unwrap();
+    graph
+        .bake_node(list, &values(&[11., 23., 37., 53.]))
+        .unwrap();
     graph.bake_node(pattern, &values(&[1., 0.])).unwrap();
     let project = Project::new("frozen Dispatch", graph);
     let mut doc = PortProject::from_legacy(project).unwrap();
@@ -132,7 +133,8 @@ fn frozen_dispatch_refuses_named_gestures_without_aliasing_the_primary() {
     // Regenerate the actual authored source, retaining its NodeId. A fresh
     // session must expose the original named IDs, never new row indices.
     doc.project.graph.unbake_node(dispatch).unwrap();
-    doc.connect(PortRef::primary(list), dispatch, "list").unwrap();
+    doc.connect(PortRef::primary(list), dispatch, "list")
+        .unwrap();
     doc.connect(PortRef::primary(pattern), dispatch, "pattern")
         .unwrap();
     session.reopen_tagged(&doc.encode().unwrap()).unwrap();
@@ -148,13 +150,19 @@ fn frozen_dispatch_refuses_named_gestures_without_aliasing_the_primary() {
     let named_endpoints = [a, b, PortRef::primary(a_sink), PortRef::primary(b_sink)];
     assert_eq!(
         numbers(&reopened, &named_endpoints),
-        vec![vec![11., 37.], vec![23., 53.], vec![11., 37.], vec![23., 53.]]
+        vec![
+            vec![11., 37.],
+            vec![23., 53.],
+            vec![11., 37.],
+            vec![23., 53.]
+        ]
     );
     for (source, sink) in [(primary, primary_sink), (a, a_sink), (b, b_sink)] {
         assert!(
-            reopened.wires.iter().any(|wire| {
-                wire.from == source && wire.to == sink && wire.input == "value"
-            })
+            reopened
+                .wires
+                .iter()
+                .any(|wire| { wire.from == source && wire.to == sink && wire.input == "value" })
         );
     }
 }
