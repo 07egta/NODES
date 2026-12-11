@@ -58,9 +58,11 @@ fn fixture(workload: Workload, count: usize, raster: bool) -> (Viewport, Vec<Que
         perspective: false,
         distance: 100.0,
     };
-    let mut view = Viewport::default();
-    view.show_grid = false;
-    view.accurate_depth = raster;
+    let mut view = Viewport {
+        show_grid: false,
+        accurate_depth: raster,
+        ..Default::default()
+    };
     let cells = if matches!(workload, Workload::DenseMeshLayers) {
         assert_eq!(count & 1, 0);
         count / 2
@@ -252,7 +254,9 @@ fn stock_viewport_pick_latency_baseline() {
         std::thread::available_parallelism(),
         cfg!(debug_assertions),
     );
-    assert!(!cfg!(debug_assertions), "run with --release");
+    const {
+        assert!(!cfg!(debug_assertions), "run with --release");
+    }
     let mut timer: Vec<_> = (0..2048)
         .map(|_| {
             let start = Instant::now();
