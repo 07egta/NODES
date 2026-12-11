@@ -1,6 +1,6 @@
-use nodes::data_tree::{self, Tree};
+use nodes::data_tree;
 use nodes::data_tree_nodes::run_tree;
-use nodes::model::{Graph, NodeKind, Value};
+use nodes::model::{Graph, NodeKind, Tree, Value};
 
 fn numbers(branches: &[(&[u32], &[f64])]) -> Tree {
     Tree {
