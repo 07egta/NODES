@@ -348,8 +348,8 @@ fn mixed_diamond_performance() {
         const SAMPLES: usize = 7;
         let _ = sample(count);
         let mut samples = [[0.; SAMPLES]; 5];
-        for index in 0..SAMPLES {
-            for (phase, elapsed) in sample(count).into_iter().enumerate() {
+        for (index, phases) in (0..SAMPLES).map(|_| sample(count)).enumerate() {
+            for (phase, elapsed) in phases.into_iter().enumerate() {
                 samples[phase][index] = elapsed;
             }
         }
