@@ -102,9 +102,11 @@ pub fn graph_edit(data: &[u8]) {
     graph.add(NodeKind::Number, [0.; 2]).unwrap();
     graph.add(NodeKind::Add, [200., 0.]).unwrap();
     // Bounded stateful transactions, with some deliberate bad IDs, ports and floats.
-    for (index, batch) in data.chunks_exact(12).take(32).enumerate() {
+    for (index, batch) in data.as_chunks::<12>().0.iter().take(32).enumerate() {
         let edits = batch
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .enumerate()
             .map(|(slot, b)| {
                 let node = (b[1] % 8).to_string();
@@ -147,7 +149,7 @@ pub fn graph_edit(data: &[u8]) {
 
 pub fn data_tree(data: &[u8]) {
     let mut tree = Tree::default();
-    for b in data.chunks_exact(5).take(64) {
+    for b in data.as_chunks::<5>().0.iter().take(64) {
         let depth = usize::from(b[0] % 35);
         let index = if b[1] == 255 {
             u32::MAX
