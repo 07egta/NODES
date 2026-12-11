@@ -28,8 +28,14 @@ fn title_uses_font_width_and_reserves_controls_at_each_zoom() {
         ("点の作成", false),
         ("Construct Point", false),
         ("iiiiiiiiiiiiiiiiiiiiiiii", false),
-        ("非常に長い日本語ノード名を省略表示するための確認用タイトル", true),
-        ("ExtremelyLongUnbrokenEnglishNodeNameForWidthRegression", true),
+        (
+            "非常に長い日本語ノード名を省略表示するための確認用タイトル",
+            true,
+        ),
+        (
+            "ExtremelyLongUnbrokenEnglishNodeNameForWidthRegression",
+            true,
+        ),
         ("短い\n名前", false),
     ] {
         for zoom in [0.5, 1., 1.5] {
@@ -50,12 +56,7 @@ fn title_uses_font_width_and_reserves_controls_at_each_zoom() {
                 let output = render(&ctx, &mut canvas, &mut project, time, vec![]);
                 let node = project.graph.node(id).unwrap();
                 assert_eq!(node.name, name);
-                let pos = to_screen(
-                    node.position,
-                    canvas.last_rect.unwrap(),
-                    project.pan,
-                    zoom,
-                );
+                let pos = to_screen(node.position, canvas.last_rect.unwrap(), project.pan, zoom);
                 let display = name.replace(['\r', '\n'], " ");
                 let (clip, galley) = output
                     .shapes
