@@ -171,7 +171,9 @@ fn read_ply_axis_fixture(bytes: &[u8]) -> Mesh {
     let data = &bytes[end..];
     assert_eq!(data.len(), 4 * 24 + 4 * 13);
     let vertices = data[..96]
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .map(|record| {
             std::array::from_fn(|axis| {
                 let start = axis * 8;
@@ -180,7 +182,9 @@ fn read_ply_axis_fixture(bytes: &[u8]) -> Mesh {
         })
         .collect();
     let triangles = data[96..]
-        .chunks_exact(13)
+        .as_chunks::<13>()
+        .0
+        .iter()
         .map(|record| {
             assert_eq!(record[0], 3);
             std::array::from_fn(|axis| {
