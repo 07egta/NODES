@@ -36,10 +36,7 @@ fn assert_evaluates(project: &Project, evaluator: &mut Evaluator, cycle: usize, 
         "cycle {cycle} {stage}: missing output"
     );
     for (id, value) in &result.outputs {
-        assert!(
-            value.is_ok(),
-            "cycle {cycle} {stage}: node {id}: {value:?}"
-        );
+        assert!(value.is_ok(), "cycle {cycle} {stage}: node {id}: {value:?}");
     }
 }
 
@@ -53,10 +50,7 @@ fn repeated_project_switch_create_delete_and_undo_redo() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp = env::temp_dir().join(format!(
-        "nodes-lifecycle-{}-{unique}",
-        std::process::id()
-    ));
+    let temp = env::temp_dir().join(format!("nodes-lifecycle-{}-{unique}", std::process::id()));
     fs::create_dir(&temp).expect("isolated lifecycle workspace");
     let path = temp.join("active.morph");
     let started = Instant::now();
