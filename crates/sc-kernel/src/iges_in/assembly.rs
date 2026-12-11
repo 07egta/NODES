@@ -197,8 +197,13 @@ impl Assembly {
             products.insert(seq, (pd, rep));
         }
         if made == 0 {
-            let why = t.warnings.first().map(String::as_str).unwrap_or("no solids or trimmed surfaces");
-            return Err(format!("IGES import: nothing to read ({why})"));
+            // A file whose geometry was skipped with a diagnostic is an explicit
+            // unsupported import, not an empty parse. Return the warnings so the
+            // caller can distinguish it from a file with nothing to read.
+            if !t.warnings.is_empty() {
+                return Ok(());
+            }
+            return Err("IGES import: nothing to read (no solids or trimmed surfaces)".into());
         }
         for group in std::iter::once(None).chain(self.groups.iter().map(Some)) {
             let parent = group.map(|g| g.seq).unwrap_or(0);
