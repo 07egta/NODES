@@ -677,8 +677,7 @@ impl Project {
         for mut object in originals {
             engine::cancelled(cancel)?;
             let id = ObjectId(candidate.cad_scene.next_id);
-            candidate.cad_scene.next_id =
-                id.0.checked_add(1).ok_or("CAD ID が上限です。")?;
+            candidate.cad_scene.next_id = id.0.checked_add(1).ok_or("CAD ID が上限です。")?;
             object.id = id;
             object.source = None;
             object.revision = 0;

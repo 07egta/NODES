@@ -1,7 +1,7 @@
 //! CAD clipboard operation regression fixtures on the independent scene.
 //! These intentionally do not exercise node clipboard or Panel text editing.
 use nodes::cad_clipboard::{CadClipboard, paste_and_select};
-use nodes::cad_scene::{CadMetadata, ObjectId, IDENTITY_TRANSFORM};
+use nodes::cad_scene::{CadMetadata, IDENTITY_TRANSFORM, ObjectId};
 use nodes::model::{Graph, Mesh, Value};
 use nodes::persistence::{self, History, Project};
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,16 +66,36 @@ fn multi_shape_snapshot_retains_geometry_attributes_and_selection() {
     // Returned allocation is in the Copy order, not sorted source ID order.
     let new_b = new_ids[0];
     let new_a = new_ids[1];
-    assert_eq!(p.cad_scene.get(new_b).unwrap().metadata(), copied_source_b.metadata());
-    assert_eq!(p.cad_scene.get(new_a).unwrap().metadata(), copied_source_a.metadata());
-    assert_eq!(p.cad_scene.get(new_b).unwrap().transform(), copied_source_b.transform());
-    assert_eq!(p.cad_scene.get(new_a).unwrap().transform(), copied_source_a.transform());
     assert_eq!(
-        p.cad_scene.get(new_b).unwrap().local_value(&|| false).unwrap(),
+        p.cad_scene.get(new_b).unwrap().metadata(),
+        copied_source_b.metadata()
+    );
+    assert_eq!(
+        p.cad_scene.get(new_a).unwrap().metadata(),
+        copied_source_a.metadata()
+    );
+    assert_eq!(
+        p.cad_scene.get(new_b).unwrap().transform(),
+        copied_source_b.transform()
+    );
+    assert_eq!(
+        p.cad_scene.get(new_a).unwrap().transform(),
+        copied_source_a.transform()
+    );
+    assert_eq!(
+        p.cad_scene
+            .get(new_b)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
         copied_source_b.local_value(&|| false).unwrap()
     );
     assert_eq!(
-        p.cad_scene.get(new_a).unwrap().local_value(&|| false).unwrap(),
+        p.cad_scene
+            .get(new_a)
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
         copied_source_a.local_value(&|| false).unwrap()
     );
     assert_eq!(p.cad_scene.get(a), previous.cad_scene.get(a));
@@ -84,8 +104,8 @@ fn multi_shape_snapshot_retains_geometry_attributes_and_selection() {
     assert!(history.undo(&mut p));
     assert_eq!(p.cad_scene.objects(), previous.cad_scene.objects());
     assert!(history.redo(&mut p));
-    let reopened = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap())
-        .unwrap();
+    let reopened =
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
     assert_eq!(reopened, p);
 }
 
@@ -99,17 +119,28 @@ fn copy_is_snapshot_not_live_source_and_paste_is_independent() {
     let mut selected = BTreeSet::from([a]);
     paste_and_select(&clipboard, &mut p, &mut selected, &|| false).unwrap();
     let copied: Vec<_> = selected.iter().copied().collect();
-    assert_eq!(p.cad_scene.get(copied[0]).unwrap().metadata(), &old_metadata);
     assert_eq!(
-        p.cad_scene.get(copied[0]).unwrap().local_value(&|| false).unwrap(),
+        p.cad_scene.get(copied[0]).unwrap().metadata(),
+        &old_metadata
+    );
+    assert_eq!(
+        p.cad_scene
+            .get(copied[0])
+            .unwrap()
+            .local_value(&|| false)
+            .unwrap(),
         sample(2.)
     );
     assert_eq!(
         p.cad_scene.get(copied[1]).unwrap().metadata().name,
         "複数形状 B"
     );
-    p.cad_replace_geometry(copied[0], &sample(101.), &|| false).unwrap();
-    assert_eq!(p.cad_scene.get(a).unwrap().local_value(&|| false).unwrap(), sample(99.));
+    p.cad_replace_geometry(copied[0], &sample(101.), &|| false)
+        .unwrap();
+    assert_eq!(
+        p.cad_scene.get(a).unwrap().local_value(&|| false).unwrap(),
+        sample(99.)
+    );
 }
 
 #[test]

@@ -484,7 +484,9 @@ fn duplicate_retains_exact_shape_metadata_and_placement_without_links() {
 fn manually_changed_reference_has_no_impossible_refresh_dependency() {
     let mut p = project();
     let upstream = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
-    p.graph.bake_node(upstream, &Tree::single(mesh(0.))).unwrap();
+    p.graph
+        .bake_node(upstream, &Tree::single(mesh(0.)))
+        .unwrap();
     let source = p.graph.add(NodeKind::Reroute, [50., 0.]).unwrap();
     p.graph.connect(upstream, source, "value").unwrap();
     let id = p
@@ -579,7 +581,8 @@ fn batch_duplicate_preserves_metadata_edit_isolation_and_single_step_undo() {
 
     p.cad_replace_geometry(copies[1], &mesh(99.), &|| false)
         .unwrap();
-    p.cad_set_metadata(copies[0], CadMetadata::default()).unwrap();
+    p.cad_set_metadata(copies[0], CadMetadata::default())
+        .unwrap();
     p.cad_set_transform(copies[0], IDENTITY_TRANSFORM, &|| false)
         .unwrap();
     assert_eq!(p.cad_scene.get(a), original.cad_scene.get(a));
