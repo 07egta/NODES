@@ -1,6 +1,6 @@
 //! Independent public-kernel regression for #259 and #407.
 //! A shallow conical cap must never be relabelled as a Plane during whole-revolve healing.
-use solidcraft_geom::{Loop2, Plane, Region2, Vec2};
+use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
 use solidcraft_kernel::boolean_checked::has_closed_native_shells;
 use solidcraft_kernel::{Body, measure_volume, revolve_whole};
 use std::f64::consts::TAU;
@@ -15,10 +15,21 @@ fn ring(scale: f64, rise: f64) -> Body {
         ]),
         holes: vec![],
     };
-    revolve_whole(&Plane::XZ, &[region], Vec2::ZERO, Vec2::Y, TAU)
-        .expect("native ring")
-        .pop()
-        .expect("one ring")
+    // Plane::XZ uses -Z as its sketch y axis, so heights above the sketch origin
+    // are world -Z. Flip it to make this fixture's top land above z = 0.
+    revolve_whole(
+        &Plane {
+            y: Vec3::Z,
+            ..Plane::XZ
+        },
+        &[region],
+        Vec2::ZERO,
+        Vec2::Y,
+        TAU,
+    )
+    .expect("native ring")
+    .pop()
+    .expect("one ring")
 }
 
 #[test]
