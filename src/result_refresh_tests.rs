@@ -24,7 +24,10 @@ fn complete_current(test: &mut PreviewTest) -> u64 {
     test.app.in_flight = Some(revision);
     test.app.pending_compute = false;
     assert_eq!(status(test), "更新中（前回の結果）");
-    assert!(test.app.result_trees().is_err(), "old output is not exportable");
+    assert!(
+        test.app.result_trees().is_err(),
+        "old output is not exportable"
+    );
     let evaluation = test.evaluate();
     assert!(!evaluation.cancelled);
     test.complete(evaluation);
@@ -112,8 +115,17 @@ fn healthy_sibling_remains_visible_but_partial_failure_is_not_success() {
         .find(|node| node.kind == NodeKind::Sphere)
         .unwrap()
         .id;
-    let healthy = test.app.project.graph.add(NodeKind::Output, [600., 160.]).unwrap();
-    test.app.project.graph.connect(sphere, healthy, "geometry").unwrap();
+    let healthy = test
+        .app
+        .project
+        .graph
+        .add(NodeKind::Output, [600., 160.])
+        .unwrap();
+    test.app
+        .project
+        .graph
+        .connect(sphere, healthy, "geometry")
+        .unwrap();
     test.app.project.graph.disconnect(test.output, "geometry");
     complete_current(&mut test);
     test.frame(vec![]);
