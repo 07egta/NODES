@@ -2752,7 +2752,11 @@ impl NodesApp {
             );
         }
         if ui
-            .button(if file.is_empty() { "ファイルを選ぶ" } else { "ファイルを変更" })
+            .button(if file.is_empty() {
+                "ファイルを選ぶ"
+            } else {
+                "ファイルを変更"
+            })
             .on_hover_text(hint)
             .clicked()
         {
@@ -5075,9 +5079,10 @@ fn import_path_display(file: &str) -> ImportPathDisplay {
     }
     let path = Path::new(file);
     ImportPathDisplay {
-        name: path
-            .file_name()
-            .map_or_else(|| file.to_owned(), |name| name.to_string_lossy().into_owned()),
+        name: path.file_name().map_or_else(
+            || file.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
         // Only report missing files, not permissions or other metadata errors.
         missing: matches!(path.try_exists(), Ok(false)),
     }
