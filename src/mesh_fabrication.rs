@@ -624,7 +624,11 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
 
 /// Keep the existing full triangle scan and candidate selection; retain the
 /// winning original face index rather than attempting a second search.
-pub fn closest_point_hit(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<MeshClosestHit, String> {
+pub fn closest_point_hit(
+    m: &Mesh,
+    p: P,
+    stop: &dyn Fn() -> bool,
+) -> Result<MeshClosestHit, String> {
     validate_mesh(m, stop)?;
     if !finite_point(p) {
         return Err("無効な点です。".into());

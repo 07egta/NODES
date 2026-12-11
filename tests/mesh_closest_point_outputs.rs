@@ -43,9 +43,8 @@ fn check(
         panic!("expected mesh");
     };
     let vertices = raw.triangles[hit.face_index].map(|i| raw.vertices[i as usize]);
-    let reconstructed = std::array::from_fn(|axis| {
-        (0..3).map(|i| actual_weights[i] * vertices[i][axis]).sum()
-    });
+    let reconstructed =
+        std::array::from_fn(|axis| (0..3).map(|i| actual_weights[i] * vertices[i][axis]).sum());
     point_near(reconstructed, hit.point);
     point_near(closest_point(raw, query, &|| false).unwrap(), hit.point);
     assert_eq!(
@@ -67,14 +66,7 @@ fn face_interior_keeps_original_face_index_and_distance() {
         ],
         vec![[0, 1, 2], [3, 4, 5]],
     );
-    check(
-        &m,
-        [10.5, 1., 3.],
-        [10.5, 1., 0.],
-        1,
-        3.,
-        [0.25, 0.25, 0.5],
-    );
+    check(&m, [10.5, 1., 3.], [10.5, 1., 0.], 1, 3., [0.25, 0.25, 0.5]);
     check(
         &m,
         [0.25, 0.25, 0.],
@@ -91,22 +83,8 @@ fn edge_and_vertex_clamp_with_unsigned_distance() {
         vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]],
         vec![[0, 1, 2]],
     );
-    check(
-        &m,
-        [1., -3., -4.],
-        [1., 0., 0.],
-        0,
-        5.,
-        [0.5, 0.5, 0.],
-    );
-    check(
-        &m,
-        [-3., -4., 12.],
-        [0., 0., 0.],
-        0,
-        13.,
-        [1., 0., 0.],
-    );
+    check(&m, [1., -3., -4.], [1., 0., 0.], 0, 5., [0.5, 0.5, 0.]);
+    check(&m, [-3., -4., 12.], [0., 0., 0.], 0, 13., [1., 0., 0.]);
 }
 
 #[test]
@@ -115,22 +93,8 @@ fn shared_edge_and_vertex_ties_keep_first_face() {
         vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.], [2., 2., 0.]],
         vec![[0, 1, 2], [1, 3, 2]],
     );
-    check(
-        &m,
-        [1., 1., 3.],
-        [1., 1., 0.],
-        0,
-        3.,
-        [0., 0.5, 0.5],
-    );
-    check(
-        &m,
-        [2., 0., 2.],
-        [2., 0., 0.],
-        0,
-        2.,
-        [0., 1., 0.],
-    );
+    check(&m, [1., 1., 3.], [1., 1., 0.], 0, 3., [0., 0.5, 0.5]);
+    check(&m, [2., 0., 2.], [2., 0., 0.], 0, 2., [0., 1., 0.]);
 }
 
 #[test]
