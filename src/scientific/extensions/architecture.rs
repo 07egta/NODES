@@ -86,8 +86,7 @@ fn truss_solution(
     stop: &dyn Fn() -> bool,
 ) -> Result<(Vec<f64>, Mat), String> {
     let nd = coords.len();
-    if nd < 4
-        || nd > 64
+    if !(4..=64).contains(&nd)
         || !nd.is_multiple_of(2)
         || loads.len() != nd
         || members.is_empty()
@@ -104,7 +103,7 @@ fn truss_solution(
     }
     let free: Vec<_> = (0..nd).filter(|&d| !locked[d]).collect();
     let mut k = Mat::zeros(nd, nd);
-    for m in members.chunks_exact(4) {
+    for m in members.as_chunks::<4>().0 {
         cancelled(stop)?;
         let a = integer(m[0], 0, nd / 2 - 1)?;
         let b = integer(m[1], 0, nd / 2 - 1)?;
@@ -200,7 +199,7 @@ fn truss_forces(
         )?;
     }
     // Member axial force = EA/L times projected relative displacement.
-    for member in members.chunks_exact(4) {
+    for member in members.as_chunks::<4>().0 {
         cancelled(stop)?;
         let a = integer(member[0], 0, u.len() / 2 - 1)?;
         let b = integer(member[1], 0, u.len() / 2 - 1)?;

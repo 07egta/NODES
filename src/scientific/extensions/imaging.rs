@@ -88,7 +88,9 @@ fn luminance(rgb: &[f64], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
             ((v + 0.055) / 1.055).powf(2.4)
         }
     };
-    rgb.chunks_exact(3)
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| {
             cancelled(stop)?;
             finite(0.2126 * linear(p[0]) + 0.7152 * linear(p[1]) + 0.0722 * linear(p[2]))

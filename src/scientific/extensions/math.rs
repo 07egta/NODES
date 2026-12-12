@@ -143,7 +143,7 @@ fn build_tape(
     }
     let mut values = initial.to_vec();
     let mut steps = Vec::new();
-    for inst in code.chunks_exact(3) {
+    for inst in code.as_chunks::<3>().0 {
         cancelled(stop)?;
         let op = integer(inst[0], 0, 8)?;
         let a = integer(inst[1], 0, values.len() - 1)?;
