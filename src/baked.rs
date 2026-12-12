@@ -5,7 +5,7 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ（従来どおり）に加え、NURBS 曲線（非周期・らせん以外）、
+//! 対応する値は数値・点・メッシュ（従来どおり）・パス・Null に加え、NURBS 曲線（非周期・らせん以外）、
 //! 厳密な曲面（平面・NURBS（非周期）・円錐台・球・トーラス）、厳密 B-rep（STEP 文字列）、
 //! 多角形の SubD ケージ（格子・T-spline を除く）。ソリッド（閉じた箱）・Gコードは断る。
 //! 旧版は未知の値の種類を読めないため、こうした値を含む作品は旧版で開けない。
@@ -52,6 +52,10 @@ enum ItemJson {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    Path {
+        path: Vec<u32>,
+    },
+    Null,
     /// A NURBS curve (or point list) with the display points it had when fixed.
     Curve {
         curve: CurveJson,
@@ -65,6 +69,38 @@ enum ItemJson {
         step: String,
     },
     /// A plain polygon SubD cage (grid and T-spline cages are refused).
+    Cage {
+        cage: CageJson,
+    },
+}
+
+// Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ItemRef<'a> {
+    Number {
+        value: f64,
+    },
+    Point {
+        point: [f64; 3],
+    },
+    Mesh {
+        vertices: &'a [[f64; 3]],
+        triangles: &'a [[u32; 3]],
+    },
+    Path {
+        path: &'a [u32],
+    },
+    Null,
+    Curve {
+        curve: CurveJson,
+    },
+    Surface {
+        surface: ExactSurface,
+    },
+    Brep {
+        step: String,
+    },
     Cage {
         cage: CageJson,
     },
@@ -130,10 +166,10 @@ fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
-fn encode_item(value: &Value) -> Result<ItemJson, String> {
+fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
     match value {
-        Value::Number(v) if v.is_finite() => Ok(ItemJson::Number { value: *v }),
-        Value::Point(p) if finite(*p) => Ok(ItemJson::Point { point: *p }),
+        Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
+        Value::Point(p) if finite(*p) => Ok(ItemRef::Point { point: *p }),
         Value::Mesh(m) => {
             // Refuse a single oversized mesh before scanning its coordinates.
             // Each JSON triplet plus its separators needs about eight bytes.
@@ -144,18 +180,23 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if !m.vertices.iter().all(|p| finite(*p)) {
                 return Err("メッシュの座標が有限の数値ではありません。".into());
             }
-            Ok(ItemJson::Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
+            Ok(ItemRef::Mesh {
+                vertices: m.vertices.as_slice(),
+                triangles: m.triangles.as_slice(),
             })
         }
-        Value::Curve(c) => encode_curve(c).map(|curve| ItemJson::Curve { curve }),
+        Value::Path(p) => {
+            crate::data_tree::validate_path(p)?;
+            Ok(ItemRef::Path { path: p.as_slice() })
+        }
+        Value::Null => Ok(ItemRef::Null),
+        Value::Curve(c) => encode_curve(c).map(|curve| ItemRef::Curve { curve }),
         Value::Surface(s) => {
             let surface = s
                 .geometry()
                 .exact_form()
                 .map_err(|_| "この曲面は値として固定できません。".to_string())?;
-            Ok(ItemJson::Surface { surface })
+            Ok(ItemRef::Surface { surface })
         }
         Value::Brep(b) => {
             // STEP keeps the NURBS faces exactly; the stored string must fit the limit.
@@ -164,11 +205,11 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if step.len() > MAX_BAKED_BYTES {
                 return Err(size_error(step.len()));
             }
-            Ok(ItemJson::Brep { step })
+            Ok(ItemRef::Brep { step })
         }
-        Value::Cage(c) => encode_cage(c).map(|cage| ItemJson::Cage { cage }),
+        Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・パス・Null・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -239,6 +280,11 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             vertices,
             triangles,
         })),
+        ItemJson::Path { path } => {
+            crate::data_tree::validate_path(&path)?;
+            Value::Path(path)
+        }
+        ItemJson::Null => Value::Null,
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;

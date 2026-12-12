@@ -3,9 +3,8 @@
 use nodes::data_tree as dt;
 use nodes::data_tree::{ItemMatches, MATCH_PARAM, MatchMode, PORT_PREFIX, Slot};
 use nodes::engine::Evaluator;
-use nodes::gh_sets::run_list;
 use nodes::model::{Graph, MAX_ITEMS, NodeId, NodeKind, Tree, Value};
-use nodes::persistence::{self, History, Project, decode_project};
+use nodes::persistence::{self, History, Project};
 
 fn numbers(branches: &[(&[u32], &[f64])]) -> Tree {
     Tree {
@@ -639,6 +638,160 @@ fn cancellation_discards_ordinal_output_and_can_resume_with_the_same_evaluator()
     let output = resumed.outputs[&cross].as_ref().unwrap();
     assert_eq!(output.branches[&vec![2]], vec![Value::Number(2.)]);
     assert_eq!(output.branches[&vec![3]], vec![Value::Number(2.); 64 * 64]);
+}
+
+fn eval_result(graph: &Graph, id: u64) -> Result<Tree, String> {
+    Evaluator::default()
+        .evaluate(graph, &|| false)
+        .outputs
+        .remove(&id)
+        .unwrap()
+}
+
+fn wire_one(graph: &mut Graph, kind: NodeKind, source: NodeId, key: &str) -> NodeId {
+    let id = graph.add(kind, [0., 0.]).unwrap();
+    graph.connect(source, id, key).unwrap();
+    id
+}
+
+fn items(branches: &[(&[u32], Vec<Value>)]) -> Tree {
+    Tree {
+        branches: branches
+            .iter()
+            .map(|(path, values)| (path.to_vec(), values.clone()))
+            .collect(),
+    }
+}
+
+#[test]
+fn path_and_null_nodes_match_ordinal_branches_and_round_trip() {
+    let mut graph = Graph::default();
+    let indices = numbers(&[(&[0], &[1., 2.]), (&[1], &[]), (&[2], &[3.])]);
+    let source = baked_number(&mut graph, &indices);
+    let built = wire_one(&mut graph, NodeKind::ConstructPath, source, "tree");
+    assert_eq!(
+        eval_result(&graph, built),
+        Ok(items(&[
+            (&[0], vec![Value::Path(vec![1, 2])]),
+            (&[1], vec![]),
+            (&[2], vec![Value::Path(vec![3])]),
+        ]))
+    );
+    let negative = baked_number(&mut graph, &numbers(&[(&[0], &[-1.])]));
+    let bad = wire_one(&mut graph, NodeKind::ConstructPath, negative, "tree");
+    assert!(eval_result(&graph, bad).is_err());
+    let fractional = baked_number(&mut graph, &numbers(&[(&[0], &[1.5])]));
+    let bad = wire_one(&mut graph, NodeKind::ConstructPath, fractional, "tree");
+    assert!(eval_result(&graph, bad).is_err());
+    let too_deep = baked_number(&mut graph, &numbers(&[(&[0], &[1.; 33])]));
+    let bad = wire_one(&mut graph, NodeKind::ConstructPath, too_deep, "tree");
+    assert!(eval_result(&graph, bad).is_err());
+
+    let mixed = baked_number(
+        &mut graph,
+        &items(&[
+            (&[0], vec![Value::Path(vec![1]), Value::Null]),
+            (&[1], vec![Value::Null]),
+        ]),
+    );
+    let flags = wire_one(&mut graph, NodeKind::IsNull, mixed, "tree");
+    assert_eq!(
+        eval_result(&graph, flags),
+        Ok(numbers(&[(&[0], &[0., 1.]), (&[1], &[1.])]))
+    );
+
+    let replacement = baked_number(&mut graph, &numbers(&[(&[0], &[9.]), (&[1], &[8., 7.])]));
+    let replace = graph.add(NodeKind::ReplaceNull, [0., 0.]).unwrap();
+    graph.connect(mixed, replace, "tree").unwrap();
+    graph.connect(replacement, replace, "replacement").unwrap();
+    assert_eq!(
+        eval_result(&graph, replace),
+        Ok(items(&[
+            (&[0], vec![Value::Path(vec![1]), Value::Number(9.)]),
+            (&[1], vec![Value::Number(8.)]),
+        ]))
+    );
+    let null_only = baked_number(&mut graph, &items(&[(&[0], vec![Value::Null])]));
+    let replace_null = graph.add(NodeKind::ReplaceNull, [0., 0.]).unwrap();
+    graph.connect(mixed, replace_null, "tree").unwrap();
+    graph
+        .connect(null_only, replace_null, "replacement")
+        .unwrap();
+    assert!(eval_result(&graph, replace_null).is_err());
+
+    let left = baked_number(
+        &mut graph,
+        &items(&[
+            (&[0], vec![Value::Path(vec![1, 2])]),
+            (&[1], vec![Value::Path(vec![3])]),
+        ]),
+    );
+    let right = baked_number(
+        &mut graph,
+        &items(&[
+            (&[0], vec![Value::Path(vec![1, 2])]),
+            (&[1], vec![Value::Path(vec![4])]),
+        ]),
+    );
+    let compare = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
+    graph.connect(left, compare, "a").unwrap();
+    graph.connect(right, compare, "b").unwrap();
+    assert_eq!(
+        eval_result(&graph, compare),
+        Ok(numbers(&[(&[0], &[1.]), (&[1], &[0.])]))
+    );
+    let with_null = baked_number(&mut graph, &items(&[(&[0], vec![Value::Null])]));
+    let compare_null = graph.add(NodeKind::PathCompare, [0., 0.]).unwrap();
+    graph.connect(with_null, compare_null, "a").unwrap();
+    graph.connect(right, compare_null, "b").unwrap();
+    assert!(eval_result(&graph, compare_null).is_err());
+
+    let data = numbers(&[(&[0], &[1.]), (&[1], &[2.]), (&[2], &[3.])]);
+    let data_source = baked_number(&mut graph, &data);
+    let new_paths = baked_number(
+        &mut graph,
+        &items(&[
+            (&[0], vec![Value::Path(vec![7])]),
+            (&[1], vec![Value::Path(vec![8])]),
+        ]),
+    );
+    let renamed = graph.add(NodeKind::ReplacePaths, [0., 0.]).unwrap();
+    graph.connect(data_source, renamed, "tree").unwrap();
+    graph.connect(new_paths, renamed, "paths").unwrap();
+    assert_eq!(
+        eval_result(&graph, renamed),
+        Ok(numbers(&[(&[7], &[1.]), (&[8], &[2., 3.])]))
+    );
+
+    let null_node = graph.add(NodeKind::NullValue, [0., 0.]).unwrap();
+    assert_eq!(
+        eval_result(&graph, null_node),
+        Ok(items(&[(&[0], vec![Value::Null])]))
+    );
+    assert!(graph.connect(null_node, flags, "tree").is_ok());
+    let extrude = graph.add(NodeKind::Extrude, [0., 0.]).unwrap();
+    assert!(graph.connect(null_node, extrude, "curve").is_err());
+}
+
+#[test]
+fn baked_path_and_null_values_survive_project_save_and_load() {
+    let mut graph = Graph::default();
+    let stored = baked_number(
+        &mut graph,
+        &items(&[(&[0, 4], vec![Value::Path(vec![2, 9]), Value::Null])]),
+    );
+    let original = Project::new("パスと Null", graph);
+    let bytes = serde_json::to_vec(&original).unwrap();
+    let decoded: Project = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, original);
+    decoded.validate().unwrap();
+    assert_eq!(
+        eval_result(&decoded.graph, stored),
+        Ok(items(&[(
+            &[0, 4],
+            vec![Value::Path(vec![2, 9]), Value::Null]
+        )]))
+    );
 }
 
 fn bake(graph: &mut Graph, tree: Tree) -> NodeId {

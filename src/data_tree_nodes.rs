@@ -266,6 +266,58 @@ node!(
     DataType::Any
 );
 
+node!(
+    NULL_VALUE,
+    "Null",
+    "Null（値がないこと）を 1 つ出します。データのない空の枝とは別物です。",
+    "null empty nothing 空 ヌル 値なし",
+    &[],
+    DataType::Null
+);
+node!(
+    CONSTRUCT_PATH,
+    "パスを作る",
+    "各枝の整数（0 以上）を順に並べ、1 つのパスにします。番号は 1 から 32 個までです。空の枝は空のままです。",
+    "construct path make パス 作る 番号",
+    &[TREE],
+    DataType::Path
+);
+node!(
+    PATH_COMPARE,
+    "パスを比べる",
+    "2 つのパスを同じ位置どうしで比べ、同じなら 1、違えば 0 を出します。枝の対応はデータ照合の規則に従います。",
+    "path compare equal パス 比較 同じ",
+    &[
+        g("a", "パス A", DataType::Path),
+        g("b", "パス B", DataType::Path)
+    ],
+    DataType::Number
+);
+node!(
+    IS_NULL,
+    "Null を判定",
+    "各データが Null なら 1、そうでなければ 0 を出します。枝の形はそのまま残ります。",
+    "is null empty 判定 Null 空",
+    &[TREE],
+    DataType::Number
+);
+node!(
+    REPLACE_NULL,
+    "Null を置換",
+    "Null のデータを、置換用ツリーの同じ枝・同じ位置のデータに置き換えます。置換用の枝が足りない場合は最後の枝を使います。",
+    "replace null empty 置換 Null",
+    &[TREE, g("replacement", "置換するデータ", DataType::Any)],
+    DataType::Any
+);
+node!(
+    REPLACE_PATHS,
+    "パスを置き換える",
+    "各枝のパスを、置換用パスの同じ順番の枝の最初のパスに変えます。同じパスになった枝は順番どおりに連結します。",
+    "replace paths path 置換 パス",
+    &[TREE, g("paths", "置き換えるパス", DataType::Path)],
+    DataType::Any
+);
+
 pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
     use NodeKind::*;
     Some(match kind {
@@ -292,6 +344,12 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         MemberIndex => &MEMBER,
         RandomReduce => &REDUCE,
         Jitter => &JITTER,
+        NullValue => &NULL_VALUE,
+        ConstructPath => &CONSTRUCT_PATH,
+        PathCompare => &PATH_COMPARE,
+        IsNull => &IS_NULL,
+        ReplaceNull => &REPLACE_NULL,
+        ReplacePaths => &REPLACE_PATHS,
         _ => return None,
     })
 }
@@ -312,6 +370,12 @@ pub fn is_tree_kind(kind: NodeKind) -> bool {
             | TreeBranch
             | TreeItem
             | TreeStatistics
+            | NullValue
+            | ConstructPath
+            | PathCompare
+            | IsNull
+            | ReplaceNull
+            | ReplacePaths
     )
 }
 pub fn is_list_kind(kind: NodeKind) -> bool {
@@ -417,6 +481,9 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
             validate_port(spec, values)?;
         }
     }
+    if node.kind == NullValue {
+        return Ok(Tree::single(Value::Null));
+    }
     let t = inputs.first().ok_or("ツリーがありません。")?;
     let result = match node.kind {
         SimplifyTree => dt::simplify(t),
@@ -468,11 +535,138 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
                 .map(|(p, n)| (p, vec![Value::Number(n as f64)]))
                 .collect(),
         }),
+        ConstructPath => construct_paths(t, cancel),
+        IsNull => null_flags(t, cancel),
+        PathCompare => compare_paths(inputs, cancel),
+        ReplaceNull => replace_nulls(inputs, cancel),
+        ReplacePaths => replace_paths(
+            t,
+            inputs.get(1).ok_or("置き換えるパスがありません。")?,
+            cancel,
+        ),
         _ => Err("ツリーノードではありません。".into()),
     }?;
     cancelled(cancel)?;
     dt::validate_topology(&result)?;
     Ok(result)
+}
+
+/// One item as a path index: a whole number from 0 to `i32::MAX`.
+fn path_index(value: &Value) -> Result<u32, String> {
+    match value {
+        Value::Number(v) if v.fract() == 0. && (0. ..=i32::MAX as f64).contains(v) => Ok(*v as u32),
+        _ => Err("パスの番号は 0 以上の整数にしてください。".into()),
+    }
+}
+
+fn path_of(value: &Value) -> Result<&[u32], String> {
+    match value {
+        Value::Path(p) => Ok(p.as_slice()),
+        _ => Err("パスではないデータがあります。".into()),
+    }
+}
+
+fn construct_paths(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for (path, values) in &tree.branches {
+        cancelled(cancel)?;
+        if values.is_empty() {
+            out.branches.insert(path.clone(), Vec::new());
+            continue;
+        }
+        let indices = values
+            .iter()
+            .map(path_index)
+            .collect::<Result<Vec<u32>, String>>()?;
+        dt::validate_path(&indices)?;
+        out.branches
+            .insert(path.clone(), vec![Value::Path(indices)]);
+    }
+    Ok(out)
+}
+
+fn null_flags(tree: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for (path, values) in &tree.branches {
+        cancelled(cancel)?;
+        let flags: Vec<Value> = values
+            .iter()
+            .map(|v| Value::Number(if matches!(v, Value::Null) { 1. } else { 0. }))
+            .collect();
+        out.branches.insert(path.clone(), flags);
+    }
+    Ok(out)
+}
+
+fn compare_paths(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for m in dt::match_branches(inputs)? {
+        cancelled(cancel)?;
+        let pairs = dt::ItemMatches::new(&m.lists, dt::MatchMode::Longest, MAX_ITEMS)?;
+        let mut flags = Vec::new();
+        for pair in pairs {
+            cancelled(cancel)?;
+            let (Some(a), Some(b)) = (pair.first().copied(), pair.get(1).copied()) else {
+                return Err("比べるデータが揃っていません。".into());
+            };
+            let same = path_of(a)? == path_of(b)?;
+            flags.push(Value::Number(if same { 1. } else { 0. }));
+        }
+        out.branches.insert(m.path, flags);
+    }
+    Ok(out)
+}
+
+fn replace_nulls(inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let mut out = Tree::default();
+    for m in dt::match_branches(inputs)? {
+        cancelled(cancel)?;
+        let own = m.lists.first().copied().unwrap_or_default();
+        let other = m.lists.get(1).copied().unwrap_or_default();
+        let mut items = Vec::with_capacity(own.len());
+        for (j, value) in own.iter().enumerate() {
+            cancelled(cancel)?;
+            if !matches!(value, Value::Null) {
+                items.push(value.clone());
+                continue;
+            }
+            let partner = other
+                .get(j)
+                .or_else(|| other.last())
+                .ok_or("置き換えるデータがありません。")?;
+            if matches!(partner, Value::Null) {
+                return Err("置き換えるデータも Null です。".into());
+            }
+            items.push(partner.clone());
+        }
+        out.branches.insert(m.path, items);
+    }
+    Ok(out)
+}
+
+fn replace_paths(tree: &Tree, paths: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let partners: Vec<&[Value]> = paths.branches.values().map(Vec::as_slice).collect();
+    let last = partners.last().copied();
+    let mut out = Tree::default();
+    for (i, (_, values)) in tree.branches.iter().enumerate() {
+        cancelled(cancel)?;
+        let partner = partners
+            .get(i)
+            .copied()
+            .or(last)
+            .ok_or("置き換えるパスがありません。")?;
+        let new_path = match partner.first() {
+            Some(Value::Path(p)) => p.clone(),
+            Some(_) => return Err("置き換えるデータはパスにしてください。".into()),
+            None => return Err("置き換えるパスがありません。".into()),
+        };
+        dt::validate_path(&new_path)?;
+        out.branches
+            .entry(new_path)
+            .or_default()
+            .extend(values.iter().cloned());
+    }
+    Ok(out)
 }
 
 fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {

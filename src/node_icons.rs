@@ -3079,6 +3079,51 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::NullValue,
+        &[
+            Part::Ring([0.5, 0.5, 0.34]),
+            Part::Line(&[[0.24, 0.76], [0.76, 0.24]]),
+        ],
+    ),
+    (
+        NodeKind::ConstructPath,
+        &[
+            Part::Line(&[[0.15, 0.3], [0.5, 0.5], [0.85, 0.7]]),
+            Part::Dot([0.15, 0.3]),
+            Part::Dot([0.5, 0.5]),
+            Part::Dot([0.85, 0.7]),
+        ],
+    ),
+    (
+        NodeKind::PathCompare,
+        &[
+            Part::Line(&[[0.12, 0.36], [0.88, 0.36]]),
+            Part::Line(&[[0.12, 0.64], [0.88, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::IsNull,
+        &[
+            Part::Ring([0.5, 0.5, 0.34]),
+            Part::Line(&[[0.3, 0.5], [0.45, 0.66], [0.72, 0.36]]),
+        ],
+    ),
+    (
+        NodeKind::ReplaceNull,
+        &[
+            Part::Ring([0.4, 0.5, 0.2]),
+            Part::Line(&[[0.66, 0.5], [0.9, 0.5]]),
+            Part::Line(&[[0.82, 0.42], [0.9, 0.5], [0.82, 0.58]]),
+        ],
+    ),
+    (
+        NodeKind::ReplacePaths,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.45, 0.3], [0.45, 0.7], [0.8, 0.7]]),
+            Part::Line(&[[0.72, 0.62], [0.8, 0.7], [0.72, 0.78]]),
+        ],
+    ),
+    (
         NodeKind::ExactTrimByFace,
         &[
             // A sheet, a cut across it, and the point that picks the kept side.

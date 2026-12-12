@@ -138,6 +138,8 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
                         (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
                         (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
                         (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        (Value::Path(a), Value::Path(b)) => a == b,
+                        (Value::Null, Value::Null) => true,
                         _ => false,
                     })
             })
@@ -1157,6 +1159,7 @@ pub(crate) fn checked_tree(tree: Tree, cancel: &dyn Fn() -> bool) -> Result<Tree
                 return Err("曲線の座標または大きさが無効です。".into());
             }
             Value::Mesh(m) => validate_mesh(m, cancel)?,
+            Value::Path(p) => dt::validate_path(p)?,
             _ => {}
         }
     }
@@ -1867,7 +1870,9 @@ pub(crate) fn map_shape(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
+        Value::Gcode(_) | Value::Path(_) | Value::Null => {
+            Err("点・曲線・メッシュのいずれかを接続してください。".into())
+        }
     }
 }
 pub(crate) fn map_affine_shape(

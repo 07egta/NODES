@@ -28,6 +28,10 @@ pub enum DataType {
     Cage,
     /// A G-code job (printer, settings, toolpaths). See `gcode_job.rs`.
     Gcode,
+    /// A data-tree branch path as one item (`Value::Path`). See `data_tree_nodes`.
+    Path,
+    /// The explicit null item (`Value::Null`), distinct from an empty branch.
+    Null,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -44,6 +48,8 @@ impl DataType {
             Self::Brep => "厳密 B-rep",
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
+            Self::Path => "パス",
+            Self::Null => "Null",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1017,6 +1023,13 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Path and Null values, appended.
+    NullValue,
+    ConstructPath,
+    PathCompare,
+    IsNull,
+    ReplaceNull,
+    ReplacePaths,
     // Quaternion and coordinate adapters, appended.
     QuaternionCoefficients,
     QuaternionAxisAngle,
@@ -1911,6 +1924,12 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::NullValue,
+            Self::ConstructPath,
+            Self::PathCompare,
+            Self::IsNull,
+            Self::ReplaceNull,
+            Self::ReplacePaths,
             Self::QuaternionCoefficients,
             Self::QuaternionAxisAngle,
             Self::QuaternionYawPitchRoll,
@@ -3223,6 +3242,10 @@ pub enum Value {
     /// SubD / T-spline control cage.
     Cage(Arc<crate::subd::Cage>),
     Gcode(Arc<crate::gcode_job::GcodeJob>),
+    /// A branch path (indices, 1 to 32 entries) carried as one data item.
+    Path(Vec<u32>),
+    /// An explicit null item. An empty branch is not a null.
+    Null,
 }
 impl Value {
     pub fn kind(&self) -> DataType {
@@ -3236,11 +3259,14 @@ impl Value {
             Self::Brep(_) => DataType::Brep,
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
+            Self::Path(_) => DataType::Path,
+            Self::Null => DataType::Null,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Null => 1,
+            Self::Path(p) => p.len().max(1),
             Self::Curve(c) => c
                 .points
                 .len()
