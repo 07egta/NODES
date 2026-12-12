@@ -268,3 +268,96 @@ mod prefix_sum_graph {
         assert!(polls.get() >= 12);
     }
 }
+
+/// Deterministic xorshift stream: every randomized case replays from the same seed.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next_u64(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next_u64() % bound
+    }
+}
+
+fn shuffle<T>(rng: &mut Seeded, items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let j = rng.below(i as u64 + 1) as usize;
+        items.swap(i, j);
+    }
+}
+
+#[test]
+fn seeded_integer_sums_equal_the_exact_oracle_in_any_order() {
+    let mut rng = Seeded(0x9E37_79B9_7F4A_7C15);
+    for case in 0..256 {
+        let len = rng.below(65) as usize;
+        let mut data: Vec<f64> = (0..len)
+            .map(|_| (rng.below(2_000_001) as i64 - 1_000_000) as f64)
+            .collect();
+        let exact: i64 = data.iter().map(|v| *v as i64).sum();
+        assert_eq!(
+            aggregate(NodeKind::MassAddition, &data).unwrap(),
+            exact as f64,
+            "case {case} in order"
+        );
+        shuffle(&mut rng, &mut data);
+        assert_eq!(
+            aggregate(NodeKind::MassAddition, &data).unwrap(),
+            exact as f64,
+            "case {case} shuffled"
+        );
+    }
+}
+
+#[test]
+fn seeded_cancelling_pairs_leave_only_the_unpaired_term() {
+    let mut rng = Seeded(0xD1B5_4A32_D192_ED03);
+    for case in 0..256 {
+        let mut data = Vec::new();
+        for _ in 0..rng.below(32) {
+            let v = (rng.below(2_000_001) as i64 - 1_000_000) as f64;
+            data.push(v);
+            data.push(-v);
+        }
+        let lone = (rng.below(2_000_001) as i64 - 1_000_000) as f64;
+        data.push(lone);
+        shuffle(&mut rng, &mut data);
+        assert_eq!(
+            aggregate(NodeKind::MassAddition, &data).unwrap(),
+            lone,
+            "case {case}"
+        );
+    }
+}
+
+#[test]
+fn seeded_power_of_two_products_match_the_exact_exponent_sum() {
+    let mut rng = Seeded(0x2545_F491_4F6C_DD1D);
+    for case in 0..256 {
+        let len = rng.below(17) as usize;
+        let mut data = Vec::with_capacity(len);
+        let mut exponent: i32 = 0;
+        let mut negative = false;
+        for _ in 0..len {
+            let e = rng.below(41) as i32 - 20;
+            let sign = if rng.below(2) == 0 { 1.0 } else { -1.0 };
+            negative ^= sign < 0.0;
+            exponent += e;
+            data.push(sign * 2.0_f64.powi(e));
+        }
+        shuffle(&mut rng, &mut data);
+        let sign = if negative { -1.0 } else { 1.0 };
+        let expected = sign * 2.0_f64.powi(exponent);
+        assert_eq!(
+            aggregate(NodeKind::MassMultiplication, &data).unwrap(),
+            expected,
+            "case {case}"
+        );
+    }
+}
