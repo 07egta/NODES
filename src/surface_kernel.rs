@@ -239,6 +239,17 @@ fn normalized_axis_chart<'a>(
     if let Some(chart) = borrowed_axis_chart(k, n, p, t) {
         return Ok(chart);
     }
+    translated_axis_chart(k, n, p, t, buffer)
+}
+
+// Only call this after the borrowed path has declined the axis.
+fn translated_axis_chart<'a>(
+    k: &'a [f64],
+    n: usize,
+    p: usize,
+    t: f64,
+    buffer: &'a mut Option<BasisBuffer>,
+) -> R<AxisChart<'a>> {
     let a = k[p];
     let width = k[n] - a;
     let buffer = buffer.insert([0.; MAX_CONTROL + MAX_DEGREE + 1]);
@@ -859,25 +870,35 @@ impl NurbsSurface {
     }
     pub fn evaluate(&self, u: f64, v: f64) -> R<Sample> {
         let (u, v) = (uv(u)?, uv(v)?);
-        if let (Some(cu), Some(cv)) = (
-            borrowed_axis_chart(&self.ku, self.nu, self.pu, u),
-            borrowed_axis_chart(&self.kv, self.nv, self.pv, v),
-        ) {
-            return self.evaluate_in_charts(cu, cv);
+        let cu = borrowed_axis_chart(&self.ku, self.nu, self.pu, u);
+        let cv = borrowed_axis_chart(&self.kv, self.nv, self.pv, v);
+        match (cu, cv) {
+            (Some(cu), Some(cv)) => self.evaluate_in_charts(cu, cv),
+            (cu, cv) => self.evaluate_with_translated_chart(u, v, cu, cv),
         }
-        self.evaluate_with_translated_chart(u, v)
     }
 
     // Only calls that actually need a recentered axis carry the scratch buffers.
     #[cold]
     #[inline(never)]
-    fn evaluate_with_translated_chart(&self, u: f64, v: f64) -> R<Sample> {
+    fn evaluate_with_translated_chart(
+        &self,
+        u: f64,
+        v: f64,
+        cu: Option<AxisChart<'_>>,
+        cv: Option<AxisChart<'_>>,
+    ) -> R<Sample> {
         let mut ku = None;
         let mut kv = None;
-        self.evaluate_in_charts(
-            normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?,
-            normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?,
-        )
+        let cu = match cu {
+            Some(chart) => chart,
+            None => translated_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?,
+        };
+        let cv = match cv {
+            Some(chart) => chart,
+            None => translated_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?,
+        };
+        self.evaluate_in_charts(cu, cv)
     }
     /// Native knot coordinates and native derivatives. Area integration uses
     /// these directly so short knot spans survive normalized-domain rounding.
@@ -1117,7 +1138,11 @@ mod linear_uv_chart_tests {
                 assert_eq!(borrowed_axis_chart(&knots, 3, 1, t).is_some(), borrowed);
                 for (s, u, v) in [(&surface, t, 0.375), (&transpose, 0.375, t)] {
                     let a = s.evaluate(u, v).unwrap();
-                    let b = s.evaluate_with_translated_chart(u, v).unwrap();
+                    let mut ku = None;
+                    let mut kv = None;
+                    let cu = normalized_axis_chart(&s.ku, s.nu, s.pu, u, &mut ku).unwrap();
+                    let cv = normalized_axis_chart(&s.kv, s.nv, s.pv, v, &mut kv).unwrap();
+                    let b = s.evaluate_in_charts(cu, cv).unwrap();
                     assert_eq!(a.point.map(f64::to_bits), b.point.map(f64::to_bits));
                     assert_eq!(a.du.map(f64::to_bits), b.du.map(f64::to_bits));
                     assert_eq!(a.dv.map(f64::to_bits), b.dv.map(f64::to_bits));
