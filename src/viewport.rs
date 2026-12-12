@@ -43,10 +43,11 @@ const MAX_COORDINATE: f64 = 1.0e14;
 /// Pixel budget for the z-buffer texture. Above this the supersampling scale
 /// is reduced so that large windows keep a usable frame rate.
 const MAX_RASTER_PIXELS: usize = 1_500_000;
-/// Scenes with more triangles than this thin out triangles smaller than one pixel (LOD).
+/// Dense scenes use a sample-exact micro-triangle LOD in the depth raster.
 const LOD_MIN_TRIANGLES: usize = 100_000;
-/// Of those sub-pixel triangles, every n-th one is still drawn so the shape does not vanish.
-const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
+/// Only preflight triangles at most this wide and tall in actual raster pixels.
+/// Error budget: zero changed colour/depth/owner samples relative to full detail.
+const LOD_MAX_RASTER_EXTENT: f32 = 1.0;
 /// Build-plate grid spacing in mm.
 const BED_GRID_MM: f64 = 10.0;
 const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
@@ -2204,6 +2205,18 @@ impl Viewport {
     }
 
     fn project(&self, camera: Camera, rect: Rect, scale: f32, dark: bool, hash: u64) -> Projection {
+        self.project_with_lod(camera, rect, scale, dark, hash, true)
+    }
+
+    fn project_with_lod(
+        &self,
+        camera: Camera,
+        rect: Rect,
+        scale: f32,
+        dark: bool,
+        hash: u64,
+        allow_lod: bool,
+    ) -> Projection {
         let mut under = Vec::new();
         let mut over = Vec::new();
         let bed = self.bed_plan();
@@ -2230,22 +2243,18 @@ impl Viewport {
             mul(camera.right, -0.65),
         ));
         let specular_direction = normalize(add(light, camera.eye));
-        let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
+        let lod = allow_lod && raster_on && self.scene.triangles.len() > LOD_MIN_TRIANGLES;
         let mut projected: Vec<_> = self
             .scene
             .triangles
             .iter()
-            .enumerate()
-            .filter_map(|(index, triangle)| {
+            .filter_map(|triangle| {
                 let p = triangle.p.map(|v| camera.project(v));
                 if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
                     return None;
                 }
                 let bbox = Rect::from_points(&p);
                 if !bbox.intersects(rect) {
-                    return None;
-                }
-                if skip_tiny(lod, index, bbox.width(), bbox.height()) {
                     return None;
                 }
                 // Only the fallback painter needs a mean depth for sorting.
@@ -2284,6 +2293,27 @@ impl Viewport {
         }
         let mut wires = Vec::new();
         for (triangle, p, _) in projected {
+            // Camera distance/zoom enter through projection, and DPI through the
+            // actual rounded texture size. Use the SAME vertices for the coverage
+            // preflight and the raster so the decision cannot lose a pick sample.
+            let raster_vertices = raster_on.then(|| {
+                std::array::from_fn(|i| {
+                    let pos = raster_position(rect, raster_size, p[i]);
+                    RasterVertex {
+                        x: pos.x,
+                        y: pos.y,
+                        key: camera.key(triangle.p[i]) as f32,
+                        rgb: [0.0; 3],
+                    }
+                })
+            });
+            if lod
+                && raster_vertices
+                    .as_ref()
+                    .is_some_and(|v| !raster_triangle_may_cover_sample(*v, raster_size))
+            {
+                continue;
+            }
             let kind = if overhang_on
                 && !triangle.plate
                 && print_info::is_overhang_face(triangle.face, limit)
@@ -2307,22 +2337,15 @@ impl Viewport {
                     .clamp(0.28, 1.15);
                 *color = surface_color(kind, dark, brightness, self.wireframe);
             }
-            match frame.as_mut() {
-                Some(frame) => {
-                    let keys = triangle.p.map(|v| camera.key(v) as f32);
-                    let vertices: [RasterVertex; 3] = std::array::from_fn(|i| {
-                        let pos = raster_position(rect, raster_size, p[i]);
-                        RasterVertex {
-                            x: pos.x,
-                            y: pos.y,
-                            key: keys[i],
-                            rgb: [
-                                f32::from(colors[i].r()),
-                                f32::from(colors[i].g()),
-                                f32::from(colors[i].b()),
-                            ],
-                        }
-                    });
+            match (frame.as_mut(), raster_vertices) {
+                (Some(frame), Some(mut vertices)) => {
+                    for (vertex, color) in vertices.iter_mut().zip(colors) {
+                        vertex.rgb = [
+                            f32::from(color.r()),
+                            f32::from(color.g()),
+                            f32::from(color.b()),
+                        ];
+                    }
                     raster_nodes.push(triangle.node_id);
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
                     #[cfg(test)]
@@ -2333,7 +2356,7 @@ impl Viewport {
                         *elapsed += start.elapsed();
                     }
                 }
-                None => {
+                _ => {
                     let base = surface.vertices.len() as u32;
                     for (i, pos) in p.iter().enumerate() {
                         surface.vertices.push(egui::epaint::Vertex {
@@ -2903,11 +2926,35 @@ fn thin_evenly<T>(items: Vec<T>, cap: usize) -> Vec<T> {
     kept
 }
 
-/// Level of detail: in a big scene a triangle under one pixel in both directions is drawn only
-/// for every `LOD_KEEP_EVERY`-th index. Small scenes (`lod == false`) are never thinned.
-fn skip_tiny(lod: bool, index: usize, width: f32, height: f32) -> bool {
-    // `LOD_KEEP_EVERY` is a power of two, so the mask is the remainder.
-    lod && width < 1.0 && height < 1.0 && index & (LOD_KEEP_EVERY - 1) != 0
+/// Conservative raster LOD. Large/uncertain triangles take the normal path.
+/// For micro triangles, use the raster's own depth/coverage predicate at every
+/// sample it could visit. A miss cannot change RGBA, depth, or owner buffers.
+/// This deliberately does not use a geometric bounding-box-only rejection:
+/// floating-point edge rules and boundary pixels must match the raster.
+fn raster_triangle_may_cover_sample(v: [RasterVertex; 3], size: [usize; 2]) -> bool {
+    if !v.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+        return true;
+    }
+    if size.contains(&0) {
+        return false;
+    }
+    let [a, b, c] = v;
+    let min_x = a.x.min(b.x).min(c.x);
+    let max_x = a.x.max(b.x).max(c.x);
+    let min_y = a.y.min(b.y).min(c.y);
+    let max_y = a.y.max(b.y).max(c.y);
+    if max_x - min_x > LOD_MAX_RASTER_EXTENT || max_y - min_y > LOD_MAX_RASTER_EXTENT {
+        return true;
+    }
+    let last_x = (size[0] as f32 - 1.0).max(0.0);
+    let last_y = (size[1] as f32 - 1.0).max(0.0);
+    let x0 = min_x.floor().clamp(0.0, last_x) as usize;
+    let x1 = max_x.ceil().clamp(0.0, last_x) as usize;
+    let y0 = min_y.floor().clamp(0.0, last_y) as usize;
+    let y1 = max_y.ceil().clamp(0.0, last_y) as usize;
+    (y0..=y1).any(|y| {
+        (x0..=x1).any(|x| nodes::raster::sample_key(v, x as f32 + 0.5, y as f32 + 0.5).is_some())
+    })
 }
 
 fn paint_grid(shapes: &mut Vec<Shape>, camera: Camera, span: f64, z: f64, dark: bool) {
@@ -3207,14 +3254,11 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
             shape.edges.push([a, b]);
         }
     }
-    let lod = scene.triangles.len() > LOD_MIN_TRIANGLES;
-    for (index, triangle) in scene.triangles.iter().enumerate() {
+    // Rectangle selection uses all retained scene triangles, regardless of
+    // raster LOD or whether a subpixel face covers a texture sample.
+    for triangle in &scene.triangles {
         let p = triangle.p.map(|v| camera.project(v));
         if !p.into_iter().all(finite) {
-            continue;
-        }
-        let bounds = Rect::from_points(&p);
-        if skip_tiny(lod, index, bounds.width(), bounds.height()) {
             continue;
         }
         let [a, b, c] = p;
@@ -5019,18 +5063,158 @@ mod display_sampling_tests {
 mod lod_tests {
     use super::*;
 
-    #[test]
-    fn small_scenes_and_big_triangles_are_never_thinned() {
-        assert!((0..64).all(|i| !skip_tiny(false, i, 0.1, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 1.0, 0.1)));
-        assert!((0..64).all(|i| !skip_tiny(true, i, 0.1, 5.0)));
+    fn face(p: [V3; 3], node_id: u64) -> WorldTriangle {
+        WorldTriangle {
+            p,
+            normals: [[0.0, 0.0, 1.0]; 3],
+            face: [0.0, 0.0, 1.0],
+            plate: false,
+            node_id,
+            selected: node_id == 2,
+        }
+    }
+
+    fn dense_viewport(count: usize) -> Viewport {
+        let mut viewport = Viewport {
+            show_grid: false,
+            accurate_depth: true,
+            ..Default::default()
+        };
+        viewport.scene.triangles = (0..count - 2)
+            .map(|i| {
+                let x = (i % 100) as f64 - 50.0;
+                let y = ((i / 100) % 100) as f64 - 50.0;
+                face(
+                    [
+                        [x + 0.02, y - 0.02, 0.0],
+                        [x + 0.10, y - 0.02, 0.0],
+                        [x + 0.02, y - 0.10, 0.0],
+                    ],
+                    3,
+                )
+            })
+            .collect();
+        viewport.scene.triangles.push(face(
+            [[-3.0, 3.0, 0.0], [3.0, 3.0, 0.0], [0.0, -3.0, 0.0]],
+            1,
+        ));
+        viewport.scene.triangles.push(face(
+            [[0.2, -0.2, 1.0], [0.9, -0.2, 1.0], [0.2, -0.9, 1.0]],
+            2,
+        ));
+        viewport
+    }
+
+    fn test_camera(perspective: bool, zoom: f64, distance: f64) -> Camera {
+        Camera {
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            eye: [0.0, 0.0, 1.0],
+            target: [0.0; 3],
+            scale: zoom,
+            center: Pos2::new(64.0, 64.0),
+            perspective,
+            distance,
+        }
+    }
+
+    fn owner(projection: &Projection, index: u32) -> Option<u64> {
+        index
+            .checked_sub(1)
+            .and_then(|i| projection.raster_nodes.get(i as usize))
+            .copied()
     }
 
     #[test]
-    fn tiny_triangles_keep_every_fourth() {
-        let kept = (0..64).filter(|&i| !skip_tiny(true, i, 0.2, 0.2)).count();
-        assert_eq!(kept, 64 / LOD_KEEP_EVERY);
-        assert!(!skip_tiny(true, 0, 0.2, 0.2));
+    fn sample_exact_lod_matches_full_colour_and_pick_owners() {
+        let mut viewport = dense_viewport(LOD_MIN_TRIANGLES + 2);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for (perspective, zoom, distance, dpi) in [
+            (false, 1.0, 100.0, 1.0),
+            (false, 8.0, 100.0, 1.375),
+            (true, 0.5, 10.0, 1.375),
+            (true, 2.0, 1000.0, 0.73),
+        ] {
+            let camera = test_camera(perspective, zoom, distance);
+            let full = viewport.project_with_lod(camera, rect, dpi, true, 0, false);
+            let lod = viewport.project(camera, rect, dpi, true, 0);
+            assert_eq!(full.raster_size, lod.raster_size);
+            assert_eq!(
+                full.image.as_ref().map(|im| &im.pixels),
+                lod.image.as_ref().map(|im| &im.pixels)
+            );
+            assert_eq!(full.raster_owners.len(), lod.raster_owners.len());
+            for (&a, &b) in full.raster_owners.iter().zip(&lod.raster_owners) {
+                assert_eq!(owner(&full, a), owner(&lod, b));
+            }
+            if !perspective && zoom == 1.0 {
+                assert!(lod.raster_nodes.len() < full.raster_nodes.len());
+                viewport.projected = Some(lod);
+                assert_eq!(viewport.pick(Pos2::new(64.5, 64.5)), Some(2));
+            }
+        }
+        let shapes = screen_geometry(&viewport.scene, test_camera(false, 1.0, 100.0));
+        assert_eq!(
+            shapes.iter().map(|s| s.triangles.len()).sum::<usize>(),
+            viewport.scene.triangles.len()
+        );
+    }
+
+    #[test]
+    fn micro_lod_handles_pixel_boundary_winding_and_nonfinite_input() {
+        let v = |x, y| RasterVertex {
+            x,
+            y,
+            key: 1.0,
+            rgb: [0.0; 3],
+        };
+        let hit = [v(0.25, 0.25), v(0.75, 0.25), v(0.25, 0.75)];
+        assert!(raster_triangle_may_cover_sample(hit, [8, 8]));
+        assert!(raster_triangle_may_cover_sample(
+            [hit[0], hit[2], hit[1]],
+            [8, 8]
+        ));
+        assert!(!raster_triangle_may_cover_sample(
+            [v(0.01, 0.01), v(0.10, 0.01), v(0.01, 0.10)],
+            [8, 8]
+        ));
+        assert!(raster_triangle_may_cover_sample(
+            [v(f32::NAN, 0.0), hit[1], hit[2]],
+            [8, 8]
+        ));
+        assert!(raster_triangle_may_cover_sample(
+            [v(0.0, 0.0), v(3.0, 0.0), v(0.0, 3.0)],
+            [8, 8]
+        ));
+    }
+
+    #[test]
+    #[ignore = "manual CPU projection benchmark; not presentation FPS or physical VRAM"]
+    fn benchmark_sample_exact_lod() {
+        use std::time::Instant;
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(128.0));
+        for count in [100_001, 200_000] {
+            let viewport = dense_viewport(count);
+            for zoom in [0.5, 1.0, 8.0] {
+                let camera = test_camera(true, zoom, 100.0);
+                for repeat in 0..7 {
+                    for lod in [repeat % 2 == 0, repeat % 2 != 0] {
+                        let start = Instant::now();
+                        let projection = viewport.project_with_lod(camera, rect, 1.0, true, 0, lod);
+                        let seconds = start.elapsed().as_secs_f64();
+                        let submitted = projection.raster_nodes.len();
+                        let texture_bytes = projection.raster_size.iter().product::<usize>() * 4;
+                        std::hint::black_box(&projection);
+                        println!(
+                            "triangles={count} zoom={zoom} lod={lod} repeat={repeat} \
+                             cpu_ms={} submitted={submitted} rgba_texture_bytes={texture_bytes}",
+                            seconds * 1000.0
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
