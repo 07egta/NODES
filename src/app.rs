@@ -6861,12 +6861,52 @@ fn parse_parameter_number(text: &str) -> Option<f64> {
     nodes::parameters::parse_numeric_input(text, nodes::parameters::Unit::Scalar).ok()
 }
 
+// The track has its own interaction grid, not a constraint on stored values.
+// Anchor the interior ticks at zero, independent of the convenience range.
+// Preserve both exact endpoints (even when an endpoint is off the grid).
+fn track_pointer_value(edited: f64, spec: &InputSpec, (low, high): (f64, f64)) -> f64 {
+    if !edited.is_finite() {
+        return edited;
+    }
+    if edited <= low || edited >= high || !spec.step.is_finite() || spec.step <= 0. {
+        return edited.clamp(low, high);
+    }
+    let ticks = (edited / spec.step).round();
+    // Common decimal steps (0.1, 0.01, 0.5, ...) are reciprocals of
+    // integers. Division avoids exposing multiplication noise in the
+    // adjacent full-precision number field, e.g. 3 * 0.1.
+    let reciprocal = spec.step.recip();
+    let snapped = if reciprocal.is_finite() && reciprocal.fract() == 0. {
+        ticks / reciprocal
+    } else {
+        ticks * spec.step
+    };
+    if snapped.is_finite() {
+        snapped.clamp(low, high)
+    } else {
+        edited
+    }
+}
+
 fn parameter_slider<'a>(
     value: &'a mut f64,
     spec: &InputSpec,
     (low, high): (f64, f64),
+    pointer_edit: bool,
 ) -> egui::Slider<'a> {
-    egui::Slider::from_get_set(low..=high, parameter_binding(value, *spec))
+    let spec = *spec;
+    let mut binding = parameter_binding(value, spec);
+    let get_set = move |edited: Option<f64>| {
+        binding(if pointer_edit {
+            edited.map(|number| track_pointer_value(number, &spec, (low, high)))
+        } else {
+            edited
+        })
+    };
+    egui::Slider::from_get_set(low..=high, get_set)
+        // Pointer movement maps linearly to the track, rather than egui's
+        // heuristic choice of a nearby "nice" number. Keep keyboard behavior.
+        .smart_aim(!pointer_edit)
         // The track uses a convenient range. Text entry uses the full metadata
         // range enforced by the setter, including values beyond the track ends.
         .clamping(egui::SliderClamping::Never)
@@ -6900,11 +6940,15 @@ pub(crate) fn parameter_track<'a>(
             .flatten();
         let range =
             previous.unwrap_or_else(|| friendly_range(spec.key, spec.min, spec.max, *value));
-        let response = ui.add(
-            parameter_slider(value, &spec, range)
+        let before = value.to_bits();
+        let mut response = ui.add(
+            parameter_slider(value, &spec, range, pressed || down || released)
                 .show_value(false)
                 .trailing_fill(trailing_fill),
         );
+        if value.to_bits() != before {
+            response.mark_changed();
+        }
         ui.data_mut(|data| {
             if down && response.is_pointer_button_down_on() {
                 data.insert_temp(id, range);
@@ -6912,9 +6956,23 @@ pub(crate) fn parameter_track<'a>(
                 data.remove::<(f64, f64)>(id);
             }
         });
-        response
+        response.on_hover_ui(|ui| {
+            ui.label(format!("スライダー範囲: {} ～ {}", range.0, range.1));
+            ui.label(format!("刻み: {}", spec.step));
+            ui.label(if spec.integer {
+                "整数モード"
+            } else {
+                "小数モード"
+            });
+            ui.label(format!("入力の上下限: {} ～ {}", spec.min, spec.max));
+            ui.label("表示範囲外の値は数値欄から直接入力できます。");
+        })
     }
 }
+
+#[cfg(test)]
+#[path = "slider_track_tests.rs"]
+mod slider_track_tests;
 
 pub(crate) fn parameter_drag_value<'a>(
     value: &'a mut f64,
@@ -6966,7 +7024,11 @@ pub(crate) fn friendly_range(key: &str, min: f64, max: f64, value: f64) -> (f64,
         "segments" => (min, 128.),
         _ => (min, max),
     };
-    (lo.min(value).max(min), hi.max(value).min(max))
+    let low = lo.min(value).clamp(min, max);
+    let high = hi.max(value).clamp(min, max);
+    // A Number may inherit a narrow downstream contract while retaining a
+    // previously loaded out-of-range value. Its track must remain usable.
+    if low < high { (low, high) } else { (min, max) }
 }
 
 #[cfg(test)]
