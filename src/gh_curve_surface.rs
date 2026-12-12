@@ -280,7 +280,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PolylineFillet => node_spec!(
             "折れ線の角を丸める",
             "曲線",
-            "折れ線の角（頂点）を円弧で丸めます。隣の辺が短いときは、辺の半分までに半径を自動で小さくします。",
+            "折れ線の角を精密な円弧で丸めます。隣の辺が短い場合は半径を縮めます。分割数は表示用です。",
             "fillet polyline round corners 丸め フィレット 角",
             Curve,
             [
@@ -1059,37 +1059,7 @@ fn map_corners(v: &[P], closed: bool, corner: impl Fn(P, P, P) -> Vec<P>) -> Vec
     out
 }
 
-fn fillet_corner(a: P, b: P, c: P, radius: f64, steps: usize) -> Vec<P> {
-    let (u, w) = (sub(a, b), sub(c, b));
-    let (lu, lw) = (length(u), length(w));
-    if lu <= EPS || lw <= EPS {
-        return vec![b];
-    }
-    let (uu, ww) = (scale(u, 1. / lu), scale(w, 1. / lw));
-    let theta = dot(uu, ww).clamp(-1., 1.).acos();
-    if !(1e-6..=PI - 1e-6).contains(&theta) {
-        return vec![b];
-    }
-    let half = theta / 2.;
-    let tangent = (radius / half.tan()).min(0.5 * lu.min(lw));
-    let r = tangent * half.tan();
-    let Some(bis) = unit(add(uu, ww)) else {
-        return vec![b];
-    };
-    let center = add(b, scale(bis, r / half.sin()));
-    let t1 = add(b, scale(uu, tangent));
-    let t2 = add(b, scale(ww, tangent));
-    let (v1, v2) = (sub(t1, center), sub(t2, center));
-    let phi = PI - theta;
-    let sin_phi = phi.sin();
-    (0..=steps)
-        .map(|k| {
-            let s = k as f64 / steps as f64;
-            let (w1, w2) = (((1. - s) * phi).sin() / sin_phi, (s * phi).sin() / sin_phi);
-            add(center, add(scale(v1, w1), scale(v2, w2)))
-        })
-        .collect()
-}
+mod fillet;
 
 fn chamfer_corner(a: P, b: P, c: P, distance: f64) -> Vec<P> {
     let (u, w) = (sub(a, b), sub(c, b));
@@ -1912,16 +1882,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, false)?])
         }
-        K::PolylineFillet => {
-            let c = curve_at(a, 0)?;
-            let radius = num(a, 1)?;
-            let steps = num(a, 2)? as usize;
-            let v = vertices(c)?;
-            let out = map_corners(&v, c.closed, |p, q, r| {
-                fillet_corner(p, q, r, radius, steps)
-            });
-            Ok(vec![poly_value(out, c.closed)?])
-        }
+        K::PolylineFillet => fillet::run(a, stop),
         K::PolylineChamfer => {
             let c = curve_at(a, 0)?;
             let distance = num(a, 1)?;

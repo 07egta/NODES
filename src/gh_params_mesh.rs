@@ -1398,8 +1398,17 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
     cancelled(stop)?;
     match kind {
         K::ParamInteger => {
-            let x = within(num(a, 0)?, -BIG, BIG, "値が大きすぎます。")?;
-            number(x.round())
+            // GH Integer stores Int32, not an arbitrary integral f64. Keep
+            // the existing NODES midpoint rule until a GH capture settles it.
+            let rounded = within(
+                num(a, 0)?.round(),
+                f64::from(i32::MIN),
+                f64::from(i32::MAX),
+                "整数への変換結果が32ビット符号付き整数の範囲外です。",
+            )?;
+            // Range and integral value are checked before the cast; an integer
+            // has no negative zero, unlike its legacy Number representation.
+            number(f64::from(rounded as i32))
         }
         K::ParamToggle => number(if num(a, 0)? != 0. { 1. } else { 0. }),
         K::ParamRangeSlider => {

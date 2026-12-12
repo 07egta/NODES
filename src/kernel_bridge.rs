@@ -3113,52 +3113,27 @@ pub fn brep_brep(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>> {
     brep_brep_mesh(a, b, stop)
 }
 
+mod mesh_intersection_candidates;
+use mesh_intersection_candidates::{CellBounds, MeshIntersectionIndex};
+
 /// Curves where two B-reps' surfaces cross, as polylines chained from their display meshes
 /// (approximate, within [`tol::chord`]).
 pub fn brep_brep_mesh(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>> {
     let (ma, mb) = (a.preview(), b.preview());
     let size = a.body().size().max(b.body().size());
-    // Bin B's triangles in a grid to avoid testing every pair.
+    // Keep the old tolerance-dependent grid coverage, but index the occupied
+    // cell boxes instead of materializing every cell/triangle membership.
     let cell = (size / 32.).max(tol::ABS * 1000.);
-    let key = |p: P3| p.map(|v| (v / cell).floor() as i64);
-    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    let cells = |lo: [i64; 3], hi: [i64; 3]| {
-        (0..3)
-            .map(|k| hi[k].saturating_sub(lo[k]).saturating_add(1))
-            .fold(1i64, i64::saturating_mul)
-    };
-    let mut entries = 0usize;
-    for (i, t) in mb.triangles.iter().enumerate() {
-        stopped(stop)?;
-        let Some(tri) = triangle(mb, t) else { continue };
-        let lo = key(tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min));
-        let hi = key(tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max));
-        let count = cells(lo, hi);
-        if count > 4096 {
-            return Err("交線の計算に必要な分割が大きすぎます。".into());
-        }
-        entries = entries.saturating_add(count as usize);
-        if entries > limits::MAX_INTERSECTION_GRID_ENTRIES {
-            return Err("交線の空間分割が大きすぎます。".into());
-        }
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    grid.entry([x, y, z]).or_default().push(i);
-                }
-            }
-        }
-    }
+    let index = MeshIntersectionIndex::build(mb, cell, stop)?;
     let mut segments: Vec<(P3, P3)> = Vec::new();
-    let mut tested = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
     let mut pairs = 0usize;
     let mut visited_cells = 0usize;
     for t in &ma.triangles {
         stopped(stop)?;
         let Some(tri) = triangle(ma, t) else { continue };
-        let lo = key(tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min));
-        let hi = key(tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max));
-        let count = cells(lo, hi);
+        let bounds = CellBounds::from_triangle(tri, cell);
+        let count = bounds.count();
         if count > 4096 {
             return Err("交線の計算に必要な分割が大きすぎます。".into());
         }
@@ -3166,23 +3141,16 @@ pub fn brep_brep_mesh(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>>
         if visited_cells > limits::MAX_INTERSECTION_PAIRS {
             return Err("交線の空間検索が大きすぎます。".into());
         }
-        tested.clear();
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    for &j in grid.get(&[x, y, z]).map(Vec::as_slice).unwrap_or(&[]) {
-                        intersection_pair(&mut pairs, stop)?;
-                        if !tested.insert(j) {
-                            continue;
-                        }
-                        let Some(other) = mb.triangles.get(j).and_then(|u| triangle(mb, u)) else {
-                            continue;
-                        };
-                        if let Some(s) = triangle_triangle(tri, other) {
-                            segments.push(s);
-                        }
-                    }
-                }
+        index.candidates(bounds, &mut candidates, &mut pairs, stop)?;
+        for (i, &(_, j)) in candidates.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                stopped(stop)?;
+            }
+            let Some(other) = mb.triangles.get(j).and_then(|u| triangle(mb, u)) else {
+                continue;
+            };
+            if let Some(s) = triangle_triangle(tri, other) {
+                segments.push(s);
             }
         }
         if segments.len() > 200_000 {

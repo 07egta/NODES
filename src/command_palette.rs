@@ -6,8 +6,10 @@
 //! `show` paints one centered egui window.
 
 use crate::theme;
-use crate::ui_polish::normalize;
+use crate::ui_polish::{CommandSearchIndex, normalize};
 use eframe::egui::{self, Align2, Color32, FontId, Sense};
+use std::cell::RefCell;
+use std::sync::OnceLock;
 
 /// State of the application that decides which operations are available.
 ///
@@ -412,6 +414,7 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
 
 /// Score: exact label > label prefix > label substring > keyword > multi-token.
 /// Higher is better; ties keep the registry order.
+#[cfg(test)]
 fn score(query: &str, item: &Command) -> Option<i32> {
     let label = normalize(item.label_ja);
     let keywords = normalize(item.keywords_en);
@@ -444,6 +447,36 @@ fn score(query: &str, item: &Command) -> Option<i32> {
         return Some(100);
     }
     None
+}
+
+const MAX_CACHED_COMMAND_QUERY_BYTES: usize = 512;
+
+thread_local! {
+    // One bounded entry per UI thread. Store row indices, never enabled flags.
+    static LAST_COMMAND_QUERY: RefCell<Option<(String, Vec<usize>)>> = const { RefCell::new(None) };
+}
+
+fn indexed_results(query: &str, all: &[Command]) -> Vec<Command> {
+    static INDEX: OnceLock<CommandSearchIndex> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        CommandSearchIndex::new(all.iter().map(|item| (item.label_ja, item.keywords_en)))
+    });
+    let collect = |rows: &[usize]| rows.iter().map(|&row| all[row].clone()).collect();
+    if query.len() > MAX_CACHED_COMMAND_QUERY_BYTES {
+        return collect(&index.rank_desktop(normalize(query).trim()));
+    }
+    LAST_COMMAND_QUERY.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((previous, rows)) = cache.as_ref()
+            && previous == query
+        {
+            return collect(rows);
+        }
+        let rows = index.rank_desktop(normalize(query).trim());
+        let results = collect(&rows);
+        *cache = Some((query.to_owned(), rows));
+        results
+    })
 }
 
 /// The palette state. `cursor` indexes the currently filtered result list.
@@ -496,13 +529,7 @@ impl CommandPalette {
         if self.query.trim().is_empty() {
             return all;
         }
-        let mut scored: Vec<(i32, usize, Command)> = all
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, item)| score(&self.query, &item).map(|value| (value, index, item)))
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, _, item)| item).collect()
+        indexed_results(&self.query, &all)
     }
 
     /// Wrap the cursor inside `count` rows.
@@ -809,6 +836,172 @@ mod tests {
 
     fn ids(items: &[Command]) -> Vec<&'static str> {
         items.iter().map(|item| item.id).collect()
+    }
+
+    fn legacy_results(query: &str, context: &AppCommandContext) -> Vec<Command> {
+        let all = commands(context);
+        if query.trim().is_empty() {
+            return all;
+        }
+        let mut scored: Vec<_> = all
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, item)| score(query, &item).map(|value| (value, index, item)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    #[test]
+    fn command_index_preserves_full_results_and_live_context() {
+        let queries = [
+            "",
+            "　",
+            "保存",
+            "ＳＡＶＥ",
+            "sa",
+            "ほぞん",
+            "グリッド",
+            "ぐりっど",
+            "export stl",
+            "3dm",
+            "書き出し step",
+            "fit selection",
+            "診断",
+            "undo",
+            "redo",
+            "delete",
+            "値",
+            "not-found",
+            "savve",
+        ];
+        // Every possible combination of the existing availability flags.
+        for mask in 0..32 {
+            let context = AppCommandContext {
+                can_undo: mask & 1 != 0,
+                can_redo: mask & 2 != 0,
+                has_selection: mask & 4 != 0,
+                stale: mask & 8 != 0,
+                step_export_ready: mask & 16 != 0,
+            };
+            for query in queries {
+                let palette = CommandPalette {
+                    query: query.into(),
+                    ..CommandPalette::default()
+                };
+                let expected = legacy_results(query, &context);
+                assert_eq!(palette.results(&context), expected, "{query}: {mask}");
+                assert_eq!(
+                    palette.results(&context),
+                    expected,
+                    "cached {query}: {mask}"
+                );
+            }
+        }
+        let palette = CommandPalette {
+            query: "undo".into(),
+            ..CommandPalette::default()
+        };
+        assert!(palette.results(&sample_context())[0].enabled);
+        assert!(!palette.results(&AppCommandContext::default())[0].enabled);
+    }
+
+    #[test]
+    fn command_index_preserves_partial_matches_and_bounds_cache() {
+        let context = sample_context();
+        for command in commands(&context) {
+            for field in [command.label_ja, command.keywords_en] {
+                let normalized = normalize(field);
+                for token in normalized.split_whitespace() {
+                    for (offset, _) in token.char_indices() {
+                        let query = &token[offset..];
+                        let palette = CommandPalette {
+                            query: query.into(),
+                            ..CommandPalette::default()
+                        };
+                        assert_eq!(
+                            palette.results(&context),
+                            legacy_results(query, &context),
+                            "{query}",
+                        );
+                        if offset > 0 {
+                            let query = &token[..offset];
+                            let palette = CommandPalette {
+                                query: query.into(),
+                                ..CommandPalette::default()
+                            };
+                            assert_eq!(palette.results(&context), legacy_results(query, &context));
+                        }
+                    }
+                }
+            }
+        }
+        let palette = CommandPalette {
+            query: "x".repeat(MAX_CACHED_COMMAND_QUERY_BYTES + 1),
+            ..CommandPalette::default()
+        };
+        assert_eq!(
+            palette.results(&context),
+            legacy_results(&palette.query, &context)
+        );
+        LAST_COMMAND_QUERY.with(|cache| {
+            assert!(
+                cache
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(query, _)| query.len() <= MAX_CACHED_COMMAND_QUERY_BYTES)
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "informational timing; run with --release --ignored --nocapture"]
+    fn desktop_command_search_benchmark() {
+        use crate::ui_polish::command_search_timing_summary;
+        use std::hint::black_box;
+        use std::time::Instant;
+        let context = sample_context();
+        let queries = [
+            "s",
+            "sa",
+            "save",
+            "保存",
+            "ほぞん",
+            "ＳＴＬ",
+            "書き出し step",
+            "Grid",
+            "診断",
+            "zzz",
+        ];
+        let mut palette = CommandPalette {
+            query: "save".into(),
+            ..CommandPalette::default()
+        };
+        let init = Instant::now();
+        let _ = black_box(palette.results(&context));
+        println!("desktop first lookup: {}ns", init.elapsed().as_nanos());
+        let mut old = Vec::new();
+        let mut indexed = Vec::new();
+        let mut cached = Vec::new();
+        for _ in 0..200 {
+            for query in queries {
+                palette.query = query.into();
+                let start = Instant::now();
+                let expected = black_box(legacy_results(black_box(query), &context));
+                old.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let actual = black_box(palette.results(black_box(&context)));
+                indexed.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let hit = black_box(palette.results(black_box(&context)));
+                cached.push(start.elapsed().as_nanos());
+                assert_eq!(actual, expected);
+                assert_eq!(hit, expected);
+            }
+        }
+        command_search_timing_summary("desktop full scan", &mut old);
+        command_search_timing_summary("desktop changed query", &mut indexed);
+        command_search_timing_summary("desktop same query", &mut cached);
     }
 
     #[test]
