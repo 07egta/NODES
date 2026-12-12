@@ -101,7 +101,10 @@ fn split_seam_has_six_raw_edges_but_five_topology_edges() {
     let expected =
         [[0, 1], [0, 2], [1, 2], [3, 4], [3, 5], [4, 5]].map(|pair| pair.map(|i| mesh.vertices[i]));
     assert_eq!(raw_edges(K::MeshEdges, &input), expected);
-    assert_eq!(raw_edges(K::MeshBoundary, &input), expected);
+    // Naked edges keep the winding of their single face (0-1-2 and 3-4-5).
+    let naked =
+        [[0, 1], [2, 0], [1, 2], [3, 4], [5, 3], [4, 5]].map(|pair| pair.map(|i| mesh.vertices[i]));
+    assert_eq!(raw_edges(K::MeshBoundary, &input), naked);
     assert_eq!(
         view.edges().map(|(edge, _)| edge).collect::<Vec<_>>(),
         vec![

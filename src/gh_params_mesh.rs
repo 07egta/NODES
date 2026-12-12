@@ -106,7 +106,8 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "整数を渡す入力部品です。手で入れる値は整数だけですが、配線でつないだ小数は整数に変換し、0.5 の境界はゼロから遠い方へ丸めます。個数や段数などの指定に使います。",
             "integer param slider whole number 整数 パラメータ 入力",
             DataType::Number,
-            [i("value", "値", 0., -BIG, BIG)]
+            // Same signed Int32 range as the cast in run_item.
+            [i("value", "値", 0., i32::MIN as f64, i32::MAX as f64)]
         ),
         K::ParamToggle => node_spec!(
             "オン・オフ切替",

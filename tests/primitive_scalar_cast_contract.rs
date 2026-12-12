@@ -144,11 +144,12 @@ fn integer_overflow_cannot_reach_a_boolean_consumer() {
         .params
         .insert("value".into(), 2_147_483_648.);
     let result = Evaluator::default().evaluate(&graph, &|| false);
+    // The stored value is outside the declared Int32 input range, so it is
+    // rejected before the cast; either message names the 32-bit limit.
+    let error = result.outputs[&integer].as_ref().unwrap_err();
     assert!(
-        result.outputs[&integer]
-            .as_ref()
-            .unwrap_err()
-            .contains("32ビット")
+        error.contains("32ビット") || error.contains("2147483647"),
+        "{error}"
     );
     assert!(result.outputs[&boolean].is_err());
 }

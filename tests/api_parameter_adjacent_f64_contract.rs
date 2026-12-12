@@ -61,8 +61,9 @@ fn integer_and_toggle_reject_adjacent_fractional_values_without_rounding() {
     let integer = graph.add(NodeKind::ParamInteger, [0., 0.]).unwrap();
     let toggle = graph.add(NodeKind::ParamToggle, [100., 0.]).unwrap();
 
-    let min = -1_000_000_000_000.0_f64;
-    let max = 1_000_000_000_000.0_f64;
+    // Integer stores a signed Int32, as its evaluation does.
+    let min = f64::from(i32::MIN);
+    let max = f64::from(i32::MAX);
     apply(
         &mut graph,
         vec![set(integer, "value", min), set(toggle, "on", 0.0)],
