@@ -3399,6 +3399,9 @@ impl NodesApp {
                         None
                     };
                     self.viewport.box_select_enabled = current;
+                    self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
+                        && !self.command_palette.open
+                        && !ctx.input(|input| input.viewport().close_requested());
                     let picked = if let Some(items) = &items {
                         let picked = self.viewport.show_shared(ui, items);
                         self.preview_revision = Some(self.result_revision);
