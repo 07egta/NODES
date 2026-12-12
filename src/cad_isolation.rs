@@ -50,11 +50,7 @@ impl CadIsolation {
     /// An isolated object that is subsequently hidden stays hidden.
     /// Deletion of the final isolated object does not expose other objects;
     /// the mask remains active until explicitly cleared or replaced.
-    pub fn presentation(
-        &self,
-        scene: &CadScene,
-        id: ObjectId,
-    ) -> Option<EffectiveCadPresentation> {
+    pub fn presentation(&self, scene: &CadScene, id: ObjectId) -> Option<EffectiveCadPresentation> {
         let mut style = scene.cad_effective_presentation(id)?;
         if self.is_active() {
             style.visible &= self.targets.contains(&id);

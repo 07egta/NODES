@@ -74,7 +74,14 @@ fn multiple_targets_restore_layer_and_local_visibility_without_dirtying_project(
     assert_eq!(visible(&p, &mask), original);
     assert!(mask.begin(
         &p.cad_scene,
-        &BTreeSet::from([a, b, inherited_hidden, local_hidden, locked, ObjectId(u64::MAX)])
+        &BTreeSet::from([
+            a,
+            b,
+            inherited_hidden,
+            local_hidden,
+            locked,
+            ObjectId(u64::MAX)
+        ])
     ));
     assert!(mask.is_active());
     assert_eq!(visible(&p, &mask), BTreeSet::from([a, b]));
