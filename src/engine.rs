@@ -1588,7 +1588,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let axis = num(a, 2)? as usize;
             Ok(vec![map_affine_shape(
                 shape(a)?,
-                |p| rotate(p, rad, axis),
+                axis_rotation(rad, axis),
                 cancel,
             )?])
         }
@@ -1672,7 +1672,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                         count.saturating_sub(1).max(1)
                     };
                     let rad = total.to_radians() * index as f64 / divisor as f64;
-                    values.push(map_affine_shape(source, |p| rotate(p, rad, 2), cancel)?);
+                    values.push(map_affine_shape(source, axis_rotation(rad, 2), cancel)?);
                 }
             }
             Ok(values)
@@ -1799,13 +1799,32 @@ pub(crate) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 pub(crate) fn validate_mesh(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    validate_mesh_impl(m, cancel, false)
+}
+
+// Only the affine mapper may skip the vertex scan: it has already checked every
+// output point with finite_point before constructing the mesh. The size, index
+// and degeneracy checks are always performed, even for identity transforms.
+fn validate_mesh_impl(
+    m: &Mesh,
+    cancel: &dyn Fn() -> bool,
+    vertices_already_checked: bool,
+) -> Result<(), String> {
     if m.vertices.len() > MAX_VERTICES || m.triangles.len() > MAX_TRIANGLES {
         return Err("メッシュが上限を超えています。分割数を減らしてください。".into());
     }
-    for chunk in m.vertices.chunks(512) {
-        cancelled(cancel)?;
-        if chunk.iter().any(|p| !finite_point(*p)) {
-            return Err("メッシュに無効な座標があります。".into());
+    if vertices_already_checked {
+        // Preserve a cancellation checkpoint at the start of mesh validation.
+        // Mapping checked cancellation every 256 vertices; faces check every 512.
+        if !m.vertices.is_empty() {
+            cancelled(cancel)?;
+        }
+    } else {
+        for chunk in m.vertices.chunks(512) {
+            cancelled(cancel)?;
+            if chunk.iter().any(|p| !finite_point(*p)) {
+                return Err("メッシュに無効な座標があります。".into());
+            }
         }
     }
     for (index, t) in m.triangles.iter().enumerate() {
@@ -1826,17 +1845,28 @@ pub(crate) fn map_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    map_shape_impl(v, f, cancel, false)
+}
+
+fn map_shape_impl(
+    v: &Value,
+    f: impl Fn([f64; 3]) -> [f64; 3],
+    cancel: &dyn Fn() -> bool,
+    affine: bool,
+) -> Result<Value, String> {
     let map = |points: &[[f64; 3]]| -> Result<Vec<[f64; 3]>, String> {
         let mut out = Vec::with_capacity(points.len());
-        for (i, p) in points.iter().enumerate() {
-            if i % 256 == 0 {
-                cancelled(cancel)?;
+        // Keep the exact old cancellation stride and point order. Hoist the
+        // checkpoint out of the inner loop, with no intermediate point buffer.
+        for chunk in points.chunks(256) {
+            cancelled(cancel)?;
+            for p in chunk {
+                let q = f(*p);
+                if !finite_point(q) {
+                    return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
+                }
+                out.push(q);
             }
-            let q = f(*p);
-            if !finite_point(q) {
-                return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
-            }
-            out.push(q);
         }
         Ok(out)
     };
@@ -1859,7 +1889,7 @@ pub(crate) fn map_shape(
                 vertices: map(&m.vertices)?,
                 triangles: m.triangles.clone(),
             };
-            validate_mesh(&mesh, cancel)?;
+            validate_mesh_impl(&mesh, cancel, affine)?;
             Ok(Value::Mesh(Arc::new(mesh)))
         }
         Value::Number(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
@@ -1875,7 +1905,7 @@ pub(crate) fn map_affine_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    let mut mapped = map_shape(v, &f, cancel)?;
+    let mut mapped = map_shape_impl(v, &f, cancel, true)?;
     if let (Value::Curve(before), Value::Curve(after)) = (v, &mut mapped)
         && let Some(g) = &before.geometry
     {
@@ -1883,8 +1913,19 @@ pub(crate) fn map_affine_shape(
     }
     Ok(mapped)
 }
-fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+// Prepare invariant trigonometry once per affine operation, not per vertex or
+// exact-curve control point. Keep the original arithmetic (including untouched
+// axes and signed zero); a generic dense matrix would change those semantics.
+fn axis_rotation(r: f64, axis: usize) -> impl Fn([f64; 3]) -> [f64; 3] {
     let (s, c) = r.sin_cos();
+    move |p| rotate_with_trig(p, s, c, axis)
+}
+fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+    // Non-affine Twist has a different angle at every point.
+    let (s, c) = r.sin_cos();
+    rotate_with_trig(p, s, c, axis)
+}
+fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
     match axis {
         0 => [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c],
         1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
@@ -2071,12 +2112,19 @@ fn mirror(
 ) -> Result<Vec<Value>, String> {
     match source {
         Value::Mesh(m) => {
-            let mut mesh = Mesh::default();
+            let copies = if keep { 2 } else { 1 };
+            let vertex_count = m.vertices.len().saturating_mul(copies);
+            let triangle_count = m.triangles.len().saturating_mul(copies);
             if keep {
-                checked_size(
-                    m.vertices.len().saturating_mul(2),
-                    m.triangles.len().saturating_mul(2),
-                )?;
+                checked_size(vertex_count, triangle_count)?;
+            }
+            // The final sizes are known; avoid geometric Vec growth while
+            // copying or reflecting a large mesh. Keep the existing validation.
+            let mut mesh = Mesh {
+                vertices: Vec::with_capacity(vertex_count),
+                triangles: Vec::with_capacity(triangle_count),
+            };
+            if keep {
                 mesh.vertices.extend(&m.vertices);
                 mesh.triangles.extend(&m.triangles);
             }
@@ -2610,6 +2658,9 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], eps: f
         || (o[2].abs() <= eps && on(c, d, a))
         || (o[3].abs() <= eps && on(c, d, b))
 }
+
+#[cfg(test)]
+mod affine_perf_tests;
 
 #[cfg(test)]
 mod tests {
