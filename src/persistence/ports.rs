@@ -206,7 +206,7 @@ fn publish_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     publish_new_after_staging(path, bytes, || Ok(()))
 }
 
-fn publish_new_after_staging(
+pub(super) fn publish_new_after_staging(
     path: &Path,
     bytes: &[u8],
     after_staging: impl FnOnce() -> Result<(), String>,
