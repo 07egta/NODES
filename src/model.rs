@@ -1067,6 +1067,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Branch-local sample quantiles, appended to preserve serialized identities.
+    Quartiles,
+    Percentile,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1960,8 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::Quartiles,
+            Self::Percentile,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
