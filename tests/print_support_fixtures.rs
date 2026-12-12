@@ -1,4 +1,4 @@
-use nodes::gcode_job::{GcodeJob, PathKind, PathSeg, Preset, Printer, Slice};
+use nodes::gcode_job::{GcodeJob, Op, PathKind, PathSeg, Preset, Printer, Slice};
 use nodes::mesh_fabrication::{audit, signed_volume};
 use nodes::mesh_geometry_checks::mesh_exact_contacts;
 use nodes::model::Mesh;
@@ -257,4 +257,77 @@ fn bridge_reports_nonplanar_cancel_and_bad_slice() {
     assert!(inspect_bridges(&j, &|| false).is_err());
     j.slices.pop();
     assert!(inspect_bridges(&j, &|| false).is_err());
+}
+
+#[test]
+fn bridge_override_changes_only_the_span_speed_and_fan() {
+    let points = [
+        [-2., 0., 0.4],
+        [3., 0., 0.4],
+        [12., 0., 0.4],
+        [22., 0., 0.4],
+    ];
+    let mut j = job(two_piers(), &points);
+    j.profile.fan_pct = 100.;
+    j.profile.fan_from_layer = 0;
+    j.profile.bridge_speed = Some(20.);
+    j.profile.bridge_fan_pct = Some(40.);
+    let mut moves = Vec::new();
+    j.walk(&|| false, &mut |m| {
+        if m.op == Op::Print {
+            moves.push(*m);
+        }
+        Ok(())
+    })
+    .unwrap();
+    // The 20 mm span is cut out of the two edges it crosses; the rest keeps the normal speed.
+    let len = |m: &nodes::gcode_job::Move| {
+        ((m.to[0] - m.from[0]).powi(2) + (m.to[1] - m.from[1]).powi(2)).sqrt()
+    };
+    let bridged: Vec<_> = moves.iter().filter(|m| m.bridge).collect();
+    near(bridged.iter().map(|m| len(m)).sum::<f64>(), 20.);
+    assert!(bridged.iter().all(|m| (m.feed - 20.).abs() < 1e-9));
+    let plain: Vec<_> = moves.iter().filter(|m| !m.bridge).collect();
+    assert_eq!(plain.len(), 2);
+    near(plain.iter().map(|m| len(m)).sum::<f64>(), 4.);
+    assert!(plain.iter().all(|m| (m.feed - 60.).abs() < 1e-9));
+
+    // Written G-code: one fan change into the bridge, one back out, and the text verifies.
+    let (text, _) = j.render(&|| false).unwrap();
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("M106 S102")).count(),
+        1
+    );
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("M106 S255")).count(),
+        2
+    );
+    assert!(text.contains(" F1200"));
+    assert!(nodes::gcode_verify::verify_generated(&j, &text, &|| false).is_ok());
+
+    // Without the override the walk and the output are unchanged.
+    let mut plain_job = job(two_piers(), &points);
+    plain_job.profile.fan_pct = 100.;
+    plain_job.profile.fan_from_layer = 0;
+    let mut count = 0;
+    plain_job
+        .walk(&|| false, &mut |m| {
+            count += usize::from(m.bridge);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn bridge_override_rejects_out_of_range_values() {
+    let mut profile =
+        nodes::gcode_job::Profile::for_printer(&Printer::from_preset(Preset::BambuA1MiniCorner));
+    profile.bridge_speed = Some(0.5);
+    assert!(profile.validate().is_err());
+    profile.bridge_speed = Some(20.);
+    profile.bridge_fan_pct = Some(120.);
+    assert!(profile.validate().is_err());
+    profile.bridge_fan_pct = Some(40.);
+    assert!(profile.validate().is_ok());
 }

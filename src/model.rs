@@ -1096,6 +1096,8 @@ pub enum NodeKind {
     DisplayPointIndices,
     // HSL construction; appended to preserve serialized NodeKind identifiers.
     DisplayColorHsl,
+    // Bridge-span speed and fan override for G-code, appended.
+    GcodeBridge,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -2004,6 +2006,7 @@ impl NodeKind {
             Self::DisplayColorChannel,
             Self::DisplayNumericTag,
             Self::DisplayPointIndices,
+            Self::GcodeBridge,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
