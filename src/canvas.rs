@@ -5373,6 +5373,124 @@ mod premium_tests {
         assert_eq!(selected.len(), 2);
     }
 
+    // Exercise the real empty-canvas context menu, including groups with no
+    // drawable rectangle. Locate labels from egui's paint output, not fixed pixels.
+    #[test]
+    fn group_membership_menu_reaches_legacy_empty_and_stale_groups() {
+        fn text_position(output: &egui::FullOutput, label: &str, below: f32) -> Option<Pos2> {
+            fn find(shape: &Shape, label: &str, below: f32) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        let point = text.pos + text.galley.size() * 0.5;
+                        (point.y > below).then_some(point)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, label, below)),
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| {
+                    find(&shape.shape, label, below)
+                        .filter(|point| shape.clip_rect.contains(*point))
+                })
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+        }
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [320., 160.]).unwrap();
+        let b = graph.add(NodeKind::Add, [610., 300.]).unwrap();
+        graph.connect(a, b, "a").unwrap();
+        let empty = annotations::Group {
+            name: "legacy empty".into(),
+            color: GROUP_COLORS[2],
+            nodes: vec![],
+        };
+        let stale = annotations::Group {
+            name: "legacy stale".into(),
+            color: GROUP_COLORS[3],
+            nodes: vec![u64::MAX],
+        };
+        graph.groups.extend([empty.clone(), stale.clone()]);
+        annotations::add_group(&mut graph, &[a, b], "peer").unwrap();
+        let peer = graph.groups[2].clone();
+        let original_nodes = graph.nodes.clone();
+        let mut filled = empty.clone();
+        filled.nodes = vec![a];
+        let mut project = Project::new("legacy group menu", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+
+        for (header, action, expected) in [
+            (
+                "1: legacy empty（0 ノード）",
+                "選択ノードを追加",
+                vec![filled, stale.clone(), peer.clone()],
+            ),
+            (
+                "1: legacy empty（1 ノード）",
+                "選択ノードを除外",
+                vec![stale, peer.clone()],
+            ),
+            (
+                "1: legacy stale（0 ノード）",
+                "空グループを削除",
+                vec![peer],
+            ),
+        ] {
+            let ctx = egui::Context::default();
+            let mut canvas = GraphCanvas {
+                hide_minimap: true,
+                selected: BTreeSet::from([a]),
+                ..Default::default()
+            };
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let blank = canvas.last_rect.unwrap().left_top() + egui::vec2(50., 50.);
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                blank,
+                egui::PointerButton::Secondary,
+                false,
+            );
+            let menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let submenu = text_position(&menu, "グループの所属ノードを編集", f32::NEG_INFINITY)
+                .expect("empty canvas must expose group membership editing");
+            wire_frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                false,
+                vec![egui::Event::PointerMoved(submenu)],
+            );
+            let mut menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            // Egui may open a submenu on hover; click only if it is not open.
+            if text_position(&menu, header, f32::NEG_INFINITY).is_none() {
+                wire_click(
+                    |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                    submenu,
+                    egui::PointerButton::Primary,
+                    false,
+                );
+                menu = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            }
+            let row = text_position(&menu, header, f32::NEG_INFINITY)
+                .expect("legacy group must appear without a canvas rectangle");
+            let target = text_position(&menu, action, row.y)
+                .expect("the first group must expose the requested action");
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                target,
+                egui::PointerButton::Primary,
+                false,
+            );
+            assert_eq!(project.graph.groups, expected);
+            assert_eq!(project.graph.nodes, original_nodes);
+            assert_eq!(canvas.selected, BTreeSet::from([a]));
+            project.validate().unwrap();
+        }
+    }
+
     fn wire_midpoint_fixture() -> (egui::Context, GraphCanvas, Project, NodeId, NodeId, Pos2) {
         let ctx = egui::Context::default();
         let mut canvas = GraphCanvas::default();
