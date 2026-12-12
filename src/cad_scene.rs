@@ -295,7 +295,7 @@ impl CadScene {
                 .map(|(target, source)| (source, target)),
         );
         for reference in &self.references {
-            if is_reference_node(graph, reference.node)
+            if reference_matches(graph, reference)
                 && let Some(source) = self.get(reference.object).and_then(CadObject::source)
                 && indegree.contains_key(&source.node)
             {
@@ -606,6 +606,86 @@ impl Project {
         });
         commit(self, candidate, cancel)?;
         Ok(id)
+    }
+
+    /// Copy the exact stored local shape, placement and metadata into a new
+    /// independent object. Source and downstream reference links are not copied.
+    /// The original immutable geometry payload is shared until either is edited.
+    pub fn cad_duplicate(
+        &mut self,
+        id: ObjectId,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<ObjectId, String> {
+        engine::cancelled(cancel)?;
+        if self.cad_scene.objects.len() >= MAX_CAD_OBJECTS {
+            return Err("CAD オブジェクト数が上限です。".into());
+        }
+        let mut object = self
+            .cad_scene
+            .get(id)
+            .ok_or("CAD オブジェクトが見つかりません。")?
+            .clone();
+        let mut candidate = self.clone();
+        let new_id = ObjectId(candidate.cad_scene.next_id);
+        candidate.cad_scene.next_id = new_id.0.checked_add(1).ok_or("CAD ID が上限です。")?;
+        object.id = new_id;
+        object.source = None;
+        object.revision = 0;
+        candidate.cad_scene.objects.push(object);
+        commit(self, candidate, cancel)?;
+        Ok(new_id)
+    }
+
+    /// Duplicate a selection as one atomic document edit, preserving input order.
+    /// This reuses the same stored shape and metadata contract as cad_duplicate.
+    /// Duplicate source IDs are rejected rather than creating accidental copies.
+    /// The caller takes one History checkpoint immediately before this operation.
+    pub fn cad_duplicate_many(
+        &mut self,
+        ids: &[ObjectId],
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<ObjectId>, String> {
+        engine::cancelled(cancel)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let count = self
+            .cad_scene
+            .objects
+            .len()
+            .checked_add(ids.len())
+            .ok_or("CAD オブジェクト数が上限です。")?;
+        if count > MAX_CAD_OBJECTS {
+            return Err("CAD オブジェクト数が上限です。".into());
+        }
+        let mut seen = BTreeSet::new();
+        let mut originals = Vec::with_capacity(ids.len());
+        for &id in ids {
+            engine::cancelled(cancel)?;
+            if !seen.insert(id) {
+                return Err("CAD 複製対象が重複しています。".into());
+            }
+            originals.push(
+                self.cad_scene
+                    .get(id)
+                    .ok_or("CAD オブジェクトが見つかりません。")?
+                    .clone(),
+            );
+        }
+        let mut candidate = self.clone();
+        let mut result = Vec::with_capacity(originals.len());
+        for mut object in originals {
+            engine::cancelled(cancel)?;
+            let id = ObjectId(candidate.cad_scene.next_id);
+            candidate.cad_scene.next_id = id.0.checked_add(1).ok_or("CAD ID が上限です。")?;
+            object.id = id;
+            object.source = None;
+            object.revision = 0;
+            candidate.cad_scene.objects.push(object);
+            result.push(id);
+        }
+        commit(self, candidate, cancel)?;
+        Ok(result)
     }
 
     /// Replace only the independent local shape. Source and downstream
