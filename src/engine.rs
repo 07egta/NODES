@@ -1359,6 +1359,46 @@ pub(crate) fn as_mesh(mesh: Mesh, cancel: &dyn Fn() -> bool) -> Result<Vec<Value
     validate_mesh(&mesh, cancel)?;
     Ok(vec![Value::Mesh(Arc::new(mesh))])
 }
+/// Validate and forward an already-owned immutable triangle preview without
+/// cloning its vertices or faces. Other mesh producers still use `as_mesh`.
+pub(crate) fn as_shared_mesh(
+    mesh: &Arc<Mesh>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
+    validate_mesh(mesh, cancel)?;
+    Ok(vec![Value::Mesh(Arc::clone(mesh))])
+}
+
+#[cfg(test)]
+mod shared_mesh_tests {
+    use super::*;
+
+    #[test]
+    fn shared_preview_reuses_buffers_and_keeps_validation() {
+        let mesh = Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+            triangles: vec![[0, 1, 2]],
+        });
+        let output = as_shared_mesh(&mesh, &|| false).unwrap();
+        let [Value::Mesh(result)] = output.as_slice() else {
+            panic!("one mesh expected");
+        };
+        assert!(Arc::ptr_eq(&mesh, result));
+        assert!(as_shared_mesh(&mesh, &|| true).is_err());
+
+        let bad_index = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 3]],
+        });
+        assert!(as_shared_mesh(&bad_index, &|| false).is_err());
+        let degenerate = Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            triangles: vec![[0, 1, 1]],
+        });
+        assert!(as_shared_mesh(&degenerate, &|| false).is_err());
+    }
+}
+
 pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>, String> {
     if points.iter().any(|p| !finite_point(*p)) {
         return Err("曲線の座標が大きすぎます。".into());

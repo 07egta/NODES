@@ -1,7 +1,7 @@
 //! Nodes for exact NURBS / B-rep / T-spline (SubD) modelling on the SolidCraft kernel
 //! (through `kernel_bridge` and `subd`). Grasshopper/Rhino names are search keywords; labels
 //! are Japanese. Inputs are few, with defaults that give a useful result straight away.
-use crate::engine::{Evaluation, as_mesh, cancelled, node_inputs, num};
+use crate::engine::{Evaluation, as_mesh, as_shared_mesh, cancelled, node_inputs, num};
 use crate::kernel_bridge::{self as kb, Bool, BrepValue};
 use crate::kernel_ops as ko;
 use crate::model::{DataType as D, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n};
@@ -1104,7 +1104,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             out(kb::shell(b, num(a, 1)?, open, stop)?)
         }
         K::ExactCapHoles => out(kb::cap_holes(brep(a, 0)?, stop)?),
-        K::ExactBrepMesh => as_mesh(brep(a, 0)?.preview().as_ref().clone(), stop),
+        K::ExactBrepMesh => as_shared_mesh(brep(a, 0)?.preview(), stop),
         K::ExactMove => out(kb::translate(
             brep(a, 0)?,
             [num(a, 1)?, num(a, 2)?, num(a, 3)?],
@@ -1161,7 +1161,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 2).unwrap_or(0.).max(0.) as usize,
             stop,
         )?),
-        K::SubdToMesh => as_mesh(cage(a, 0)?.preview().as_ref().clone(), stop),
+        K::SubdToMesh => as_shared_mesh(cage(a, 0)?.preview(), stop),
         K::ExactTrimPlane => out(ko::trim_by_plane(
             brep(a, 0)?,
             num(a, 1)?,
