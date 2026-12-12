@@ -26,6 +26,7 @@ pub mod extension_contract;
 mod field_nodes;
 pub mod forms_primitives;
 pub mod friendly;
+pub mod function_graph;
 pub mod gcode;
 pub mod gcode_job;
 pub mod gcode_nodes;
