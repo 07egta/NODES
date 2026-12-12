@@ -607,43 +607,24 @@ fn workers() -> usize {
         .clamp(1, 8)
 }
 
-/// Transformed copies of a body, meshed in parallel: one batch per core, the cancel flag
-/// checked between batches (a kernel call itself cannot be interrupted).
+mod preview_batch;
+
+/// Transformed copies of a body, meshed with a bounded, ordered shape dispatcher.
+/// The caller's cancellation predicate stays on the evaluation thread. Workers
+/// see its mirrored flag between existing kernel calls; native triangulation
+/// already in progress is not forcibly interrupted.
 pub fn transformed_copies(
     b: &BrepValue,
     mats: &[[[f64; 4]; 4]],
     what: &str,
     stop: Stop,
 ) -> R<Vec<BrepValue>> {
-    let never = || false;
-    let mut out = Vec::with_capacity(mats.len());
-    for batch in mats.chunks(workers()) {
-        stopped(stop)?;
-        let results: Vec<R<BrepValue>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|m| {
-                    let never = &never;
-                    scope.spawn(move || {
-                        let body = kernel(what, never, || sk::transform_matrix(b.body(), *m))?;
-                        brep(body, never)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(format!("{what}: 計算中に内部エラーが起きました。"))
-                    })
-                })
-                .collect()
-        });
-        for r in results {
-            out.push(r?);
-        }
-    }
-    Ok(out)
+    preview_batch::run(mats.len(), workers(), what, stop, |index, cancelled| {
+        let body = kernel(what, cancelled, || {
+            sk::transform_matrix(b.body(), mats[index])
+        })?;
+        brep(body, cancelled)
+    })
 }
 
 /// A round pipe of `radius` along a rail: an exact circle at the rail's start, swept.
