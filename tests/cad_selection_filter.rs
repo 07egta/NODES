@@ -23,17 +23,32 @@ fn metadata(name: &str, layer: &str) -> CadMetadata {
 fn point_filters_hidden_locked_mismatched_and_missing_candidates() {
     let mut p = project();
     let point = p
-        .cad_insert(&Value::Point([1., 2., 3.]), metadata("点", "設計/表示"), &|| false)
+        .cad_insert(
+            &Value::Point([1., 2., 3.]),
+            metadata("点", "設計/表示"),
+            &|| false,
+        )
         .unwrap();
     let hidden = p
-        .cad_insert(&Value::Point([2., 3., 4.]), metadata("非表示", "設計/隠す"), &|| false)
+        .cad_insert(
+            &Value::Point([2., 3., 4.]),
+            metadata("非表示", "設計/隠す"),
+            &|| false,
+        )
         .unwrap();
     let locked = p
-        .cad_insert(&Value::Point([3., 4., 5.]), metadata("ロック", "設計/固定"), &|| false)
+        .cad_insert(
+            &Value::Point([3., 4., 5.]),
+            metadata("ロック", "設計/固定"),
+            &|| false,
+        )
         .unwrap();
 
     let mut filter = CadSelectionFilter::default();
-    assert_eq!(p.cad_scene.get(point).unwrap().selection_kind(), Some(CadSelectionKind::Point));
+    assert_eq!(
+        p.cad_scene.get(point).unwrap().selection_kind(),
+        Some(CadSelectionKind::Point)
+    );
     assert!(filter.accepts(&p.cad_scene, point));
     filter.deny_all();
     assert!(!filter.accepts(&p.cad_scene, point));
@@ -43,20 +58,32 @@ fn point_filters_hidden_locked_mismatched_and_missing_candidates() {
 
     p.cad_set_layer_style(
         "設計/隠す",
-        CadLayerStyle { visible: false, ..Default::default() },
-    ).unwrap();
+        CadLayerStyle {
+            visible: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     p.cad_set_layer_style(
         "設計",
-        CadLayerStyle { locked: true, ..Default::default() },
-    ).unwrap();
+        CadLayerStyle {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!filter.accepts(&p.cad_scene, point));
     assert!(!filter.accepts(&p.cad_scene, hidden));
     assert!(!filter.accepts(&p.cad_scene, locked));
     p.cad_clear_layer_style("設計").unwrap();
     p.cad_set_layer_style(
         "設計/固定",
-        CadLayerStyle { locked: true, ..Default::default() },
-    ).unwrap();
+        CadLayerStyle {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(filter.accepts(&p.cad_scene, point));
     assert!(!filter.accepts(&p.cad_scene, hidden));
     assert!(!filter.accepts(&p.cad_scene, locked));
@@ -77,7 +104,11 @@ fn point_filters_hidden_locked_mismatched_and_missing_candidates() {
 fn object_local_flags_and_document_round_trip_preserve_session_only_filter() {
     let mut p = project();
     let id = p
-        .cad_insert(&Value::Point([0., 0., 0.]), metadata("編集対象", "Default"), &|| false)
+        .cad_insert(
+            &Value::Point([0., 0., 0.]),
+            metadata("編集対象", "Default"),
+            &|| false,
+        )
         .unwrap();
     let mut filter = CadSelectionFilter::default();
     filter.set_allowed(CadSelectionKind::Point, false);
@@ -94,16 +125,25 @@ fn object_local_flags_and_document_round_trip_preserve_session_only_filter() {
     p.cad_set_object_properties(
         id,
         metadata.clone(),
-        CadObjectPresentation { visible: false, ..Default::default() },
-    ).unwrap();
+        CadObjectPresentation {
+            visible: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!filter.accepts(&p.cad_scene, id));
     p.cad_set_object_properties(
         id,
         metadata.clone(),
-        CadObjectPresentation { locked: true, ..Default::default() },
-    ).unwrap();
+        CadObjectPresentation {
+            locked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(!filter.accepts(&p.cad_scene, id));
-    p.cad_set_object_properties(id, metadata, CadObjectPresentation::default()).unwrap();
+    p.cad_set_object_properties(id, metadata, CadObjectPresentation::default())
+        .unwrap();
     assert!(filter.accepts(&p.cad_scene, id));
     p.cad_remove(id).unwrap();
     assert!(!filter.accepts(&p.cad_scene, id));

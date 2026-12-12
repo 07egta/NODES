@@ -228,7 +228,10 @@ impl Project {
         for (path, style) in &self.cad_scene.layer_styles {
             if let Some(target) = moved_path(path, from, to)? {
                 candidate.cad_scene.layer_styles.remove(path);
-                candidate.cad_scene.layer_styles.insert(target, style.clone());
+                candidate
+                    .cad_scene
+                    .layer_styles
+                    .insert(target, style.clone());
             }
         }
         for object in &mut candidate.cad_scene.objects {

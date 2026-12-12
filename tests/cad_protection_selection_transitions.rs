@@ -71,7 +71,10 @@ fn parent_hide_and_lock_prune_live_selection_without_implicit_reselection() {
     let c = insert(&mut p, "設計別/外装", 3.);
     let filter = CadSelectionFilter::default();
     let hits = [b, c, a];
-    let mut selected: BTreeSet<_> = filter.eligible_hits(&p.cad_scene, hits).into_iter().collect();
+    let mut selected: BTreeSet<_> = filter
+        .eligible_hits(&p.cad_scene, hits)
+        .into_iter()
+        .collect();
     prune(&p, &filter, &mut selected, &[a, b, c]);
 
     // Explicitly visible, unlocked descendants cannot override a hidden parent.
