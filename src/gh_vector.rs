@@ -18,6 +18,8 @@ const BIG: f64 = 1e12;
 const TINY: f64 = 1e-12;
 /// A fit needs a spread in two directions; below this ratio the points are a line.
 const FLAT_RATIO: f64 = 1e-9;
+/// Relative eigengap needed to distinguish a least-squares normal (as in point_cloud).
+const NORMAL_GAP_RATIO: f64 = 1e-12;
 
 const ITEM_KINDS: &[K] = &[
     K::VectorPlaneAngle,
@@ -206,7 +208,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::PlaneFit => node_spec!(
             "点群に合う平面",
-            "点のリストに一番よく合う平面を作り、選んだ部品を返します。原点は重心、X 軸は点が最も広がる向き、法線は最も薄い向きです。点が 3 つ未満、または一直線上ならエラーです。",
+            "点のリストに一番よく合う平面を作り、選んだ部品を返します。原点は重心、X 軸は点が最も広がる向き、法線は最も薄い向きです。点が 3 つ未満、一直線上、または法線が数値的に一意に決まらない場合はエラーです。",
             "fit plane best points least squares regression 平面 近似 点群 最小二乗",
             DataType::Point,
             [
@@ -624,8 +626,17 @@ fn fit_plane(points: &[V3], stop: &dyn Fn() -> bool) -> Result<PlaneFrame, Strin
             vectors[2][order[k]],
         ]
     };
-    if values[order[1]] <= FLAT_RATIO * values[order[0]] {
+    let [largest, middle, smallest] = order.map(|k| values[k]);
+    if values.iter().any(|v| !v.is_finite()) || largest <= 0. {
+        return Err("平面近似の共分散が退化しています。".into());
+    }
+    if middle <= FLAT_RATIO * largest {
         return Err("点が一直線上にあり、平面が決まりません。".into());
+    }
+    // A repeated (or numerically indistinguishable) smallest eigenvalue
+    // leaves the normal undetermined, even when the cloud has full rank.
+    if middle - smallest <= NORMAL_GAP_RATIO * largest {
+        return Err("点群から一意な平面の法線を推定できません。".into());
     }
     let x = unit(orient(column(0)))?;
     let z = unit(orient(column(2)))?;

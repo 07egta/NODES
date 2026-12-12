@@ -223,3 +223,345 @@ fn thin_planar_cells_survive_graph_roundtrip_and_share_boundaries() {
     }
     assert!((total - 1000.).abs() < 1e-8);
 }
+
+mod spatial_noise_contracts {
+    use nodes::{
+        engine::Evaluator,
+        gh_nodes,
+        model::{Graph, NodeId, NodeKind, Value},
+    };
+    use std::f64::consts::PI;
+
+    const H: f64 = 0.001;
+
+    fn set_params(graph: &mut Graph, id: NodeId, values: &[(&str, f64)]) {
+        for (key, value) in values {
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert((*key).into(), *value);
+        }
+    }
+
+    fn one_value(graph: &Graph, id: NodeId) -> Value {
+        let result = Evaluator::default().evaluate(graph, &|| false);
+        assert!(!result.cancelled);
+        let tree = result.outputs.get(&id).unwrap().as_ref().unwrap();
+        assert_eq!(tree.item_count(), 1);
+        tree.branches.values().next().unwrap()[0].clone()
+    }
+
+    fn point_node(graph: &mut Graph, point: [f64; 3]) -> NodeId {
+        let id = graph.add(NodeKind::Point, [0., 0.]).unwrap();
+        set_params(
+            graph,
+            id,
+            &[("x", point[0]), ("y", point[1]), ("z", point[2])],
+        );
+        id
+    }
+
+    fn number(value: Value) -> f64 {
+        match value {
+            Value::Number(value) => value,
+            other => panic!("expected number, got {other:?}"),
+        }
+    }
+
+    fn point_value(value: Value) -> [f64; 3] {
+        match value {
+            Value::Point(value) => value,
+            other => panic!("expected point/vector, got {other:?}"),
+        }
+    }
+
+    fn close(actual: f64, expected: f64, tolerance: f64) {
+        assert!(
+            (actual - expected).abs() <= tolerance,
+            "{actual:.16e} != {expected:.16e} (tol {tolerance:.2e})"
+        );
+    }
+
+    fn evaluate_noise(point: [f64; 3], size: f64, amplitude: f64, seed: u64) -> f64 {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Noise, [0., 0.]).unwrap();
+        set_params(
+            &mut graph,
+            id,
+            &[
+                ("x", point[0]),
+                ("y", point[1]),
+                ("z", point[2]),
+                ("size", size),
+                ("amp", amplitude),
+                ("seed", seed as f64),
+            ],
+        );
+        number(one_value(&graph, id))
+    }
+
+    fn evaluate_field(
+        kind: NodeKind,
+        point: [f64; 3],
+        scale: f64,
+        amplitude: f64,
+        seed: u64,
+    ) -> [f64; 3] {
+        let mut graph = Graph::default();
+        let source = point_node(&mut graph, point);
+        let field = graph.add(kind, [200., 0.]).unwrap();
+        set_params(
+            &mut graph,
+            field,
+            &[
+                ("scale", scale),
+                ("amplitude", amplitude),
+                ("seed", seed as f64),
+            ],
+        );
+        graph.connect(source, field, "point").unwrap();
+        point_value(one_value(&graph, field))
+    }
+
+    #[test]
+    fn perlin_matches_versioned_seeded_samples_including_negative_and_large_coordinates() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/spatial_noise_v1.json")).unwrap();
+        for sample in fixture["samples"].as_array().unwrap() {
+            let seed = sample["seed"].as_u64().unwrap();
+            let p: [f64; 3] = serde_json::from_value(sample["point"].clone()).unwrap();
+            let expected = sample["value"].as_f64().unwrap();
+            let actual = gh_nodes::perlin(p, seed).unwrap();
+            close(actual, expected, 1e-12);
+            assert_eq!(
+                actual.to_bits(),
+                gh_nodes::perlin(p, seed).unwrap().to_bits()
+            );
+        }
+
+        let p = [0.125, 0.25, 0.5];
+        assert_ne!(
+            gh_nodes::perlin(p, 42).unwrap().to_bits(),
+            gh_nodes::perlin(p, 43).unwrap().to_bits()
+        );
+    }
+
+    #[test]
+    fn perlin_distribution_matches_the_fixed_three_dimensional_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/spatial_noise_v1.json")).unwrap();
+        let distribution = &fixture["distribution"];
+        let seed = distribution["seed"].as_u64().unwrap();
+        let count = distribution["count_per_axis"].as_u64().unwrap() as usize;
+        let origin = distribution["origin"].as_f64().unwrap();
+        let divisor = distribution["divisor"].as_f64().unwrap();
+        let offset: [f64; 3] = serde_json::from_value(distribution["offset"].clone()).unwrap();
+        let mut values = Vec::with_capacity(count.pow(3));
+
+        for x in 0..count {
+            for y in 0..count {
+                for z in 0..count {
+                    let p = [
+                        origin + (x as f64 + offset[0]) / divisor,
+                        origin + (y as f64 + offset[1]) / divisor,
+                        origin + (z as f64 + offset[2]) / divisor,
+                    ];
+                    values.push(gh_nodes::perlin(p, seed).unwrap());
+                }
+            }
+        }
+
+        assert_eq!(
+            values.len(),
+            distribution["sample_count"].as_u64().unwrap() as usize
+        );
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let variance = values
+            .iter()
+            .map(|value| (value - mean) * (value - mean))
+            .sum::<f64>()
+            / values.len() as f64;
+        let stddev = variance.sqrt();
+        let rms =
+            (values.iter().map(|value| value * value).sum::<f64>() / values.len() as f64).sqrt();
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+
+        close(min, distribution["min"].as_f64().unwrap(), 1e-10);
+        close(max, distribution["max"].as_f64().unwrap(), 1e-10);
+        close(mean, distribution["mean"].as_f64().unwrap(), 1e-10);
+        close(stddev, distribution["stddev"].as_f64().unwrap(), 1e-10);
+        close(rms, distribution["rms"].as_f64().unwrap(), 1e-10);
+        assert!(mean.abs() < 0.02);
+        assert!((0.2..0.35).contains(&stddev));
+        assert!(min > -1. && max < 1.);
+    }
+
+    #[test]
+    fn perlin_first_derivative_is_continuous_across_negative_lattice_planes() {
+        for axis in 0..3 {
+            let mut p = [-3.0, 0.42, 1.61];
+            p[axis] = -3.0;
+            let mut left = p;
+            let mut right = p;
+            left[axis] -= H;
+            right[axis] += H;
+
+            let at = gh_nodes::perlin(p, 42).unwrap();
+            let before = gh_nodes::perlin(left, 42).unwrap();
+            let after = gh_nodes::perlin(right, 42).unwrap();
+            let left_slope = (at - before) / H;
+            let right_slope = (after - at) / H;
+            assert!(
+                (left_slope - right_slope).abs() < 2e-5,
+                "axis {axis}: {left_slope} != {right_slope}"
+            );
+        }
+    }
+
+    #[test]
+    fn perlin_rejects_nonfinite_and_out_of_range_coordinates() {
+        assert!(gh_nodes::perlin([f64::NAN, 0., 0.], 1).is_err());
+        assert!(gh_nodes::perlin([0., f64::INFINITY, 0.], 1).is_err());
+        assert!(gh_nodes::perlin([1e12 + 1., 0., 0.], 1).is_err());
+        assert!(
+            gh_nodes::perlin([1e12 - 0.5, -1e9, 1e6], 1)
+                .unwrap()
+                .is_finite()
+        );
+    }
+
+    #[test]
+    fn noise_node_applies_inverse_size_frequency_and_signed_amplitude() {
+        let p = [12.25, -8.5, 3.75];
+        let size = 4.0;
+        let amplitude = -2.5;
+        let seed = 17;
+        let expected = amplitude * gh_nodes::perlin(p.map(|value| value / size), seed).unwrap();
+        let actual = evaluate_noise(p, size, amplitude, seed);
+        close(actual, expected, 1e-12);
+        close(
+            evaluate_noise(p, size, amplitude * 2.0, seed),
+            actual * 2.0,
+            1e-12,
+        );
+    }
+
+    #[test]
+    fn increasing_noise_size_reduces_spatial_variation() {
+        let total_variation = |size: f64| {
+            let mut previous = gh_nodes::perlin([0.0, 0.37 / size, -0.91 / size], 42).unwrap();
+            let mut total = 0.0;
+            for index in 1..=160 {
+                let x = index as f64 * 0.25;
+                let current = gh_nodes::perlin([x / size, 0.37 / size, -0.91 / size], 42).unwrap();
+                total += (current - previous).abs();
+                previous = current;
+            }
+            total
+        };
+
+        let high_frequency = total_variation(2.0);
+        let low_frequency = total_variation(20.0);
+        assert!(
+            high_frequency > low_frequency * 5.0,
+            "{high_frequency} <= 5 * {low_frequency}"
+        );
+    }
+
+    #[test]
+    fn noise_field_and_deform_nodes_share_the_seeded_perlin_contract() {
+        let p = [12.25, -8.5, 3.75];
+        let size = 4.0;
+        let seed = 17;
+        let scalar = gh_nodes::perlin(p.map(|value| value / size), seed).unwrap();
+
+        let mut field_graph = Graph::default();
+        let source = point_node(&mut field_graph, p);
+        let field = field_graph.add(NodeKind::NoiseField, [200., 0.]).unwrap();
+        set_params(
+            &mut field_graph,
+            field,
+            &[("size", size), ("length", 6.0), ("seed", seed as f64)],
+        );
+        field_graph.connect(source, field, "point").unwrap();
+        let Value::Curve(curve) = one_value(&field_graph, field) else {
+            panic!("expected a noise direction curve");
+        };
+        assert_eq!(curve.points.len(), 2);
+        assert_eq!(curve.points[0], p);
+        let angle = PI * scalar;
+        let expected_end = [p[0] + 6.0 * angle.cos(), p[1] + 6.0 * angle.sin(), p[2]];
+        for axis in 0..3 {
+            close(curve.points[1][axis], expected_end[axis], 1e-10);
+        }
+
+        let amplitude = 2.5;
+        let mut deform_graph = Graph::default();
+        let source = point_node(&mut deform_graph, p);
+        let deform = deform_graph.add(NodeKind::NoiseDeform, [200., 0.]).unwrap();
+        set_params(
+            &mut deform_graph,
+            deform,
+            &[
+                ("amp", amplitude),
+                ("size", size),
+                ("seed", seed as f64),
+                ("mode", 2.0),
+            ],
+        );
+        deform_graph.connect(source, deform, "geometry").unwrap();
+        let moved = point_value(one_value(&deform_graph, deform));
+        close(moved[0], p[0], 1e-12);
+        close(moved[1], p[1], 1e-12);
+        close(moved[2], p[2] + amplitude * scalar, 1e-12);
+    }
+
+    #[test]
+    fn noise_gradient_uses_dimensionless_scaled_coordinates() {
+        let p = [12.25, -8.5, 3.75];
+        let scale = 4.0;
+        let amplitude = 2.0;
+        let seed = 17;
+        let actual = evaluate_field(NodeKind::FieldNoiseGradient, p, scale, amplitude, seed);
+        let normalized = p.map(|value| value / scale);
+        for axis in 0..3 {
+            let mut before = normalized;
+            let mut after = normalized;
+            before[axis] -= H;
+            after[axis] += H;
+            let expected = amplitude
+                * (gh_nodes::perlin(after, seed).unwrap()
+                    - gh_nodes::perlin(before, seed).unwrap())
+                / (2.0 * H);
+            close(actual[axis], expected, 1e-12);
+        }
+    }
+
+    #[test]
+    fn curl_noise_nodes_are_seeded_and_the_two_dimensional_field_is_planar() {
+        let p = [0.37, -0.51, 0.83];
+        let planar = evaluate_field(NodeKind::FieldCurlNoise2d, p, 3.0, 1.5, 42);
+        assert_eq!(planar[2], 0.0);
+        assert_eq!(
+            planar,
+            evaluate_field(NodeKind::FieldCurlNoise2d, p, 3.0, 1.5, 42)
+        );
+        assert_ne!(
+            planar,
+            evaluate_field(NodeKind::FieldCurlNoise2d, p, 3.0, 1.5, 43)
+        );
+
+        let spatial = evaluate_field(NodeKind::FieldCurlNoise3d, p, 3.0, 1.5, 42);
+        assert!(spatial.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            spatial,
+            evaluate_field(NodeKind::FieldCurlNoise3d, p, 3.0, 1.5, 42)
+        );
+        assert_ne!(
+            spatial,
+            evaluate_field(NodeKind::FieldCurlNoise3d, p, 3.0, 1.5, 43)
+        );
+    }
+}

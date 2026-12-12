@@ -2876,8 +2876,10 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
     let (pieces, samples) = dense(c, stop)?;
     let mesh = b.preview();
     let chord = tol::chord(b.body().size());
-    // (piece, parameter range of the sampled segment, approximate hit on the display mesh)
-    let mut hits: Vec<(usize, f64, f64, P3)> = Vec::new();
+    // (piece, exact-ish parameter on that piece, parameter range of the sampled
+    // segment, approximate hit on the display mesh). The parameter is kept
+    // because mesh-triangle order is unrelated to curve direction.
+    let mut hits: Vec<(usize, f64, f64, f64, P3)> = Vec::new();
     let mut pairs = 0usize;
     // A direct scan avoids building an index for tiny or one-segment queries.
     let index = if samples.len() >= 8 && mesh.triangles.len() >= 64 {
@@ -2931,8 +2933,9 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             }
             if let Some(s) = segment_triangle(x0.2, x1.2, tri) {
                 let p = add(x0.2, scale(sub(x1.2, x0.2), s));
-                if !hits.iter().any(|h| dist(h.3, p) <= chord) {
-                    hits.push((x0.0, x0.1, x1.1, p));
+                if !hits.iter().any(|h| dist(h.4, p) <= chord) {
+                    let parameter = x0.1 + (x1.1 - x0.1) * s;
+                    hits.push((x0.0, parameter, x0.1, x1.1, p));
                 }
             }
         }
@@ -2940,11 +2943,15 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             return Err("交点が多すぎます。".into());
         }
     }
+    // Mesh triangles are visited in storage order, which is unrelated to where
+    // their hits lie along the curve. Sort by curve parameter so reversing the
+    // input curve reverses the output points.
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     // The display mesh only locates a hit to within `chord`. Where the hit lies on a plane,
     // cylinder, cone, sphere or torus, move it onto the exact curve/surface crossing.
     let surfaces = analytic_surfaces(b, stop)?;
     let mut out: Vec<P3> = Vec::with_capacity(hits.len());
-    for (piece, t0, t1, p) in hits {
+    for (piece, _, t0, t1, p) in hits {
         stopped(stop)?;
         let q = pieces
             .get(piece)

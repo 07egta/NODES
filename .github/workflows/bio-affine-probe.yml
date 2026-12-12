@@ -1,0 +1,44 @@
+name: Bio affine compute probe
+
+on:
+  pull_request:
+    paths:
+      - 'tools/gpu-compute/**'
+      - 'src/compute.rs'
+      - '.github/workflows/bio-affine-probe.yml'
+  push:
+    branches: ['feat/bio-affine-validation-166-269-20261208']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bio-affine-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  cpu-probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record exact head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: clippy, rustfmt
+      - name: CPU fixtures and existing WGSL validation
+        run: cargo test --manifest-path tools/gpu-compute/Cargo.toml --lib --example bio_affine_validation
+      - name: Check example lints
+        run: cargo clippy --manifest-path tools/gpu-compute/Cargo.toml --example bio_affine_validation -- -D warnings
+      - name: CPU packing performance receipts (informational)
+        run: cargo run --manifest-path tools/gpu-compute/Cargo.toml --example bio_affine_validation -- --cpu
