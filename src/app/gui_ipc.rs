@@ -1377,9 +1377,7 @@ mod tests {
         assert_eq!(before["document"]["in_flight_revision"], 11);
         assert_eq!(before["document"]["queued"], true);
         assert_eq!(before["evaluation_pending"], true);
-        let select = |revision, nodes: Value| {
-            json!({"op": "select", "expected_revision": revision, "nodes": nodes})
-        };
+        let select = |revision, nodes: Value| json!({"op": "select", "expected_revision": revision, "nodes": nodes});
         let response = request(&mut selected, select(0, json!([id])));
         assert_eq!(response["revision"], 1, "{response}");
         assert_eq!(selected, BTreeSet::from([id]));
