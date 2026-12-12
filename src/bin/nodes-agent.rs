@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[path = "nodes-agent/input_validation.rs"]
+mod input_validation;
+
 const VERSION: &str = "2026-07-28";
 const LEGACY_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SUPPORTED_VERSIONS: &[&str] = &[
@@ -1008,7 +1011,11 @@ fn dispatch_call(
             if !args.is_object() {
                 return rpc_error(id, -32602, "tool arguments must be an object");
             }
-            let outcome = budget.finish(workspace.call(name, args, budget));
+            let validation = input_validation::validate(workspace, name, &args);
+            let outcome = budget.finish(match &validation {
+                Ok(()) => workspace.call(name, args, budget),
+                Err(error) => Err(error.message.clone()),
+            });
             // Do not log project paths, node values, request IDs or arguments.
             let _ = writeln!(
                 io::stderr().lock(),
@@ -1019,10 +1026,16 @@ fn dispatch_call(
             );
             let (value, failed) = match outcome {
                 Ok(value) => (value, false),
-                Err(error) => (
-                    json!({"error":error.chars().take(1024).collect::<String>()}),
-                    true,
-                ),
+                Err(error) => {
+                    let details = match validation {
+                        Err(input) if input.message == error => input.payload(),
+                        _ => json!({
+                            "error":error.chars().take(1024).collect::<String>(),
+                            "code":"tool_error"
+                        }),
+                    };
+                    (details, true)
+                }
             };
             let text = value.to_string();
             if text.len() > MAX_RESPONSE / 3 {
