@@ -1692,6 +1692,12 @@ impl GraphCanvas {
             )
             .on_hover_ui(|ui| {
                 ui.label("配線の値");
+                if let Some(source) = p.graph.node(probe.from) {
+                    ui.label(format!(
+                        "出力ポートの型: {}",
+                        source.kind.spec().output.label()
+                    ));
+                }
                 if probe.at_midpoint {
                     ui.label(theme::small("クリックで中継点 · Shift＋クリックで値を見る"));
                     ui.label(theme::small("右クリックで切断／プローブ"));
