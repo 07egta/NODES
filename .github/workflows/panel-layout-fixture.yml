@@ -1,0 +1,44 @@
+name: Panel layout fixture (pinned source)
+
+on:
+  pull_request:
+    paths:
+      - 'src/app.rs'
+      - 'src/panel_layout_tests.rs'
+      - 'src/control_panel.rs'
+      - 'src/diagnostics_ui.rs'
+      - 'src/help.rs'
+      - '.github/workflows/panel-layout-fixture.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  panel-layout-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify PR head is based on the audited source SHA
+        shell: bash
+        env:
+          AUDITED_BASE_SHA: 54b8034b38e25038460ccc14e0ae30952ddf6565
+        run: |
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          git merge-base --is-ancestor "$AUDITED_BASE_SHA" HEAD
+          echo "Validated PR head: $(git rev-parse HEAD)"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt
+      - name: Install GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run independent panel fixture
+        run: cargo test --locked --bin NODES panel_layout_tests -- --nocapture

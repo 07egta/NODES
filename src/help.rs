@@ -516,6 +516,7 @@ impl HelpWindow {
         let mut add = None;
         egui::Window::new("ヘルプ · ノード辞典")
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .collapsible(false)
             .resizable(true)
             .default_size([760., 540.])

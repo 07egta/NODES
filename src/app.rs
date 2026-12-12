@@ -35,6 +35,9 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+#[cfg(test)]
+#[path = "panel_layout_tests.rs"]
+mod panel_layout_tests;
 mod release_info;
 
 #[cfg(test)]
@@ -4557,6 +4560,7 @@ impl NodesApp {
         egui::Window::new("値を見る")
             .id(egui::Id::new("values_window"))
             .open(&mut open)
+            .constrain_to(ctx.content_rect())
             .resizable(true)
             .default_size([420., 460.])
             .show(ctx, |ui| {
