@@ -104,6 +104,7 @@ example_cases! {
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
     (printable_desk_token, "printable/desk-token-24x18x6.morph", 0, "width", 30.0, 1, Mesh, true),
+    (offset_spherical_cover, "surface-offset-spherical-cover.morph", 0, "radius", 12.0, 2, Brep, false),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),

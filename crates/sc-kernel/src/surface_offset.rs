@@ -22,8 +22,7 @@ use crate::{KernelError, Result, guard};
 /// Grid samples a side of a fitted offset starts with, and the most it is refined to.
 const START_GRID: usize = 12;
 const MAX_GRID: usize = 96;
-/// Samples along an edge of a fitted offset.
-const EDGE_SAMPLES: usize = 33;
+mod edge_fit;
 
 /// How one face moves along its normals: exactly (a plane, a circular cylinder) or onto
 /// surfaces fitted for the distances it was made for. Shared by Offset Surface and Thicken.
@@ -39,6 +38,7 @@ enum How {
     Fitted {
         surfaces: Vec<(u64, mt::BSplineSurface<mt::Point3>)>,
         sign: f64,
+        tolerance: f64,
     },
 }
 
@@ -62,7 +62,7 @@ impl FaceMover {
                         surfaces.push((d.to_bits(), fit(face, *d, tolerance)?));
                     }
                 }
-                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 } }
+                How::Fitted { surfaces, sign: if face.orientation() { 1.0 } else { -1.0 }, tolerance }
             }
         };
         Ok(FaceMover { face: face.clone(), how })
@@ -77,17 +77,19 @@ impl FaceMover {
         }
     }
 
-    /// An edge curve of the face moved by `d` (exact, or a cubic through moved samples).
+    /// An edge curve moved by `d` (exact, or a cubic checked at independent offset samples).
     pub(crate) fn curve(&self, c: &mt::Curve, d: f64) -> Result<mt::Curve> {
         match &self.how {
             How::Exact(off) => map_curve(off, c, d),
             How::Fitted { .. } if d == 0.0 => Ok(c.clone()),
-            How::Fitted { .. } => {
+            How::Fitted { tolerance, .. } => {
                 let (t0, t1) = c.range_tuple();
-                let pts: Vec<Vec3> = (0..EDGE_SAMPLES)
-                    .map(|k| self.point(from_p3(c.subs(t0 + (t1 - t0) * k as f64 / (EDGE_SAMPLES - 1) as f64)), d))
-                    .collect::<Result<_>>()?;
-                Ok(mt::Curve::BSplineCurve(crate::build::interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("offset edge".into()))?))
+                let span = t1 - t0;
+                if !(t0.is_finite() && span.is_finite() && span > 0.0) {
+                    return Err(KernelError::Invalid("offset edge: invalid source parameter range".into()));
+                }
+                let curve = edge_fit::fit(|t| self.point(from_p3(c.subs(t0 + span * t)), d), *tolerance)?;
+                Ok(mt::Curve::BSplineCurve(curve))
             }
         }
     }
@@ -212,11 +214,74 @@ pub fn offset_surface(body: &Body, faces: &[usize], distance: f64, tolerance: f6
 
 /// The point `p` on `s` (absolute) moved by `d` along the surface's own normal there.
 fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
-    let (u, v) = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    let hint = s.search_nearest_parameter(p3(p), None, 100).ok_or_else(|| KernelError::Failed("offset: a point off its face".into()))?;
+    // Truck stops its search on an absolute determinant test. On a surface whose parameter
+    // spans make a derivative tiny (a U span of 1e10 is enough) that test fires at once and
+    // the coarse pre-search grid cell is returned, so every sample of a moved edge would jump
+    // by a cell. Refining in the normalised parameter square keeps the solve well scaled.
+    let (u, v) = refine_parameter(s, p, hint).unwrap_or(hint);
     let n = from_p3(mt::Point3::new(0.0, 0.0, 0.0) + s.normal(u, v));
     let n =
         n.normalized().ok_or_else(|| KernelError::Invalid("the face has a point with no normal (a pole or a crease): not supported yet".into()))?;
     Ok(from_p3(s.subs(u, v)) + n * d)
+}
+
+/// The nearest parameter of `p` on `s`, refined in the normalised parameter square.
+///
+/// `None` when the refinement cannot improve on `hint`, so the caller keeps the coarse result.
+fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, f64)> {
+    // A plane (or any unbounded surface) has no finite range: keep the coarse result.
+    let (Some((u0, u1)), Some((v0, v1))) = s.try_range_tuple() else {
+        return None;
+    };
+    let (ru, rv) = (u1 - u0, v1 - v0);
+    if !(u0.is_finite() && v0.is_finite() && ru.is_finite() && rv.is_finite() && ru > 0.0 && rv > 0.0) {
+        return None;
+    }
+    let vector = |w: mt::Vector3| from_p3(mt::Point3::new(0.0, 0.0, 0.0) + w);
+    let mut best = hint;
+    let hint_distance = from_p3(s.subs(hint.0, hint.1)).dist(p);
+    let mut best_distance = hint_distance;
+    for _ in 0..32 {
+        let (u, v) = best;
+        let d = from_p3(s.subs(u, v)) - p;
+        // The differentials are scaled to the unit square, where their magnitudes are O(size).
+        let du = vector(s.uder(u, v)) * ru;
+        let dv = vector(s.vder(u, v)) * rv;
+        let a = vector(s.uuder(u, v)).dot(d) * ru * ru + du.dot(du);
+        let b = vector(s.vvder(u, v)).dot(d) * rv * rv + dv.dot(dv);
+        let c = vector(s.uvder(u, v)).dot(d) * ru * rv + du.dot(dv);
+        let det = a * b - c * c;
+        if !det.is_finite() || det.abs() < 1e-30 {
+            break;
+        }
+        let (fu, fv) = (du.dot(d), dv.dot(d));
+        let step_u = (b * fu - c * fv) / det;
+        let step_v = (a * fv - c * fu) / det;
+        if !(step_u.is_finite() && step_v.is_finite()) {
+            break;
+        }
+        let next = ((u - step_u * ru).clamp(u0, u1), (v - step_v * rv).clamp(v0, v1));
+        let distance = from_p3(s.subs(next.0, next.1)).dist(p);
+        if distance >= best_distance {
+            // Half a step while it still helps: the full step can overshoot a boundary or a fold.
+            let half = ((u - 0.5 * step_u * ru).clamp(u0, u1), (v - 0.5 * step_v * rv).clamp(v0, v1));
+            let half_distance = from_p3(s.subs(half.0, half.1)).dist(p);
+            if half_distance < best_distance {
+                best = half;
+                best_distance = half_distance;
+                continue;
+            }
+            break;
+        }
+        let step = step_u.abs().max(step_v.abs());
+        best = next;
+        best_distance = distance;
+        if step < 1e-14 {
+            break;
+        }
+    }
+    (best_distance < hint_distance).then_some(best)
 }
 
 /// The fitted offset of a face that is not a plane or a circular cylinder.
