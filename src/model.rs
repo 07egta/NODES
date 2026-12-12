@@ -1058,6 +1058,10 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Bounded lattice, substitution tiling and planar textile generators, appended.
+    CrystalGrid,
+    PenroseTriangles,
+    TextilePlainWeave,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1950,6 +1954,9 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::CrystalGrid,
+            Self::PenroseTriangles,
+            Self::TextilePlainWeave,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,

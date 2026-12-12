@@ -10,6 +10,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod ornament;
+mod patterns;
 mod spade_planar;
 
 const GEOMETRY: InputSpec = g("geometry", "形状", DataType::Geometry);
@@ -310,6 +311,7 @@ pub(crate) fn spec(kind: NodeKind) -> &'static NodeSpec {
         InsetCell => &panels::INSET,
         MeshFacePanels => &panels::FACE_PANELS,
         k if ornament::is_kind(k) => ornament::spec(k),
+        k if patterns::is_kind(k) => patterns::spec(k),
         _ => unreachable!("not a generative node"),
     }
 }
@@ -343,6 +345,7 @@ pub(crate) fn is_kind(kind: NodeKind) -> bool {
             | NodeKind::InsetCell
             | NodeKind::MeshFacePanels
     ) || ornament::is_kind(kind)
+        || patterns::is_kind(kind)
 }
 pub(crate) fn is_list(kind: NodeKind) -> bool {
     matches!(
@@ -426,6 +429,9 @@ pub(crate) fn estimate(kind: NodeKind, a: &[&Value]) -> Result<(usize, usize), S
     if ornament::is_kind(kind) {
         return ornament::estimate(kind, a);
     }
+    if patterns::is_kind(kind) {
+        return patterns::estimate(kind, a);
+    }
     let n = match kind {
         RectGrid | TriangularGrid | HexGrid => {
             grid_count(count(a, 0, MAX_ITEMS)?, count(a, 1, MAX_ITEMS)?, 0)?
@@ -500,6 +506,9 @@ pub(crate) fn run_item(
     cancelled(cancel)?;
     if ornament::is_kind(kind) {
         return ornament::run_item(kind, a, cancel);
+    }
+    if patterns::is_kind(kind) {
+        return patterns::run_item(kind, a, cancel);
     }
     match kind {
         ShapeMorph | InsetCell | MeshFacePanels => panels::run(kind, a, cancel),
