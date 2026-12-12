@@ -3,6 +3,7 @@
 //! Formulas are the standard textbook trigonometric level-set approximations written
 //! from the mathematics; no external code or published implementation was used.
 use crate::engine::{as_mesh, cancelled, finite_point, num};
+use crate::implicit::{smooth_max, smooth_min};
 use crate::model::{DataType, MAX_TRIANGLES, MAX_VERTICES, Mesh, NodeKind, NodeSpec, Value, i, n};
 use crate::nodes_shape::{CUBE_CORNERS, CUBE_TETS, Lattice, march_tet};
 use std::collections::HashMap;
@@ -32,7 +33,7 @@ static TPMS_LATTICE: NodeSpec = NodeSpec {
 static IMPLICIT_BLEND: NodeSpec = NodeSpec {
     label: "陰関数ブレンド",
     category: "立体",
-    description: "2 つの基本形（0:球 1:箱 2:トーラス 3:円柱）を距離場で合成して滑らかなメッシュにします。演算は 0:和 1:なめらかな和 2:差 3:共通 4:なめらかな差。「共通を丸める」を 1 にすると演算 3 の角が内側になめらかになります。B は A からずらした位置に置きます。",
+    description: "2 つの基本形（0:球 1:箱 2:トーラス 3:円柱）を距離場で合成して滑らかなメッシュにします。演算は 0:和 1:なめらかな和 2:差 3:共通 4:なめらかな差。「共通を丸める」を 1 にすると演算 3 の角が内側になめらかになります。B は A からずらした位置に置きます。なめらかさ 0 は通常演算、正の値は距離場のブレンド幅 (mm) です。",
     keywords: "implicit sdf signed distance blend smooth union rounded intersection metaball boolean 陰関数 距離場 ブレンド なめらか 合成 メタボール",
     inputs: &[
         i("shape_a", "A の形 (0〜3)", 0., 0., 3.),
@@ -43,7 +44,7 @@ static IMPLICIT_BLEND: NodeSpec = NodeSpec {
         n("offset_y", "B のずれ Y", 0., -300., 300., 1.),
         n("offset_z", "B のずれ Z", 0., -300., 300., 1.),
         i("operation", "演算 (0〜4)", 1., 0., 4.),
-        n("blend", "なめらかさ", 8., 0.1, 100., 0.5),
+        n("blend", "なめらかさ (mm、0 は通常演算)", 8., 0., 100., 0.5),
         i("resolution", "分解能（最大 64）", 40., 12., 64.),
         i("round_intersection", "共通を丸める (0/1)", 0., 0., 1.),
     ],
@@ -168,9 +169,18 @@ fn reach(shape: u8, size: f64) -> f64 {
     if shape == 2 { size * 1.3 } else { size }
 }
 
-fn smooth_min(a: f64, b: f64, k: f64) -> f64 {
-    let h = (k - (a - b).abs()).max(0.) / k;
-    a.min(b) - h * h * k / 4.
+/// Negative-inside level-set Boolean. A positive blend width rounds the
+/// junction; the resulting field is not generally an exact signed distance.
+/// Difference is ordered (A minus B). Zero width gives the sharp operation.
+fn blend_distances(da: f64, db: f64, op: u8, round_intersection: bool, blend: f64) -> f64 {
+    match op {
+        0 => da.min(db),
+        1 => smooth_min(da, db, blend),
+        2 => da.max(-db),
+        3 if round_intersection => smooth_max(da, db, blend),
+        3 => da.max(db),
+        _ => smooth_max(da, -db, blend),
+    }
 }
 
 fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
@@ -184,8 +194,11 @@ fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin
     let round_intersection = op == 3 && a.len() > 10 && num(a, 10)? >= 0.5;
     let blend = num(a, 8)?;
     let res = resolution(num(a, 9)?, 12)?;
-    if !positive(size_a) || !positive(size_b) || !positive(blend) {
-        return Err("大きさとなめらかさは正の数にしてください。".into());
+    if !positive(size_a) || !positive(size_b) {
+        return Err("大きさは正の数にしてください。".into());
+    }
+    if !blend.is_finite() || blend < 0. {
+        return Err("なめらかさは 0 以上の有限の数にしてください。".into());
     }
     let (ra, rb) = (reach(shape_a, size_a), reach(shape_b, size_b));
     let pad = blend + 0.1 * (ra + rb);
@@ -204,14 +217,7 @@ fn implicit_blend(a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, Strin
             size_b,
             [p[0] - off[0], p[1] - off[1], p[2] - off[2]],
         );
-        match op {
-            0 => da.min(db),
-            1 => smooth_min(da, db, blend),
-            2 => da.max(-db),
-            3 if round_intersection => -smooth_min(-da, -db, blend),
-            3 => da.max(db),
-            _ => -smooth_min(-da, db, blend),
-        }
+        blend_distances(da, db, op, round_intersection, blend)
     };
     let mesh = polygonise(lo, size, res, field, cancel)?;
     if mesh.triangles.is_empty() {
@@ -307,6 +313,119 @@ mod tests {
 
     fn nums(values: &[f64]) -> Vec<Value> {
         values.iter().map(|v| Value::Number(*v)).collect()
+    }
+
+    #[test]
+    fn smooth_boolean_analytic_values_and_blend_width() {
+        // For k=4 and a distance gap of 2, the correction is 1/4 mm.
+        assert_eq!(blend_distances(1., 3., 1, false, 4.), 0.75);
+        assert_eq!(blend_distances(1., 3., 3, true, 4.), 3.25);
+        assert_eq!(blend_distances(1., -3., 4, false, 4.), 3.25);
+
+        // At equal distances the signed correction is exactly k/4.
+        for (width, correction) in [(0., 0.), (2., 0.5), (4., 1.), (8., 2.)] {
+            assert_eq!(blend_distances(0., 0., 1, false, width), -correction);
+            assert_eq!(blend_distances(0., 0., 3, true, width), correction);
+            assert_eq!(blend_distances(0., 0., 4, false, width), correction);
+        }
+
+        // Outside the blend band and at its boundary there is no correction.
+        for b in [5., 8.] {
+            assert_eq!(blend_distances(1., b, 1, false, 4.), 1.);
+            assert_eq!(blend_distances(1., b, 3, true, 4.), b);
+            assert_eq!(blend_distances(1., -b, 4, false, 4.), b);
+        }
+    }
+
+    #[test]
+    fn smooth_boolean_symmetry_order_and_sharp_limits() {
+        for (a, b) in [(-3., -1.), (-2., 1.), (0., 0.), (1., 3.)] {
+            for k in [0., 0.125, 4., 10.] {
+                for (op, rounded) in [(1, false), (3, true)] {
+                    assert_eq!(
+                        blend_distances(a, b, op, rounded, k),
+                        blend_distances(b, a, op, rounded, k)
+                    );
+                }
+            }
+            assert_eq!(blend_distances(a, b, 1, false, 0.), a.min(b));
+            assert_eq!(blend_distances(a, b, 3, true, 0.), a.max(b));
+            assert_eq!(blend_distances(a, b, 4, false, 0.), a.max(-b));
+        }
+
+        // Both points are inside the original solids, but subtraction is ordered.
+        assert_eq!(blend_distances(-1., -3., 4, false, 2.), 3.);
+        assert_eq!(blend_distances(-3., -1., 4, false, 2.), 1.);
+        assert_eq!(blend_distances(-3., 3., 4, false, 4.), -2.);
+        assert_eq!(blend_distances(3., -3., 4, false, 4.), 4.);
+    }
+
+    #[test]
+    fn smooth_boolean_plane_zero_set_has_continuous_first_derivatives() {
+        // Independent analytic fixtures: perpendicular signed planes dA=x,
+        // dB=y. For width 4 the equal-distance zero set is at (+1,+1)
+        // for union, (-1,-1) for intersection, and (-1,+1) for A minus B.
+        // The other points are where the rounded zero set joins a sharp face.
+        // Check both one-sided derivatives, not just a central difference.
+        let cases = [
+            (1, false, [1., 1.], [0.5, 0.5]),
+            (1, false, [0., 4.], [1., 0.]),
+            (1, false, [4., 0.], [0., 1.]),
+            (3, true, [-1., -1.], [0.5, 0.5]),
+            (3, true, [0., -4.], [1., 0.]),
+            (3, true, [-4., 0.], [0., 1.]),
+            (4, false, [-1., 1.], [0.5, -0.5]),
+            (4, false, [0., 4.], [1., 0.]),
+            (4, false, [-4., 0.], [0., -1.]),
+        ];
+        let step = 1e-5;
+        for (op, rounded, p, gradient) in cases {
+            let field = |q: [f64; 2]| blend_distances(q[0], q[1], op, rounded, 4.);
+            let center = field(p);
+            assert!(center.abs() < 1e-12, "op {op}, point {p:?}: {center}");
+            for axis in 0..2 {
+                let mut before = p;
+                let mut after = p;
+                before[axis] -= step;
+                after[axis] += step;
+                for derivative in [
+                    (center - field(before)) / step,
+                    (field(after) - center) / step,
+                ] {
+                    assert!(
+                        (derivative - gradient[axis]).abs() < 2e-6,
+                        "op {op}, point {p:?}, axis {axis}: {derivative}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_width_node_matches_sharp_modes_and_rejects_invalid_widths() {
+        let input = spec(NodeKind::ImplicitBlend)
+            .inputs
+            .iter()
+            .find(|input| input.key == "blend")
+            .unwrap();
+        assert_eq!((input.default, input.min, input.max), (Some(8.), 0., 100.));
+
+        let mesh = |op: f64, rounded: f64| {
+            let args = nums(&[0., 10., 0., 10., 8., 0., 0., op, 0., 24., rounded]);
+            let refs: Vec<&Value> = args.iter().collect();
+            implicit_blend(&refs, &|| false).unwrap()
+        };
+        for (sharp, smooth, rounded) in [(0., 1., 0.), (2., 4., 0.), (3., 3., 1.)] {
+            let expected = mesh(sharp, 0.);
+            assert!(!expected.triangles.is_empty());
+            assert_eq!(mesh(smooth, rounded), expected);
+        }
+
+        for width in [-1., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let args = nums(&[0., 10., 0., 10., 8., 0., 0., 1., width, 24.]);
+            let refs: Vec<&Value> = args.iter().collect();
+            assert!(implicit_blend(&refs, &|| false).is_err());
+        }
     }
 
     #[test]
