@@ -126,35 +126,19 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("bottom_layers", "底の塗りつぶし層数", 3., 0., 50.),
                 n("spacing", "サンプル間隔 (mm)", 1., 0.2, 10., 0.1),
                 i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.),
+                i("pattern", "底の充填（0=ジグザグ 1=格子 2=三角）", 0., 0., 2.),
+                n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
+                i("alternate", "層ごとに 90 度ずらす（0=しない 1=する）", 0., 0., 1.),
                 n("elephant_foot", "初層の広がり補正 (mm)", 0., 0., 5., 0.05),
-                i(
-                    "elephant_target",
-                    "補正対象（0=外形 1=穴 2=両方）",
-                i(
-                    "pattern",
-                    "底の充填（0=ジグザグ 1=格子 2=三角）",
-                    0.,
-                    0.,
-                    2.
-                ),
+                i("elephant_target", "補正対象（0=外形 1=穴 2=両方）", 0., 0., 2.),
                 n("brim_width", "ブリム幅 (mm)", 0., 0., 30., 0.1),
                 n("brim_gap", "ブリムと本体の隙間 (mm)", 0., 0., 10., 0.05),
                 n("skirt_gap", "スカート隙間 (mm、0=なし)", 0., 0., 30., 0.1),
                 i("top_layers", "上面の中実層数", 0., 0., 50.),
                 n("density", "充填密度 %（0=なし）", 0., 0., 100., 1.),
-                i("pattern", "充填（0=ジグザグ 1=格子 2=三角）", 0., 0., 2.),
-                n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
-                i(
-                    "alternate",
-                    "層ごとに90度ずらす（0=しない 1=する）",
-                n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
-                i(
-                    "alternate",
-                    "層ごとに 90 度ずらす（0=しない 1=する）",
-                    0.,
-                    0.,
-                    1.
-                )
+                i("fill_pattern", "充填（0=ジグザグ 1=格子 2=三角）", 0., 0., 2.),
+                n("fill_angle", "充填の回転角（度）", 0., 0., 180., 1.),
+                i("fill_alternate", "充填を層ごとに 90 度ずらす（0=しない 1=する）", 0., 0., 1.),
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -561,7 +545,7 @@ fn apply(
                     .ok_or_else(|| format!("設定 {key} がありません。"))
             };
             let top = index_of(inputs, at("top_layers")?)?;
-            let alternate = index_of(inputs, at("alternate")?)?;
+            let alternate = index_of(inputs, at("fill_alternate")?)?;
             if !(0..=50).contains(&top) || !(0..=1).contains(&alternate) {
                 return Err("上面層数または交互充填設定が範囲外です。".into());
             }
@@ -574,9 +558,9 @@ fn apply(
                 fill: FillConfig {
                     top: top as usize,
                     density: s(at("density")?)?,
-                    pattern: planar::FillPattern::from_index(index_of(inputs, at("pattern")?)?)
+                    pattern: planar::FillPattern::from_index(index_of(inputs, at("fill_pattern")?)?)
                         .ok_or("充填パターンは 0〜2 で指定してください。")?,
-                    angle: s(at("angle")?)?,
+                    angle: s(at("fill_angle")?)?,
                     alternate: alternate == 1,
                 },
                 pattern: gcode::FillPattern::from_index(index_of(inputs, 6)?)
