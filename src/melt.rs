@@ -471,9 +471,13 @@ pub fn tool_button(
     let hot = ctx.animate_value_with_time(
         resp.id.with("hot"),
         if resp.hovered() && enabled { 1.0 } else { 0.0 },
-        0.10,
+        theme::motion_secs(ctx, 0.10),
     );
-    let on_t = ctx.animate_value_with_time(resp.id.with("on"), if on { 1.0 } else { 0.0 }, 0.12);
+    let on_t = ctx.animate_value_with_time(
+        resp.id.with("on"),
+        if on { 1.0 } else { 0.0 },
+        theme::motion_secs(ctx, 0.12),
+    );
     let pressed = enabled && resp.is_pointer_button_down_on();
     let (fill, edge) = button_colors(hot, on_t, pressed);
     ui.painter().rect(
