@@ -154,7 +154,7 @@ static POPULATE: NodeSpec = NodeSpec {
     description: "幅×奥行×高さの箱（XY の中心が原点、底面 Z=0）の中に、決まったシードで点をばらまきます。高さ 0 なら平面上に置きます。",
     keywords: "populate random points scatter seed 点 ばらまく ランダム 散布 配置",
     inputs: &[
-        i("count", "個数", 30., 0., 2048.),
+        i("count", "個数", 30., 0., 512.),
         n("width", "幅 (X)", 100., 0., 2000., 1.),
         n("depth", "奥行 (Y)", 100., 0., 2000., 1.),
         n("height", "高さ (Z)", 0., 0., 2000., 1.),
@@ -475,20 +475,28 @@ pub fn run_item(
     use NodeKind::*;
     match kind {
         Random => {
-            let count = num(a, 0)? as usize;
+            let count = crate::engine::generation_count(num(a, 0)?, MAX_ITEMS)?;
             let (lo, hi) = (num(a, 1)?, num(a, 2)?);
             let mut rng = Rng::new(num(a, 3)? as u64);
-            checked_numbers(
-                (0..count)
-                    .map(|_| lo + (hi - lo) * rng.next_f64())
-                    .collect(),
-            )
+            let span = hi - lo;
+            let mut out = crate::engine::generation_buffer(count)?;
+            for k in 0..count {
+                if k % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = lo + span * rng.next_f64();
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Populate => {
-            let count = num(a, 0)? as usize;
+            let count = crate::engine::generation_count(num(a, 0)?, MAX_ITEMS)?;
             let size = [num(a, 1)?, num(a, 2)?, num(a, 3)?];
             let mut rng = Rng::new(num(a, 4)? as u64);
-            let mut out = Vec::with_capacity(count);
+            let mut out = crate::engine::generation_buffer(count)?;
             for k in 0..count {
                 if k % 256 == 0 {
                     cancelled(cancel)?;
@@ -956,4 +964,78 @@ pub fn overhang(m: &Mesh, limit_deg: f64, cancel: &dyn Fn() -> bool) -> Result<[
     }
     let ratio = if total > 0. { over / total * 100. } else { 0. };
     Ok([ratio, count as f64, steepest])
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    fn reference_random(count: usize, seed: u64) -> Vec<Value> {
+        let mut rng = Rng::new(seed);
+        checked_numbers((0..count).map(|_| -2. + 7. * rng.next_f64()).collect()).unwrap()
+    }
+
+    fn random(count: usize, seed: u64) -> Vec<Value> {
+        let args = [
+            Value::Number(count as f64),
+            Value::Number(-2.),
+            Value::Number(5.),
+            Value::Number(seed as f64),
+        ];
+        run_item(NodeKind::Random, &args.iter().collect::<Vec<_>>(), &|| {
+            false
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn seeded_random_and_population_preserve_stream() {
+        for seed in [0, 1, 12345] {
+            let expected = reference_random(MAX_ITEMS, seed);
+            let got = random(MAX_ITEMS, seed);
+            assert_eq!(got, expected);
+            let args = [
+                Value::Number(MAX_ITEMS as f64),
+                Value::Number(3.),
+                Value::Number(7.),
+                Value::Number(11.),
+                Value::Number(seed as f64),
+            ];
+            let refs = args.iter().collect::<Vec<_>>();
+            let points = run_item(NodeKind::Populate, &refs, &|| false).unwrap();
+            let mut rng = Rng::new(seed);
+            assert_eq!(points.len(), MAX_ITEMS);
+            for value in points {
+                assert_eq!(
+                    value,
+                    Value::Point([
+                        3. * (rng.next_f64() - 0.5),
+                        7. * (rng.next_f64() - 0.5),
+                        11. * rng.next_f64(),
+                    ])
+                );
+            }
+            assert!(run_item(NodeKind::Populate, &refs, &|| true).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual performance measurement"]
+    fn generation_benchmark_reference() {
+        let started = std::time::Instant::now();
+        for seed in 0..2048 {
+            std::hint::black_box(reference_random(512, seed));
+        }
+        eprintln!("reference random: 1048576 items in {:?}", started.elapsed());
+    }
+
+    #[test]
+    #[ignore = "manual performance measurement"]
+    fn generation_benchmark_candidate() {
+        let started = std::time::Instant::now();
+        for seed in 0..2048 {
+            std::hint::black_box(random(512, seed));
+        }
+        eprintln!("candidate random: 1048576 items in {:?}", started.elapsed());
+    }
 }

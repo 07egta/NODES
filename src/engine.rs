@@ -1202,11 +1202,11 @@ fn preflight_run(
             (shape(args)?.weight().saturating_mul(count), count)
         }
         NodeKind::Series | NodeKind::Range => {
-            let count = num(args, 2)? as usize;
+            let count = generation_count(num(args, 2)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::GhRange => {
-            let count = (num(args, 2)? as usize).saturating_add(1);
+            let count = generation_count(num(args, 2)?, MAX_ITEMS - 1)? + 1;
             (count, count)
         }
         NodeKind::ConstructDomain => (2, 2),
@@ -1215,7 +1215,7 @@ fn preflight_run(
             (count, count)
         }
         NodeKind::Random | NodeKind::Populate => {
-            let count = num(args, 0)? as usize;
+            let count = generation_count(num(args, 0)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::NoiseDeform
@@ -1267,6 +1267,22 @@ pub(crate) fn cancelled(stop: &dyn Fn() -> bool) -> Result<(), String> {
         Ok(())
     }
 }
+/// Check generator cardinality before casting or allocating.
+pub(crate) fn generation_count(value: f64, max: usize) -> Result<usize, String> {
+    if !value.is_finite() || value < 0. || value > max as f64 || value.fract() != 0. {
+        return Err("生成個数が範囲外です。".into());
+    }
+    Ok(value as usize)
+}
+
+/// Reserve exactly once and surface capacity/allocation failures as node errors.
+pub(crate) fn generation_buffer<T>(count: usize) -> Result<Vec<T>, String> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| "生成データのメモリを確保できません。".to_owned())?;
+    Ok(out)
+}
+
 pub(crate) fn num(a: &[&Value], i: usize) -> Result<f64, String> {
     a.get(i).ok_or("数値の入力がありません。")?.number()
 }
@@ -1406,31 +1422,43 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Range => {
             let start = num(a, 0)?;
             let end = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            if count == 0 {
-                return Ok(Vec::new());
-            }
-            if count == 1 {
-                return Ok(vec![Value::Number(start)]);
-            }
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
             let span = end - start;
-            Ok((0..count)
-                .map(|i| {
-                    if i + 1 == count {
-                        Value::Number(end)
-                    } else {
-                        Value::Number(start + span * i as f64 / (count - 1) as f64)
-                    }
-                })
-                .collect())
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = if count == 1 {
+                    start
+                } else if i + 1 == count {
+                    end
+                } else {
+                    start + span * i as f64 / (count - 1) as f64
+                };
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Series => {
             let start = num(a, 0)?;
             let step = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            Ok((0..count)
-                .map(|i| Value::Number(start + step * i as f64))
-                .collect())
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = start + step * i as f64;
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Point => Ok(vec![Value::Point([num(a, 0)?, num(a, 1)?, num(a, 2)?])]),
         Circle => {
@@ -3313,5 +3341,33 @@ mod tests {
         assert!(ev.outputs[&d].is_err());
         assert!(ev.outputs[&a].is_err());
         assert!(ev.outputs[&b].is_ok());
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn series_and_range_at_graph_limit_and_invalid_counts() {
+        let start = Value::Number(2.5);
+        let step = Value::Number(-0.125);
+        let count = Value::Number(MAX_ITEMS as f64);
+        let args = [&start, &step, &count];
+        let series = run(NodeKind::Series, &args, &|| false).unwrap();
+        assert_eq!(series.len(), MAX_ITEMS);
+        for (i, value) in series.iter().enumerate() {
+            assert_eq!(*value, Value::Number(2.5 - 0.125 * i as f64));
+        }
+        let range = run(NodeKind::Range, &args, &|| false).unwrap();
+        assert_eq!(range.len(), MAX_ITEMS);
+        assert_eq!(range[0], start);
+        assert_eq!(range[MAX_ITEMS - 1], step);
+        for bad in [f64::MAX, -1., 1.5, f64::NAN, 1_000_000.] {
+            let count = Value::Number(bad);
+            assert!(run(NodeKind::Series, &[&start, &step, &count], &|| false).is_err());
+        }
+        assert!(run(NodeKind::Series, &args, &|| true).is_err());
+        assert!(generation_buffer::<Value>(usize::MAX).is_err());
     }
 }
