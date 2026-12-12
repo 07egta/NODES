@@ -112,12 +112,7 @@ fn analytic_endpoints_multiple_curves_and_empty_branches() {
 
 #[test]
 fn periodic_spline_seam_and_equal_distance_candidates() {
-    let controls = vec![
-        [-1., -1., 0.],
-        [1., -1., 0.],
-        [1., 1., 0.],
-        [-1., 1., 0.],
-    ];
+    let controls = vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]];
     let geometry = CurveGeometry::nurbs(NurbsCurve::uniform(controls.clone(), 1, true).unwrap());
     assert!(geometry.periodic());
     let periodic = exact_curve(geometry, true, controls.clone());
