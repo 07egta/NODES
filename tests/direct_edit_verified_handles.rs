@@ -174,11 +174,7 @@ fn point_drag_noop_cancel_stale_revision_and_graph_change_are_nonmutating() {
     let preview = prepare_point_drag(STAMP, &graph, request, &mut evaluator, &never)
         .unwrap()
         .unwrap();
-    graph
-        .node_mut(point)
-        .unwrap()
-        .params
-        .insert("z".into(), 4.);
+    graph.node_mut(point).unwrap().params.insert("z".into(), 4.);
     let changed = graph.clone();
     assert!(preview.accept(STAMP, &mut graph, &never).is_err());
     assert_eq!(graph, changed);
@@ -217,12 +213,17 @@ fn profile_extrusion_preserves_source_and_has_analytic_volume() {
         assert!(body.native_is_closed());
         assert!(!body.body().is_mesh());
         assert_eq!(body.face_count(), 6);
-        let volume = solidcraft_kernel::measure_volume(body.body()).unwrap().abs();
+        let volume = solidcraft_kernel::measure_volume(body.body())
+            .unwrap()
+            .abs();
         assert!((volume - 24.).abs() < 1e-6, "{volume}");
-        let (min_z, max_z) = body.preview().vertices.iter().fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo, hi), point| (lo.min(point[2]), hi.max(point[2])),
-        );
+        let (min_z, max_z) = body
+            .preview()
+            .vertices
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), point| {
+                (lo.min(point[2]), hi.max(point[2]))
+            });
         assert!((min_z - height.min(0.)).abs() < 1e-6);
         assert!((max_z - height.max(0.)).abs() < 1e-6);
         let result = preview.accept(STAMP, &never).unwrap();
