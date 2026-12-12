@@ -13,6 +13,7 @@ pub mod compatibility;
 pub mod compute;
 pub mod compute_policy;
 pub mod compute_wgpu;
+mod data_dam;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;

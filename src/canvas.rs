@@ -3564,6 +3564,22 @@ fn port_menu(ui: &mut egui::Ui, node: &mut Node, key: &str, linked: bool) -> boo
         }
         ui.separator();
     }
+    if nodes::data_tree_nodes::supports_invert(node.kind, key) {
+        let ikey = format!("{}{key}", nodes::data_tree_nodes::INVERT_PREFIX);
+        let active = node.params.get(&ikey) == Some(&1.);
+        if ui
+            .selectable_label(active, "Invert（0 / 非0を反転）")
+            .clicked()
+        {
+            if active {
+                node.params.remove(&ikey);
+            } else {
+                node.params.insert(ikey, 1.);
+            }
+            ui.close();
+        }
+        ui.separator();
+    }
     ui.label(theme::small("ワイヤの表示"));
     let wkey = format!("{WIRE_PREFIX}{key}");
     let current = node.params.get(&wkey).copied().unwrap_or(0.);

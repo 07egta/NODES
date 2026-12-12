@@ -1067,6 +1067,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Stateful data barrier, appended for stable legacy registry order.
+    DataDam,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,10 +1959,12 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::DataDam,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
         match self {
+            Self::DataDam => &crate::data_dam::SPEC,
             Self::Number => {
                 static SPEC: NodeSpec = NodeSpec {
                     label: "数値",
