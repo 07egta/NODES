@@ -1243,6 +1243,13 @@ fn preflight_run(
         | NodeKind::ProjectPlane
         | NodeKind::ProjectAlongPlane
         | NodeKind::BoxMapAxisAligned
+        | NodeKind::MoveByVector
+        | NodeKind::RotateInPlane
+        | NodeKind::ScaleAtPoint
+        | NodeKind::ScaleInFrame
+        | NodeKind::MirrorInPlane
+        | NodeKind::ShearInFrame
+        | NodeKind::BoxMapOriented
         | NodeKind::Twist
         | NodeKind::Wave => (shape(args)?.weight(), 1),
         NodeKind::Mirror => {
@@ -1689,17 +1696,21 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         Scale => {
             let factor = num(a, 1)?;
-            Ok(vec![map_affine_shape(
+            crate::gh_affine::validate_legacy_scale([factor; 3])?;
+            Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * factor, p[1] * factor, p[2] * factor],
+                factor < 0.,
                 cancel,
             )?])
         }
         ScaleXyz => {
             let f = [num(a, 1)?, num(a, 2)?, num(a, 3)?];
-            Ok(vec![map_affine_shape(
+            crate::gh_affine::validate_legacy_scale(f)?;
+            Ok(vec![crate::gh_affine::map_oriented(
                 shape(a)?,
                 |p| [p[0] * f[0], p[1] * f[1], p[2] * f[2]],
+                crate::gh_affine::reverses(f),
                 cancel,
             )?])
         }
