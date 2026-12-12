@@ -453,6 +453,45 @@ impl Arc {
     }
 }
 
+/// Principal axes and centre of an IGES 104 ellipse, in definition space.
+struct ConicEllipse {
+    center: [f64; 2],
+    axis_x: V3,
+    axis_y: V3,
+    radii: [f64; 2],
+}
+
+impl ConicEllipse {
+    fn from_coefficients(coef: [f64; 6]) -> Option<Self> {
+        let scale = coef[0].abs().max(coef[1].abs()).max(coef[2].abs());
+        if !scale.is_finite() || scale == 0.0 {
+            return None;
+        }
+        let [a, b, c, d, e, f] = coef.map(|v| v / scale);
+        if ![a, b, c, d, e, f].iter().all(|v| v.is_finite()) || a.mul_add(c, -0.25 * b * b) <= 0.0 {
+            return None;
+        }
+        // Diagonalise the symmetric quadratic form. When there is no cross
+        // term, preserve the file's original axis order.
+        let theta = if b == 0.0 { 0.0 } else { 0.5 * b.atan2(a - c) };
+        let (s, t) = theta.sin_cos();
+        let ax = [t, s, 0.0];
+        let ay = [-s, t, 0.0];
+        let lambda_x = a * t * t + b * t * s + c * s * s;
+        let lambda_y = a * s * s - b * t * s + c * t * t;
+        let (dx, dy) = (d * t + e * s, -d * s + e * t);
+        // Complete the square in the principal frame.
+        let (cx, cy) = (-0.5 * dx / lambda_x, -0.5 * dy / lambda_y);
+        let level = -((0.5 * dx).mul_add(cx, (0.5 * dy).mul_add(cy, f)));
+        let squared = [level / lambda_x, level / lambda_y];
+        let center = [cx * t - cy * s, cx * s + cy * t];
+        if center.iter().any(|v| !v.is_finite()) || !squared.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return None;
+        }
+        Some(Self { center, axis_x: ax, axis_y: ay, radii: squared.map(f64::sqrt) })
+    }
+}
+
 struct Tr<'a> {
     f: &'a Iges,
     o: Out,
@@ -578,8 +617,13 @@ impl<'a> Tr<'a> {
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
                 let at = |t: f64| x.point([c[0] + rad * t.cos(), c[1] + rad * t.sin(), zt]);
-                let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate arc frame")?;
                 let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate arc frame")?;
+                let [xx, xy, xz] = xa;
+                let [yx, yy, yz] = unit(x.dir([0.0, 1.0, 0.0])).ok_or("degenerate arc frame")?;
+                // A STEP placement's Y is Z × X. Derive Z from the two transformed
+                // in-plane tangents so a left-handed IGES 124 placement does not
+                // turn the authored sweep into its complementary arc.
+                let z = unit([xy * yz - xz * yy, xz * yx - xx * yz, xx * yy - xy * yx]).ok_or("degenerate arc frame")?;
                 let ax = self.o.placement(x.point(c), z, xa);
                 let cid = self.o.add(format!("CIRCLE('',#{ax},{})", r(rad * x.scale())));
                 Ok(vec![Seg::along(cid, |t| at(a0 + (a1 - a0) * t))])
@@ -613,25 +657,31 @@ impl<'a> Tr<'a> {
                 Ok(vec![Seg::along(c, |t| nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3]))])
             }
             104 => {
-                // Ellipse (form 1) in canonical position: A x² + C y² + F = 0.
-                let u = self.f.unit;
-                let (a, b, c, d, e, f) = (self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?);
-                let zt = self.n(seq, 7)? * u;
-                if de.form != 1 || b.abs() > 1e-12 || d.abs() > 1e-12 || e.abs() > 1e-12 || !(a * f < 0.0 && c * f < 0.0) {
-                    return Err(format!("entity {seq}: only canonical ellipses are read"));
+                if de.form != 1 {
+                    return Err(format!("entity {seq}: conic arc form {} is not read", de.form));
                 }
-                let (ra, rb) = ((-f / a).sqrt() * u, (-f / c).sqrt() * u);
-                let s = [self.n(seq, 8)? * u, self.n(seq, 9)? * u];
-                let en = [self.n(seq, 10)? * u, self.n(seq, 11)? * u];
-                let t0 = (s[1] / rb).atan2(s[0] / ra);
-                let mut t1 = (en[1] / rb).atan2(en[0] / ra);
+                let coeff = [self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?];
+                let ellipse = ConicEllipse::from_coefficients(coeff).ok_or_else(|| format!("entity {seq}: invalid ellipse coefficients"))?;
+                let u = self.f.unit;
+                let center = [ellipse.center[0] * u, ellipse.center[1] * u, self.n(seq, 7)? * u];
+                let [ra, rb] = ellipse.radii.map(|r| r * u);
+                if !center.iter().all(|v| v.is_finite()) || !ra.is_finite() || ra <= 0.0 || !rb.is_finite() || rb <= 0.0 {
+                    return Err(format!("entity {seq}: ellipse is outside the representable range"));
+                }
+                let parameter = |field: usize| -> R<f64> {
+                    let p = [self.n(seq, field)? * u, self.n(seq, field + 1)? * u, center[2]];
+                    let delta = sub(p, center);
+                    Ok((dot(delta, ellipse.axis_y) / rb).atan2(dot(delta, ellipse.axis_x) / ra))
+                };
+                let t0 = parameter(8)?;
+                let mut t1 = parameter(10)?;
                 while t1 <= t0 + 1e-12 {
                     t1 += std::f64::consts::TAU;
                 }
-                let at = |t: f64| x.point([ra * t.cos(), rb * t.sin(), zt]);
+                let at = |t: f64| x.point(add(center, add(mul(ellipse.axis_x, ra * t.cos()), mul(ellipse.axis_y, rb * t.sin()))));
                 let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate ellipse frame")?;
-                let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate ellipse frame")?;
-                let ax = self.o.placement(x.point([0.0, 0.0, zt]), z, xa);
+                let xa = unit(x.dir(ellipse.axis_x)).ok_or("degenerate ellipse frame")?;
+                let ax = self.o.placement(x.point(center), z, xa);
                 let k = x.scale();
                 let cid = if (ra - rb).abs() < 1e-12 * ra {
                     self.o.add(format!("CIRCLE('',#{ax},{})", r(ra * k)))
