@@ -1054,6 +1054,19 @@ pub fn save_hover_labels(on: bool) -> Result<(), String> {
     })
 }
 
+/// Missing and unrecognized values retain the historical animation behavior.
+pub fn load_reduce_motion(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("reduce_motion").as_deref(), Some("on"))
+}
+
+pub fn save_reduce_motion(enabled: bool) -> Result<(), String> {
+    save_setting_line(if enabled {
+        "reduce_motion=on"
+    } else {
+        "reduce_motion=off"
+    })
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -1329,6 +1342,21 @@ mod tests {
         assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
         assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
         assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
+
+    #[test]
+    fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
+        for text in [
+            "",
+            "theme=dark",
+            "reduce_motion=off",
+            "reduce_motion=unknown",
+        ] {
+            assert!(!load_reduce_motion(&SettingsSnapshot::from_text(text)));
+        }
+        assert!(load_reduce_motion(&SettingsSnapshot::from_text(
+            "theme=dark\nreduce_motion=on\n"
+        )));
     }
 
     #[test]

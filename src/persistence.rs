@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod ports;
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_CONTROLS: usize = 1024;
@@ -310,23 +312,28 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
             decode_project(&previous).map_err(|e| {
                 format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
             })?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let backup_root = parent.join(".nodes-backups");
-            ensure_backup_directory(&backup_root)?;
-            let directory = backup_root.join(name);
-            ensure_backup_directory(&directory)?;
-            let backup = directory.join("previous.morph");
-            atomic_write(&backup, |file| file.write_all(&previous))
-                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+            backup_project_bytes(path, &previous)?;
         }
         Ok(())
     })
+}
+
+/// Retain already-validated source bytes, without re-encoding or normalizing.
+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let backup_root = parent.join(".nodes-backups");
+    ensure_backup_directory(&backup_root)?;
+    let directory = backup_root.join(name);
+    ensure_backup_directory(&directory)?;
+    let backup = directory.join("previous.morph");
+    atomic_write(&backup, |file| file.write_all(previous))
+        .map_err(|e| format!("バックアップに失敗しました: {e}"))
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
