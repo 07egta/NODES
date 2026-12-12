@@ -34,9 +34,18 @@ fn binary_scalar(op: Op, a: &mut [f64], b: &[f64]) {
 }
 
 fn binary(op: Op, a: &mut [f64], b: &[f64]) {
+    binary_with_avx(op, a, b, true);
+}
+
+// Keep the runtime feature gate even when AVX is allowed. Tests can disable
+// the optimized path on an AVX-capable host without changing global state.
+#[inline]
+fn binary_with_avx(op: Op, a: &mut [f64], b: &[f64], allow_avx: bool) {
     assert_eq!(a.len(), b.len());
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = allow_avx;
     #[cfg(target_arch = "x86_64")]
-    if a.len() >= MIN_BATCH && std::arch::is_x86_feature_detected!("avx") {
+    if allow_avx && a.len() >= MIN_BATCH && std::arch::is_x86_feature_detected!("avx") {
         // SAFETY: feature detected, lengths equal, no aliasing through safe slices.
         unsafe { avx::binary(op, a, b) };
         return;
@@ -329,10 +338,28 @@ mod tests {
                 .map(|i| special[(i / special.len()) % special.len()])
                 .collect();
             for op in [Op::Add, Op::Sub, Op::Mul, Op::Div] {
-                let mut got = a.clone();
-                binary(op, &mut got, &b);
-                for ((g, x), y) in got.into_iter().zip(&a).zip(&b) {
-                    assert_same(g, op.scalar(*x, *y));
+                let mut dispatched = a.clone();
+                binary(op, &mut dispatched, &b);
+                // Use offset slices with sentinels to detect out-of-range
+                // writes as well as errors in the SIMD tail or scalar fallback.
+                let guard = 12345.6789_f64;
+                let mut padded = vec![guard; n + 2];
+                padded[1..n + 1].copy_from_slice(&a);
+                let mut rhs = vec![guard; n + 2];
+                rhs[1..n + 1].copy_from_slice(&b);
+                binary_with_avx(op, &mut padded[1..n + 1], &rhs[1..n + 1], false);
+                assert_same(padded[0], guard);
+                assert_same(padded[n + 1], guard);
+                for i in 0..n {
+                    assert_same(padded[i + 1], dispatched[i]);
+                    assert_same(dispatched[i], op.scalar(a[i], b[i]));
+                }
+                padded[1..n + 1].copy_from_slice(&a);
+                binary_with_avx(op, &mut padded[1..n + 1], &rhs[1..n + 1], true);
+                assert_same(padded[0], guard);
+                assert_same(padded[n + 1], guard);
+                for i in 0..n {
+                    assert_same(padded[i + 1], dispatched[i]);
                 }
             }
         }

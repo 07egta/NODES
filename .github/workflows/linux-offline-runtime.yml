@@ -1,0 +1,60 @@
+name: Linux isolated offline runtime (QA)
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/offline_runtime_linux.sh'
+      - 'docs/development/OFFLINE_RUNTIME_LINUX_QA.md'
+      - '.github/workflows/linux-offline-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TEST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  isolated-runtime:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TEST_SHA }}
+          persist-credentials: false
+      - name: Check exact source and isolation prerequisites
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libxinerama-dev libxkbcommon-dev libudev-dev pkg-config cmake clang
+          bash -n scripts/offline_runtime_linux.sh
+          bash scripts/offline_runtime_linux.sh --self-test
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Build exact source (online preparation only)
+        run: |
+          cargo build --locked --bin NODES --bin nodes-cli --target-dir target/offline-qa
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          git diff --exit-code
+      - name: Verify rendered startup and local CAD edit in network namespace
+        run: |
+          bash scripts/offline_runtime_linux.sh target/offline-qa/debug/NODES target/offline-qa/debug/nodes-cli "$RUNNER_TEMP/nodes-offline-evidence"
+      - name: Preserve evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-offline-runtime-${{ env.TEST_SHA }}
+          path: |
+            ${{ runner.temp }}/nodes-offline-evidence/*.txt
+            ${{ runner.temp }}/nodes-offline-evidence/*.log
+            ${{ runner.temp }}/nodes-offline-evidence/*.stdout
+            ${{ runner.temp }}/nodes-offline-evidence/*.stderr
+            ${{ runner.temp }}/nodes-offline-evidence/*.sha256
+            ${{ runner.temp }}/nodes-offline-evidence/vase/
+          if-no-files-found: warn
+          retention-days: 14
