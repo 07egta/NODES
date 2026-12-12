@@ -1027,6 +1027,8 @@ pub enum NodeKind {
     SurfaceUvCondition,
     // Minimum wall thickness colour check (per-face classes), appended.
     MeshMinThickness,
+    // Axis-wise tolerance and shrink compensation (`mesh_fabrication`), appended.
+    MeshTolerance,
     // Quaternion and coordinate adapters, appended.
     QuaternionCoefficients,
     QuaternionAxisAngle,
@@ -1622,6 +1624,7 @@ impl NodeKind {
             Self::MeshBoundaryLoops,
             Self::MeshIslands,
             Self::MeshTopologyStats,
+            Self::MeshTolerance,
             Self::MechSpurGearProfile,
             Self::MechGearAngle,
             Self::MechRackTravel,
@@ -2632,6 +2635,7 @@ impl NodeKind {
             | Self::MeshUnweld
             | Self::MeshUnify
             | Self::MeshSmooth
+            | Self::MeshTolerance
             | Self::MeshSubdivide
             | Self::MeshCatmullClark
             | Self::MeshOnBed

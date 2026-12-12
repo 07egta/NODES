@@ -599,6 +599,120 @@ pub fn unify(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
     }
     Ok(out)
 }
+/// Scales each axis about the centre of the bounding box, so the part stays where it is.
+/// A scale of 1 on every axis leaves the vertices exactly as they are.
+fn scale_about_centre(m: &Mesh, s: [f64; 3], stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    raw_check(m, stop)?;
+    if s.iter().any(|v| !v.is_finite() || *v <= 0.) {
+        return Err("倍率は 0 より大きい数で指定してください。".into());
+    }
+    if s == [1., 1., 1.] {
+        return Ok(m.clone());
+    }
+    let (lo, hi) = bounds(m)?;
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.);
+    let mut out = m.clone();
+    for (i, p) in out.vertices.iter_mut().enumerate() {
+        tick(i, stop)?;
+        for (k, c) in p.iter_mut().enumerate() {
+            *c = centre[k] + (*c - centre[k]) * s[k];
+        }
+    }
+    Ok(out)
+}
+
+/// Solves a 3 x 3 system by Cramer's rule. `None` when the matrix is singular.
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if !(d.is_finite() && d.abs() > 1e-300) {
+        return None;
+    }
+    let mut x = [0.; 3];
+    for (k, xk) in x.iter_mut().enumerate() {
+        let mut mk = a;
+        for (i, row) in mk.iter_mut().enumerate() {
+            row[k] = b[i];
+        }
+        *xk = det(mk) / d;
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// Offsets the surface by `distance` along the face normals (+ is outward). Each vertex
+/// moves so that every face it touches moves by `distance`, so corners keep their angles
+/// and a hole's wall moves radially. Topology is unchanged. Vertices whose solution is
+/// unusably long (very sharp spikes) fall back to the mean normal.
+pub fn offset_mitred(m: &Mesh, distance: f64, stop: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    raw_check(m, stop)?;
+    if !distance.is_finite() {
+        return Err("オフセット量が無効です。".into());
+    }
+    if distance == 0. {
+        return Ok(m.clone());
+    }
+    let nv = m.vertices.len();
+    let mut normal_sq = vec![[[0.0f64; 3]; 3]; nv];
+    let mut normal_sum = vec![[0.0f64; 3]; nv];
+    for (k, t) in m.triangles.iter().enumerate() {
+        tick(k, stop)?;
+        let corners = t.map(|v| m.vertices.get(v as usize).copied());
+        let [Some(p), Some(q), Some(r)] = corners else {
+            return Err("メッシュの頂点番号が無効です。".into());
+        };
+        let c = cross(sub(q, p), sub(r, p));
+        let len = dot(c, c).sqrt();
+        if !(len.is_finite() && len > 1e-18) {
+            continue;
+        }
+        let n = c.map(|x| x / len);
+        for &v in t {
+            let v = v as usize;
+            for (i, s) in normal_sum[v].iter_mut().enumerate() {
+                *s += n[i];
+            }
+            for (i, row) in normal_sq[v].iter_mut().enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell += n[i] * n[j];
+                }
+            }
+        }
+    }
+    let mut vertices = Vec::with_capacity(nv);
+    for (v, p) in m.vertices.iter().enumerate() {
+        tick(v, stop)?;
+        let sum = normal_sum[v];
+        let len = dot(sum, sum).sqrt();
+        if len.partial_cmp(&1e-12) != Some(std::cmp::Ordering::Greater) {
+            vertices.push(*p);
+            continue;
+        }
+        let trace = normal_sq[v][0][0] + normal_sq[v][1][1] + normal_sq[v][2][2];
+        let ridge = 1e-12 * trace.max(1.);
+        let mut a = normal_sq[v];
+        for (i, row) in a.iter_mut().enumerate() {
+            row[i] += ridge;
+        }
+        let rhs = sum.map(|c| c * distance);
+        let limit = 10. * distance.abs();
+        let step = solve3(a, rhs)
+            .filter(|x| dot(*x, *x).sqrt() <= limit)
+            .unwrap_or_else(|| sum.map(|c| c * distance / len));
+        vertices.push(add(*p, step));
+    }
+    let moved = vertices.clone();
+    let out = Mesh {
+        vertices,
+        triangles: m.triangles.clone(),
+    };
+    crate::mesh_tools::check_offset_sweep(m, &moved, stop)?;
+    Ok(out)
+}
+
 pub fn smooth(
     m: &Mesh,
     iterations: usize,
@@ -930,6 +1044,7 @@ specs! {
     MeshUnweld => ("メッシュ全辺分離","各三角形を独立した頂点に分離します。","mesh unweld split faces 分離",Mesh,[M]);
     MeshUnify => ("メッシュ法線統一","隣接面の向きを一貫させます。内外は自動決定しません。","mesh unify normals 法線統一",Mesh,[M]);
     MeshSmooth => ("メッシュ平滑化","境界を固定したLaplacian平滑化。体積維持・自己交差防止は保証しません。","mesh smooth laplacian 平滑化",Mesh,[M,i("iterations","反復",1.,0.,20.),n("amount","強さ",0.25,0.,1.,0.05)]);
+    MeshTolerance => ("公差・収縮補正","軸ごとの倍率（bbox 中心基準）を先に掛け、そのあと全面に mm のオフセットを足します（+で外側）。穴の直径を d 増やすには「穴の直径の補正」に d を入れます（内部では −d/2 のオフセット。外形も同じ量だけ縮みます。穴だけを変える補正は未対応）。角は面の法線を合わせて動かします。実機の収縮量は未検証です。","mesh tolerance shrink compensation scale axis hole offset 公差 収縮 補正 穴 倍率 オフセット",Mesh,[M,n("sx","X 倍率",1.,0.01,100.,0.001),n("sy","Y 倍率",1.,0.01,100.,0.001),n("sz","Z 倍率",1.,0.01,100.,0.001),n("offset","オフセット mm（+外側）",0.,-100.,100.,0.01),n("hole","穴の直径の補正 mm（+で広げる）",0.,-100.,100.,0.01)]);
     MeshSubdivide => ("メッシュ中点細分化","面を4分割し共有辺を保ちます。曲面への平滑化は行いません。","mesh midpoint subdivide 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
     MeshCatmullClark => ("SubD Catmull–Clark近似","三角形制御メッシュから有限回の四角形細分化。境界ルールあり。極限曲面・内部クリースは未実装。","subd catmull clark subdivision 細分化",Mesh,[M,i("levels","段数",1.,0.,5.)]);
     MeshOnBed => ("メッシュ床置き","面から参照される頂点のXY外接箱の中心を原点、最低Zを0に移動。配置同士の衝突は未検査。","mesh bed center placement 造形台",Mesh,[M]);
@@ -1285,6 +1400,12 @@ pub fn run_item(
                 t.swap(1, 2);
             }
             as_mesh(out, stop)
+        }
+        MeshTolerance => {
+            let scaled = scale_about_centre(m, [num(a, 1)?, num(a, 2)?, num(a, 3)?], stop)?;
+            // A hole grows by its diameter change, so its wall moves by half of it.
+            let distance = num(a, 4)? - num(a, 5)? / 2.;
+            as_mesh(offset_mitred(&scaled, distance, stop)?, stop)
         }
         MeshWeldExact => as_mesh(weld_exact(m, stop)?, stop),
         MeshUnweld => {
@@ -1715,5 +1836,142 @@ mod tests {
             triangles: vec![[0, 1, 2]],
         };
         assert_eq!(smooth(&m, 5, 0.5, &no).unwrap(), m);
+    }
+
+    /// Closed ring-shaped solid: outer radius `ro`, hole radius `ri`, height `h`, `n` sides.
+    fn washer(n: usize, ro: f64, ri: f64, h: f64) -> Mesh {
+        let ring = |r: f64, z: f64| {
+            (0..n).map(move |j| {
+                let a = std::f64::consts::TAU * j as f64 / n as f64;
+                [r * a.cos(), r * a.sin(), z]
+            })
+        };
+        let mut vertices: Vec<P> = Vec::new();
+        vertices.extend(ring(ro, 0.));
+        vertices.extend(ring(ro, h));
+        vertices.extend(ring(ri, 0.));
+        vertices.extend(ring(ri, h));
+        let (ob, ot, ib, it) = (0, n as u32, 2 * n as u32, 3 * n as u32);
+        let mut triangles = Vec::new();
+        for j in 0..n as u32 {
+            let k = (j + 1) % n as u32;
+            triangles.extend([
+                [ob + j, ob + k, ot + k],
+                [ob + j, ot + k, ot + j],
+                [ib + j, it + k, ib + k],
+                [ib + j, it + j, it + k],
+                [ot + j, ot + k, it + k],
+                [ot + j, it + k, it + j],
+                [ob + j, ib + k, ob + k],
+                [ob + j, ib + j, ib + k],
+            ]);
+        }
+        Mesh {
+            vertices,
+            triangles,
+        }
+    }
+
+    /// Unit cube with the outward triangles used by the tests.
+    fn unit_cube() -> Mesh {
+        Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0., 0., 1.],
+                [1., 0., 1.],
+                [1., 1., 1.],
+                [0., 1., 1.],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    fn tolerance(m: &Mesh, settings: [f64; 5]) -> Result<Mesh, String> {
+        let value = Value::Mesh(std::sync::Arc::new(m.clone()));
+        let numbers: Vec<Value> = settings.iter().map(|v| Value::Number(*v)).collect();
+        let mut args: Vec<&Value> = vec![&value];
+        args.extend(numbers.iter());
+        match run_item(NodeKind::MeshTolerance, &args, &|| false)?.as_slice() {
+            [Value::Mesh(out)] => Ok((**out).clone()),
+            _ => Err("no mesh".into()),
+        }
+    }
+
+    #[test]
+    fn tolerance_grows_a_hole_by_its_diameter_change_and_keeps_it_closed() {
+        let m = washer(64, 20., 5., 2.);
+        // A diameter change of +0.2 mm moves the hole wall by 0.1 mm, so the offset is -0.1.
+        let out = offset_mitred(&m, -0.1, &|| false).unwrap();
+        let hole_radii: Vec<f64> = out.vertices[128..192]
+            .iter()
+            .map(|p| p[0].hypot(p[1]))
+            .collect();
+        let (lo, hi) = (
+            hole_radii.iter().copied().fold(f64::INFINITY, f64::min),
+            hole_radii.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!((hi - lo).abs() < 1e-9, "the hole stays round");
+        assert!((2. * hi - 10.2).abs() < 0.01, "diameter {}", 2. * hi);
+        assert!(
+            out.vertices[64..128]
+                .iter()
+                .all(|p| (p[2] - 1.9).abs() < 1e-9)
+        );
+        assert_eq!(out.triangles, m.triangles, "topology is unchanged");
+        assert!(audit(&out, &|| false).unwrap().closed_oriented());
+    }
+
+    #[test]
+    fn tolerance_keeps_corner_angles_and_zero_leaves_vertices_alone() {
+        let cube = unit_cube();
+        let grown = offset_mitred(&cube, 0.5, &|| false).unwrap();
+        assert!(
+            near(grown.vertices[0], [-0.5, -0.5, -0.5]),
+            "{:?}",
+            grown.vertices[0]
+        );
+        assert!(
+            near(grown.vertices[6], [1.5, 1.5, 1.5]),
+            "{:?}",
+            grown.vertices[6]
+        );
+        assert_eq!(offset_mitred(&cube, 0., &|| false).unwrap(), cube);
+        assert_eq!(tolerance(&cube, [1., 1., 1., 0., 0.]).unwrap(), cube);
+        assert!(offset_mitred(&cube, f64::NAN, &|| false).is_err());
+    }
+
+    #[test]
+    fn tolerance_scales_one_axis_about_the_centre() {
+        let m = washer(64, 20., 5., 2.);
+        let out = tolerance(&m, [1.01, 1., 1., 0., 0.]).unwrap();
+        let extent = |mesh: &Mesh, axis: usize| {
+            let v: Vec<f64> = mesh.vertices.iter().map(|p| p[axis]).collect();
+            v.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                - v.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        assert!((extent(&out, 0) / extent(&m, 0) - 1.01).abs() < 1e-9);
+        assert!((extent(&out, 1) - extent(&m, 1)).abs() < 1e-9);
+        assert!((extent(&out, 2) - extent(&m, 2)).abs() < 1e-9);
+        assert!(tolerance(&m, [0., 1., 1., 0., 0.]).is_err());
+    }
+
+    fn near(p: [f64; 3], q: [f64; 3]) -> bool {
+        (0..3).all(|k| (p[k] - q[k]).abs() < 1e-9)
     }
 }

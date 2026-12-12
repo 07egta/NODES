@@ -1829,6 +1829,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | MeshUnweld
         | MeshUnify
         | MeshSmooth
+        | MeshTolerance
         | MeshSubdivide
         | MeshCatmullClark
         | MeshOnBed
