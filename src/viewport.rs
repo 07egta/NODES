@@ -25,6 +25,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod scene_worker;
+use scene_worker::SceneWorker;
 mod camera_navigation;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
@@ -248,6 +250,12 @@ pub struct Viewport {
     /// same allocation, the per-frame fingerprint of every value is skipped. Holding the Arc
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
+    // The active job and the undelivered request are both bounded to one.
+    async_ctx: Option<egui::Context>,
+    scene_worker: Option<SceneWorker>,
+    pending_scene: Option<(u64, Arc<Vec<PreviewItem>>)>,
+    scene_failed: bool,
+    fit_when_prepared: bool,
     snap: snap_adapter::ViewportSnap,
     scene: Scene,
     generation: u64,
@@ -296,6 +304,11 @@ impl Default for Viewport {
             geometry_hash: None,
             selection_hash: None,
             last_items: None,
+            async_ctx: None,
+            scene_worker: None,
+            pending_scene: None,
+            scene_failed: false,
+            fit_when_prepared: false,
             snap: snap_adapter::ViewportSnap::default(),
             scene: Scene::default(),
             generation: 0,
@@ -627,6 +640,147 @@ fn orbit_key_delta(key: egui::Key, modifiers: egui::Modifiers) -> Option<[f64; 2
 }
 
 impl Viewport {
+    /// Desktop mode. Start the worker lazily, not on the startup critical path.
+    pub fn new_async(ctx: egui::Context) -> Self {
+        Self {
+            async_ctx: Some(ctx),
+            ..Self::default()
+        }
+    }
+
+    /// Supersede work for an adopted evaluation without invalidating the scene
+    /// currently on screen. The worker may finish an indivisible mesh operation,
+    /// but its result can no longer be installed.
+    pub fn cancel_scene(&mut self) {
+        if self.pending_scene.take().is_some()
+            && let Some(worker) = &self.scene_worker
+        {
+            worker.cancel();
+        }
+    }
+
+    /// Reset document-local state, retaining the single worker even when an old
+    /// document's non-interruptible mesh/diagnostic operation is still running.
+    pub fn reset(&mut self) {
+        self.cancel_scene();
+        let async_ctx = self.async_ctx.take();
+        let scene_worker = if self.scene_failed {
+            None
+        } else {
+            self.scene_worker.take()
+        };
+        *self = Self {
+            async_ctx,
+            scene_worker,
+            ..Self::default()
+        };
+    }
+
+    pub fn scene_pending(&self) -> bool {
+        self.pending_scene.is_some()
+    }
+
+    pub fn scene_failed(&self) -> bool {
+        self.scene_failed
+    }
+
+    /// Only a scene for this exact immutable item list may be interactive.
+    /// Fingerprinting and selection-only reuse retain the existing cache
+    /// semantics; mesh expansion, normals and diagnostics run on the worker.
+    pub fn prepare_shared(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        let ready = self.prepare_shared_inner(items);
+        if ready && self.fit_when_prepared {
+            self.fit_when_prepared = false;
+            self.fit_previous();
+        }
+        ready
+    }
+
+    fn prepare_shared_inner(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        if self
+            .last_items
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(last, items))
+        {
+            self.cancel_scene();
+            return true;
+        }
+        let Some(ctx) = self.async_ctx.clone() else {
+            // Plain-slice/legacy synchronous fixtures use the same builder.
+            self.ensure_scene(items);
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        };
+        if let Some((ticket, pending)) = &self.pending_scene
+            && Arc::ptr_eq(pending, items)
+        {
+            let ticket = *ticket;
+            loop {
+                let result = self
+                    .scene_worker
+                    .as_ref()
+                    .expect("pending scene has a worker")
+                    .results
+                    .try_recv();
+                match result {
+                    Ok(result) if result.ticket == ticket => {
+                        self.pending_scene = None;
+                        self.install_scene(result.scene, result.hash, result.selection_hash);
+                        self.last_items = Some(Arc::clone(items));
+                        ctx.request_repaint();
+                        return true;
+                    }
+                    Ok(_) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        // Also notice a worker panic/disconnect without relying
+                        // on a completion repaint.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                        return false;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.pending_scene = None;
+                        self.scene_failed = true;
+                        return false;
+                    }
+                }
+            }
+        }
+
+        self.cancel_scene();
+        let (hash, selection_hash) = Self::scene_fingerprint(items);
+        if self.reuse_scene(items, hash, selection_hash) {
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        }
+        // A completed empty/error evaluation must clear stale geometry, even
+        // if the workspace was hidden at completion. This tiny scene needs no job.
+        if items
+            .iter()
+            .all(|item| item.tree.branches.values().all(Vec::is_empty))
+        {
+            self.ensure_scene(items);
+            self.last_items = Some(Arc::clone(items));
+            return true;
+        }
+        if self.scene_failed {
+            return false;
+        }
+        if self.scene_worker.is_none() {
+            self.scene_worker = SceneWorker::new(ctx.clone());
+        }
+        let Some(ticket) = self
+            .scene_worker
+            .as_ref()
+            .and_then(|worker| worker.submit(Arc::clone(items), hash, selection_hash))
+        else {
+            self.scene_failed = true;
+            return false;
+        };
+        self.pending_scene = Some((ticket, Arc::clone(items)));
+        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        false
+    }
+
     #[cfg(test)]
     pub(crate) fn test_cache_state(&self) -> CacheState {
         CacheState {
@@ -1309,9 +1463,14 @@ impl Viewport {
         None
     }
 
-    pub fn fit(&mut self, items: &[PreviewItem]) {
-        self.ensure_scene(items);
-        self.fit_previous();
+    pub fn fit_shared(&mut self, items: &Arc<Vec<PreviewItem>>) -> bool {
+        if self.prepare_shared(items) {
+            self.fit_previous();
+            true
+        } else {
+            self.fit_when_prepared = true;
+            false
+        }
     }
 
     pub fn fit_previous(&mut self) {
@@ -1321,6 +1480,8 @@ impl Viewport {
 
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
+        self.cancel_scene();
+        self.fit_when_prepared = false;
         self.empty_box_press = None;
         self.ensure_scene(&[]);
     }
@@ -1753,8 +1914,15 @@ impl Viewport {
     }
 
     fn ensure_scene(&mut self, items: &[PreviewItem]) {
-        // The scene may stop matching the shared list `show_shared` remembered.
         self.last_items = None;
+        let (hash, selection_hash) = Self::scene_fingerprint(items);
+        if !self.reuse_scene(items, hash, selection_hash) {
+            let scene = Self::build_scene(items, &|| false).expect("uncancelled scene");
+            self.install_scene(scene, hash, selection_hash);
+        }
+    }
+
+    fn scene_fingerprint(items: &[PreviewItem]) -> (u64, u64) {
         let mut hasher = DefaultHasher::new();
         let mut selection_hasher = DefaultHasher::new();
         let mut hashed_values = 0usize;
@@ -1818,8 +1986,10 @@ impl Viewport {
                 }
             }
         }
-        let hash = hasher.finish();
-        let selection_hash = selection_hasher.finish();
+        (hasher.finish(), selection_hasher.finish())
+    }
+
+    fn reuse_scene(&mut self, items: &[PreviewItem], hash: u64, selection_hash: u64) -> bool {
         if self.geometry_hash == Some(hash) {
             if self.selection_hash != Some(selection_hash) {
                 let selected: std::collections::HashSet<_> = items
@@ -1840,18 +2010,23 @@ impl Viewport {
                 self.generation = self.generation.wrapping_add(1);
                 self.projected = None;
             }
-            return;
+            return true;
         }
+        false
+    }
 
-        #[cfg(test)]
-        {
-            self.cache_work.scene_builds += 1;
+    fn build_scene(items: &[PreviewItem], cancelled: &dyn Fn() -> bool) -> Option<Scene> {
+        if cancelled() {
+            return None;
         }
         let mut scene = Scene::default();
         let mut value_count = 0;
         'items: for item in items {
             for values in item.tree.branches.values() {
                 for value in values {
+                    if cancelled() {
+                        return None;
+                    }
                     value_count += 1;
                     if value_count > MAX_VALUES {
                         scene.reduced = true;
@@ -1877,23 +2052,53 @@ impl Viewport {
                             scene.curve_sources.push(Arc::clone(curve));
                         }
                         Value::Mesh(mesh) => {
-                            add_mesh(&mut scene, mesh, item.node_id, item.selected);
+                            add_mesh_cancellable(
+                                &mut scene,
+                                mesh,
+                                item.node_id,
+                                item.selected,
+                                cancelled,
+                            )?;
                             scene.mesh_sources.push(Arc::clone(mesh));
                         }
                         Value::Surface(s) => {
-                            add_mesh(&mut scene, s.preview(), item.node_id, item.selected);
+                            add_mesh_cancellable(
+                                &mut scene,
+                                s.preview(),
+                                item.node_id,
+                                item.selected,
+                                cancelled,
+                            )?;
                             scene.mesh_sources.push(Arc::clone(s.preview()));
                         }
                         Value::Solid(s) => {
-                            add_mesh(&mut scene, s.preview(), item.node_id, item.selected);
+                            add_mesh_cancellable(
+                                &mut scene,
+                                s.preview(),
+                                item.node_id,
+                                item.selected,
+                                cancelled,
+                            )?;
                             scene.mesh_sources.push(Arc::clone(s.preview()));
                         }
                         Value::Brep(b) => {
-                            add_mesh(&mut scene, b.preview(), item.node_id, item.selected);
+                            add_mesh_cancellable(
+                                &mut scene,
+                                b.preview(),
+                                item.node_id,
+                                item.selected,
+                                cancelled,
+                            )?;
                             scene.mesh_sources.push(Arc::clone(b.preview()));
                         }
                         Value::Cage(c) => {
-                            add_mesh(&mut scene, c.preview(), item.node_id, item.selected);
+                            add_mesh_cancellable(
+                                &mut scene,
+                                c.preview(),
+                                item.node_id,
+                                item.selected,
+                                cancelled,
+                            )?;
                             scene.mesh_sources.push(Arc::clone(c.preview()));
                         }
                         Value::Gcode(job) => {
@@ -1908,13 +2113,23 @@ impl Viewport {
             scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
             scene.reduced = true;
         }
+        if cancelled() {
+            return None;
+        }
+        // The existing manufacturing diagnostic is not interruptible internally.
+        // Never publish its result if a newer snapshot arrived during the call.
         #[cfg(test)]
         let start = PreviewPhases::mark();
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
+        (!cancelled()).then_some(scene)
+    }
+
+    fn install_scene(&mut self, scene: Scene, hash: u64, selection_hash: u64) {
         #[cfg(test)]
         PreviewPhases::record(start, |phase| &mut phase.stats_ms);
         #[cfg(test)]
         {
+            self.cache_work.scene_builds += 1;
             self.cache_work.diagnostic_attempts += 1;
             self.cache_work.completed_diagnostics += usize::from(scene.report.is_some());
         }
@@ -2413,15 +2628,34 @@ fn add_curve(scene: &mut Scene, curve: &Curve, node_id: u64, selected: bool) {
 /// Maximum faces per vertex that contribute to a smoothed normal.
 const MAX_FACES_PER_VERTEX: u32 = 48;
 
+#[cfg(test)]
 fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
+    add_mesh_cancellable(scene, mesh, node_id, selected, &|| false).expect("uncancelled mesh");
+}
+
+/// Preserve the existing sampling and normals exactly, but periodically yield
+/// obsolete work back to the latest-only scene worker.
+fn add_mesh_cancellable(
+    scene: &mut Scene,
+    mesh: &Mesh,
+    node_id: u64,
+    selected: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<()> {
+    if cancelled() {
+        return None;
+    }
     scene.total_triangles = scene.total_triangles.saturating_add(mesh.triangles.len());
     let remaining = MAX_TRIANGLES.saturating_sub(scene.triangles.len());
     if remaining == 0 {
         scene.reduced = true;
-        return;
+        return Some(());
     }
     let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
-    for p in mesh.vertices.iter().step_by(bound_stride) {
+    for (index, p) in mesh.vertices.iter().step_by(bound_stride).enumerate() {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
         scene.include(*p);
     }
     let stride = mesh.triangles.len().div_ceil(remaining).max(1);
@@ -2436,7 +2670,16 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
     // Face storage grows with the faces that survive validation; nothing is
     // reserved for the sampled budget, which may be mostly rejected.
     let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
-    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+    for (index, indices) in mesh
+        .triangles
+        .iter()
+        .step_by(stride)
+        .take(remaining)
+        .enumerate()
+    {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
             continue;
@@ -2465,7 +2708,7 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         normals.push((mul(normal, 1.0 / length), *indices, [a, b, c]));
     }
     if normals.is_empty() {
-        return;
+        return Some(());
     }
     // The adjacency table is indexed by vertex id when the vertex buffer is
     // comparable to the surviving faces. A sparse buffer (e.g. a large welded
@@ -2476,9 +2719,15 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         mesh.vertices.len()
     } else {
         let mut ids: Vec<u32> = normals.iter().flat_map(|n| n.1).collect();
+        if cancelled() {
+            return None;
+        }
         ids.sort_unstable();
         ids.dedup();
-        for entry in &mut normals {
+        for (index, entry) in normals.iter_mut().enumerate() {
+            if index & 255 == 0 && cancelled() {
+                return None;
+            }
             for id in &mut entry.1 {
                 *id = ids.binary_search(id).unwrap_or(0) as u32;
             }
@@ -2486,7 +2735,10 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         ids.len()
     };
     let mut offsets = vec![0u32; slots + 1];
-    for (_, indices, _) in &normals {
+    for (index, (_, indices, _)) in normals.iter().enumerate() {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
         for vertex in indices {
             // Counts live one slot ahead so the prefix sum yields start offsets.
             let count = &mut offsets[*vertex as usize + 1];
@@ -2496,11 +2748,17 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         }
     }
     for i in 1..offsets.len() {
+        if i & 255 == 0 && cancelled() {
+            return None;
+        }
         offsets[i] += offsets[i - 1];
     }
     let mut fill = offsets.clone();
     let mut adjacency = vec![0u32; offsets[offsets.len() - 1] as usize];
     for (index, (_, indices, _)) in normals.iter().enumerate() {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
         for vertex in indices {
             let v = *vertex as usize;
             if fill[v] < offsets[v + 1] {
@@ -2510,13 +2768,18 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         }
     }
     // Same plate rule as `gh_nodes::overhang`: the mesh's lowest Z.
-    let lowest = mesh
-        .vertices
-        .iter()
-        .map(|p| p[2])
-        .fold(f64::INFINITY, f64::min);
+    let mut lowest = f64::INFINITY;
+    for (index, p) in mesh.vertices.iter().enumerate() {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
+        lowest = lowest.min(p[2]);
+    }
     scene.triangles.reserve(normals.len());
-    for (face, indices, p) in &normals {
+    for (index, (face, indices, p)) in normals.iter().enumerate() {
+        if index & 255 == 0 && cancelled() {
+            return None;
+        }
         let plate = p.iter().all(|v| (v[2] - lowest).abs() < 1.0e-6);
         let corner_normals = std::array::from_fn(|i| {
             let v = indices[i] as usize;
@@ -2542,6 +2805,7 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
             selected,
         });
     }
+    (!cancelled()).then_some(())
 }
 
 /// The pre-optimisation implementation, kept to prove the flat table is equivalent.

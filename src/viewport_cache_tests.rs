@@ -45,6 +45,9 @@ impl PreviewTest {
         // A screenshot argument only suppresses recovery-file loading. We call
         // right_panel, never App::update, so no screenshots or autosaves run.
         let mut app = NodesApp::new(&cc, None, Some(PathBuf::from("unused-preview-test.png")));
+        // Existing cache/camera tests measure one completed frame. The separate
+        // async fixture below exercises the production worker and adoption gate.
+        app.viewport = Viewport::default();
         let (sender, requests) = latest_channel::channel();
         let (results, receiver) = latest_channel::channel();
         // Feed actual completion mailboxes deterministically, without sleeps or
@@ -620,6 +623,102 @@ fn benchmark_pending_preview() {
 }
 
 #[test]
+fn async_viewport_installs_only_the_current_adopted_revision() {
+    let mut test = PreviewTest::new(32);
+    test.app.viewport = Viewport::new_async(test.context.clone());
+    let initial = test.app.previews().unwrap();
+    assert!(!test.app.viewport.prepare_shared(&initial));
+    assert!(test.app.viewport.scene_pending());
+    assert_eq!(test.app.preview_revision, None);
+
+    // Replace the evaluation before the first completion can be adopted.
+    test.app.project.graph.node_mut(test.output).unwrap().off = true;
+    test.begin_unrelated_edit();
+    let empty = test.evaluate();
+    test.complete(empty);
+    test.frame(vec![]);
+    assert_eq!(test.app.preview_revision, Some(test.app.result_revision));
+    assert!(!test.app.viewport.test_cache_state().has_bounds);
+    assert!(!test.app.viewport.scene_pending());
+
+    // Re-enable the output and verify a real worker result, not a sync fixture.
+    test.app.project.graph.node_mut(test.output).unwrap().off = false;
+    test.begin_unrelated_edit();
+    let full = test.evaluate();
+    test.complete(full);
+    test.frame(vec![]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while test.app.preview_revision != Some(test.app.result_revision) {
+        assert!(!test.app.viewport.scene_failed());
+        assert!(Instant::now() < deadline, "scene worker timed out");
+        std::thread::sleep(Duration::from_millis(1));
+        test.frame(vec![]);
+    }
+    assert_eq!(test.app.preview_revision, Some(test.app.result_revision));
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+    assert!(!test.app.viewport.scene_failed());
+}
+
+#[test]
+#[ignore = "manual headless UI latency benchmark"]
+fn benchmark_async_preview_frame_latency() {
+    for segments in [32, 96, 160] {
+        for asynchronous in [false, true] {
+            let mut test = PreviewTest::new(segments);
+            if asynchronous {
+                test.app.viewport = Viewport::new_async(test.context.clone());
+            }
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                test.frame(vec![]);
+                if test.app.preview_revision == Some(test.app.result_revision) {
+                    break;
+                }
+                assert!(!test.app.viewport.scene_failed());
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+
+            // Change actual sphere geometry; do not measure graph evaluation in
+            // the scene/GUI timing. The previous completed scene is on screen.
+            let sphere = test
+                .app
+                .project
+                .graph
+                .nodes
+                .iter()
+                .find(|node| node.kind == NodeKind::Sphere)
+                .unwrap()
+                .id;
+            test.app
+                .project
+                .graph
+                .node_mut(sphere)
+                .unwrap()
+                .params
+                .insert("segments".into(), (segments + 4) as f64);
+            test.begin_unrelated_edit();
+            let evaluation = test.evaluate();
+            test.complete(evaluation);
+
+            let start = Instant::now();
+            test.frame(vec![]);
+            let initial_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let mut max_frame_ms = initial_ms;
+            let deadline = start + Duration::from_secs(60);
+            while test.app.preview_revision != Some(test.app.result_revision) {
+                assert!(!test.app.viewport.scene_failed());
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+                let frame = Instant::now();
+                test.frame(vec![]);
+                max_frame_ms = max_frame_ms.max(frame.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!(
+                "async={asynchronous} source_faces={} initial_frame_ms={initial_ms:.3} max_frame_ms={max_frame_ms:.3} completed_ms={:.3}",
+                test.mesh().triangles.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
 fn viewport_display_mode_header_and_command_preserve_selection() {
     fn visible_label(output: &egui::FullOutput, caption: &str) -> Option<egui::Pos2> {
         fn find(shape: &egui::Shape, clip: egui::Rect, caption: &str) -> Option<egui::Pos2> {
