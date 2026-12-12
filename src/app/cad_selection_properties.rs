@@ -27,40 +27,49 @@ fn inspect(project: &Project, selection: &BTreeSet<ObjectId>) -> Properties {
             Err(_) => "取得不可".to_owned(),
         };
         let effective = project.cad_scene.cad_effective_presentation(*id);
-        let state = effective.map(|p| {
-            format!(
-                "{} / {}",
-                if p.visible { "表示" } else { "非表示" },
-                if p.locked { "ロック" } else { "編集可" }
-            )
-        }).unwrap_or_else(|| "取得不可".to_owned());
+        let state = effective
+            .map(|p| {
+                format!(
+                    "{} / {}",
+                    if p.visible { "表示" } else { "非表示" },
+                    if p.locked { "ロック" } else { "編集可" }
+                )
+            })
+            .unwrap_or_else(|| "取得不可".to_owned());
         let dimensions = match object.world_value(&|| false) {
-            Ok(Value::Point(point)) => format!(
-                "位置 X={} Y={} Z={} mm",
-                point[0], point[1], point[2]
-            ),
+            Ok(Value::Point(point)) => {
+                format!("位置 X={} Y={} Z={} mm", point[0], point[1], point[2])
+            }
             Ok(_) => "未取得（既存の寸法計測値なし）".to_owned(),
             Err(_) => "取得不可".to_owned(),
         };
         records.push([
             kind,
-            if metadata.name.is_empty() { "(無題)".into() } else { metadata.name.clone() },
+            if metadata.name.is_empty() {
+                "(無題)".into()
+            } else {
+                metadata.name.clone()
+            },
             metadata.layer.clone(),
             dimensions,
             state,
         ]);
     }
     let keys = ["種類", "名前", "レイヤー", "寸法・位置", "表示・ロック"];
-    let rows = keys.into_iter().enumerate().map(|(i, key)| {
-        let value = if records.is_empty() {
-            "取得不可".to_owned()
-        } else if records.iter().all(|row| row[i] == records[0][i]) {
-            records[0][i].clone()
-        } else {
-            "複数の値".to_owned()
-        };
-        (key, value)
-    }).collect();
+    let rows = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let value = if records.is_empty() {
+                "取得不可".to_owned()
+            } else if records.iter().all(|row| row[i] == records[0][i]) {
+                records[0][i].clone()
+            } else {
+                "複数の値".to_owned()
+            };
+            (key, value)
+        })
+        .collect();
     Properties { rows, missing }
 }
 
@@ -80,20 +89,29 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
     });
     // The existing object list is the selection source until viewport picking
     // for independent CAD geometry is integrated.
-    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-        for object in project.cad_scene.objects() {
-            let id = object.id();
-            let mut selected = selection.contains(&id);
-            let name = if object.metadata().name.is_empty() {
-                "(無題)"
-            } else {
-                &object.metadata().name
-            };
-            if ui.checkbox(&mut selected, format!("#{} {name}", id.0)).changed() {
-                if selected { selection.insert(id); } else { selection.remove(&id); }
+    egui::ScrollArea::vertical()
+        .max_height(140.0)
+        .show(ui, |ui| {
+            for object in project.cad_scene.objects() {
+                let id = object.id();
+                let mut selected = selection.contains(&id);
+                let name = if object.metadata().name.is_empty() {
+                    "(無題)"
+                } else {
+                    &object.metadata().name
+                };
+                if ui
+                    .checkbox(&mut selected, format!("#{} {name}", id.0))
+                    .changed()
+                {
+                    if selected {
+                        selection.insert(id);
+                    } else {
+                        selection.remove(&id);
+                    }
+                }
             }
-        }
-    });
+        });
     if selection.is_empty() {
         ui.label("オブジェクトを選択すると情報を表示します。");
         return;
@@ -102,13 +120,15 @@ pub(super) fn show(ui: &mut egui::Ui, project: &Project, selection: &mut BTreeSe
     if details.missing > 0 {
         ui.label(format!("削除済み・参照不可: {} 件", details.missing));
     }
-    egui::Grid::new("cad_selected_properties").striped(true).show(ui, |ui| {
-        for (name, value) in details.rows {
-            ui.label(name);
-            ui.label(value);
-            ui.end_row();
-        }
-    });
+    egui::Grid::new("cad_selected_properties")
+        .striped(true)
+        .show(ui, |ui| {
+            for (name, value) in details.rows {
+                ui.label(name);
+                ui.label(value);
+                ui.end_row();
+            }
+        });
     ui.small("寸法は既存の取得可能な値のみ表示します。形状の測定値を推測しません。");
 }
 
@@ -120,16 +140,28 @@ mod tests {
 
     fn fixture() -> (Project, ObjectId, ObjectId) {
         let mut project = Project::new("selection properties", Graph::default());
-        let a = project.cad_insert(
-            &Value::Point([1.0, 2.0, 3.0]),
-            CadMetadata { name: "球の中心".into(), layer: "設計/部品".into(), ..Default::default() },
-            &|| false,
-        ).unwrap();
-        let b = project.cad_insert(
-            &Value::Point([4.0, 5.0, 6.0]),
-            CadMetadata { name: "別の点".into(), layer: "設計/別".into(), ..Default::default() },
-            &|| false,
-        ).unwrap();
+        let a = project
+            .cad_insert(
+                &Value::Point([1.0, 2.0, 3.0]),
+                CadMetadata {
+                    name: "球の中心".into(),
+                    layer: "設計/部品".into(),
+                    ..Default::default()
+                },
+                &|| false,
+            )
+            .unwrap();
+        let b = project
+            .cad_insert(
+                &Value::Point([4.0, 5.0, 6.0]),
+                CadMetadata {
+                    name: "別の点".into(),
+                    layer: "設計/別".into(),
+                    ..Default::default()
+                },
+                &|| false,
+            )
+            .unwrap();
         (project, a, b)
     }
 
@@ -151,7 +183,9 @@ mod tests {
         let (project, a, b) = fixture();
         let view = inspect(&project, &BTreeSet::from([a, b]));
         assert_eq!(view.rows[0].1, "点");
-        for index in [1, 2, 3] { assert_eq!(view.rows[index].1, "複数の値"); }
+        for index in [1, 2, 3] {
+            assert_eq!(view.rows[index].1, "複数の値");
+        }
     }
 
     #[test]

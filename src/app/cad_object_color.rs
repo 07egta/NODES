@@ -159,7 +159,12 @@ mod tests {
             project
                 .cad_insert(
                     &Value::Point([1.0, 2.0, 3.0]),
-                    CadMetadata { name: name.into(), layer: "親/子".into(), color, ..Default::default() },
+                    CadMetadata {
+                        name: name.into(),
+                        layer: "親/子".into(),
+                        color,
+                        ..Default::default()
+                    },
                     &|| false,
                 )
                 .unwrap()
@@ -167,25 +172,42 @@ mod tests {
         let a = add(&mut project, "A", [1, 2, 3, 4]);
         let b = add(&mut project, "B", [5, 6, 7, 8]);
         let c = add(&mut project, "C", [9, 10, 11, 12]);
-        project.cad_set_layer_style("親", CadLayerStyle {
-            color: Some([12, 34, 56, 78]),
-            ..Default::default()
-        }).unwrap();
+        project
+            .cad_set_layer_style(
+                "親",
+                CadLayerStyle {
+                    color: Some([12, 34, 56, 78]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         (project, a, b, c)
     }
 
     #[test]
     fn single_selection_color_roundtrip_does_not_modify_geometry() {
         let (mut project, a, _, _) = fixture();
-        let before = project.cad_scene.get(a).unwrap().world_value(&|| false).unwrap();
+        let before = project
+            .cad_scene
+            .get(a)
+            .unwrap()
+            .world_value(&|| false)
+            .unwrap();
         let draft = snapshot(&project, &BTreeSet::from([a])).unwrap();
-        apply(&mut project, &draft, ColorChoice::Explicit([99, 88, 77, 66])).unwrap();
+        apply(
+            &mut project,
+            &draft,
+            ColorChoice::Explicit([99, 88, 77, 66]),
+        )
+        .unwrap();
         let object = project.cad_scene.get(a).unwrap();
         assert_eq!(object.metadata().color, [99, 88, 77, 66]);
         assert!(!object.presentation().use_layer_color);
         assert_eq!(object.world_value(&|| false).unwrap(), before);
         assert_eq!(object.revision(), 0);
-        let loaded = persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap()).unwrap();
+        let loaded =
+            persistence::decode_project(&persistence::encode_normal_copy(&project).unwrap())
+                .unwrap();
         assert_eq!(loaded, project);
     }
 
@@ -194,9 +216,17 @@ mod tests {
         let (mut project, a, b, c) = fixture();
         let before_c = project.cad_scene.get(c).unwrap().clone();
         let draft = snapshot(&project, &BTreeSet::from([a, b])).unwrap();
-        apply(&mut project, &draft, ColorChoice::Explicit([0, 128, 255, 255])).unwrap();
+        apply(
+            &mut project,
+            &draft,
+            ColorChoice::Explicit([0, 128, 255, 255]),
+        )
+        .unwrap();
         for id in [a, b] {
-            assert_eq!(project.cad_scene.get(id).unwrap().metadata().color, [0, 128, 255, 255]);
+            assert_eq!(
+                project.cad_scene.get(id).unwrap().metadata().color,
+                [0, 128, 255, 255]
+            );
         }
         assert_eq!(project.cad_scene.get(c), Some(&before_c));
     }
@@ -206,11 +236,35 @@ mod tests {
         let (mut project, a, _, _) = fixture();
         let draft = snapshot(&project, &BTreeSet::from([a])).unwrap();
         apply(&mut project, &draft, ColorChoice::InheritLayer).unwrap();
-        assert_eq!(project.cad_scene.cad_effective_presentation(a).unwrap().color, [12, 34, 56, 78]);
-        assert_eq!(project.cad_scene.get(a).unwrap().metadata().color, [1, 2, 3, 4]);
+        assert_eq!(
+            project
+                .cad_scene
+                .cad_effective_presentation(a)
+                .unwrap()
+                .color,
+            [12, 34, 56, 78]
+        );
+        assert_eq!(
+            project.cad_scene.get(a).unwrap().metadata().color,
+            [1, 2, 3, 4]
+        );
         apply(&mut project, &draft, ColorChoice::Default).unwrap();
-        assert_eq!(project.cad_scene.cad_effective_presentation(a).unwrap().color, DEFAULT_COLOR);
-        assert!(!project.cad_scene.get(a).unwrap().presentation().use_layer_color);
+        assert_eq!(
+            project
+                .cad_scene
+                .cad_effective_presentation(a)
+                .unwrap()
+                .color,
+            DEFAULT_COLOR
+        );
+        assert!(
+            !project
+                .cad_scene
+                .get(a)
+                .unwrap()
+                .presentation()
+                .use_layer_color
+        );
     }
 
     #[test]
