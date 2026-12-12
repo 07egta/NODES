@@ -249,7 +249,7 @@ mod tests {
         for (curve, expected) in [
             (arc(3., 3., PI / 2.), 3. * PI / 2.),
             (arc(3., 3., PI), 3. * PI),
-            (cubic(), 3.910_109_130_271_740_7),
+            (cubic(), 3.910_109_130_271_741),
         ] {
             for g in [curve.clone(), curve.reversed()] {
                 let (legacy, before) = legacy_count(&g);
@@ -274,7 +274,7 @@ mod tests {
         // Independent complete elliptic integral E(1-1e-6).
         close(
             ellipse.length_value(&|| false).unwrap(),
-            1000.003_897_026_172,
+            1_000.003_897_026_172,
         );
         close(line.length_value(&|| false).unwrap(), 13.);
         let trimmed = cubic().subcurve(0.25, 0.75).unwrap();
