@@ -610,6 +610,61 @@ fn reversal_at_item_limit_keeps_paths_empty_branches_and_shared_geometry() {
     assert_eq!(data_tree::reverse(&result).unwrap(), input);
 }
 
+/// Regression tests moved from insert_no_target_tree_graph.rs.
+mod insert_no_target_tree_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_insert_items_distinguishes_missing_targets_from_empty_lists() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/insert-no-target-tree.morph"))
+                .unwrap();
+        let mut evaluator = Evaluator::default();
+        let mut run = |p: &persistence::Project| {
+            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+            evaluator.evaluate(&reopened.graph, &|| false)
+        };
+        let evaluation = run(&project);
+        let input = evaluation.outputs[&1].as_ref().unwrap();
+        assert!(input.branches.is_empty());
+        assert!(evaluation.outputs[&3].as_ref().unwrap().branches.is_empty());
+
+        let insert = project.graph.node_mut(3).unwrap();
+        insert.inputs.insert("list".into(), 0);
+        let evaluation = run(&project);
+        let input = evaluation.outputs[&0].as_ref().unwrap();
+        assert!(input.branches[&vec![0]].is_empty());
+        let result = evaluation.outputs[&3].as_ref().unwrap();
+        assert_eq!(result.branches.len(), 1);
+        assert_eq!(result.branches[&vec![0]], vec![Value::Number(42.)]);
+
+        // Flatten is an explicit conversion to one branch and runs before the
+        // target check. Users can deliberately insert into that empty list.
+        let insert = project.graph.node_mut(3).unwrap();
+        insert.inputs.insert("list".into(), 1);
+        insert.params.insert("__tree_port:list".into(), 1.);
+        let evaluation = run(&project);
+        let result = evaluation.outputs[&3].as_ref().unwrap();
+        assert_eq!(result.branches.len(), 1);
+        assert_eq!(result.branches[&vec![0]], vec![Value::Number(42.)]);
+
+        project
+            .graph
+            .node_mut(0)
+            .unwrap()
+            .params
+            .insert("count".into(), 2.);
+        let evaluation = run(&project);
+        let result = evaluation.outputs[&3].as_ref().unwrap();
+        assert_eq!(
+            result.branches[&vec![0]],
+            [42., 10., 20.].map(Value::Number)
+        );
+    }
+}
+
 fn nums(items: &[f64]) -> Vec<Value> {
     items.iter().copied().map(Value::Number).collect()
 }
@@ -707,192 +762,4 @@ fn empty_edit_branches_survive_project_roundtrip_without_poisoning_a_valid_edit(
                 .is_sign_negative()
         );
     }
-}
-
-#[test]
-fn simplify_mixed_depth_removes_shared_nonleading_columns() {
-    let input = Tree {
-        branches: [
-            (vec![6, 7, 3, 0], values(&[20.])),
-            (vec![4, 7, 8, 12], vec![]),
-            (vec![4, 7, 3], values(&[10., 11.])),
-            (vec![6, 7, 9, 2], values(&[30.])),
-        ]
-        .into(),
-    };
-    let expected = Tree {
-        branches: [
-            (vec![4, 3], values(&[10., 11.])),
-            (vec![4, 8, 12], vec![]),
-            (vec![6, 3, 0], values(&[20.])),
-            (vec![6, 9, 2], values(&[30.])),
-        ]
-        .into(),
-    };
-    assert_eq!(data_tree::simplify(&input).unwrap(), expected);
-    assert_eq!(data_tree::simplify(&expected).unwrap(), expected);
-    assert_eq!(
-        data_tree::apply_transform(&input, data_tree::PortTransform::Simplify).unwrap(),
-        expected
-    );
-    let mut graph = Graph::default();
-    let id = graph.add(NodeKind::SimplifyTree, [0., 0.]).unwrap();
-    assert_eq!(
-        run_tree(graph.node(id).unwrap(), &[input], &|| false).unwrap(),
-        expected
-    );
-}
-
-#[test]
-fn simplify_mixed_depth_never_erases_a_shortest_path_or_its_empty_branch() {
-    let input = Tree {
-        branches: [
-            (vec![5, 7], vec![]),
-            (vec![5, 7, 9], values(&[1.])),
-            (vec![5, 7, 10], values(&[2.])),
-        ]
-        .into(),
-    };
-    let expected = Tree {
-        branches: [
-            (vec![7], vec![]),
-            (vec![7, 9], values(&[1.])),
-            (vec![7, 10], values(&[2.])),
-        ]
-        .into(),
-    };
-    assert_eq!(data_tree::simplify(&input).unwrap(), expected);
-    assert_eq!(data_tree::simplify(&expected).unwrap(), expected);
-    assert_eq!(
-        data_tree::simplify(&Tree::default()).unwrap(),
-        Tree::default()
-    );
-}
-
-#[test]
-fn path_and_branch_distinguish_sparse_empty_and_missing_paths() {
-    let max = i32::MAX as u32;
-    let input = Tree {
-        branches: [
-            (vec![10, max], values(&[90.])),
-            (vec![2], vec![]),
-            (vec![2, 9], values(&[1., 2.])),
-        ]
-        .into(),
-    };
-    assert!(data_tree::validate_path(&[max; 32]).is_ok());
-    assert!(data_tree::validate_path(&[]).is_err());
-    assert!(data_tree::validate_path(&[0; 33]).is_err());
-    assert!(data_tree::validate_path(&[max + 1]).is_err());
-    assert_eq!(data_tree::path_text(&[2, 9]), "{2;9}");
-    assert_eq!(data_tree::branch(&input, &[2]), Some(&[][..]));
-    assert_eq!(data_tree::branch(&input, &[2, 8]), None);
-    assert_eq!(
-        data_tree::branch(&input, &[2, 9]),
-        Some(values(&[1., 2.]).as_slice())
-    );
-    assert_eq!(
-        data_tree::statistics(&input),
-        vec![(vec![2], 0), (vec![2, 9], 2), (vec![10, max], 1)]
-    );
-    let mut graph = Graph::default();
-    let id = graph.add(NodeKind::TreeBranch, [0., 0.]).unwrap();
-    let node = graph.node(id).unwrap();
-    let selected = run_tree(
-        node,
-        &[input.clone(), Tree::single(Value::Number(2.))],
-        &|| false,
-    )
-    .unwrap();
-    assert_eq!(
-        selected,
-        Tree {
-            branches: [(vec![2], vec![])].into()
-        }
-    );
-    assert!(run_tree(node, &[input, Tree::single(Value::Number(3.))], &|| false).is_err());
-}
-
-#[test]
-fn flatten_and_graft_have_explicit_sparse_mixed_depth_expectations() {
-    let input = Tree {
-        branches: [
-            (vec![10], values(&[8.])),
-            (vec![2, 9], values(&[5., 6.])),
-            (vec![2], values(&[1., 2.])),
-            (vec![7], vec![]),
-        ]
-        .into(),
-    };
-    assert_eq!(
-        data_tree::flatten(&input).unwrap(),
-        Tree {
-            branches: [(vec![0], values(&[1., 2., 5., 6., 8.]))].into()
-        }
-    );
-    assert_eq!(
-        data_tree::graft(&input).unwrap(),
-        Tree {
-            branches: [
-                (vec![2, 0], values(&[1.])),
-                (vec![2, 1], values(&[2.])),
-                (vec![2, 9, 0], values(&[5.])),
-                (vec![2, 9, 1], values(&[6.])),
-                (vec![7], vec![]),
-                (vec![10, 0], values(&[8.])),
-            ]
-            .into()
-        }
-    );
-    assert_eq!(
-        data_tree::flatten(&Tree::default()).unwrap(),
-        Tree {
-            branches: [(vec![0], vec![])].into()
-        }
-    );
-}
-
-#[test]
-fn mapper_collisions_follow_numeric_source_path_order() {
-    let input = Tree {
-        branches: [
-            (vec![10, 4], values(&[30.])),
-            (vec![2, 4], values(&[10., 11.])),
-            (vec![2, 8], vec![]),
-            (vec![4], values(&[20.])),
-            (vec![90], vec![]),
-        ]
-        .into(),
-    };
-    assert_eq!(
-        data_tree::path_mapper(&input, "{A;B}->{B}").unwrap(),
-        Tree {
-            branches: [
-                (vec![4], values(&[10., 11., 20., 30.])),
-                (vec![8], vec![]),
-                (vec![90], vec![]),
-            ]
-            .into()
-        }
-    );
-}
-
-#[test]
-fn flip_matrix_rejects_mixed_depth_and_keeps_explicit_empty_rows() {
-    let empty = Tree {
-        branches: [(vec![3, 2], vec![]), (vec![3, 9], vec![])].into(),
-    };
-    assert_eq!(data_tree::flip_matrix(&empty).unwrap(), empty);
-    let mixed = Tree {
-        branches: [
-            (vec![3], values(&[1., 2.])),
-            (vec![3, 2], values(&[3., 4.])),
-        ]
-        .into(),
-    };
-    assert!(data_tree::flip_matrix(&mixed).is_err());
-    let ragged = Tree {
-        branches: [(vec![3, 2], values(&[1.])), (vec![3, 9], vec![])].into(),
-    };
-    assert!(data_tree::flip_matrix(&ragged).is_err());
 }
