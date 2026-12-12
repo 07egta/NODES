@@ -6,7 +6,6 @@
 //! than the model limits. Nothing here panics on hostile meshes.
 #![allow(clippy::needless_range_loop)]
 pub(crate) mod manifold_boolean;
-pub mod normal_sampling;
 
 use crate::engine::cancelled;
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
@@ -591,44 +590,9 @@ impl TriGrid {
 
 /// Isotropic remeshing toward `target` edge length (0 = the current mean edge length).
 /// Splits long edges, collapses short ones, flips toward valence 6 and smooths inside the
-/// tangent plane, projecting back onto the input surface. Boundary and sharp-feature
-/// vertices stay in place; long feature edges may be split without moving their endpoints.
+/// tangent plane, projecting back onto the input surface. Boundary vertices stay in place.
 /// Upper bound on neighbourhood visits in one remesh call (deterministic cost cap).
 const REMESH_WORK_LIMIT: usize = 40_000_000;
-
-// Conservative default for CAD creases, without changing existing node ports.
-const REMESH_CREASE_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
-
-fn lock_sharp_vertices(
-    v: &[P],
-    f: &[Tri],
-    edges: &EdgeMap,
-    locked: &mut [bool],
-    stop: Stop,
-) -> Result<(), String> {
-    for (i, (&(a, b), uses)) in edges.iter().enumerate() {
-        tick(i, stop)?;
-        if locked[a as usize] && locked[b as usize] {
-            continue;
-        }
-        let [u0, u1] = uses.as_slice() else {
-            continue; // Boundary and non-manifold edges are already locked.
-        };
-        let (n0, n1) = (
-            unit(tri_normal(v, f[u0.face])),
-            unit(tri_normal(v, f[u1.face])),
-        );
-        let sharp = match (n0, n1) {
-            (Some(n0), Some(n1)) => dot(n0, n1) <= REMESH_CREASE_COS,
-            _ => true,
-        };
-        if sharp || u0.from != u1.to || u0.to != u1.from {
-            locked[a as usize] = true;
-            locked[b as usize] = true;
-        }
-    }
-    Ok(())
-}
 
 fn bounding_box(points: &[P]) -> (P, P) {
     let mut lo = [f64::MAX; 3];
@@ -654,11 +618,7 @@ pub fn remesh(m: &Mesh, target: f64, iterations: usize, stop: Stop) -> Result<Me
     let mut total = 0.;
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
-        let double_area = len(tri_normal(&m.vertices, *t));
-        if !double_area.is_finite() || double_area <= 0. {
-            return Err("退化した面を修復してから再メッシュしてください。".into());
-        }
-        area += 0.5 * double_area;
+        area += 0.5 * len(tri_normal(&m.vertices, *t));
         for k in 0..3 {
             total += edge_len(&m.vertices, t[k], t[(k + 1) % 3]);
         }
@@ -687,16 +647,12 @@ pub fn remesh(m: &Mesh, target: f64, iterations: usize, stop: Stop) -> Result<Me
     let mut v = m.vertices.clone();
     let mut f = m.triangles.clone();
     let mut work = 0usize;
-    // IDs remain stable until final compaction. Keep previously protected
-    // vertices locked even if a later local normal no longer meets the cutoff.
-    let mut locked = vec![false; v.len()];
     for _ in 0..iterations {
         cancelled(stop)?;
         split_long(&mut v, &mut f, hi, stop)?;
-        locked.resize(v.len(), false);
-        collapse_pass(&mut v, &mut f, lo, hi, &mut work, &mut locked, stop)?;
-        flip_pass(&v, &mut f, &mut locked, stop)?;
-        smooth_pass(&mut v, &f, &grid, &mut locked, stop)?;
+        collapse_pass(&mut v, &mut f, lo, hi, &mut work, stop)?;
+        flip_pass(&v, &mut f, stop)?;
+        smooth_pass(&mut v, &f, &grid, stop)?;
     }
     compact(&v, &f)
 }
@@ -746,33 +702,19 @@ fn collapse_link_matches(mut left: &[u32], mut right: &[u32], opposite: [u32; 2]
     count == shared.len() && opposite.iter().all(|id| shared.contains(id))
 }
 
-// Common neighbour IDs alone do not certify a simplicial link. In particular,
-// collapsing a tetrahedral edge would identify the two other faces.
-fn collapse_creates_duplicate_face(edges: &EdgeMap, a: u32, b: u32, c: u32, d: u32) -> bool {
-    c == d
-        || edges.get(&key(c, d)).is_some_and(|uses| {
-            uses.iter().any(|u| u.opposite == a) && uses.iter().any(|u| u.opposite == b)
-        })
-}
-
 fn collapse_pass(
     v: &mut [P],
     f: &mut Vec<Tri>,
     lo: f64,
     hi: f64,
     work: &mut usize,
-    locked: &mut [bool],
     stop: Stop,
 ) -> Result<(), String> {
     let edges = edge_map(f, stop)?;
     let nb = neighbours(v.len(), &edges);
-    for (flag, boundary) in locked.iter_mut().zip(boundary_flags(v.len(), &edges)) {
-        *flag |= boundary;
-    }
-    lock_sharp_vertices(v, f, &edges, locked, stop)?;
+    let boundary = boundary_flags(v.len(), &edges);
     let mut vf: Vec<Vec<usize>> = vec![Vec::new(); v.len()];
     for (i, t) in f.iter().enumerate() {
-        tick(i, stop)?;
         for &x in t {
             if let Some(l) = vf.get_mut(x as usize) {
                 l.push(i);
@@ -780,10 +722,9 @@ fn collapse_pass(
         }
     }
     let mut cands: Vec<(f64, u32, u32)> = Vec::new();
-    for (i, (&(a, b), uses)) in edges.iter().enumerate() {
-        tick(i, stop)?;
+    for (&(a, b), uses) in &edges {
         let (ai, bi) = (a as usize, b as usize);
-        if uses.len() == 2 && !locked[ai] && !locked[bi] {
+        if uses.len() == 2 && !boundary[ai] && !boundary[bi] {
             let l = edge_len(v, a, b);
             if l < lo {
                 cands.push((l, a, b));
@@ -810,9 +751,7 @@ fn collapse_pass(
         let [u0, u1] = uses.as_slice() else {
             continue;
         };
-        if !collapse_link_matches(&nb[ai], &nb[bi], [u0.opposite, u1.opposite])
-            || collapse_creates_duplicate_face(&edges, a, b, u0.opposite, u1.opposite)
-        {
+        if !collapse_link_matches(&nb[ai], &nb[bi], [u0.opposite, u1.opposite]) {
             continue;
         }
         let p = mid(v[ai], v[bi]);
@@ -854,27 +793,18 @@ fn collapse_pass(
             }
         }
     }
-    // The read index never precedes the write index, so compact in place
-    // rather than allocating a second complete triangle array.
-    let mut write = 0;
-    for read in 0..f.len() {
-        tick(read, stop)?;
-        if !dead[read] {
-            let t = f[read].map(|x| remap[x as usize]);
-            f[write] = t;
-            write += 1;
+    let mut out = Vec::with_capacity(f.len());
+    for (i, t) in f.iter().enumerate() {
+        if !dead[i] {
+            out.push(t.map(|x| remap[x as usize]));
         }
     }
-    f.truncate(write);
+    *f = out;
     Ok(())
 }
-fn flip_pass(v: &[P], f: &mut [Tri], locked: &mut [bool], stop: Stop) -> Result<(), String> {
+fn flip_pass(v: &[P], f: &mut [Tri], stop: Stop) -> Result<(), String> {
     let edges = edge_map(f, stop)?;
     let boundary = boundary_flags(v.len(), &edges);
-    for (flag, &boundary) in locked.iter_mut().zip(&boundary) {
-        *flag |= boundary;
-    }
-    lock_sharp_vertices(v, f, &edges, locked, stop)?;
     let mut nb: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); v.len()];
     for &(a, b) in edges.keys() {
         nb[a as usize].insert(b);
@@ -891,7 +821,7 @@ fn flip_pass(v: &[P], f: &mut [Tri], locked: &mut [bool], stop: Stop) -> Result<
             continue;
         }
         let (x, y, c, d) = (u0.from, u0.to, u0.opposite, u1.opposite);
-        if locked[x as usize] || locked[y as usize] || c == d || nb[c as usize].contains(&d) {
+        if c == d || nb[c as usize].contains(&d) {
             continue;
         }
         let val = |i: u32| nb[i as usize].len() as i64;
@@ -919,24 +849,15 @@ fn flip_pass(v: &[P], f: &mut [Tri], locked: &mut [bool], stop: Stop) -> Result<
     }
     Ok(())
 }
-fn smooth_pass(
-    v: &mut [P],
-    f: &[Tri],
-    grid: &TriGrid,
-    locked: &mut [bool],
-    stop: Stop,
-) -> Result<(), String> {
+fn smooth_pass(v: &mut [P], f: &[Tri], grid: &TriGrid, stop: Stop) -> Result<(), String> {
     let edges = edge_map(f, stop)?;
-    for (flag, boundary) in locked.iter_mut().zip(boundary_flags(v.len(), &edges)) {
-        *flag |= boundary;
-    }
-    lock_sharp_vertices(v, f, &edges, locked, stop)?;
+    let boundary = boundary_flags(v.len(), &edges);
     let nb = neighbours(v.len(), &edges);
     let normals = vertex_normals(v, f);
     let mut next = v.to_vec();
     for (i, ns) in nb.iter().enumerate() {
         tick(i, stop)?;
-        if ns.is_empty() || locked[i] {
+        if ns.is_empty() || boundary[i] {
             continue;
         }
         let avg = mul(
@@ -947,52 +868,9 @@ fn smooth_pass(
         let n = normals[i];
         let tangent = sub(delta, mul(n, dot(delta, n)));
         let q = add(v[i], mul(tangent, 0.5));
-        if q != v[i] {
-            // A failed projection must not move a point off the input surface.
-            next[i] = grid
-                .nearest(q)
-                .filter(|h| dot(h.normal, n) > 0.5)
-                .map_or(v[i], |h| h.point);
-        }
+        next[i] = grid.nearest(q).map_or(q, |h| h.point);
     }
-    commit_safe_smoothing(v, f, next, stop)
-}
-
-// Simultaneous vertex proposals can invert a face even when each proposal
-// would be safe on its own. Revert the vertices of unsafe faces, then recheck
-// adjacent faces affected by those reversions. Keep the original mesh if the
-// bounded rollback does not settle; no unvalidated proposals are committed.
-fn commit_safe_smoothing(
-    v: &mut [P],
-    f: &[Tri],
-    mut next: Vec<P>,
-    stop: Stop,
-) -> Result<(), String> {
-    for _ in 0..8 {
-        cancelled(stop)?;
-        let mut changed = false;
-        for (i, &t) in f.iter().enumerate() {
-            tick(i, stop)?;
-            let ids = t.map(|x| x as usize);
-            if ids.iter().all(|&j| v[j] == next[j]) {
-                continue;
-            }
-            let old = tri_normal(v, t);
-            let new = tri_normal(&next, t);
-            let (old_len, new_len) = (len(old), len(new));
-            if new_len >= old_len * 1e-6 && dot(old, new) > 0.25 * old_len * new_len {
-                continue;
-            }
-            for j in ids {
-                next[j] = v[j];
-            }
-            changed = true;
-        }
-        if !changed {
-            v.copy_from_slice(&next);
-            return Ok(());
-        }
-    }
+    v.copy_from_slice(&next);
     Ok(())
 }
 
@@ -1519,119 +1397,6 @@ mod tests {
         right.insert(3, 4);
         assert!(!collapse_link_matches(&left, &right, [2, 4096]));
         assert!(!collapse_link_matches(&[2, 2], &[2], [2, 3]));
-    }
-
-    #[test]
-    fn remesh_does_not_collapse_a_tetrahedral_link() {
-        let f = [[0, 1, 2], [1, 0, 3], [0, 2, 3], [1, 3, 2]];
-        let edges = edge_map(&f, GO).unwrap();
-        let nb = neighbours(4, &edges);
-        assert!(collapse_link_matches(&nb[0], &nb[1], [2, 3]));
-        assert!(collapse_creates_duplicate_face(&edges, 0, 1, 2, 3));
-        let open = edge_map(&f[..3], GO).unwrap();
-        assert!(!collapse_creates_duplicate_face(&open, 0, 1, 2, 3));
-    }
-
-    #[test]
-    fn remesh_smoothing_rolls_back_inverted_proposals() {
-        let mut v = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
-        let original = v.clone();
-        let mut proposed = v.clone();
-        proposed[2] = [0., -1., 0.];
-        commit_safe_smoothing(&mut v, &[[0, 1, 2]], proposed, GO).unwrap();
-        assert_eq!(v, original);
-        let mut proposed = v.clone();
-        proposed[2] = [0., 2., 0.];
-        commit_safe_smoothing(&mut v, &[[0, 1, 2]], proposed, GO).unwrap();
-        assert_eq!(v[2], [0., 2., 0.]);
-    }
-
-    #[test]
-    fn remesh_locks_right_angle_crease_and_boundary() {
-        let mut panel = grid(8, 1.);
-        for p in &mut panel.vertices {
-            if p[0] > 4. {
-                p[2] = p[0] - 4.;
-                p[0] = 4.;
-            }
-        }
-        let crease: Vec<_> = panel
-            .vertices
-            .iter()
-            .copied()
-            .filter(|p| p[0] == 4. && p[2] == 0.)
-            .collect();
-        let r = remesh(&panel, 1.5, 3, GO).unwrap();
-        assert!(no_degenerate(&r));
-        for p in crease {
-            assert!(r.vertices.contains(&p), "missing crease vertex {p:?}");
-        }
-        let edges = edge_map(&r.triangles, GO).unwrap();
-        for y in 0..8 {
-            let a = [4., f64::from(y), 0.];
-            let b = [4., f64::from(y + 1), 0.];
-            assert!(edges.iter().any(|(&(i, j), uses)| {
-                let (p, q) = (at(&r.vertices, i), at(&r.vertices, j));
-                uses.len() == 2 && ((p == a && q == b) || (p == b && q == a))
-            }));
-        }
-    }
-
-    #[test]
-    fn remesh_rejects_collinear_and_repeated_index_faces() {
-        let mut m = Mesh {
-            vertices: vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
-            triangles: vec![[0, 1, 2]],
-        };
-        assert!(remesh(&m, 1., 1, GO).is_err());
-        m.triangles[0] = [0, 1, 1];
-        assert!(remesh(&m, 1., 1, GO).is_err());
-    }
-
-    #[test]
-    fn remesh_preserves_closed_calibration_plate() {
-        // 20 x 20 x 2 mm, eight corners and outward-oriented faces.
-        let plate = Mesh {
-            vertices: vec![
-                [0., 0., 0.],
-                [20., 0., 0.],
-                [20., 20., 0.],
-                [0., 20., 0.],
-                [0., 0., 2.],
-                [20., 0., 2.],
-                [20., 20., 2.],
-                [0., 20., 2.],
-            ],
-            triangles: vec![
-                [0, 2, 1],
-                [0, 3, 2],
-                [4, 5, 6],
-                [4, 6, 7],
-                [0, 1, 5],
-                [0, 5, 4],
-                [1, 2, 6],
-                [1, 6, 5],
-                [2, 3, 7],
-                [2, 7, 6],
-                [3, 0, 4],
-                [3, 4, 7],
-            ],
-        };
-        let r = remesh(&plate, 4., 2, GO).unwrap();
-        assert!(r.triangles.len() > plate.triangles.len());
-        assert!(
-            crate::mesh_fabrication::audit(&r, GO)
-                .unwrap()
-                .closed_oriented()
-        );
-        let volume = crate::mesh_fabrication::signed_volume(&r, GO).unwrap();
-        assert!((volume - 800.).abs() < 1e-5, "volume={volume}");
-        assert!(plate.vertices.iter().all(|p| r.vertices.contains(p)));
-        assert!(r.vertices.iter().all(|p| {
-            (-1e-9..=20. + 1e-9).contains(&p[0])
-                && (-1e-9..=20. + 1e-9).contains(&p[1])
-                && (-1e-9..=2. + 1e-9).contains(&p[2])
-        }));
     }
 
     #[test]

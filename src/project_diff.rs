@@ -83,7 +83,7 @@ fn bits(values: &[f32; 2]) -> [u32; 2] {
     values.map(f32::to_bits)
 }
 
-fn compare_node(report: &mut Report, old: &Node, new: &Node) -> Result<(), String> {
+fn compare_node(report: &mut Report, old: &Node, new: &Node) {
     let id = Some(old.id);
     let mut record = |field: &str, class: Class, before: Option<Value>, after: Option<Value>| {
         report.record(Scope::Node, id, field, class, before, after);
@@ -141,22 +141,6 @@ fn compare_node(report: &mut Report, old: &Node, new: &Node) -> Result<(), Strin
     if old.script != new.script {
         record("script", Evaluation, None, None);
     }
-    // A fixed snapshot supplies the node's output instead of its live inputs.
-    // Compare its serialized representation to distinguish signed zero, and
-    // keep the potentially large or private snapshot out of the report.
-    match (&old.baked, &new.baked) {
-        (None, Some(_)) => record("baked", Evaluation, None, Some(json!(true))),
-        (Some(_), None) => record("baked", Evaluation, Some(json!(true)), None),
-        (Some(a), Some(b)) => {
-            if a.inputs != b.inputs
-                || serde_json::to_vec(&a.data).map_err(|e| e.to_string())?
-                    != serde_json::to_vec(&b.data).map_err(|e| e.to_string())?
-            {
-                record("baked", Evaluation, None, None);
-            }
-        }
-        (None, None) => {}
-    }
     let keys: BTreeSet<_> = old.params.keys().chain(new.params.keys()).collect();
     for key in keys {
         let before = old.params.get(key).copied();
@@ -184,7 +168,6 @@ fn compare_node(report: &mut Report, old: &Node, new: &Node) -> Result<(), Strin
             );
         }
     }
-    Ok(())
 }
 
 /// Walk a reverse adjacency list once. Iteration is bounded by graph size,
@@ -248,16 +231,6 @@ pub fn compare(before: &Project, after: &Project, content_only: bool) -> Result<
             Some(json!(after.zoom)),
         );
     }
-    if before.controls != after.controls {
-        report.record(
-            Scope::Project,
-            None,
-            "controls",
-            Presentation,
-            Some(json!(before.controls)),
-            Some(json!(after.controls)),
-        );
-    }
     let a = &before.graph;
     let b = &after.graph;
     if a.next_id != b.next_id {
@@ -308,7 +281,7 @@ pub fn compare(before: &Project, after: &Project, content_only: bool) -> Result<
     let ids: BTreeSet<_> = old.keys().chain(new.keys()).copied().collect();
     for id in ids {
         match (old.get(&id), new.get(&id)) {
-            (Some(x), Some(y)) => compare_node(&mut report, x, y)?,
+            (Some(x), Some(y)) => compare_node(&mut report, x, y),
             (Some(x), None) => report.record(
                 Scope::Node,
                 Some(id),

@@ -89,11 +89,7 @@ pub(crate) fn run(
     let Some(Value::Point(seed)) = a.get(1) else {
         return Err("起点の点を接続してください。".into());
     };
-    check_mesh(
-        mesh,
-        !matches!(kind, NodeKind::MeshGeodesicContours),
-        cancel,
-    )?;
+    check_mesh(mesh)?;
     let graph = Graph::new(mesh)?;
     let start = graph.nearest(mesh, *seed)?;
     match kind {
@@ -139,31 +135,16 @@ pub(crate) fn run(
     }
 }
 
-fn check_mesh(
-    mesh: &Mesh,
-    require_orientation: bool,
-    cancel: &dyn Fn() -> bool,
-) -> Result<(), String> {
+fn check_mesh(mesh: &Mesh) -> Result<(), String> {
     if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
         return Err("メッシュが空です。".into());
     }
     if mesh.vertices.len() > MAX_VERTICES {
         return Err("頂点が多すぎます（上限 10 万）。メッシュを粗くしてください。".into());
     }
-    // Reuse the existing size, coordinate, index and topology checks before
-    // allocating the field graph. Distinct coincident indices and unused
-    // vertices are intentionally preserved; no implicit welding or repair.
-    let report = crate::mesh_fabrication::audit(mesh, cancel)?;
-    if report.degenerate_faces != 0 || report.duplicate_faces != 0 {
-        return Err("重複面または退化面があります。先にメッシュを修復してください。".into());
-    }
-    if report.non_manifold_edges != 0 || report.non_manifold_vertices != 0 {
-        return Err("非多様体のメッシュです。先にメッシュを修復してください。".into());
-    }
-    // Contours depend only on edge lengths; normal displacement also needs
-    // consistent local winding. A globally reversed surface remains valid.
-    if require_orientation && report.orientation_conflicts != 0 {
-        return Err("面の向きが一致していません。先に法線を統一してください。".into());
+    let n = mesh.vertices.len() as u32;
+    if mesh.triangles.iter().any(|t| t.iter().any(|v| *v >= n)) {
+        return Err("メッシュの頂点番号が範囲外です。".into());
     }
     Ok(())
 }
@@ -274,9 +255,6 @@ impl Graph {
                 cancelled(cancel)?;
             }
             for (v, list) in self.adjacent.iter().enumerate() {
-                if v.is_multiple_of(512) {
-                    cancelled(cancel)?;
-                }
                 if list.is_empty() {
                     continue;
                 }
@@ -355,10 +333,7 @@ fn contours(
         // Crossing points keyed by mesh edge; each triangle joins two of them.
         let mut points: BTreeMap<(u32, u32), [f64; 3]> = BTreeMap::new();
         let mut links: Vec<((u32, u32), (u32, u32))> = Vec::new();
-        for (i, t) in mesh.triangles.iter().enumerate() {
-            if i.is_multiple_of(512) {
-                cancelled(cancel)?;
-            }
+        for t in &mesh.triangles {
             let mut hits: Vec<(u32, u32)> = Vec::with_capacity(2);
             for e in 0..3 {
                 let (p, q) = (t[e], t[(e + 1) % 3]);
@@ -391,10 +366,7 @@ fn contours(
             }
         }
         let mut adjacent: BTreeMap<(u32, u32), Vec<(u32, u32)>> = BTreeMap::new();
-        for (i, (a, b)) in links.iter().enumerate() {
-            if i.is_multiple_of(512) {
-                cancelled(cancel)?;
-            }
+        for (a, b) in &links {
             adjacent.entry(*a).or_default().push(*b);
             adjacent.entry(*b).or_default().push(*a);
         }
@@ -406,10 +378,7 @@ fn contours(
             .map(|(key, _)| *key)
             .collect();
         order.extend(adjacent.keys().copied());
-        for (i, first) in order.into_iter().enumerate() {
-            if i.is_multiple_of(512) {
-                cancelled(cancel)?;
-            }
+        for first in order {
             if seen.contains_key(&first) {
                 continue;
             }
@@ -417,9 +386,6 @@ fn contours(
             seen.insert(first, true);
             let mut cur = first;
             loop {
-                if chain.len().is_multiple_of(512) {
-                    cancelled(cancel)?;
-                }
                 let next = adjacent
                     .get(&cur)
                     .and_then(|list| list.iter().find(|c| !seen.contains_key(*c)).copied());
@@ -610,173 +576,6 @@ mod tests {
         };
         assert!(m.vertices.iter().any(|p| p[2].abs() > 0.1));
         assert!(m.vertices.iter().all(|p| p[2].abs() <= 1. + 1e-9));
-    }
-
-    fn defect_square() -> Mesh {
-        Mesh {
-            vertices: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-        }
-    }
-
-    fn run_defect_fixture(mesh: &Mesh, kind: NodeKind) -> Result<Vec<Value>, String> {
-        let (first, second) = match kind {
-            NodeKind::MeshGeodesicContours => (0.5, 1.),
-            NodeKind::MeshGeodesicRipple => (4., 2.),
-            _ => (0., 2.),
-        };
-        let args = [
-            Value::Mesh(Arc::new(mesh.clone())),
-            Value::Point([0., 0., 0.]),
-            Value::Number(first),
-            Value::Number(second),
-            Value::Number(0.),
-        ];
-        let refs: Vec<&Value> = args.iter().collect();
-        run(kind, &refs, &|| false)
-    }
-
-    #[test]
-    fn defective_faces_and_nonmanifold_fans_are_rejected_by_all_field_nodes() {
-        let mut repeated = defect_square();
-        repeated.triangles[0] = [0, 0, 1];
-        let collinear = Mesh {
-            vertices: vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
-            triangles: vec![[0, 1, 2]],
-        };
-        let mut coincident = defect_square();
-        coincident.vertices[2] = coincident.vertices[1];
-        let mut duplicate = defect_square();
-        duplicate.triangles.push([2, 1, 0]);
-        let mut three_faces = defect_square();
-        three_faces.vertices.push([0., 0., 1.]);
-        three_faces.triangles.push([0, 2, 4]);
-        let bowtie = Mesh {
-            vertices: vec![
-                [0., 0., 0.],
-                [1., 0., 0.],
-                [0., 1., 0.],
-                [-1., 0., 0.],
-                [0., -1., 0.],
-            ],
-            triangles: vec![[0, 1, 2], [0, 3, 4]],
-        };
-        for (mesh, diagnostic) in [
-            (repeated, "退化面"),
-            (collinear, "退化面"),
-            (coincident, "退化面"),
-            (duplicate, "重複面"),
-            (three_faces, "非多様体"),
-            (bowtie, "非多様体"),
-        ] {
-            for kind in [
-                NodeKind::MeshGeodesicContours,
-                NodeKind::MeshGeodesicRipple,
-                NodeKind::MeshDiffuseRelief,
-            ] {
-                let result = run_defect_fixture(&mesh, kind);
-                assert!(matches!(result, Err(ref e) if e.contains(diagnostic)));
-            }
-        }
-    }
-
-    #[test]
-    fn field_input_checks_invalid_indices_coordinates_and_face_budget() {
-        let mut mesh = defect_square();
-        mesh.triangles[0][2] = u32::MAX;
-        assert!(check_mesh(&mesh, false, &|| false).is_err());
-        mesh = defect_square();
-        mesh.vertices[1][0] = f64::NAN;
-        assert!(check_mesh(&mesh, false, &|| false).is_err());
-        mesh = defect_square();
-        mesh.triangles = vec![[0, 1, 2]; crate::model::MAX_TRIANGLES + 1];
-        assert!(matches!(
-            check_mesh(&mesh, false, &|| false),
-            Err(ref e) if e.contains("上限") || e.contains("大きすぎ")
-        ));
-    }
-
-    #[test]
-    fn coincident_indices_and_isolated_vertices_are_not_welded_or_displaced() {
-        let mesh = Mesh {
-            vertices: vec![
-                [0., 0., 0.],
-                [1., 0., 0.],
-                [0., 1., 0.],
-                [0., 0., 0.],
-                [-1., 0., 0.],
-                [0., -1., 0.],
-                [0., 0., 0.],
-            ],
-            triangles: vec![[0, 1, 2], [3, 4, 5]],
-        };
-        check_mesh(&mesh, true, &|| false).unwrap();
-        let graph = Graph::new(&mesh).unwrap();
-        let distances = graph.distances(0, &|| false).unwrap();
-        assert_eq!(distances[..3], [0., 1., 1.]);
-        assert!(distances[3..].iter().all(|d| d.is_infinite()));
-        let result = run_defect_fixture(&mesh, NodeKind::MeshDiffuseRelief).unwrap();
-        let [Value::Mesh(out)] = result.as_slice() else {
-            panic!("mesh expected")
-        };
-        assert_eq!(out.vertices[0], [0., 0., 2.]);
-        assert_eq!(out.vertices[1..], mesh.vertices[1..]);
-        assert_eq!(out.triangles, mesh.triangles);
-    }
-
-    #[test]
-    fn local_winding_conflict_is_only_rejected_for_normal_displacement() {
-        let mesh = defect_square();
-        let mut conflict = mesh.clone();
-        conflict.triangles[1].swap(1, 2);
-        for kind in [NodeKind::MeshGeodesicRipple, NodeKind::MeshDiffuseRelief] {
-            assert!(matches!(
-                run_defect_fixture(&conflict, kind),
-                Err(ref e) if e.contains("面の向き")
-            ));
-        }
-        let expected = run_defect_fixture(&mesh, NodeKind::MeshGeodesicContours).unwrap();
-        let actual = run_defect_fixture(&conflict, NodeKind::MeshGeodesicContours).unwrap();
-        let ([Value::Curve(expected)], [Value::Curve(actual)]) =
-            (expected.as_slice(), actual.as_slice())
-        else {
-            panic!("one contour expected")
-        };
-        assert_eq!(actual.points, expected.points);
-        assert_eq!(actual.closed, expected.closed);
-    }
-
-    #[test]
-    fn globally_reversed_winding_preserves_the_opposite_normal_direction() {
-        let mesh = defect_square();
-        let mut reversed = mesh.clone();
-        for triangle in &mut reversed.triangles {
-            triangle.swap(1, 2);
-        }
-        for (input, expected_z) in [(mesh, 2.), (reversed, -2.)] {
-            let result = run_defect_fixture(&input, NodeKind::MeshDiffuseRelief).unwrap();
-            let [Value::Mesh(out)] = result.as_slice() else {
-                panic!("mesh expected")
-            };
-            assert_eq!(out.vertices[0], [0., 0., expected_z]);
-            assert_eq!(out.vertices[1..], input.vertices[1..]);
-            assert_eq!(out.triangles, input.triangles);
-        }
-    }
-
-    #[test]
-    fn cancellation_is_checked_inside_contour_scans_and_diffusion_steps() {
-        let mesh = grid(32);
-        let graph = Graph::new(&mesh).unwrap();
-        let distances = graph.distances(0, &|| false).unwrap();
-        let calls = std::cell::Cell::new(0);
-        let cancel = || {
-            calls.set(calls.get() + 1);
-            calls.get() >= 3
-        };
-        assert!(contours(&mesh, &distances, 1., 1, &cancel).is_err());
-        calls.set(0);
-        assert!(graph.diffuse(0, 1, &cancel).is_err());
     }
 
     #[test]

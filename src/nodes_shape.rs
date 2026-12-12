@@ -13,8 +13,6 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
-pub mod deformation;
-
 /// Longest curve the quadratic self-intersection check will examine.
 const MAX_OFFSET_POINTS: usize = 2_000;
 /// Copies made by 格子配列 for one item.
@@ -696,21 +694,68 @@ pub fn run_item(
                 area,
             ])
         }
-        TaperScale => Ok(vec![deformation::legacy_taper(
-            shape(a)?,
-            num(a, 1)?,
-            num(a, 2)?,
-            cancel,
-        )?]),
+        TaperScale => {
+            let value = shape(a)?;
+            let (lo, hi) = bounds_along(value, 2)?;
+            if hi - lo < 1e-9 {
+                return Err(
+                    "テーパーには高さのある形状が必要です。先に押し出してください。".into(),
+                );
+            }
+            let (base, top) = (num(a, 1)?, num(a, 2)?);
+            let shaped = map_shape(
+                value,
+                |p| {
+                    let t = ((p[2] - lo) / (hi - lo)).clamp(0., 1.);
+                    let s = base + (top - base) * t;
+                    [p[0] * s, p[1] * s, p[2]]
+                },
+                cancel,
+            )?;
+            Ok(vec![shaped])
+        }
         Bend => {
+            let value = shape(a)?;
             let angle = num(a, 1)?.to_radians();
             let around = (num(a, 2)?.round().max(0.) as usize).min(2);
-            Ok(vec![deformation::legacy_bend(
-                shape(a)?,
-                angle,
-                around,
+            if angle.abs() < 1e-9 {
+                return Ok(vec![value.clone()]);
+            }
+            // Bending about the `around` axis: the length runs along `along`, and the
+            // bend centre is at the middle of the `across` axis.
+            let along = (around + 2) % 3;
+            let across = (around + 1) % 3;
+            let (lo, hi) = bounds_along(value, along)?;
+            if hi - lo < 1e-9 {
+                return Err("曲げには長さのある形状が必要です。".into());
+            }
+            let (min_w, max_w) = bounds_along(value, across)?;
+            let centre = (min_w + max_w) / 2.;
+            let half = (max_w - min_w) / 2.;
+            let sign = angle.signum();
+            let radius = (hi - lo) / angle.abs();
+            if radius <= half + 1e-9 {
+                return Err("曲げ角が大きすぎて形が折り重なります。角度を小さくするか、曲げる軸を変えてください。".into());
+            }
+            let shaped = map_shape(
+                value,
+                |p| {
+                    let u = p[along] - lo;
+                    let w = sign * (p[across] - centre);
+                    let rho = radius - w;
+                    let phi = u / radius;
+                    // radius - rho * cos(phi) = radius * (1 - cos(phi)) + w * cos(phi).
+                    // The right-hand side avoids subtracting two huge, nearly equal
+                    // numbers when the angle is small and the radius is large.
+                    let half_sin = (phi / 2.).sin();
+                    let mut q = p;
+                    q[along] = lo + rho * phi.sin();
+                    q[across] = centre + sign * (2. * radius * half_sin * half_sin + w * phi.cos());
+                    q
+                },
                 cancel,
-            )?])
+            )?;
+            Ok(vec![shaped])
         }
         GridArray3d => {
             let value = shape(a)?;
@@ -774,6 +819,18 @@ fn value_points(v: &Value) -> Result<&[[f64; 3]], String> {
 }
 
 /// Smallest and largest coordinate along `axis` (0 = X, 1 = Y, 2 = Z).
+fn bounds_along(v: &Value, axis: usize) -> Result<(f64, f64), String> {
+    let points = value_points(v)?;
+    if points.is_empty() {
+        return Err("形状に頂点がありません。".into());
+    }
+    Ok(points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[axis]), hi.max(p[axis]))
+        }))
+}
+
 /// Removes repeated consecutive points (and the repeated last point of a closed curve).
 fn clean_path(points: &[[f64; 3]], closed: bool) -> Vec<[f64; 3]> {
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());

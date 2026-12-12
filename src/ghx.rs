@@ -1,8 +1,5 @@
 //! Read-only Grasshopper XML inspection and deliberately narrow, explicit conversion.
 //! No Rhino SDK, script execution, network access or plugin loading.
-
-pub mod endpoint_migration;
-
 use crate::model::{Graph, MAX_NODES, NodeId, NodeKind};
 use crate::persistence::{self, Project};
 use serde::Serialize;

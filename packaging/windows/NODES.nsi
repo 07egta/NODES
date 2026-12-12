@@ -41,10 +41,7 @@ Section
   SetOutPath "$INSTDIR\distribution"
   File /r "${PAYLOAD}\licenses"
   File /r "${PAYLOAD}\docs"
-  ; An installed example can become a user project. Never overwrite it.
-  SetOverwrite off
   File /r "${PAYLOAD}\examples"
-  SetOverwrite on
   IfErrors failed
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
