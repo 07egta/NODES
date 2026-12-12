@@ -835,6 +835,20 @@ impl GcodeJob {
             return Ok(out);
         }
 
+        for script in [&self.start, &self.end] {
+            if script.mode != ScriptMode::Auto {
+                if let Err(e) = validate_script(&script.text) {
+                    push(true, e);
+                } else if !pr.can_emit_m600() && contains_m600(&script.text) {
+                    push(
+                        true,
+                        "開始・終了スクリプトのM600は、対応確認済みMarlin汎用機のみ許可されます。"
+                            .into(),
+                    );
+                }
+            }
+        }
+
         if !self.color_changes.is_empty() {
             let layer_count = self.layer_count();
             if self.color_changes.iter().any(|&l| l < layer_count) && !pr.can_emit_m600() {
@@ -1130,6 +1144,48 @@ impl Text {
 }
 
 /// Reject user script text that could break the file. Only printable text, bounded.
+/// Detect explicit M600 commands, including lower-case, leading zeroes and
+/// numbered lines. This is not a general G-code interpreter or safety proof.
+pub(crate) fn contains_m600(text: &str) -> bool {
+    text.split(['\r', '\n']).any(|line| {
+        let mut comment_depth = 0usize;
+        let mut bytes = line.as_bytes().iter().copied().peekable();
+        while let Some(b) = bytes.next() {
+            if b == b';' && comment_depth == 0 {
+                break;
+            }
+            if b == b'(' {
+                comment_depth = comment_depth.saturating_add(1);
+                continue;
+            }
+            if b == b')' {
+                comment_depth = comment_depth.saturating_sub(1);
+                continue;
+            }
+            if comment_depth != 0 || !b.eq_ignore_ascii_case(&b'M') {
+                continue;
+            }
+            while bytes.peek().is_some_and(u8::is_ascii_whitespace) {
+                bytes.next();
+            }
+            let mut value = 0u32;
+            let mut digits = 0usize;
+            while bytes.peek().is_some_and(u8::is_ascii_digit) {
+                if let Some(digit) = bytes.next() {
+                    value = value
+                        .saturating_mul(10)
+                        .saturating_add(u32::from(digit - b'0'));
+                    digits += 1;
+                }
+            }
+            if digits > 0 && value == 600 {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 pub fn validate_script(text: &str) -> Result<(), String> {
     if text.len() > MAX_SCRIPT_BYTES {
         return Err(format!(
@@ -2496,5 +2552,45 @@ mod tests {
     fn cancel_stops_the_walk() {
         let job = job_with(vec![square(0.2, 0, PathKind::Outer); 5000]);
         assert!(job.stats(&|| true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod explicit_m600_guard_tests {
+    use super::*;
+
+    #[test]
+    fn numbered_commands_and_comments() {
+        assert!(contains_m600("N12 m0600 E5*42"));
+        assert!(contains_m600("N12M600"));
+        assert!(contains_m600("M 600"));
+        assert!(contains_m600("; comment\rM600\r"));
+        assert!(contains_m600("; comment\r\nM600\r\n"));
+        assert!(!contains_m600("; M600\rG90\r"));
+        assert!(!contains_m600("; M600\n(M600) G90\nM6000"));
+    }
+
+    #[test]
+    fn scripts_do_not_bypass_the_firmware_gate() {
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::BambuA1MiniCorner));
+        job.paths.push(PathSeg {
+            pts: vec![[20.0, 20.0, 0.2], [30.0, 20.0, 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        });
+        job.start = Script {
+            mode: ScriptMode::AutoPlus,
+            text: "N1 m600".into(),
+        };
+        assert!(job.render(&|| false).unwrap_err().contains("M600"));
+        job.start.text = "; M600".into();
+        assert!(
+            !job.check(&|| false)
+                .unwrap()
+                .iter()
+                .any(|i| i.error && i.text.contains("M600"))
+        );
     }
 }
