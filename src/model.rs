@@ -1067,6 +1067,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // SubD primitives (stage 1 of the SolidCraft Forms import), appended.
+    SubdPlaneCage,
+    SubdQuadballCage,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1614,6 +1617,8 @@ impl NodeKind {
             Self::ExactDraftAnalysis,
             Self::ExactDiagnose,
             Self::SubdTsplinePatch,
+            Self::SubdPlaneCage,
+            Self::SubdQuadballCage,
             Self::ExactThicken,
             Self::SpurGearProfile,
             Self::MeshBoundaryLoops,
