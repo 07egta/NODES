@@ -268,7 +268,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveExtend => node_spec!(
             "曲線を延長",
             "曲線",
-            "開いた曲線の両端を指定の長さだけ直線で延ばします。端点の接線を使い、接線が求まらないときは端の辺を使います。出力は折れ線です。",
+            "開いた曲線を端の接線方向へ直線で延長します。元の形状を保てる端点固定NURBSと折れ線に対応します。",
             "extend curve lengthen 延長 のばす",
             Curve,
             [
@@ -629,6 +629,122 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     }
     path.dedup_by(|cur, prev| dist(*cur, *prev) <= 1e-9);
     check_path(path)
+}
+
+/// Attach degree-elevated straight Bezier spans to a clamped, full-domain NURBS.
+/// The original knots, control points and weights stay in their original order.
+/// Interior joins have multiplicity p (C0 in the knot representation); the
+/// line is chosen along the endpoint tangent, so the geometric join is G1.
+/// A trimmed, unclamped or analytic non-NURBS basis cannot be concatenated
+/// using this API without changing its original shape; refuse rather than sample.
+fn extend_curve_line(c: &Curve, start: f64, end: f64, stop: &dyn Fn() -> bool) -> R<Value> {
+    let legacy;
+    let geometry = if let Some(g) = &c.geometry {
+        g
+    } else {
+        legacy = CurveGeometry::nurbs(NurbsCurve::polyline(dense_path(c, stop)?, false)?);
+        &legacy
+    };
+    if geometry.closed()? {
+        return Err("閉じた曲線は延長できません。".into());
+    }
+    let unsupported = "元の形状を保てる端点固定NURBS全区間の直線延長のみ対応しています。";
+    let basis = geometry.as_nurbs().ok_or(unsupported)?;
+    let [lo, hi] = basis.domain();
+    let reversed = geometry.domain() == [hi, lo];
+    if basis.periodic() || (!reversed && geometry.domain() != [lo, hi]) {
+        return Err(unsupported.into());
+    }
+    let degree = basis.degree();
+    let mut knots = basis.knots().to_vec();
+    if !knots[..=degree].iter().all(|&u| u == lo)
+        || !knots[knots.len() - degree - 1..].iter().all(|&u| u == hi)
+    {
+        return Err(unsupported.into());
+    }
+    // Work in the original native orientation; only reverse the final interval.
+    let (start, end) = if reversed { (end, start) } else { (start, end) };
+    let native = if reversed {
+        geometry.reversed()
+    } else {
+        geometry.clone()
+    };
+    let span = hi - lo;
+    let mut points = basis.control_points();
+    let mut weights = basis.weights();
+    let unresolved = "延長区間を数値的に表現できません。";
+    if start > 0. {
+        let endpoint = points[0];
+        let tangent = native.tangent(0.)?;
+        let outer = lo - span;
+        if !outer.is_finite() || outer >= lo || add(endpoint, scale(tangent, -start)) == endpoint {
+            return Err(unresolved.into());
+        }
+        let mut prefix = Vec::with_capacity(degree + points.len());
+        for j in (1..=degree).rev() {
+            prefix.push(add(
+                endpoint,
+                scale(tangent, -start * (j as f64 / degree as f64)),
+            ));
+        }
+        prefix.append(&mut points);
+        points = prefix;
+        let mut prefix = vec![weights[0]; degree];
+        prefix.append(&mut weights);
+        weights = prefix;
+        let mut prefix = vec![outer; degree + 1];
+        // Reduce the original clamped endpoint to an internal join of multiplicity p.
+        prefix.extend_from_slice(&knots[1..]);
+        knots = prefix;
+    }
+    if end > 0. {
+        let endpoint = *points.last().ok_or(unresolved)?;
+        let tangent = native.tangent(1.)?;
+        let outer = hi + span;
+        if !outer.is_finite() || outer <= hi || add(endpoint, scale(tangent, end)) == endpoint {
+            return Err(unresolved.into());
+        }
+        let weight = *weights.last().ok_or(unresolved)?;
+        for j in 1..=degree {
+            points.push(add(
+                endpoint,
+                scale(tangent, end * (j as f64 / degree as f64)),
+            ));
+            weights.push(weight);
+        }
+        knots.pop();
+        knots.extend(std::iter::repeat_n(outer, degree + 1));
+    }
+    cancelled(stop)?;
+    let basis = NurbsCurve::new(degree, points, weights, knots)?;
+    // Degree-one control points are the actual vertices, not a dense sampling.
+    let display = (degree == 1).then(|| basis.control_points());
+    let geometry = CurveGeometry::nurbs(basis);
+    let geometry = if reversed {
+        geometry.reversed()
+    } else {
+        geometry
+    };
+    if geometry.closed()? {
+        return Err("延長後の始点と終点が一致します。".into());
+    }
+    let points = if let Some(mut display) = display {
+        if reversed {
+            display.reverse();
+        }
+        display
+    } else {
+        geometry.preview(DENSE, stop)?
+    };
+    let points = check_path(points)?;
+    if points.len() > MAX_POINTS * 2 {
+        return Err("曲線の点が多すぎます。点を間引いてから使ってください。".into());
+    }
+    Ok(Value::Curve(Arc::new(Curve {
+        points,
+        closed: false,
+        geometry: Some(geometry),
+    })))
 }
 
 /// The point intersection node must not simplify a nonzero polyline edge:
@@ -1890,31 +2006,13 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 return Err("閉じた曲線は延長できません。開いた曲線を接続してください。".into());
             }
             let (ext_start, ext_end) = (num(a, 1)?, num(a, 2)?);
-            let path = dense_path(c, stop)?;
-            let n = path.len();
-            let mut out = Vec::with_capacity(n + 2);
-            if ext_start > 0. {
-                // The first display chord is a secant, not the endpoint tangent.
-                let head = c
-                    .geometry
-                    .as_ref()
-                    .and_then(|g| g.tangent(0.).ok())
-                    .map(|t| scale(t, -1.))
-                    .or_else(|| unit(sub(path[0], path[1])))
-                    .ok_or("始点の向きを決められません。")?;
-                out.push(add(path[0], scale(head, ext_start)));
+            if ext_start < 0. || ext_end < 0. {
+                return Err("負の延長長には未対応です。曲線の切り詰めを使ってください。".into());
             }
-            out.extend_from_slice(&path);
-            if ext_end > 0. {
-                let tail = c
-                    .geometry
-                    .as_ref()
-                    .and_then(|g| g.tangent(1.).ok())
-                    .or_else(|| unit(sub(path[n - 1], path[n - 2])))
-                    .ok_or("終点の向きを決められません。")?;
-                out.push(add(path[n - 1], scale(tail, ext_end)));
+            if ext_start == 0. && ext_end == 0. {
+                return Ok(vec![Value::clone(a[0])]);
             }
-            Ok(vec![poly_value(out, false)?])
+            Ok(vec![extend_curve_line(c, ext_start, ext_end, stop)?])
         }
         K::PolylineFillet => fillet::run(a, stop),
         K::PolylineChamfer => {
