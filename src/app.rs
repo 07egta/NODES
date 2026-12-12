@@ -40,6 +40,8 @@ mod cold_open;
 mod node_name_edit;
 mod palette_type_filter;
 mod release_info;
+#[cfg(test)]
+mod visual_regression_tests;
 
 #[cfg(test)]
 mod save_filesystem_boundary_tests;
@@ -8603,6 +8605,9 @@ mod checked_canvas_delete_tests {
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
+#[cfg(test)]
+#[path = "undo_operation_boundary_tests.rs"]
+mod undo_operation_boundary_tests;
 #[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;

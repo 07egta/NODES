@@ -1839,7 +1839,9 @@ pub(crate) fn run(
         | SurfaceNormalCurvature
         | SurfaceUvCondition
         | SurfaceInsertKnot
-        | SurfaceTranspose => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceTranspose
+        | SurfaceDomain
+        | SurfaceDomainV => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
