@@ -1586,7 +1586,7 @@ impl GcodeJob {
         if self.end.mode != ScriptMode::Auto {
             t.line("; 注意: ユーザーの終了 G-code の動作は未検証です。")?;
             t.line("; ---- ユーザーの終了 G-code ----")?;
-            push_script(&mut t, &self.end.text)?;
+            push_script(t, &self.end.text)?;
             t.line("; ---- ここまで ----")?;
         }
         Ok((body.t.out, stats))
@@ -3069,7 +3069,7 @@ mod tests {
             arcs.lines()
                 .any(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
         );
-        assert!(lines(&arcs) < lines(&plain));
+        assert!(lines(arcs.as_str()) < lines(plain.as_str()));
     }
 
     #[test]
