@@ -89,6 +89,7 @@ pub mod script;
 pub mod sketch_nodes;
 pub mod stl_export;
 pub mod subd;
+pub mod surface_development_metrics;
 pub mod templates;
 mod threemf_import;
 pub mod time_view_nodes;
