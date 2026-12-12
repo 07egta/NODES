@@ -313,12 +313,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShell => spec!(
             "シェル（中空化）",
-            "立体を指定の厚みの殻にします。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。平面で囲まれた凸形状に対応します。",
+            "立体を指定の厚みの殻にします。正は内向き、負は外向き（開口必須）。開ける面: -1 = 一番上の面、-2 = 開けない、0 以上 = 面番号。外向きの角部は既存の厚み付け接合を使用します。",
             "shell hollow thickness シェル 中空 器",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 i("open", "開ける面", -1., -2., 1e5)
             ]
         ),
@@ -331,7 +331,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactBrepMesh => spec!(
             "B-rep → メッシュ",
-            "B-rep を水密な三角形メッシュにします（STL・メッシュ系ノード用）。",
+            "B-rep の表示用三角形メッシュを取り出します。開いた面は閉じません。水密性や印刷可否は保証しません。",
             "brep mesh meshbrep tessellate stl メッシュ化",
             Mesh,
             [B]
@@ -937,12 +937,12 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactShellMulti => spec!(
             "複数面シェル",
-            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個、開ける面番号はリストで指定します。平面で囲まれた凸形状は厳密、曲面は内向きの厚み付け（0.01 mm 近似）です。",
+            "立体を中空にし、指定した複数の面を開けます。厚みは枝ごとに1個（正は内向き、負は外向き）。平面の凸形状の内向きは厳密、自由曲面は既存の厚み付け（0.01 mm 近似）です。外向きの角部は既存の接合を使用します。",
             "shell hollow multi open faces シェル 中空 複数 面 開口",
             Brep,
             [
                 B,
-                n("thickness", "厚み", 2., 0.01, 1e4, 0.2),
+                n("thickness", "厚み（正=内・負=外）", 2., -1e4, 1e4, 0.2),
                 g("faces", "開ける面番号のリスト", D::Number)
             ]
         ),
@@ -1087,12 +1087,21 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             out(kb::chamfer(brep(a, 0)?, num(a, 1)?, &only, stop)?)
         }
         K::ExactShell => {
-            let open = match num(a, 2)? {
-                v if v <= -1.5 => None,
-                v if v < 0. => Some(usize::MAX),
-                v => Some(v as usize),
+            let b = brep(a, 0)?;
+            let opening = num(a, 2).map_err(|e| format!("開ける面番号: {e}"))?;
+            let open = match opening {
+                -2.0 => None,
+                -1.0 => Some(usize::MAX),
+                v if v.is_finite() && v >= 0. && v.fract() == 0. && v < b.face_count() as f64 => {
+                    Some(v as usize)
+                }
+                v => {
+                    return Err(format!(
+                        "開ける面番号 {v} は -2、-1、または存在する面の整数番号にしてください。"
+                    ));
+                }
             };
-            out(kb::shell(brep(a, 0)?, num(a, 1)?, open, stop)?)
+            out(kb::shell(b, num(a, 1)?, open, stop)?)
         }
         K::ExactCapHoles => out(kb::cap_holes(brep(a, 0)?, stop)?),
         K::ExactBrepMesh => as_mesh(brep(a, 0)?.preview().as_ref().clone(), stop),
@@ -1686,9 +1695,64 @@ pub fn run_cage_edit(
 }
 
 #[cfg(test)]
+mod brep_mesh_boundary_tests {
+    use super::*;
+    use solidcraft_geom::{Loop2, Plane, Region2, Vec2, Vec3};
+    use solidcraft_kernel::{box_solid, patch_region};
+
+    #[test]
+    fn brep_to_preview_mesh_does_not_close_an_open_sheet() {
+        let stop = &|| false;
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(2., 0.),
+                Vec2::new(2., 2.),
+                Vec2::new(0., 2.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = patch_region(&Plane::XY, &region).unwrap();
+        let solid = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
+        for (body, closed) in [(sheet, false), (solid, true)] {
+            let source = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+            let rendered = run(K::ExactBrepMesh, &[&source], stop).unwrap();
+            let [mesh @ Value::Mesh(_)] = rendered.as_slice() else {
+                panic!("one preview mesh expected");
+            };
+            let report = crate::persistence::mesh_stats(&[Tree::single(mesh.clone())]).unwrap();
+            assert_eq!(report.is_closed(), closed);
+            assert_eq!(report.open_edges, if closed { 0 } else { 4 });
+        }
+        assert!(
+            spec(K::ExactBrepMesh)
+                .description
+                .contains("開いた面は閉じません")
+        );
+    }
+}
+
+#[cfg(test)]
 mod shell_thickness_tests {
     use super::*;
     use solidcraft_geom::Vec3;
+
+    #[test]
+    fn single_shell_rejects_fractional_and_nonfinite_opening_indices() {
+        let stop = &|| false;
+        let body = solidcraft_kernel::box_solid(Vec3::ZERO, Vec3::new(20., 20., 20.)).unwrap();
+        let b = Value::Brep(Arc::new(BrepValue::new(body, stop).unwrap()));
+        let thickness = Value::Number(2.);
+        for index in [0.5, -0.5, -1.5, -3., 6., f64::NAN, f64::INFINITY] {
+            let value = Value::Number(index);
+            let err = run(K::ExactShell, &[&b, &thickness, &value], stop).unwrap_err();
+            assert!(err.contains("面番号"), "{err}");
+        }
+        let outward = Value::Number(-2.);
+        let no_open = Value::Number(-2.);
+        let err = run(K::ExactShell, &[&b, &outward, &no_open], stop).unwrap_err();
+        assert!(err.contains("外向き"), "{err}");
+    }
 
     #[test]
     fn multi_face_shell_never_silently_uses_first_thickness() {
