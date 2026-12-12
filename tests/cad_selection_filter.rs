@@ -217,10 +217,7 @@ fn mixed_real_geometry_filters_preserve_hit_order_and_document() {
         let id = p
             .cad_insert(value, metadata(kind.label(), "Default"), &|| false)
             .unwrap();
-        assert_eq!(
-            p.cad_scene.get(id).unwrap().selection_kind(),
-            Some(*kind)
-        );
+        assert_eq!(p.cad_scene.get(id).unwrap().selection_kind(), Some(*kind));
         ids.push(id);
     }
 
