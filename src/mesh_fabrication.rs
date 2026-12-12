@@ -122,6 +122,7 @@ pub fn audit(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Audit, String> {
     Ok(r)
 }
 
+#[cfg(test)]
 // Auditing only needs the first two incident faces, unlike editing operations
 // that need every face in `Uses`. Avoid one heap allocation for every edge.
 struct AuditEdge {
@@ -134,8 +135,10 @@ struct AuditEdge {
 /// Bound the eager first-pass reservation so a duplicate-heavy export (many
 /// faces, few unique pairs) does not reserve memory proportional to its face
 /// count. Ordinary input still grows to its unique edge/face count.
+#[cfg(test)]
 const MAX_EAGER_FACE_ESTIMATE: usize = 16_384;
 
+#[cfg(test)]
 fn audit_capacity_estimates(triangles: usize) -> (usize, usize) {
     let faces = triangles.min(MAX_EAGER_FACE_ESTIMATE);
     (faces, faces.saturating_mul(3) / 2)
@@ -146,7 +149,214 @@ fn audit_capacity_estimates(triangles: usize) -> (usize, usize) {
 /// function checks all indices, but deliberately imposes no engine-specific cap:
 /// an export may aggregate several individually valid meshes. Geometry-related
 /// fields (`duplicate_vertices`, `degenerate_faces`) remain the caller's job.
+///
+/// Edges and sorted face keys are grouped by their lowest vertex with a
+/// counting sort (CSR) instead of hash maps. Each group keeps face/corner
+/// order, so the first and second face of an edge are the same as with the
+/// previous insertion-ordered map. No result depends on group order.
+///
+/// Memory: unlike a hash map, the CSR tables are sized by the input, not by
+/// its unique edges and faces, so duplicate-heavy input does not shrink them.
+/// Transient use is bounded by 36 bytes per face for the edge uses (12 per
+/// corner), 8 per face for the face keys (freed before the union-find array)
+/// and 32 per vertex for offsets: at most 60 bytes per face together with the
+/// 24-byte-per-face union-find array the previous audit already allocated.
+/// That is linear in the caller's own face budget (5 times the 12-byte input
+/// triangle). Face numbers are stored as `u32`, so more than `u32::MAX` faces
+/// is refused with the same size error as a corner-count overflow.
+/// Cancellation is checked every 512 faces, vertices or edges in each pass.
 pub(crate) fn audit_topology(
+    vertex_count: usize,
+    triangles: &[[u32; 3]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Audit, String> {
+    cancelled(stop)?;
+    const TOO_LARGE: &str = "面の頂点数が大きすぎます。";
+    let corner_count = triangles.len().checked_mul(3).ok_or(TOO_LARGE)?;
+    u32::try_from(triangles.len()).map_err(|_| TOO_LARGE)?;
+    let mut r = Audit::default();
+    let mut edge_start = vec![0usize; vertex_count + 1];
+    let mut face_start = vec![0usize; vertex_count + 1];
+    let mut used = vec![false; vertex_count];
+    for (f, t) in triangles.iter().enumerate() {
+        tick(f, stop)?;
+        for &v in t {
+            let Some(slot) = used.get_mut(v as usize) else {
+                return Err("面の頂点番号が範囲外です。".into());
+            };
+            *slot = true;
+        }
+        for k in 0..3 {
+            edge_start[t[k].min(t[(k + 1) % 3]) as usize + 1] += 1;
+        }
+        face_start[t[0].min(t[1]).min(t[2]) as usize + 1] += 1;
+    }
+    r.isolated_vertices = used.iter().filter(|&&v| !v).count();
+    drop(used);
+    for v in 0..vertex_count {
+        edge_start[v + 1] += edge_start[v];
+        face_start[v + 1] += face_start[v];
+    }
+    let mut edge_uses = vec![EdgeUse::default(); corner_count];
+    let mut face_keys = vec![[0u32; 2]; triangles.len()];
+    let mut edge_next = edge_start.clone();
+    let mut face_next = face_start.clone();
+    for (f, t) in triangles.iter().enumerate() {
+        tick(f, stop)?;
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let low = a.min(b) as usize;
+            edge_uses[edge_next[low]] = EdgeUse {
+                other: a.max(b),
+                ascending: a < b,
+                // Checked above: the face count fits in u32.
+                face: f as u32,
+            };
+            edge_next[low] += 1;
+        }
+        let mut key = *t;
+        key.sort_unstable();
+        face_keys[face_next[key[0] as usize]] = [key[1], key[2]];
+        face_next[key[0] as usize] += 1;
+    }
+    drop(edge_next);
+    drop(face_next);
+    for v in 0..vertex_count {
+        tick(v, stop)?;
+        let keys = &mut face_keys[face_start[v]..face_start[v + 1]];
+        keys.sort_unstable();
+        r.duplicate_faces += keys.len() - keys.chunk_by(|x, y| x == y).count();
+    }
+    drop(face_keys);
+    // Union face corners across each two-sided edge. A disconnected fan at one
+    // vertex is non-manifold even when every incident edge has at most two faces.
+    let mut parent: Vec<usize> = (0..corner_count).collect();
+    let mut boundary_degree = vec![0u32; vertex_count];
+    let mut bad = vec![false; vertex_count];
+    let mut edge_index = 0;
+    for low in 0..vertex_count {
+        let uses = &mut edge_uses[edge_start[low]..edge_start[low + 1]];
+        // Stable: equal edges keep their face/corner insertion order.
+        uses.sort_by_key(|u| u.other);
+        for group in uses.chunk_by(|x, y| x.other == y.other) {
+            tick(edge_index, stop)?;
+            edge_index += 1;
+            let (a, b) = (low as u32, group[0].other);
+            match group {
+                [_] => {
+                    r.boundary_edges += 1;
+                    boundary_degree[a as usize] += 1;
+                    boundary_degree[b as usize] += 1;
+                }
+                [first, second] => {
+                    if first.ascending == second.ascending {
+                        r.orientation_conflicts += 1;
+                    }
+                    for v in [a, b] {
+                        if let (Some(x), Some(y)) = (
+                            corner(triangles, first.face as usize, v),
+                            corner(triangles, second.face as usize, v),
+                        ) {
+                            union(&mut parent, x, y);
+                        }
+                    }
+                }
+                _ => {
+                    r.non_manifold_edges += 1;
+                    bad[a as usize] = true;
+                    bad[b as usize] = true;
+                }
+            }
+        }
+    }
+    drop(edge_uses);
+    let mut first = vec![usize::MAX; vertex_count];
+    for (f, t) in triangles.iter().enumerate() {
+        tick(f, stop)?;
+        for (k, &v) in t.iter().enumerate() {
+            let v = v as usize;
+            let x = root(&mut parent, 3 * f + k);
+            if first[v] == usize::MAX {
+                first[v] = x;
+            } else if first[v] != x {
+                bad[v] = true;
+            }
+        }
+    }
+    for (i, &d) in boundary_degree.iter().enumerate() {
+        if d != 0 && d != 2 {
+            bad[i] = true;
+        }
+    }
+    r.non_manifold_vertices = bad.iter().filter(|&&x| x).count();
+    Ok(r)
+}
+
+/// One face corner's edge, stored under the edge's lower vertex (12 bytes).
+#[derive(Clone, Copy, Default)]
+struct EdgeUse {
+    other: u32,
+    face: u32,
+    /// The face traverses the edge from the lower to the higher vertex.
+    ascending: bool,
+}
+
+/// Fast deterministic hashing for the integer keys of topology audits (welded
+/// vertex IDs and quantized coordinates). The std SipHash default dominated
+/// the viewport's per-scene print check. Audit results never depend on map
+/// iteration order: the std hasher is already randomly seeded per process.
+/// Keys mix with a multiply-rotate step and finish with the MurmurHash3
+/// 64-bit avalanche, so regular grids and quantized coordinates still spread
+/// across both the high and low bits used by the table.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TopologyHasher(u64);
+
+impl std::hash::Hasher for TopologyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.write_u64(u64::from_le_bytes(*chunk));
+        }
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            // Distinguish a short tail from a zero-padded full word.
+            self.write_u64(u64::from_le_bytes(word) ^ ((rest.len() as u64) << 59));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        let mut h = self.0;
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+}
+
+pub(crate) type TopologyKeys = std::hash::BuildHasherDefault<TopologyHasher>;
+
+/// The previous hash-map audit, kept as an independent reference for the
+/// CSR implementation. Tests run it with std's randomly seeded hasher.
+#[cfg(test)]
+pub(crate) fn audit_topology_hashed<S: std::hash::BuildHasher + Default>(
     vertex_count: usize,
     triangles: &[[u32; 3]],
     stop: &dyn Fn() -> bool,
@@ -161,8 +371,10 @@ pub(crate) fn audit_topology(
     // the bounded face estimate; unique input still grows both maps normally.
     // Capacity does not affect any audit result.
     let (face_estimate, edge_estimate) = audit_capacity_estimates(triangles.len());
-    let mut edges: HashMap<Edge, AuditEdge> = HashMap::with_capacity(edge_estimate);
-    let mut faces = HashSet::with_capacity(face_estimate);
+    let mut edges: HashMap<Edge, AuditEdge, S> =
+        HashMap::with_capacity_and_hasher(edge_estimate, S::default());
+    let mut faces: HashSet<[u32; 3], S> =
+        HashSet::with_capacity_and_hasher(face_estimate, S::default());
     let mut used = vec![false; vertex_count];
     for (f, t) in triangles.iter().enumerate() {
         tick(f, stop)?;
@@ -609,7 +821,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
     if !finite_point(p) {
         return Err("無効な点です。".into());
     }
-    let mut best = None::<(f64, P)>;
+    let mut best = None::<P>;
     for (i, t) in m.triangles.iter().enumerate() {
         tick(i, stop)?;
         let [a, b, c] = t.map(|v| m.vertices[v as usize]);
@@ -619,10 +831,11 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             && dot(cross(sub(c, b), sub(q, b)), n) >= 0.
             && dot(cross(sub(a, c), sub(q, c)), n) >= 0.;
         let mut consider = |x: P| {
-            let d = sub(p, x);
-            let d = dot(d, d);
-            if best.is_none_or(|(s, _)| d < s) {
-                best = Some((d, x));
+            if best.is_none_or(|previous| {
+                crate::robust_geometry::compare_squared_distances(p, x, previous)
+                    == Some(std::cmp::Ordering::Less)
+            }) {
+                best = Some(x);
             }
         };
         if inside {
@@ -633,8 +846,7 @@ pub fn closest_point(m: &Mesh, p: P, stop: &dyn Fn() -> bool) -> Result<P, Strin
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| "面がありません。".into())
+    best.ok_or_else(|| "面がありません。".into())
 }
 fn bounds(m: &Mesh) -> Result<(P, P), String> {
     let mut lo = *m.vertices.first().ok_or("頂点がありません。")?;
@@ -1069,6 +1281,136 @@ mod tests {
         assert_eq!(audit_capacity_estimates(12_160), (12_160, 18_240));
         assert_eq!(audit_capacity_estimates(16_384), (16_384, 24_576));
         assert_eq!(audit_capacity_estimates(2_000_000), (16_384, 24_576));
+    }
+
+    #[test]
+    fn csr_audit_counts_hand_checked_topologies() {
+        let tetra = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        assert_eq!(audit_topology(4, &tetra, &no).unwrap(), Audit::default());
+        // One face reversed: each of its three edges is traversed twice the same way.
+        let flipped = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 3, 0]];
+        let r = audit_topology(4, &flipped, &no).unwrap();
+        assert_eq!((r.orientation_conflicts, r.boundary_edges), (3, 0));
+        // Two triangles touching at vertex 2 only: a bow-tie.
+        let bowtie = [[0, 1, 2], [2, 3, 4]];
+        let r = audit_topology(5, &bowtie, &no).unwrap();
+        assert_eq!((r.boundary_edges, r.non_manifold_vertices), (6, 1));
+        // Three faces on one edge, a repeated face in either winding, an
+        // unused vertex and a face that repeats a vertex.
+        let messy = [[0, 1, 2], [1, 0, 3], [0, 1, 4], [2, 1, 0], [5, 5, 6]];
+        let r = audit_topology(8, &messy, &no).unwrap();
+        assert_eq!(r.non_manifold_edges, 1);
+        assert_eq!(r.duplicate_faces, 1);
+        assert_eq!(r.isolated_vertices, 1);
+        assert_eq!(
+            audit_topology(2, &[[0, 1, 2]], &no),
+            Err("面の頂点番号が範囲外です。".into())
+        );
+    }
+
+    #[test]
+    fn csr_audit_matches_the_hash_map_reference_on_random_meshes() {
+        use std::collections::hash_map::RandomState;
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |n: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(n)) as u32
+        };
+        for case in 0..400 {
+            // Few vertices force shared, repeated, reversed and degenerate faces.
+            let vertices = 1 + next(if case % 2 == 0 { 8 } else { 40 });
+            let faces = next(60) as usize;
+            let triangles: Vec<[u32; 3]> = (0..faces)
+                .map(|_| [next(vertices), next(vertices), next(vertices)])
+                .collect();
+            let extra = next(3) as usize;
+            assert_eq!(
+                audit_topology(vertices as usize + extra, &triangles, &no),
+                audit_topology_hashed::<RandomState>(vertices as usize + extra, &triangles, &no),
+                "case {case}: {triangles:?}"
+            );
+            if let Some(cut) = (vertices as usize).checked_sub(1)
+                && !triangles.is_empty()
+            {
+                assert_eq!(
+                    audit_topology(cut, &triangles, &no),
+                    audit_topology_hashed::<RandomState>(cut, &triangles, &no)
+                );
+            }
+        }
+        for side in [2_u32, 7, 40] {
+            let mut grid = Vec::new();
+            for y in 0..side - 1 {
+                for x in 0..side - 1 {
+                    let a = y * side + x;
+                    grid.extend([[a, a + 1, a + side + 1], [a, a + side + 1, a + side]]);
+                }
+            }
+            let n = (side * side) as usize;
+            assert_eq!(
+                audit_topology(n, &grid, &no),
+                audit_topology_hashed::<RandomState>(n, &grid, &no)
+            );
+        }
+    }
+
+    #[test]
+    fn csr_audit_checks_cancellation_in_every_pass() {
+        use std::cell::Cell;
+        // 2,000 copies of one face (both windings) over three vertices. The
+        // five passes tick every 512 faces or groups: index scan 4, CSR fill
+        // 4, duplicate count 1 (3 vertices), edge groups 1 (3 edges), corner
+        // roots 4, plus the initial check.
+        let triangles: Vec<[u32; 3]> = (0..2_000)
+            .map(|f| if f % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] })
+            .collect();
+        let calls = Cell::new(0);
+        let counting = || {
+            calls.set(calls.get() + 1);
+            false
+        };
+        audit_topology(3, &triangles, &counting).unwrap();
+        assert_eq!(calls.get(), 15);
+        let stopped = cancelled(&|| true).unwrap_err();
+        // Stopping at any one check, including those inside the CSR fill
+        // (checks 6 to 9), returns the stop error and no partial audit.
+        for stop_at in 1..=15 {
+            let calls = Cell::new(0);
+            let stop = || {
+                calls.set(calls.get() + 1);
+                calls.get() == stop_at
+            };
+            assert_eq!(
+                audit_topology(3, &triangles, &stop),
+                Err(stopped.clone()),
+                "stop at check {stop_at}"
+            );
+            assert_eq!(calls.get(), stop_at);
+        }
+    }
+
+    #[test]
+    fn duplicate_heavy_audit_matches_the_reference_within_its_memory_bound() {
+        use std::collections::hash_map::RandomState;
+        // 12 bytes per face corner: the documented transient bound.
+        assert_eq!(std::mem::size_of::<EdgeUse>(), 12);
+        let triangles: Vec<[u32; 3]> = (0..60_000)
+            .map(|f| match f % 3 {
+                0 => [0, 1, 2],
+                1 => [2, 1, 0],
+                _ => [1, 2, 0],
+            })
+            .collect();
+        let r = audit_topology(3, &triangles, &no).unwrap();
+        assert_eq!(r.duplicate_faces, 59_999);
+        assert_eq!(r.non_manifold_edges, 3);
+        assert_eq!(r.non_manifold_vertices, 3);
+        assert_eq!(
+            Ok(r),
+            audit_topology_hashed::<RandomState>(3, &triangles, &no)
+        );
     }
 
     #[test]
