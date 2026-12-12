@@ -218,15 +218,48 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-        let removed: Vec<_> = self
-            .cache
-            .keys()
-            .copied()
-            .filter(|id| !existing.contains(id))
-            .collect();
-        for id in removed {
-            self.remove_cached(id);
+        // The graph was validated above. Avoid building a membership tree and
+        // walking all cached IDs when the graph stores a contiguous ID range.
+        // Sparse ordered IDs can be merged with the ordered cache keys instead.
+        if !self.cache.is_empty() {
+            let removed: Vec<_> = if let (Some(first), Some(last)) =
+                (graph.nodes.first(), graph.nodes.last())
+                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            {
+                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
+                    self.cache
+                        .range(..first.id)
+                        .chain(self.cache.range((
+                            std::ops::Bound::Excluded(last.id),
+                            std::ops::Bound::Unbounded,
+                        )))
+                        .map(|(&id, _)| id)
+                        .collect()
+                } else {
+                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
+                    self.cache
+                        .keys()
+                        .copied()
+                        .filter(|&id| {
+                            while nodes.peek().is_some_and(|&current| current < id) {
+                                let _ = nodes.next();
+                            }
+                            nodes.peek().copied() != Some(id)
+                        })
+                        .collect()
+                }
+            } else {
+                // Empty or reordered imported graphs retain the exact old path.
+                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+                self.cache
+                    .keys()
+                    .copied()
+                    .filter(|id| !existing.contains(id))
+                    .collect()
+            };
+            for id in removed {
+                self.remove_cached(id);
+            }
         }
         self.cluster_keys.begin(graph);
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
@@ -508,8 +541,17 @@ pub(crate) fn node_inputs<'a>(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
-    let mut inputs = Vec::with_capacity(specs.len());
-    for spec in specs {
+    let mut inputs: Vec<Cow<'a, Tree>> = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        // An unconnected, unselected Stream Filter arm is not a required input.
+        // Keep a vacant slot for the whole-tree adapter; this is not lazy scheduling.
+        if node.kind == NodeKind::StreamFilter && index > 0 && !node.inputs.contains_key(spec.key) {
+            let gate = inputs.first().ok_or("ゲートの値がありません。")?;
+            if index != crate::gh_sets::stream_filter_input(gate)? {
+                inputs.push(Cow::Owned(Tree::default()));
+                continue;
+            }
+        }
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
@@ -564,7 +606,7 @@ pub(crate) fn node_inputs<'a>(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 {
+                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,
@@ -825,6 +867,8 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_coordinates::is_list_kind(node.kind) {
+                crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
@@ -1091,6 +1135,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_coordinates::is_item_kind(k) => {
+            crate::gh_coordinates::run_item(k, a, cancel)
+        }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
@@ -1141,7 +1188,15 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    x.rem_euclid(y)
+                    let remainder = x.rem_euclid(y);
+                    let bound = y.abs();
+                    // A negative tiny remainder can round up to the divisor.
+                    // Keep the closest representable value inside [0, |B|).
+                    if remainder == bound {
+                        bound.next_down()
+                    } else {
+                        remainder
+                    }
                 }
                 _ => {
                     if x == 0. && y < 0. {
