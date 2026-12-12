@@ -143,6 +143,7 @@ pub fn stage_wire_batch(
     for index in removed.into_iter().rev() {
         candidate.wires.remove(index);
     }
+    project.reject_new_node_cycle(&candidate)?;
 
     if stop() {
         return Err("wire batch cancelled".into());

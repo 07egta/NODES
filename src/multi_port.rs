@@ -350,8 +350,22 @@ impl PortProject {
             (None, None) => unreachable!("an absent route to itself was handled above"),
         }
         candidate.validate()?;
+        self.reject_new_node_cycle(&candidate)?;
         *self = candidate;
         Ok(true)
+    }
+
+    /// The lowered evaluation graph tracks Dispatch A/B separately from the
+    /// primary output, so it accepts e.g. `Dispatch.A -> ... -> side` of the
+    /// same Dispatch. The native port graph (#1042) and NativePortEvaluator
+    /// order work per node and reject such a document as a cycle. Refuse an
+    /// edit that closes a node-level loop; a document that already holds one
+    /// (saved before this check) still opens, evaluates and accepts edits.
+    fn reject_new_node_cycle(&self, candidate: &PortProject) -> Result<(), String> {
+        if graph::has_node_cycle(candidate) && !graph::has_node_cycle(self) {
+            return Err("wire would create a node-level dependency cycle".into());
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
