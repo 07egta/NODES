@@ -382,9 +382,9 @@ impl Session {
         let deadline = started + WAIT_LIMIT;
         check_wait(cancel, deadline, Failure::Unavailable)?;
         let stage = Instant::now();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let instance_time = stage.elapsed();
         check_wait(cancel, deadline, Failure::Unavailable)?;
@@ -423,7 +423,7 @@ impl Session {
         device.on_uncaptured_error(Arc::new(move |_| failed.store(true, Ordering::Relaxed)));
 
         check_wait(cancel, deadline, Failure::Dispatch)?;
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let stage = Instant::now();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("NODES vector addition"),
@@ -443,7 +443,7 @@ impl Session {
         let pipeline_time = stage.elapsed();
         let stage = Instant::now();
         let compilation_error = wait_for(
-            device.pop_error_scope(),
+            error_scope.pop(),
             cancel,
             deadline,
             Failure::Dispatch,
@@ -566,9 +566,9 @@ impl Session {
             }
         }
 
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|_| Failure::Readback)?;
         let packed: &[[f32; 4]] =
-            bytemuck::try_cast_slice(&mapped).map_err(|_| Failure::Readback)?;
+            bytemuck::try_cast_slice(&mapped[..]).map_err(|_| Failure::Readback)?;
         let mut values = Vec::with_capacity(packed.len());
         for chunk in packed.chunks(256) {
             check_wait(cancel, deadline, Failure::Readback)?;

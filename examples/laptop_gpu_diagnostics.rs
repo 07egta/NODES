@@ -183,12 +183,12 @@ fn wait_for<T>(future: impl Future<Output = T>) -> Option<T> {
 fn runtime_report() -> Value {
     let enabled = wgpu::Instance::enabled_backend_features();
     let (inventory, selection) = if enabled.contains(wgpu::Backends::GL) {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::GL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let inventory: Vec<_> = instance
-            .enumerate_adapters(wgpu::Backends::GL)
+        let inventory: Vec<_> = wait_for(instance.enumerate_adapters(wgpu::Backends::GL))
+            .unwrap_or_default()
             .iter()
             .map(adapter_report)
             .collect();
