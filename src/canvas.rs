@@ -1183,10 +1183,10 @@ impl GraphCanvas {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
-            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan {
-                if scroll.length() > 0.1 {
-                    pan_by(p, scroll);
-                }
+            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan
+                && scroll.length() > 0.1
+            {
+                pan_by(p, scroll);
             }
             if let Some(pos) = pointer {
                 pointer_zoom(p, rect, pos, preset, scroll.y, pinch);
