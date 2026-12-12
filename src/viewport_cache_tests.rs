@@ -2,6 +2,10 @@
 use super::*;
 use nodes::model::{Mesh, Value};
 
+#[cfg(test)]
+#[path = "stock_preview_bench_tests.rs"]
+mod stock_preview_bench_tests;
+
 struct PreviewTest {
     context: egui::Context,
     app: NodesApp,
@@ -80,12 +84,21 @@ impl PreviewTest {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.frame_mod(egui::Modifiers::NONE, events)
+    }
+
+    fn frame_mod(
+        &mut self,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         self.context.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(1000., 800.),
                 )),
+                modifiers,
                 events,
                 ..Default::default()
             },
@@ -161,7 +174,12 @@ fn pending_unrelated_edit_retains_the_actual_viewport_scene_and_diagnostics() {
         "pending is not a completed empty result"
     );
     assert_eq!(pending.work, before.work);
-    assert!(pending_output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回"))));
+    assert!(
+        !pending_output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("前回"))
+        ),
+        "the adopted scene is rendered directly, not as a previous-scene fallback"
+    );
     test.complete(completed);
     test.frame(vec![]);
     assert_eq!(test.app.viewport.test_cache_state().work, before.work);
@@ -268,7 +286,7 @@ fn pending_camera_controls_work_and_stale_worker_results_are_not_published() {
 }
 
 #[test]
-fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
+fn pending_pick_cannot_select_from_the_adopted_scene_after_undo() {
     let mut test = PreviewTest::new(16);
     let before_add = test.app.project.clone();
     let original = test
@@ -329,13 +347,13 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     );
     test.app.queue_compute();
     test.app.pending_compute = false;
-    test.frame(vec![]);
     assert!(test.app.stale());
     assert!(test.app.canvas.selected.is_empty());
-    assert_eq!(
-        test.app.viewport.test_cache_state().triangles,
-        previous_triangles
-    );
+    // The adopted scene stays visible during the pending undo. Clicking it must
+    // not select any node while the current revision is still pending.
+    test.app.preview_mode = 0;
+    test.frame(vec![]);
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
     // Advance only the synthetic input clock, so this is a single click rather
     // than a double-click after the positive control. No wall-clock wait is needed.
     let later = test.context.input(|input| input.time) + 1.;
@@ -364,7 +382,184 @@ fn pending_pick_cannot_select_a_reused_node_id_after_undo() {
     }
     assert!(
         test.app.canvas.selected.is_empty(),
-        "the old Sphere must not select the new Number with its reused ID"
+        "a pending adopted scene must not become pickable"
+    );
+}
+
+#[test]
+fn intermediate_result_renders_but_is_not_pickable_until_latest() {
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    test.app.queue_compute();
+    test.app.in_flight = Some(1);
+    test.app.pending_compute = false;
+    let intermediate = test.evaluate();
+    // A second edit arrives while revision 1 is still running. Its result must
+    // be shown without cancelling the snapshot or exposing stale picking.
+    test.app.queue_compute();
+    assert!(test.app.stale());
+    test.results
+        .send(ComputeResult {
+            revision: 1,
+            diagnostics: nodes::diagnostics::diagnose(&test.app.project.graph, &intermediate),
+            evaluation: intermediate,
+        })
+        .unwrap_or_else(|_| panic!("completion mailbox closed"));
+    test.app.compute_tick(&test.context);
+    assert_eq!(test.app.result_revision, 1);
+    assert!(test.app.stale(), "revision 2 is still pending");
+    assert!(
+        test.app.previews().is_some_and(|items| !items.is_empty()),
+        "the adopted intermediate geometry must remain renderable"
+    );
+
+    test.app.preview_mode = 2;
+    test.app.canvas.selected.clear();
+    test.frame(vec![]);
+    assert_eq!(test.app.preview_revision, Some(1));
+    assert!(test.app.viewport.test_cache_state().triangles > 0);
+    let point = test.app.viewport.test_pick_point().unwrap();
+    for pressed in [true, false] {
+        test.frame(vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    assert!(
+        test.app.canvas.selected.is_empty(),
+        "an intermediate preview must not become pickable"
+    );
+}
+
+#[test]
+fn document_switch_cancels_in_flight_and_ignores_the_previous_result() {
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    let previous = test.evaluate();
+    let diagnostics = nodes::diagnostics::diagnose(&test.app.project.graph, &previous);
+    test.app.in_flight = Some(test.app.revision);
+    test.app.perform(PendingAction::New, &test.context);
+    assert_eq!(test.app.in_flight, None);
+    assert!(test.app.evaluation.is_none());
+    assert!(test.app.previews().is_none());
+
+    test.results
+        .send(ComputeResult {
+            revision: 0,
+            diagnostics,
+            evaluation: previous,
+        })
+        .unwrap_or_else(|_| panic!("completion mailbox closed"));
+    test.app.compute_tick(&test.context);
+    assert!(
+        test.app.evaluation.is_none(),
+        "a previous document's result must not leak into the new one"
+    );
+    assert!(test.app.previews().is_none());
+    assert!(test.app.stale());
+}
+
+#[test]
+fn box_selection_applies_contains_add_subtract_and_stale_gate() {
+    fn drag(
+        test: &mut PreviewTest,
+        modifiers: egui::Modifiers,
+        start: egui::Pos2,
+        end: egui::Pos2,
+    ) {
+        test.frame_mod(modifiers, vec![egui::Event::PointerMoved(start)]);
+        test.frame_mod(
+            modifiers,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers,
+            }],
+        );
+        test.frame_mod(modifiers, vec![egui::Event::PointerMoved(end)]);
+        test.frame_mod(
+            modifiers,
+            vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            }],
+        );
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.frame(vec![]);
+    let output = test.output;
+    let subdivide = test.subdivide;
+    let bounds = test
+        .app
+        .viewport
+        .test_node_screen_rect(output)
+        .unwrap_or_else(|| panic!("output geometry is not projected"));
+    let viewport = test
+        .app
+        .viewport
+        .test_viewport_rect()
+        .unwrap_or_else(|| panic!("viewport rect is missing"));
+    let pad = 14.0;
+    let start = egui::pos2(
+        (bounds.min.x - pad).max(viewport.min.x + 2.0),
+        (bounds.min.y - pad).max(viewport.min.y + 2.0),
+    );
+    let end = egui::pos2(
+        (bounds.max.x + pad).min(viewport.max.x - 2.0),
+        (bounds.max.y + pad).min(viewport.max.y - 2.0),
+    );
+    assert!(start.x < end.x && start.y < end.y);
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl = egui::Modifiers {
+        alt: true,
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+
+    test.app.canvas.selected.clear();
+    drag(&mut test, alt, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([output]));
+
+    test.app.canvas.select_only(subdivide);
+    drag(&mut test, shift, start, end);
+    assert_eq!(
+        test.app.canvas.selected,
+        BTreeSet::from([subdivide, output])
+    );
+
+    drag(&mut test, ctrl, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([subdivide]));
+
+    drag(&mut test, alt, start, end);
+    assert_eq!(test.app.canvas.selected, BTreeSet::from([output]));
+
+    // The adopted scene stays visible while a newer revision is pending, but
+    // it must not become a box-selection source.
+    test.begin_unrelated_edit();
+    test.frame(vec![]);
+    let adopted = test.app.canvas.selected.clone();
+    drag(&mut test, alt, start, end);
+    assert_eq!(
+        test.app.canvas.selected, adopted,
+        "a stale scene must not box-select"
     );
 }
 
@@ -421,5 +616,109 @@ fn benchmark_pending_preview() {
                 "timed": "egui Context::run -> actual NodesApp::right_panel -> Viewport::show, excluding evaluation and mailbox delivery"
             })
         );
+    }
+}
+
+#[test]
+fn viewport_display_mode_header_and_command_preserve_selection() {
+    fn visible_label(output: &egui::FullOutput, caption: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, clip: egui::Rect, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == caption => {
+                    let pos = text.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, caption)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, shape.clip_rect, caption))
+    }
+
+    fn assert_mode(output: &egui::FullOutput, wireframe: bool) {
+        let (current, other) = if wireframe {
+            ("現在: ワイヤー（面＋辺）", "現在: シェーディング")
+        } else {
+            ("現在: シェーディング", "現在: ワイヤー（面＋辺）")
+        };
+        assert!(visible_label(output, current).is_some(), "{current}");
+        assert!(visible_label(output, other).is_none(), "{other}");
+    }
+
+    fn click_toggle(test: &mut PreviewTest) -> egui::FullOutput {
+        test.frame(vec![]);
+        let output = test.frame(vec![]);
+        let pos = visible_label(&output, "表示切替").expect("display control must be visible");
+        test.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        test.frame(vec![])
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.viewport.wireframe = false;
+    let graph = test.app.project.graph.clone();
+    let mesh = test.mesh();
+    let output = test.output;
+    let subdivide = test.subdivide;
+    for selection in [
+        BTreeSet::new(),
+        BTreeSet::from([output]),
+        BTreeSet::from([output, subdivide]),
+    ] {
+        test.app.canvas.selected = selection.clone();
+        // In selected-only mode, a switch must not change the preview filter
+        // or the geometry highlighted for the actual selected outputs.
+        let filter = if selection.is_empty() { 0 } else { 1 };
+        test.app.preview_mode = filter;
+        test.frame(vec![]);
+        let frame = test.frame(vec![]);
+        assert_mode(&frame, false);
+        let before = test.app.viewport.test_cache_state();
+        assert!(before.triangles > 0);
+        assert!(before.selected_triangles > 0);
+        let revision = test.app.revision;
+        let serial = test.app.evaluation_serial;
+        let pending = test.app.pending_compute;
+        let dirty = test.app.dirty;
+        let undo = test.app.history.can_undo();
+        let depth = test.app.viewport.accurate_depth;
+
+        let transitions = [(true, false), (false, false), (true, true), (false, true)];
+        for (wireframe, via_command) in transitions {
+            let frame = if via_command {
+                test.app
+                    .execute_command(CommandAction::ToggleWireframe, &test.context);
+                test.frame(vec![])
+            } else {
+                click_toggle(&mut test)
+            };
+            assert_eq!(test.app.viewport.wireframe, wireframe);
+            assert_mode(&frame, wireframe);
+            assert_eq!(test.app.canvas.selected, selection);
+            assert_eq!(test.app.preview_mode, filter);
+            assert_eq!(test.app.viewport.accurate_depth, depth);
+            assert_eq!(test.app.project.graph, graph);
+            assert_eq!(test.app.revision, revision);
+            assert_eq!(test.app.evaluation_serial, serial);
+            assert_eq!(test.app.pending_compute, pending);
+            assert_eq!(test.app.dirty, dirty);
+            assert_eq!(test.app.history.can_undo(), undo);
+            assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+            let after = test.app.viewport.test_cache_state();
+            assert_eq!(after.triangles, before.triangles);
+            assert_eq!(after.selected_triangles, before.selected_triangles);
+            assert_eq!(after.work, before.work);
+        }
     }
 }

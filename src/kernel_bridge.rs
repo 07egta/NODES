@@ -118,11 +118,13 @@ pub struct BrepValue {
     preview: Arc<Mesh>,
     closed: bool,
     native_closed: bool,
+    recovered_boolean_preview: bool,
 }
 
 impl PartialEq for BrepValue {
     fn eq(&self, other: &Self) -> bool {
         self.native_closed == other.native_closed
+            && self.recovered_boolean_preview == other.recovered_boolean_preview
             && self.closed == other.closed
             && (Arc::ptr_eq(&self.preview, &other.preview) || self.preview == other.preview)
     }
@@ -157,6 +159,7 @@ impl BrepValue {
             preview,
             closed,
             native_closed,
+            recovered_boolean_preview: false,
         })
     }
     pub fn body(&self) -> &Body {
@@ -196,8 +199,8 @@ impl BrepValue {
         if !self.closed {
             return None;
         }
-        match sk::guard("体積", || sk::measure_mass(&self.body)) {
-            Ok(m) if m.volume.is_finite() => Some(m.volume.abs()),
+        match sk::guard("体積", || sk::measure_volume(&self.body)) {
+            Ok(volume) if volume.is_finite() => Some(volume.abs()),
             _ => {
                 let volume = mesh_volume(&self.preview).abs();
                 volume.is_finite().then_some(volume)
@@ -674,7 +677,7 @@ fn to2(plane: &Plane, p: P3) -> Vec2 {
 }
 
 /// Sketch segments of pieces on a plane, each starting exactly where the one before it ends.
-fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
+pub fn pieces_to_segs(plane: &Plane, pieces: &[Piece], close: bool) -> R<Vec<Seg2>> {
     let mut raw: Vec<(Vec<Vec2>, Vec<f64>)> = Vec::with_capacity(pieces.len());
     for piece in pieces {
         let pts = piece.points();
@@ -1262,6 +1265,7 @@ pub fn boolean(a: &BrepValue, b: &BrepValue, op: Bool, stop: Stop) -> R<BrepValu
                     faceted_boolean_preview(a.body(), b.body(), result.body(), kop, stop)?;
                 result.preview = Arc::new(preview);
                 result.closed = true;
+                result.recovered_boolean_preview = true;
             }
             require_closed_preview(what, &result, stop)?;
             Ok(result)
@@ -1295,10 +1299,17 @@ fn faceted_boolean_preview(
             return Err("入力の表示メッシュが閉じていません。".into());
         }
     }
-    let faceted = kernel("ブーリアンの表示メッシュ", stop, || {
+    let Some(faceted) = kernel("ブーリアンの表示メッシュ", stop, || {
         sk::faceted_boolean(&a, &tool, op, chord)
     })?
-    .ok_or("ブーリアンの表示メッシュが空です。")?;
+    else {
+        if op == sk::BoolOp::Intersect
+            && let Some(preview) = tiny_far_intersection_preview(result, chord, stop)?
+        {
+            return Ok(preview);
+        }
+        return Err("ブーリアンの表示メッシュが空です。".into());
+    };
     let raw = kernel("メッシュ化", stop, || faceted.tessellate(chord))?;
     let bounds = raw.bounds();
     let mesh = weld_tessellation(&raw, result.size(), stop)?;
@@ -1319,6 +1330,64 @@ fn faceted_boolean_preview(
         return Err("表示メッシュがブーリアンの形状と一致しません。".into());
     }
     Ok(mesh)
+}
+
+/// Re-tessellate a very thin, distant, five-face native intersection in
+/// a local frame if the separate faceted intersection returned no surface.
+/// Only the display mesh is placed back; the world B-rep is never replaced.
+fn tiny_far_intersection_preview(result: &Body, chord: f64, stop: Stop) -> R<Option<Mesh>> {
+    let bounds = result.outline_bounds();
+    let span = bounds.max - bounds.min;
+    let origin = bounds.min + span * 0.5;
+    let mut dimensions = [span.x, span.y, span.z];
+    dimensions.sort_by(f64::total_cmp);
+    if result.is_mesh()
+        || result.face_count() != 5
+        || result.shell_count() != 1
+        || !origin.is_finite()
+        || !dimensions.iter().all(|v| *v > 0. && v.is_finite())
+        || dimensions[1] >= chord
+        || origin.len() <= 64. * result.size()
+    {
+        return Ok(None);
+    }
+    let centered = match kernel("ブーリアンの表示メッシュ", stop, || {
+        sk::transform(result, -origin, Vec3::ZERO, Vec3::Z, 0.)
+    }) {
+        Ok(body) => body,
+        Err(e) if e == STOPPED => return Err(e),
+        Err(_) => return Ok(None),
+    };
+    let detail = chord.min(dimensions[0] / 4.);
+    let Some(mut mesh) = planned_native_boolean_preview(&centered, detail, stop)? else {
+        return Ok(None);
+    };
+    for vertex in &mut mesh.vertices {
+        let moved = Vec3::new(vertex[0], vertex[1], vertex[2]) + origin;
+        if !moved.is_finite() {
+            return Ok(None);
+        }
+        *vertex = [moved.x, moved.y, moved.z];
+    }
+    let actual: solidcraft_geom::Aabb3 = mesh
+        .triangles
+        .iter()
+        .flatten()
+        .map(|&index| {
+            let [x, y, z] = mesh.vertices[index as usize];
+            Vec3::new(x, y, z)
+        })
+        .collect();
+    let volume = crate::mesh_fabrication::signed_volume(&mesh, stop)?;
+    let expected = kernel("体積", stop, || sk::measure_mass(result))?.volume;
+    let keep = is_watertight(&mesh)
+        && volume > 0.
+        && expected.is_finite()
+        && expected > 0.
+        && (volume - expected).abs() <= expected * tol::BOOLEAN_PREVIEW_VOLUME_ERROR
+        && actual.min.dist(bounds.min).max(actual.max.dist(bounds.max)) <= detail * 4.;
+    stopped(stop)?;
+    Ok(keep.then_some(mesh))
 }
 
 /// Recover the display of a small native result when a separate faceted Boolean
@@ -1559,6 +1628,45 @@ fn point_segment_distance(p: P3, a: P3, b: P3) -> f64 {
     dist(p, add(a, scale(ab, t)))
 }
 
+/// Error-free TwoSum: the residual must be zero before reusing a preview.
+/// Rounded coordinates could otherwise collapse an edge even with the same indices.
+fn exact_preview_coordinate(value: f64, offset: f64) -> Option<f64> {
+    let sum = value + offset;
+    let part = sum - value;
+    let residual = (value - (sum - part)) + (offset - part);
+    (sum.is_finite() && sum.abs() <= limits::MAX_COORDINATE && residual == 0.).then_some(sum)
+}
+
+fn move_recovered_preview(preview: &Mesh, d: P3, stop: Stop) -> R<Option<Mesh>> {
+    stopped(stop)?;
+    let mut vertices = Vec::with_capacity(preview.vertices.len());
+    for (i, &[x, y, z]) in preview.vertices.iter().enumerate() {
+        if i % 1024 == 0 {
+            stopped(stop)?;
+        }
+        let (Some(x), Some(y), Some(z)) = (
+            exact_preview_coordinate(x, d[0]),
+            exact_preview_coordinate(y, d[1]),
+            exact_preview_coordinate(z, d[2]),
+        ) else {
+            return Ok(None);
+        };
+        vertices.push([x, y, z]);
+    }
+    let moved = Mesh {
+        vertices,
+        triangles: preview.triangles.clone(),
+    };
+    if !is_watertight(&moved) {
+        return Ok(None);
+    }
+    let volume = crate::mesh_fabrication::signed_volume(&moved, stop);
+    stopped(stop)?;
+    Ok(volume
+        .is_ok_and(|value| value.is_finite() && value > 0.)
+        .then_some(moved))
+}
+
 /// Move a body.
 pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     if !finite(d) {
@@ -1567,7 +1675,37 @@ pub fn translate(b: &BrepValue, d: P3, stop: Stop) -> R<BrepValue> {
     let body = kernel("移動", stop, || {
         sk::transform(b.body(), v3(d), Vec3::ZERO, Vec3::Z, 0.)
     })?;
-    brep(body, stop)
+    let mut moved = brep(body, stop)?;
+    // Prefer the fresh native tessellation. If it has gaps, reuse only a
+    // previously checked Boolean fallback, under exact rigid translation.
+    // The new native body, its topology, and its analytic data stay intact.
+    if b.recovered_boolean_preview
+        && b.is_closed()
+        && b.native_is_closed()
+        && moved.native_is_closed()
+        && !moved.is_closed()
+        && let Some(preview) = move_recovered_preview(b.preview(), d, stop)?
+    {
+        moved.preview = Arc::new(preview);
+        moved.closed = true;
+        moved.recovered_boolean_preview = true;
+    }
+    Ok(moved)
+}
+
+#[cfg(test)]
+mod recovered_boolean_motion_tests {
+    use super::*;
+
+    #[test]
+    fn recentering_is_exact_but_a_rounded_move_is_refused() {
+        let x = 65_536.;
+        assert_eq!(exact_preview_coordinate(x + 0.25, -x), Some(0.25));
+        assert_eq!(exact_preview_coordinate(x - 0.25, -x), Some(-0.25));
+        assert_eq!(exact_preview_coordinate(0.25, x), Some(x + 0.25));
+        assert_eq!(exact_preview_coordinate(2_f64.powi(-40), x), None);
+        assert_eq!(exact_preview_coordinate(x, f64::INFINITY), None);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1686,17 +1824,160 @@ pub fn iges_export(bodies: &[&BrepValue], stop: Stop) -> R<String> {
 // The kernel also supports best-effort import for inspection. NODES' exact CAD node
 // must instead fail closed when the importer reports discarded geometry or repairs.
 // Do not return any of the successfully read bodies if another one was lost.
+const STEP_UNIT_CONFLICT: &str = "conflicting STEP length and angle units";
+
+// step_in emits these diagnostics with numeric entity IDs. Do not search the
+// entire string: other warnings can quote user-supplied product or solid names.
+fn step_unit_conflict_warning(warning: &str) -> bool {
+    let count = |text: &str| {
+        if text.is_empty() || !text.bytes().all(|x| x.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u64>().ok()
+    };
+    let warning = warning
+        .rsplit_once(" (×")
+        .and_then(|(w, n)| (count(n.strip_suffix(')')?)? > 1).then_some(w))
+        .unwrap_or(warning);
+    for (prefix, suffix) in [
+        ("representation #", ""),
+        ("mapped item #", ""),
+        ("component placement #", " (placed at the origin)"),
+    ] {
+        let Some((id, detail)) = warning
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once(": "))
+        else {
+            continue;
+        };
+        if count(id).is_some()
+            && detail.strip_suffix(suffix).is_some_and(|detail| {
+                detail
+                    .strip_prefix(STEP_UNIT_CONFLICT)
+                    .is_some_and(|rest| matches!(rest, "" | " in geometry uncertainty"))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn step_units_guidance(detail: &str) -> String {
+    format!(
+        "STEPの単位指定が矛盾しています。元のCADで長さ・角度の単位と許容差を確認し、STEPを書き出し直してください。形状は読み込んでいません。詳細: {detail}"
+    )
+}
+
+fn step_read_error(error: KernelError) -> String {
+    match error {
+        KernelError::Failed(detail)
+            if detail
+                .strip_prefix("STEP import: no bodies (")
+                .and_then(|warning| warning.strip_suffix(')'))
+                .is_some_and(step_unit_conflict_warning) =>
+        {
+            step_units_guidance(&detail)
+        }
+        other => kernel_error("STEP 読み込み", other),
+    }
+}
+
 fn require_complete_exchange(import: &sk::StepImport, format: &str, stop: Stop) -> R<()> {
     stopped(stop)?;
     if !import.warnings.is_empty() {
         let details = import.warnings.iter().take(8).cloned().collect::<Vec<_>>();
         let details = details.join(" / ");
-        return Err(format!(
+        let summary = format!(
             "{format} の厳密読み込みを中止しました（警告 {} 件、先頭8件まで: {details}）。不完全な形状は出力しません。",
             import.warnings.len()
-        ));
+        );
+        if format == "STEP"
+            && let Some(conflict) = import
+                .warnings
+                .iter()
+                .find(|message| step_unit_conflict_warning(message))
+        {
+            return Err(format!("{}\n{summary}", step_units_guidance(conflict)));
+        }
+        return Err(summary);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod step_unit_guidance_tests {
+    use super::*;
+
+    #[test]
+    fn only_canonical_unit_diagnostics_get_localized() {
+        let good = [
+            format!("representation #109: {STEP_UNIT_CONFLICT}"),
+            format!("mapped item #312: {STEP_UNIT_CONFLICT} in geometry uncertainty"),
+            format!("component placement #99: {STEP_UNIT_CONFLICT} (placed at the origin) (×3)"),
+        ];
+        let bad = [
+            format!("solid '{STEP_UNIT_CONFLICT}': 1 face(s) could not be meshed"),
+            format!("solid 'mapped item #7: {STEP_UNIT_CONFLICT}' could not be read"),
+            format!("representation #+7: {STEP_UNIT_CONFLICT}"),
+            format!("representation #: {STEP_UNIT_CONFLICT}"),
+            format!("representation #18446744073709551616: {STEP_UNIT_CONFLICT}"),
+            format!("representation #109: {STEP_UNIT_CONFLICT} in another context"),
+            format!("component placement #99: {STEP_UNIT_CONFLICT}"),
+            format!("representation #7: {STEP_UNIT_CONFLICT} (×1)"),
+            format!("representation #7: {STEP_UNIT_CONFLICT} (×+2)"),
+            format!("mapped item #7: {STEP_UNIT_CONFLICT}\nrepresentation #7"),
+        ];
+        for warning in &good {
+            assert!(step_unit_conflict_warning(warning), "{warning}");
+            let detail = format!("STEP import: no bodies ({warning})");
+            assert!(
+                step_read_error(KernelError::Failed(detail)).starts_with("STEPの単位指定"),
+                "{warning}"
+            );
+        }
+        for warning in &bad {
+            assert!(!step_unit_conflict_warning(warning), "{warning}");
+            let detail = format!("STEP import: no bodies ({warning})");
+            let text = step_read_error(KernelError::Failed(detail));
+            assert!(!text.starts_with("STEPの単位指定"), "{text}");
+            assert!(text.contains(warning), "{text}");
+        }
+    }
+
+    #[test]
+    fn late_unit_conflict_keeps_representation_id_and_format_and_stop_are_unchanged() {
+        let mut warnings: Vec<_> = (0..8).map(|i| format!("OTHER_NOTICES_{i}")).collect();
+        warnings.push(format!(
+            "representation #109: {STEP_UNIT_CONFLICT} in geometry uncertainty"
+        ));
+        let import = sk::StepImport {
+            bodies: Vec::new(),
+            tree: Vec::new(),
+            warnings,
+            schema: String::new(),
+            system: String::new(),
+            preprocessor: String::new(),
+            description: String::new(),
+        };
+        let msg = require_complete_exchange(&import, "STEP", &|| false).unwrap_err();
+        assert!(msg.starts_with("STEPの単位指定が矛盾しています。"), "{msg}");
+        assert!(
+            msg.contains("representation #109")
+                && msg.contains("警告 9 件")
+                && msg.contains("OTHER_NOTICES_7"),
+            "{msg}"
+        );
+        let iges = require_complete_exchange(&import, "IGES", &|| false).unwrap_err();
+        assert!(
+            !iges.contains("STEPの単位指定") && !iges.contains("representation #109"),
+            "{iges}"
+        );
+        assert_eq!(
+            require_complete_exchange(&import, "STEP", &|| true).unwrap_err(),
+            STOPPED
+        );
+    }
 }
 
 /// Exact IGES document, including names, assembly metadata, colours and source identifiers
@@ -1734,7 +2015,10 @@ pub fn step_import_document(text: &str, stop: Stop) -> R<sk::StepImport> {
             limits::MAX_STEP_BYTES >> 20
         ));
     }
-    let import = kernel("STEP 読み込み", stop, || sk::step_import(text))?;
+    stopped(stop)?;
+    let import = sk::guard("STEP 読み込み", || sk::step_import(text)).map_err(step_read_error);
+    stopped(stop)?;
+    let import = import?;
     require_complete_exchange(&import, "STEP", stop)?;
     if import.bodies.is_empty() {
         return Err("STEP に読み込める立体がありませんでした。".into());
@@ -1840,42 +2124,164 @@ fn dense(c: &Curve, stop: Stop) -> R<(Vec<Piece>, Vec<Sample>)> {
     Ok((pieces, out))
 }
 
+// Intersection-only numerical helpers. Keep the shared geometry/tolerance
+// policies unchanged. A Gram determinant loses the shallow angle by subtraction.
+fn intersection_cross(a: P3, b: P3) -> P3 {
+    std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let q = a[k] * b[j];
+        a[j].mul_add(b[k], -q) + (-a[k]).mul_add(b[j], q)
+    })
+}
+
+fn intersection_norm(a: P3) -> f64 {
+    a[0].hypot(a[1]).hypot(a[2])
+}
+
 fn segment_closest(a0: P3, a1: P3, b0: P3, b1: P3) -> (f64, f64, f64) {
     let (d1, d2, r) = (sub(a1, a0), sub(b1, b0), sub(a0, b0));
-    let (a, e, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
-    let (mut s, mut t);
-    if a <= 1e-300 && e <= 1e-300 {
-        return (0., 0., dist(a0, b0));
-    }
-    if a <= 1e-300 {
-        s = 0.;
-        t = (f / e).clamp(0., 1.);
+    let (l1, l2) = (intersection_norm(d1), intersection_norm(d2));
+    let u = if l1 > 0. { d1.map(|x| x / l1) } else { [0.; 3] };
+    let v = if l2 > 0. { d2.map(|x| x / l2) } else { [0.; 3] };
+    let (s, t) = if l1 == 0. {
+        (0., dot(v, r).clamp(0., l2))
+    } else if l2 == 0. {
+        ((-dot(u, r)).clamp(0., l1), 0.)
     } else {
-        let c = dot(d1, r);
-        if e <= 1e-300 {
-            t = 0.;
-            s = (-c / a).clamp(0., 1.);
+        let n = intersection_cross(u, v);
+        let nlen = intersection_norm(n);
+        let mut s = if nlen > 0. {
+            let direction = n.map(|x| x / nlen);
+            dot(intersection_cross(v, r), direction) / nlen
         } else {
-            let b = dot(d1, d2);
-            let denom = a * e - b * b;
-            s = if denom > 1e-300 {
-                ((b * f - c * e) / denom).clamp(0., 1.)
-            } else {
-                0.
-            };
-            t = (b * s + f) / e;
-            if t < 0. {
-                t = 0.;
-                s = (-c / a).clamp(0., 1.);
-            } else if t > 1. {
-                t = 1.;
-                s = ((b - c) / a).clamp(0., 1.);
-            }
+            0.
+        };
+        s = s.clamp(0., l1);
+        let uv = dot(u, v);
+        let mut t = uv.mul_add(s, dot(v, r));
+        if t < 0. {
+            t = 0.;
+            s = (-dot(u, r)).clamp(0., l1);
+        } else if t > l2 {
+            t = l2;
+            s = uv.mul_add(l2, -dot(u, r)).clamp(0., l1);
+        }
+        (s, t)
+    };
+    let sp = if l1 > 0. { s / l1 } else { 0. };
+    let tp = if l2 > 0. { t / l2 } else { 0. };
+    // Evaluate the separation before translating either point back to world coordinates.
+    let gap = intersection_norm(sub(add(r, scale(d1, sp)), scale(d2, tp)));
+    (sp, tp, gap)
+}
+
+/// Analytic rational Bézier point/first derivative in a common local frame.
+/// De Casteljau's penultimate row gives the homogeneous derivative. No finite
+/// differences of nearly equal world coordinates and no heap allocation per jet.
+fn intersection_jet(piece: &Piece, t: f64, origin: P3) -> Option<(P3, P3)> {
+    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    let n = piece.h.len();
+    if !(2..=CAP).contains(&n) || !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let mut work = [[0.; 4]; CAP];
+    for (dst, h) in work.iter_mut().zip(&piece.h) {
+        if !h.iter().all(|x| x.is_finite()) || h[3] <= 0. {
+            return None;
+        }
+        for (k, value) in dst[..3].iter_mut().enumerate() {
+            *value = (-origin[k]).mul_add(h[3], h[k]);
+        }
+        dst[3] = h[3];
+    }
+    for row in 1..n - 1 {
+        for i in 0..n - row {
+            let a = work[i];
+            let b = work[i + 1];
+            work[i] = std::array::from_fn(|k| a[k] * (1. - t) + b[k] * t);
         }
     }
-    let pa = add(a0, scale(d1, s));
-    let pb = add(b0, scale(d2, t));
-    (s, t, dist(pa, pb))
+    let a = work[0];
+    let b = work[1];
+    let h: [f64; 4] = std::array::from_fn(|k| a[k] * (1. - t) + b[k] * t);
+    let dh: [f64; 4] = std::array::from_fn(|k| (b[k] - a[k]) * (n - 1) as f64);
+    if h[3] <= 0. || !h[3].is_finite() {
+        return None;
+    }
+    let p: P3 = std::array::from_fn(|k| h[k] / h[3]);
+    let d: P3 = std::array::from_fn(|k| (-p[k]).mul_add(dh[3], dh[k]) / h[3]);
+    p.iter().chain(&d).all(|x| x.is_finite()).then_some((p, d))
+}
+
+/// Bounded, residual-decreasing Gauss-Newton correction. Solve with the cross
+/// product of unit tangent columns rather than squaring their condition
+/// number in the Gram determinant. Rank-one projection remains available at a
+/// singular tangent pair. This is numerical refinement, not a root certificate.
+fn refine_curve_pair(a: &Piece, b: &Piece, mut u: f64, mut v: f64, stop: Stop) -> R<(P3, f64)> {
+    let origin = a.point_at(u);
+    let jet = |piece: &Piece, t| {
+        intersection_jet(piece, t, origin).ok_or_else(|| "曲線交差の微分が無効です。".to_string())
+    };
+    for _ in 0..40 {
+        stopped(stop)?;
+        let (p, da) = jet(a, u)?;
+        let (q, db) = jet(b, v)?;
+        let r = sub(p, q);
+        let gap = intersection_norm(r);
+        if gap == 0. {
+            break;
+        }
+        let la = intersection_norm(da);
+        let lb = intersection_norm(db);
+        let ua = if la > 0. { da.map(|x| x / la) } else { [0.; 3] };
+        let ub = if lb > 0. { db.map(|x| x / lb) } else { [0.; 3] };
+        let normal = intersection_cross(ua, ub);
+        let nlen = intersection_norm(normal);
+        let trial = |du: f64, dv: f64| -> R<Option<(f64, f64)>> {
+            if !du.is_finite() || !dv.is_finite() {
+                return Ok(None);
+            }
+            let mut factor = 1.;
+            for _ in 0..12 {
+                let nu = (u + factor * du).clamp(0., 1.);
+                let nv = (v + factor * dv).clamp(0., 1.);
+                if nu == u && nv == v {
+                    break;
+                }
+                let np = jet(a, nu)?.0;
+                let nq = jet(b, nv)?.0;
+                if intersection_norm(sub(np, nq)) < gap {
+                    return Ok(Some((nu, nv)));
+                }
+                factor *= 0.5;
+            }
+            Ok(None)
+        };
+        let mut next = None;
+        if nlen > 0. && la > 0. && lb > 0. {
+            let n = normal.map(|x| x / nlen);
+            let target = scale(r, -1.);
+            // r + da*du - db*dv = 0 in the least-squares sense.
+            let du = dot(intersection_cross(target, ub), n) / nlen / la;
+            let dv = dot(intersection_cross(target, ua), n) / nlen / lb;
+            next = trial(du, dv)?;
+        }
+        if next.is_none() && la > 0. {
+            next = trial(-dot(ua, r) / la, 0.)?;
+        }
+        if next.is_none() && lb > 0. {
+            next = trial(0., dot(ub, r) / lb)?;
+        }
+        let Some((nu, nv)) = next else {
+            break;
+        };
+        (u, v) = (nu, nv);
+    }
+    let p = jet(a, u)?.0;
+    let q = jet(b, v)?.0;
+    let midpoint = add(origin, add(scale(p, 0.5), scale(q, 0.5)));
+    Ok((midpoint, intersection_norm(sub(p, q))))
 }
 
 /// Candidate intersections, with a fixed maximum residual of ten times [`tol::ABS`]
@@ -1909,46 +2315,287 @@ pub fn curve_curve(a: &Curve, b: &Curve, stop: Stop) -> R<Vec<P3>> {
             if d > (la + dist(y0.2, y1.2)) * 0.5 + tol::ABS {
                 continue;
             }
-            // Refine on the exact pieces (Gauss-Newton with numerical derivatives).
+            // Analytic local-frame refinement of the exact candidate pieces.
             let (Some(qa), Some(qb)) = (pa.get(x0.0), pb.get(y0.0)) else {
                 continue;
             };
-            let mut u = x0.1 + (x1.1 - x0.1) * s;
-            let mut v = y0.1 + (y1.1 - y0.1) * t;
-            for _ in 0..30 {
-                let h = 1e-7;
-                let r = sub(qa.point_at(u), qb.point_at(v));
-                let du = scale(
-                    sub(qa.point_at((u + h).min(1.)), qa.point_at((u - h).max(0.))),
-                    0.5 / h,
-                );
-                let dv = scale(
-                    sub(qb.point_at((v + h).min(1.)), qb.point_at((v - h).max(0.))),
-                    -0.5 / h,
-                );
-                let (a11, a12, a22) = (dot(du, du), dot(du, dv), dot(dv, dv));
-                let (b1, b2) = (-dot(du, r), -dot(dv, r));
-                let det = a11 * a22 - a12 * a12;
-                if det.abs() <= 1e-300 {
-                    break;
-                }
-                let (step_u, step_v) = ((b1 * a22 - b2 * a12) / det, (a11 * b2 - a12 * b1) / det);
-                u = (u + step_u).clamp(0., 1.);
-                v = (v + step_v).clamp(0., 1.);
-                if step_u.abs() + step_v.abs() < 1e-15 {
-                    break;
-                }
-            }
-            let (p, q) = (qa.point_at(u), qb.point_at(v));
-            if dist(p, q) <= intersection_distance {
-                let m = scale(add(p, q), 0.5);
-                if !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.) {
-                    found.push(m);
-                }
+            let u = x0.1 + (x1.1 - x0.1) * s;
+            let v = y0.1 + (y1.1 - y0.1) * t;
+            let (m, residual) = refine_curve_pair(qa, qb, u, v, stop)?;
+            if residual <= intersection_distance
+                && !found.iter().any(|f| dist(*f, m) <= tol::ABS * 100.)
+            {
+                found.push(m);
             }
         }
     }
     Ok(found)
+}
+
+/// A numerical contact of an exact NURBS Bézier piece with an infinite plane.
+/// The local parameter is in [0, 1] on the oriented extracted piece.
+#[derive(Clone, Debug)]
+pub struct CurvePlaneContact {
+    pub piece: usize,
+    pub parameter: f64,
+    pub point: P3,
+    pub residual: f64,
+    /// True when a near-zero stationary value is indistinguishable from zero
+    /// at the polynomial's floating-point resolution. Not an exact-root proof.
+    pub roundoff_candidate: bool,
+}
+
+/// Coincident intervals are reported separately, never as a cloud of samples.
+/// Each listed piece overlaps the plane over its entire local [0, 1] interval.
+#[derive(Clone, Debug, Default)]
+pub struct CurvePlaneReport {
+    pub contacts: Vec<CurvePlaneContact>,
+    pub overlap_pieces: Vec<usize>,
+    pub evaluations: usize,
+}
+
+#[derive(Clone, Copy)]
+struct PlaneRoot {
+    t: f64,
+    roundoff: bool,
+}
+
+fn bernstein_value(c: &[f64], t: f64, work_count: &mut usize, stop: Stop) -> R<f64> {
+    const CAP: usize = solidcraft_geom::bspline::MAX_SPLINE_DEGREE + 1;
+    const MAX_EVALUATIONS: usize = 1_000_000;
+    *work_count += 1;
+    if *work_count > MAX_EVALUATIONS {
+        return Err("曲線と平面の交差探索が上限に達しました。".into());
+    }
+    if (*work_count).is_multiple_of(64) {
+        stopped(stop)?;
+    }
+    let mut w = [0.; CAP];
+    w[..c.len()].copy_from_slice(c);
+    for row in 1..c.len() {
+        for i in 0..c.len() - row {
+            w[i] = w[i] * (1. - t) + w[i + 1] * t;
+        }
+    }
+    Ok(w[0])
+}
+
+fn opposite_sign(a: f64, b: f64) -> bool {
+    (a < 0. && b > 0.) || (a > 0. && b < 0.)
+}
+
+/// Isolate the roots of the scalar rational numerator by splitting at the
+/// derivative's roots. On each monotone interval a sign change is bisected.
+/// Stationary zeros also cover even-multiplicity contacts. The convex hull
+/// excludes one-sided interiors. Not a directed-rounding interval proof.
+fn bernstein_roots(c: &[f64], work: &mut usize, stop: Stop) -> R<Vec<PlaneRoot>> {
+    stopped(stop)?;
+    if c.len() < 2 || c.iter().all(|&x| x == 0.) {
+        return Ok(Vec::new());
+    }
+    let max = c.iter().map(|x| x.abs()).fold(0., f64::max);
+    let roundoff = 16. * f64::EPSILON * max;
+    // If all Bernstein coefficients are one-sided, the interior is strictly
+    // one-sided, even if some coefficients are zero. Only endpoints can touch.
+    if c.iter().all(|&x| x >= 0.) || c.iter().all(|&x| x <= 0.) {
+        let mut roots = Vec::new();
+        if c[0] == 0. {
+            roots.push(PlaneRoot {
+                t: 0.,
+                roundoff: false,
+            });
+        }
+        if c[c.len() - 1] == 0. {
+            roots.push(PlaneRoot {
+                t: 1.,
+                roundoff: false,
+            });
+        }
+        return Ok(roots);
+    }
+    let derivative: Vec<f64> = c.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut boundaries = vec![0.];
+    for root in bernstein_roots(&derivative, work, stop)? {
+        if root.t > 0. && root.t < 1. {
+            boundaries.push(root.t);
+        }
+    }
+    boundaries.push(1.);
+    boundaries.sort_by(f64::total_cmp);
+    boundaries.dedup();
+    let values: Vec<f64> = boundaries
+        .iter()
+        .map(|&t| bernstein_value(c, t, work, stop))
+        .collect::<R<_>>()?;
+    let mut roots = Vec::new();
+    for i in 0..boundaries.len() {
+        let y = values[i];
+        if y == 0. {
+            roots.push(PlaneRoot {
+                t: boundaries[i],
+                roundoff: false,
+            });
+        } else if i > 0
+            && i + 1 < boundaries.len()
+            && y.abs() <= roundoff
+            && !opposite_sign(values[i - 1], y)
+            && !opposite_sign(y, values[i + 1])
+        {
+            // Do not collapse two close crossing roots into a tangent merely
+            // because their intervening stationary value is very small.
+            roots.push(PlaneRoot {
+                t: boundaries[i],
+                roundoff: true,
+            });
+        }
+        if i + 1 == boundaries.len() || !opposite_sign(y, values[i + 1]) {
+            continue;
+        }
+        let (mut lo, mut hi) = (boundaries[i], boundaries[i + 1]);
+        let (mut fl, mut fh) = (y, values[i + 1]);
+        for _ in 0..64 {
+            let mid = lo + (hi - lo) * 0.5;
+            if mid == lo || mid == hi {
+                break;
+            }
+            let fm = bernstein_value(c, mid, work, stop)?;
+            if fm == 0. {
+                lo = mid;
+                hi = mid;
+                break;
+            }
+            if opposite_sign(fl, fm) {
+                hi = mid;
+                fh = fm;
+            } else {
+                lo = mid;
+                fl = fm;
+            }
+        }
+        roots.push(PlaneRoot {
+            t: if fl.abs() <= fh.abs() { lo } else { hi },
+            roundoff: false,
+        });
+    }
+    roots.sort_by(|a, b| a.t.total_cmp(&b.t));
+    roots.dedup_by(|a, b| a.t == b.t);
+    Ok(roots)
+}
+
+/// Intersect a supported native NURBS curve with an arbitrary infinite plane,
+/// without using display tessellation. The signed-distance numerator of a
+/// positive-weight rational Bézier is a scalar Bernstein polynomial. Reject
+/// unsupported curves, exhausted work, cancellation and excessive residuals
+/// explicitly. This report is numerical, not a certified intersection topology.
+pub fn curve_plane_contacts(
+    curve: &Curve,
+    origin: P3,
+    normal: P3,
+    tolerance: f64,
+    stop: Stop,
+) -> R<CurvePlaneReport> {
+    stopped(stop)?;
+    if !origin.iter().chain(&normal).all(|x| x.is_finite())
+        || !tolerance.is_finite()
+        || tolerance < 0.
+    {
+        return Err("交差平面または許容差が無効です。".into());
+    }
+    let length = intersection_norm(normal);
+    if length == 0. || !length.is_finite() {
+        return Err("交差平面の法線が無効です。".into());
+    }
+    let n = normal.map(|x| x / length);
+    // curve_pieces can intentionally fall back to polylines for other
+    // geometry; never present those samples as native curve/plane results.
+    if !curve
+        .geometry
+        .as_ref()
+        .and_then(CurveGeometry::as_nurbs)
+        .is_some_and(|c| c.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE)
+    {
+        return Err("精密な曲線・平面交差には対応次数の NURBS が必要です。".into());
+    }
+    let (pieces, _) = curve_pieces(curve, stop)?;
+    let mut report = CurvePlaneReport::default();
+    for (i, piece) in pieces.iter().enumerate() {
+        stopped(stop)?;
+        if piece
+            .h
+            .iter()
+            .any(|h| h[3] <= 0. || !h.iter().all(|x| x.is_finite()))
+        {
+            return Err("交差曲線の同次座標が無効です。".into());
+        }
+        let c: Vec<f64> = piece
+            .h
+            .iter()
+            .map(|h| {
+                let local: P3 = std::array::from_fn(|k| (-origin[k]).mul_add(h[3], h[k]));
+                dot(local, n)
+            })
+            .collect();
+        if c.iter().any(|x| !x.is_finite()) {
+            return Err("平面の符号付き距離が有限ではありません。".into());
+        }
+        let scale = c.iter().map(|x| x.abs()).fold(0., f64::max);
+        if scale == 0. {
+            report.overlap_pieces.push(i);
+            continue;
+        }
+        // Power-of-two scaling avoids perturbing the relative coefficient
+        // bits merely to normalize their range (particularly at double roots).
+        let exponent = scale.to_bits() & 0x7ff0_0000_0000_0000;
+        let divisor = if exponent == 0 {
+            f64::MIN_POSITIVE
+        } else {
+            f64::from_bits(exponent)
+        };
+        let coefficients: Vec<f64> = c.iter().map(|x| x / divisor).collect();
+        for root in bernstein_roots(&coefficients, &mut report.evaluations, stop)? {
+            let (local, _) =
+                intersection_jet(piece, root.t, origin).ok_or("交点を評価できません。")?;
+            let point = add(origin, local);
+            let residual = dot(local, n).abs().max(dot(sub(point, origin), n).abs());
+            if !residual.is_finite() || residual > tolerance {
+                return Err(format!(
+                    "曲線・平面交差の残差 {residual:e} が許容差を超えました。"
+                ));
+            }
+            // The same knot is visited by adjacent pieces. Do not spatially
+            // merge other visits or distinct close roots.
+            if root.t == 0.
+                && report
+                    .contacts
+                    .last()
+                    .is_some_and(|last| last.piece + 1 == i && last.parameter == 1.)
+            {
+                continue;
+            }
+            report.contacts.push(CurvePlaneContact {
+                piece: i,
+                parameter: root.t,
+                point,
+                residual,
+                roundoff_candidate: root.roundoff,
+            });
+        }
+    }
+    if curve.closed
+        && report.contacts.len() > 1
+        && report
+            .contacts
+            .first()
+            .is_some_and(|c| c.piece == 0 && c.parameter == 0.)
+        && report
+            .contacts
+            .last()
+            .is_some_and(|c| c.piece + 1 == pieces.len() && c.parameter == 1.)
+    {
+        report.contacts.pop();
+    }
+    stopped(stop)?;
+    Ok(report)
 }
 
 fn intersection_pair(pairs: &mut usize, stop: Stop) -> R<()> {
@@ -2391,6 +3038,48 @@ mod native_closure_tests {
             Err(STOPPED.to_owned())
         );
     }
+
+    #[test]
+    fn cancel_after_planning_or_at_publication_preserves_native_body() {
+        use std::cell::Cell;
+        let sphere = sk::sphere(Vec3::ZERO, 5.).unwrap();
+        let cutter = sk::cylinder(Vec3::new(0., 0., -10.), Vec3::Z, 4.875, 20.).unwrap();
+        let raw = sk::boolean(&sphere, &cutter, sk::BoolOp::Cut)
+            .unwrap()
+            .unwrap();
+        let chord = tol::chord(raw.size());
+        let native = sk::encode_native_body(&raw).unwrap();
+        let reference = Cell::new(0usize);
+        let baseline = planned_native_boolean_preview(&raw, chord, &|| {
+            reference.set(reference.get() + 1);
+            false
+        })
+        .unwrap()
+        .expect("valid recovery control");
+        assert!(is_watertight(&baseline));
+        let audit = Cell::new(0usize);
+        let signed = crate::mesh_fabrication::signed_volume(&baseline, &|| {
+            audit.set(audit.get() + 1);
+            false
+        })
+        .unwrap();
+        assert!(signed > 0.);
+        // Count the final publication guard independently of the baseline's
+        // observed count, so deleting the guard cannot shift the test earlier.
+        let last = audit.get() + 9;
+        assert_eq!(reference.get(), last, "independently counted phase drift");
+        // Plan complete, evaluation complete, weld complete, audit entry, publication.
+        for phase in [3, 5, 6, 7, last] {
+            let seen = Cell::new(0usize);
+            let stopped = planned_native_boolean_preview(&raw, chord, &|| {
+                seen.set(seen.get() + 1);
+                seen.get() == phase
+            });
+            assert_eq!(seen.get(), phase);
+            assert_eq!(stopped.unwrap_err(), STOPPED);
+            assert_eq!(sk::encode_native_body(&raw).unwrap(), native);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2426,5 +3115,158 @@ mod exchange_budget_tests {
         assert_eq!(budget.triangles, limits::MAX_EXCHANGE_TRIANGLES);
         assert_eq!(budget.vertices, limits::MAX_EXCHANGE_VERTICES);
         assert!(budget.add(0, 0).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod intersection_local_refinement_tests {
+    use super::*;
+
+    fn make_curve(points: Vec<P3>) -> Curve {
+        curve_value(
+            CurveGeometry::nurbs(NurbsCurve::bezier(points).unwrap()),
+            &|| false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn shallow_curve_curve_crossing_keeps_the_middle_at_large_translations() {
+        let l = 2_f64.powi(18);
+        for origin in [0., 2_f64.powi(18)] {
+            for h in [2_f64.powi(-8), 2_f64.powi(-16), 2_f64.powi(-24)] {
+                let a = make_curve(vec![[origin, 0., 0.], [origin + l, 0., 0.]]);
+                let b = make_curve(vec![[origin, -h, 0.], [origin + l, h, 0.]]);
+                let expected = [origin + l * 0.5, 0., 0.];
+                for (x, y) in [(&a, &b), (&b, &a)] {
+                    let hits = curve_curve(x, y, &|| false).unwrap();
+                    assert_eq!(hits.len(), 1, "{hits:?}");
+                    assert!(dist(hits[0], expected) <= 1e-7, "{hits:?}");
+                }
+            }
+        }
+    }
+
+    fn quadratic(a: f64, b: f64, scale: f64, x0: f64, offset: f64) -> Curve {
+        make_curve(vec![
+            [x0, offset + scale * a * b, 0.],
+            [x0 + 0.5, offset + scale * (a * b - 0.5 * (a + b)), 0.],
+            [x0 + 1., offset + scale * (1. - a) * (1. - b), 0.],
+        ])
+    }
+
+    #[test]
+    fn native_plane_tangency_close_pair_and_overlap_are_distinct() {
+        let a = 0.375;
+        for scale in [2_f64.powi(-30), 1., 2_f64.powi(16)] {
+            let tangent = quadratic(a, a, scale, 0., 0.);
+            let hits =
+                curve_plane_contacts(&tangent, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                    .unwrap();
+            assert_eq!(hits.contacts.len(), 1, "{hits:?}");
+            assert!((hits.contacts[0].parameter - a).abs() <= 1e-9);
+            assert!(hits.overlap_pieces.is_empty());
+
+            let b = a + 2_f64.powi(-16);
+            let crossing = quadratic(a, b, scale, 0., 0.);
+            let hits =
+                curve_plane_contacts(&crossing, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                    .unwrap();
+            assert_eq!(hits.contacts.len(), 2, "{hits:?}");
+            for (contact, want) in hits.contacts.iter().zip([a, b]) {
+                assert!((contact.parameter - want).abs() < 1e-7, "{contact:?}");
+            }
+
+            let miss = quadratic(a, a, scale, 0., scale * 2_f64.powi(-20));
+            let hits = curve_plane_contacts(&miss, [0.; 3], [0., 1., 0.], scale * 1e-12, &|| false)
+                .unwrap();
+            assert!(hits.contacts.is_empty(), "{hits:?}");
+        }
+        let coincident = make_curve(vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]]);
+        let hits = curve_plane_contacts(&coincident, [0.; 3], [0., 1., 0.], 0., &|| false).unwrap();
+        assert!(hits.contacts.is_empty());
+        assert_eq!(hits.overlap_pieces, vec![0]);
+        assert!(curve_plane_contacts(&coincident, [0.; 3], [0.; 3], 0., &|| false).is_err());
+        assert!(curve_plane_contacts(&coincident, [0.; 3], [0., 1., 0.], 0., &|| true).is_err());
+    }
+
+    #[test]
+    fn rational_quarter_circle_plane_contact_and_reversal() {
+        let curve = NurbsCurve::new(
+            2,
+            vec![[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.],
+            vec![0., 0., 0., 1., 1., 1.],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs(curve);
+        let mut params = Vec::new();
+        for g in [geometry.clone(), geometry.reversed()] {
+            let c = curve_value(g, &|| false).unwrap();
+            let report =
+                curve_plane_contacts(&c, [0.5, 0., 0.], [1., 0., 0.], 1e-10, &|| false).unwrap();
+            assert_eq!(report.contacts.len(), 1, "{report:?}");
+            let hit = &report.contacts[0];
+            assert!((hit.point[0] - 0.5).abs() < 1e-10);
+            assert!((hit.point[1] - 0.75_f64.sqrt()).abs() < 1e-10);
+            params.push(hit.parameter);
+            let tangent =
+                curve_plane_contacts(&c, [1., 0., 0.], [1., 0., 0.], 1e-10, &|| false).unwrap();
+            assert_eq!(tangent.contacts.len(), 1, "{tangent:?}");
+            assert!(tangent.overlap_pieces.is_empty());
+        }
+        assert!((params[0] + params[1] - 1.).abs() < 1e-10);
+    }
+
+    fn analytic_campaign(count: usize) -> (usize, f64, usize) {
+        let mut seed = 0xa146_b95d_321f_10ab_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((seed >> 32) % 1023 + 1) as f64 / 1024.
+        };
+        let mut successes = 0;
+        let mut max_residual = 0_f64;
+        let mut work = 0;
+        for i in 0..count {
+            let r = next();
+            let s = next();
+            if r == s {
+                continue;
+            }
+            let (a, b) = (r.min(s), r.max(s));
+            let scale = 2_f64.powi((i % 37) as i32 - 20);
+            let x0 = if i % 2 == 0 { 0. } else { 2_f64.powi(18) };
+            let curve = quadratic(a, b, scale, x0, 0.);
+            let result =
+                curve_plane_contacts(&curve, [0.; 3], [0., 1., 0.], scale * 1e-10, &|| false)
+                    .unwrap();
+            assert_eq!(result.contacts.len(), 2, "roots {a}, {b}: {result:?}");
+            for (hit, want) in result.contacts.iter().zip([a, b]) {
+                assert!((hit.parameter - want).abs() < 1e-8, "{hit:?}");
+                assert!((hit.point[0] - x0 - want).abs() < 1e-7, "{hit:?}");
+                max_residual = max_residual.max(hit.residual);
+            }
+            work += result.evaluations;
+            successes += 1;
+        }
+        (successes, max_residual, work)
+    }
+
+    #[test]
+    fn native_plane_roots_match_seeded_analytic_quadratics() {
+        let (successes, _, _) = analytic_campaign(512);
+        assert!(successes >= 500);
+    }
+
+    /// cargo test --release --lib plane_intersection_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual timing in release mode"]
+    fn plane_intersection_benchmark() {
+        let start = std::time::Instant::now();
+        let (successes, max_residual, work) = analytic_campaign(4096);
+        eprintln!(
+            "successes={successes}, max residual={max_residual:e}, evaluations={work}, elapsed={:?}",
+            start.elapsed()
+        );
     }
 }

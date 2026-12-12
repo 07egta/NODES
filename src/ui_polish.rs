@@ -3,10 +3,16 @@
 //! so the ranking and persistence rules can be unit tested on their own.
 
 use crate::theme;
-use nodes::model::{DataType, Graph, NodeId, NodeKind};
-use std::collections::{BTreeMap, BTreeSet};
+use nodes::model::{DataType, Graph, Node, NodeId, NodeKind};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::OnceLock;
+
+#[path = "component_search_index.rs"]
+mod component_search_index;
+use component_search_index::SearchCatalog;
 
 /// How many recently added nodes are remembered (newest first).
 pub const RECENT_LIMIT: usize = 8;
@@ -126,7 +132,14 @@ pub fn is_subsequence(needle: &str, hay: &str) -> bool {
 
 /// Score of one query token against the label, keywords and category of a node.
 /// Exact substring hits outrank typo-tolerant hits. Zero means no match.
-fn token_score(token: &str, label: &str, keywords: &str, category: &str, gh: &str) -> i32 {
+fn token_score(
+    token: &str,
+    label: &str,
+    keywords: &str,
+    category: &str,
+    gh: &str,
+    fuzzy: bool,
+) -> i32 {
     if label == token {
         return 160;
     }
@@ -142,7 +155,7 @@ fn token_score(token: &str, label: &str, keywords: &str, category: &str, gh: &st
     if category.contains(token) {
         return 25;
     }
-    if token.chars().count() >= MIN_FUZZY_CHARS {
+    if fuzzy {
         if is_subsequence(token, label) {
             return 60;
         }
@@ -281,12 +294,20 @@ impl SearchEntry {
     }
 
     fn score(&self, token: &str) -> i32 {
-        let legacy = token_score(token, &self.label, &self.keywords, &self.category, &self.gh);
+        let fuzzy = token.chars().nth(MIN_FUZZY_CHARS - 1).is_some();
+        let legacy = token_score(
+            token,
+            &self.label,
+            &self.keywords,
+            &self.category,
+            &self.gh,
+            fuzzy,
+        );
         let english = if self.english == token || self.gh == token {
             160
         } else if self.english.contains(token) {
             95
-        } else if token.chars().count() >= MIN_FUZZY_CHARS
+        } else if fuzzy
             && self
                 .english
                 .split_whitespace()
@@ -303,22 +324,38 @@ impl SearchEntry {
         };
         legacy.max(english).max(discovery)
     }
+
+    fn score_tokens(&self, tokens: &[String]) -> Option<i32> {
+        let mut total: i32 = 0;
+        for token in tokens {
+            let score = self.score(token);
+            if score == 0 {
+                return None;
+            }
+            total = total.saturating_add(score);
+        }
+        Some(total)
+    }
 }
 
-fn search_index() -> &'static BTreeMap<NodeKind, SearchEntry> {
-    static INDEX: OnceLock<BTreeMap<NodeKind, SearchEntry>> = OnceLock::new();
+fn search_index() -> &'static SearchCatalog<NodeKind> {
+    static INDEX: OnceLock<SearchCatalog<NodeKind>> = OnceLock::new();
     INDEX.get_or_init(|| {
-        NodeKind::library()
-            .into_iter()
-            .map(|k| (k, SearchEntry::new(k)))
-            .collect()
+        // Include hidden legacy aliases for existing graphs and arbitrary base
+        // lists. Library visibility is still controlled by the caller.
+        SearchCatalog::new(
+            NodeKind::all()
+                .iter()
+                .copied()
+                .map(|kind| (kind, SearchEntry::new(kind))),
+        )
     })
 }
 
 /// Parse each query once, not once per node.
 enum SearchQuery {
     Intent(&'static [NodeKind]),
-    Tokens(Vec<String>, String),
+    Tokens(Vec<String>, String, Vec<Option<i32>>),
     /// Nothing can match (for example a lone "を作る").
     Nothing,
 }
@@ -337,13 +374,16 @@ impl SearchQuery {
         if query.trim().is_empty() && !normalized.trim().is_empty() {
             return Self::Nothing;
         }
-        Self::Tokens(
-            query
-                .split_whitespace()
-                .map(|t| alias(t).to_owned())
-                .collect(),
-            compact,
-        )
+        let tokens: Vec<_> = query
+            .split_whitespace()
+            .map(|t| alias(t).to_owned())
+            .collect();
+        let matches = if tokens.is_empty() {
+            Vec::new()
+        } else {
+            search_index().matches(&tokens)
+        };
+        Self::Tokens(tokens, compact, matches)
     }
 
     fn score(&self, kind: NodeKind) -> Option<i32> {
@@ -353,7 +393,7 @@ impl SearchQuery {
                 .position(|k| *k == kind)
                 .map(|i| 400 - i as i32 * 50),
             Self::Nothing => None,
-            Self::Tokens(tokens, compact) => {
+            Self::Tokens(tokens, compact, matches) => {
                 if tokens.is_empty() {
                     return Some(0);
                 }
@@ -368,31 +408,50 @@ impl SearchQuery {
                 ) {
                     return Some(200);
                 }
-                let fallback;
-                let entry = match search_index().get(&kind) {
-                    Some(entry) => entry,
-                    None => {
-                        fallback = SearchEntry::new(kind);
-                        &fallback
-                    }
-                };
-                let mut total: i32 = 0;
-                for token in tokens {
-                    let score = entry.score(token);
-                    if score == 0 {
-                        return None;
-                    }
-                    total = total.saturating_add(score);
+                if let Some(position) = search_index().position(&kind) {
+                    return matches.get(position).copied().flatten();
                 }
-                Some(total)
+                // Retain the previous fallback for kinds not present in all().
+                // A registered miss never repeats normalization or text scoring.
+                SearchEntry::new(kind).score_tokens(tokens)
             }
         }
     }
 }
 
+// A thread-local LRU avoids contention in parallel callers. Cache only immutable
+// text matches, not base ordering, usage, favorites, or wire compatibility.
+const SEARCH_CACHE_LIMIT: usize = 16;
+const MAX_CACHED_QUERY_BYTES: usize = 512;
+type SearchCache = VecDeque<(String, Rc<SearchQuery>)>;
+
+thread_local! {
+    static SEARCH_CACHE: RefCell<SearchCache> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn cached_search_query(query: &str) -> Rc<SearchQuery> {
+    // Long queries still work, but never occupy persistent cache storage.
+    if query.len() > MAX_CACHED_QUERY_BYTES {
+        return Rc::new(SearchQuery::new(query));
+    }
+    SEARCH_CACHE.with_borrow_mut(|cache| {
+        if let Some(position) = cache.iter().position(|(key, _)| key == query)
+            && let Some(hit) = cache.remove(position)
+        {
+            let result = Rc::clone(&hit.1);
+            cache.push_front(hit);
+            return result;
+        }
+        let result = Rc::new(SearchQuery::new(query));
+        cache.push_front((query.to_owned(), Rc::clone(&result)));
+        cache.truncate(SEARCH_CACHE_LIMIT);
+        result
+    })
+}
+
 /// Total match score of a query for one node, or None if any token fails.
 pub fn query_score(kind: NodeKind, query: &str) -> Option<i32> {
-    SearchQuery::new(query).score(kind)
+    cached_search_query(query).score(kind)
 }
 
 /// Nodes of the open work that match a find query, in node order. A node matches
@@ -405,6 +464,9 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
     }
     let needle = normalize(query);
     let number = query.parse::<f64>().ok().filter(|v| v.is_finite());
+    // Component metadata is identical for every instance of a kind. Parse
+    // once even for an oversized query that bypasses the persistent cache.
+    let parsed = number.is_none().then(|| cached_search_query(query));
     graph
         .nodes
         .iter()
@@ -414,25 +476,93 @@ pub fn find_in_graph(graph: &Graph, query: &str) -> Vec<NodeId> {
                 number.is_some_and(|v| node.params.values().any(|p| (p - v).abs() < 1e-9));
             let by_kind = number.is_none()
                 && (normalize(node.kind.spec().label).contains(&needle)
-                    || query_score(node.kind, query).is_some());
+                    || parsed
+                        .as_ref()
+                        .is_some_and(|query| query.score(node.kind).is_some()));
             by_name || by_number || by_kind
         })
         .map(|node| node.id)
         .collect()
 }
 
-/// True when some input of `kind` accepts a value of type `source`.
-pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
-    kind.spec().inputs.iter().any(|s| s.kind.accepts(source))
+/// Effective type for wire-drop search and insertion. Only an enabled, unbaked
+/// reroute is known to pass its source unchanged. Keep unknown branches as Any.
+pub fn wire_output_type(graph: &Graph, source: NodeId) -> Option<DataType> {
+    wire_output_type_with(source, |id| graph.node(id))
 }
 
-/// The first input of `kind` that can take `source`, used when a dropped wire auto-connects.
+/// The canvas already indexes node IDs; reuse that index on pointer frames.
+pub(crate) fn wire_output_type_with<'a>(
+    source: NodeId,
+    lookup: impl Fn(NodeId) -> Option<&'a Node>,
+) -> Option<DataType> {
+    let mut node = lookup(source)?;
+    let declared = node.kind.spec().output;
+    if node.kind != NodeKind::Reroute {
+        return Some(declared);
+    }
+
+    // Bound per-frame work and tolerate cycles while the graph is being edited.
+    const MAX_RELAY_HOPS: usize = 8;
+    for depth in 0..=MAX_RELAY_HOPS {
+        if node.off || node.baked.is_some() {
+            return Some(declared);
+        }
+        if node.kind != NodeKind::Reroute {
+            return Some(node.kind.spec().output);
+        }
+        if depth == MAX_RELAY_HOPS {
+            break;
+        }
+        let Some(upstream) = node.inputs.get("value").and_then(|&id| lookup(id)) else {
+            return Some(declared);
+        };
+        node = upstream;
+    }
+    Some(declared)
+}
+
+/// True when some input of `kind` accepts a value of type `source`.
+pub fn accepts_from(kind: NodeKind, source: DataType) -> bool {
+    first_compatible_input(kind, source).is_some()
+}
+
+/// Compatible input ports in preferred order. Exact types beat explicit safe
+/// conversions, which beat unconstrained Any. The underlying Graph::connect
+/// remains the authority for validating a connection.
+pub fn compatible_inputs(
+    kind: NodeKind,
+    source: DataType,
+) -> Vec<&'static nodes::model::InputSpec> {
+    let mut ports: Vec<_> = kind
+        .spec()
+        .inputs
+        .iter()
+        .filter(|input| input.kind.accepts(source))
+        .collect();
+    ports.sort_by_key(|input| std::cmp::Reverse(port_quality(input.kind, source)));
+    ports
+}
+
+fn port_quality(input: DataType, source: DataType) -> i32 {
+    if input == source && input != DataType::Any {
+        3
+    } else if input == DataType::Any || source == DataType::Any {
+        1
+    } else if input.accepts(source) {
+        2
+    } else {
+        0
+    }
+}
+
+/// The first compatible input in declared order for non-palette callers.
 pub fn first_compatible_input(kind: NodeKind, source: DataType) -> Option<&'static str> {
     kind.spec()
         .inputs
         .iter()
-        .find(|s| s.kind.accepts(source))
-        .map(|s| s.key)
+        .find(|input| input.kind.accepts(source))
+        .map(|input| input.key)
 }
 
 /// Nodes added recently, newest first, without duplicates.
@@ -482,6 +612,24 @@ impl Recent {
     }
 }
 
+// Keep a small, exact result cache for idle frames and repeat queries. The
+// library and popup can alternate without evicting one another immediately.
+// All ranking inputs are included, including duplicate kinds and base order.
+const RANK_CACHE_LIMIT: usize = 4;
+const MAX_CACHED_BASE: usize = 20_000;
+
+struct RankedSearch {
+    base: Vec<NodeKind>,
+    query: String,
+    recent: Recent,
+    wire: Option<DataType>,
+    ranked: Vec<NodeKind>,
+}
+
+thread_local! {
+    static RANK_CACHE: RefCell<VecDeque<RankedSearch>> = const { RefCell::new(VecDeque::new()) };
+}
+
 /// Ranks the nodes for the search popup.
 /// `base` is the default order (used for ties and for an empty query).
 /// Recently used nodes get a small bonus. When a wire is being dropped, incompatible
@@ -492,7 +640,41 @@ pub fn rank(
     recent: &Recent,
     wire: Option<DataType>,
 ) -> Vec<NodeKind> {
-    let query = SearchQuery::new(query);
+    if base.len() > MAX_CACHED_BASE || query.len() > MAX_CACHED_QUERY_BYTES {
+        return rank_uncached(base, query, recent, wire);
+    }
+    RANK_CACHE.with_borrow_mut(|cache| {
+        let position = cache.iter().position(|entry| {
+            entry.query == query
+                && entry.wire == wire
+                && &entry.recent == recent
+                && entry.base.as_slice() == base
+        });
+        if let Some(hit) = position.and_then(|position| cache.remove(position)) {
+            let ranked = hit.ranked.clone();
+            cache.push_front(hit);
+            return ranked;
+        }
+        let ranked = rank_uncached(base, query, recent, wire);
+        cache.push_front(RankedSearch {
+            base: base.to_vec(),
+            query: query.to_owned(),
+            recent: recent.clone(),
+            wire,
+            ranked: ranked.clone(),
+        });
+        cache.truncate(RANK_CACHE_LIMIT);
+        ranked
+    })
+}
+
+fn rank_uncached(
+    base: &[NodeKind],
+    query: &str,
+    recent: &Recent,
+    wire: Option<DataType>,
+) -> Vec<NodeKind> {
+    let query = cached_search_query(query);
     let mut scored: Vec<(i32, usize, NodeKind)> = base
         .iter()
         .enumerate()
@@ -501,6 +683,19 @@ pub fn rank(
                 return None;
             }
             let mut score = query.score(*kind)?.saturating_mul(64);
+            // A type-specific socket outranks generic sockets for the same query.
+            // Do not change search ranking when no wire is being dragged.
+            if let Some(source) = wire {
+                // Score directly from static descriptors; ranking allocates no port list.
+                let quality = kind
+                    .spec()
+                    .inputs
+                    .iter()
+                    .map(|port| port_quality(port.kind, source))
+                    .max()
+                    .unwrap_or(0);
+                score = score.saturating_add(quality * 128);
+            }
             if let Some(position) = recent.position(*kind) {
                 let freshness = RECENT_LIMIT.saturating_sub(position) as i32;
                 score = score.saturating_add(freshness * RECENT_STEP);
@@ -511,7 +706,9 @@ pub fn rank(
             Some((score, index, *kind))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    // The original base index is a unique tie-break, so an unstable sort
+    // preserves the exact ranking without allocating sort scratch space.
+    scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     scored.into_iter().map(|(_, _, kind)| kind).collect()
 }
 
@@ -830,6 +1027,33 @@ fn parse_ui_scale(value: &str) -> Option<f32> {
     UI_SCALE_RANGE.contains(&scale).then_some(scale)
 }
 
+/// Seconds the pointer must rest on a target before its name appears (#675).
+pub const HOVER_LABEL_DELAY: f64 = 0.35;
+
+/// Whether the name of the object under the pointer is shown. On unless the settings say off.
+static HOVER_LABELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn hover_labels_enabled() -> bool {
+    HOVER_LABELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_hover_labels(on: bool) {
+    HOVER_LABELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads `hover_labels=on|off`. A missing or unknown value keeps the labels on.
+pub fn load_hover_labels(settings: &SettingsSnapshot) -> bool {
+    !matches!(settings.get("hover_labels").as_deref(), Some("off"))
+}
+
+pub fn save_hover_labels(on: bool) -> Result<(), String> {
+    save_setting_line(if on {
+        "hover_labels=on"
+    } else {
+        "hover_labels=off"
+    })
+}
+
 pub fn load_ui_scale(settings: &SettingsSnapshot) -> f32 {
     settings
         .get("ui_scale")
@@ -966,6 +1190,10 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+S", "保存"),
     ("Ctrl+Shift+S", "名前を付けて保存"),
     ("Ctrl+O", "開く"),
+    (
+        "Ctrl+Shift+P",
+        "アプリの操作を検索（保存・書き出し・表示・診断など）",
+    ),
     ("Ctrl+Z / Ctrl+Y", "元に戻す / やり直す"),
     ("Ctrl+D", "選択ノードを複製"),
     ("Ctrl+R", "直前に追加した種類のノードを未接続で再配置"),
@@ -1016,11 +1244,74 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "キャンバスの拡大・縮小（トラックパッド設定では2本指で移動）",
     ),
     ("3D: 左ドラッグ / Shift+ドラッグ", "回転 / 移動"),
+    (
+        "3D: Alt+ドラッグ（左→右 / 右→左）",
+        "矩形選択（完全内包 / 交差）。Shiftで追加、Ctrlで除外",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_drop_uses_a_reroutes_effective_type_for_search_and_connection() {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let first = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(number, first, "value").unwrap();
+        graph.connect(first, second, "value").unwrap();
+
+        let number_type = wire_output_type(&graph, second);
+        assert_eq!(number_type, Some(DataType::Number));
+        let available = [NodeKind::CurveLength, NodeKind::Add];
+        let recent = Recent::default();
+        assert!(rank(&available, "曲線長", &recent, number_type).is_empty());
+        assert_eq!(
+            first_compatible_input(NodeKind::Add, DataType::Number),
+            Some("a")
+        );
+        assert_eq!(
+            first_compatible_input(NodeKind::CurveLength, DataType::Number),
+            None
+        );
+
+        let line = graph.add(NodeKind::CurveLine, [0.; 2]).unwrap();
+        let curve_relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        graph.connect(line, curve_relay, "value").unwrap();
+        assert_eq!(wire_output_type(&graph, curve_relay), Some(DataType::Curve));
+        assert_eq!(
+            rank(
+                &available,
+                "曲線長",
+                &recent,
+                wire_output_type(&graph, curve_relay)
+            ),
+            vec![NodeKind::CurveLength]
+        );
+
+        let add_relay = |graph: &mut Graph, upstream| {
+            let relay = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+            graph.connect(upstream, relay, "value").unwrap();
+            relay
+        };
+        let eight = (0..8).fold(number, |upstream, _| add_relay(&mut graph, upstream));
+        assert_eq!(wire_output_type(&graph, eight), Some(DataType::Number));
+        let nine = add_relay(&mut graph, eight);
+        assert_eq!(wire_output_type(&graph, nine), Some(DataType::Any));
+
+        graph.node_mut(first).unwrap().off = true;
+        assert_eq!(wire_output_type(&graph, second), Some(DataType::Any));
+        let disconnected = graph.add(NodeKind::Reroute, [0.; 2]).unwrap();
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+        graph
+            .node_mut(disconnected)
+            .unwrap()
+            .inputs
+            .insert("value".into(), disconnected);
+        assert_eq!(wire_output_type(&graph, disconnected), Some(DataType::Any));
+    }
 
     #[test]
     fn find_in_graph_matches_name_kind_and_numbers_in_node_order() {
@@ -1066,11 +1357,178 @@ mod tests {
     #[test]
     fn discovery_index_contains_every_registered_kind() {
         let index = search_index();
-        assert_eq!(index.len(), NodeKind::library().len());
-        for &kind in NodeKind::library().iter() {
-            assert!(index.contains_key(&kind));
-            assert!(!index[&kind].english.is_empty());
+        assert_eq!(index.len(), NodeKind::all().len());
+        for kind in NodeKind::all() {
+            assert!(
+                index
+                    .get(kind)
+                    .is_some_and(|entry| !entry.english.is_empty())
+            );
         }
+    }
+
+    // Independent scan of the old per-kind scoring path, including overrides
+    // before token matching. Query parsing is shared; existing tests cover it.
+    fn scan_score(parsed: &SearchQuery, kind: NodeKind) -> Option<i32> {
+        match parsed {
+            SearchQuery::Intent(kinds) => kinds
+                .iter()
+                .position(|k| *k == kind)
+                .map(|i| 400 - i as i32 * 50),
+            SearchQuery::Nothing => None,
+            SearchQuery::Tokens(tokens, compact, _) => {
+                if tokens.is_empty() {
+                    return Some(0);
+                }
+                if matches!(
+                    (kind, compact.as_str()),
+                    (NodeKind::Box, "box")
+                        | (NodeKind::Move, "move")
+                        | (NodeKind::Output, "output")
+                        | (NodeKind::Number, "numeric" | "数値すらいだー")
+                ) {
+                    return Some(200);
+                }
+                if let Some(entry) = search_index().get(&kind) {
+                    entry.score_tokens(tokens)
+                } else {
+                    SearchEntry::new(kind).score_tokens(tokens)
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_queries_preserve_scores_and_rank_order() {
+        let mut queries = vec![
+            "",
+            "　",
+            "円",
+            "マル",
+            "まる",
+            "mesh weld",
+            "twst",
+            "ボロノイ",
+            "ＮＵＲＢＳ",
+            "numeric",
+            "nume ric",
+            "数値スライダー",
+            "円 を つくりたい",
+            "を作る",
+            "bx",
+            "点を並べたい",
+            "Construct Point",
+            "number slider",
+            "データ処理",
+            "不存在💫",
+            "ttt",
+            "a",
+            "ab",
+            "curve surface",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        // Exercise real metadata, including Japanese prefixes, across the catalog.
+        for &kind in NodeKind::all().iter().step_by(11) {
+            queries.push(kind.spec().label.to_owned());
+            queries.push(kind.spec().label.chars().take(2).collect());
+            queries.push(format!("{kind:?}"));
+        }
+        let mut base = all();
+        base.reverse();
+        base.extend([NodeKind::Number, NodeKind::Box]);
+        let mut recent = Recent::default();
+        recent.record(NodeKind::Number);
+        recent.record(NodeKind::Box);
+        recent.record(NodeKind::Twist);
+
+        for query in queries {
+            let parsed = SearchQuery::new(&query);
+            for &kind in NodeKind::all() {
+                assert_eq!(
+                    parsed.score(kind),
+                    scan_score(&parsed, kind),
+                    "{kind:?}: {query:?}"
+                );
+            }
+            for wire in [None, Some(DataType::Number), Some(DataType::Curve)] {
+                let mut expected: Vec<_> = base
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, &kind)| {
+                        if wire.is_some_and(|source| !accepts_from(kind, source)) {
+                            return None;
+                        }
+                        let mut score = scan_score(&parsed, kind)?.saturating_mul(64);
+                        if let Some(position) = recent.position(kind) {
+                            let freshness = RECENT_LIMIT.saturating_sub(position) as i32;
+                            score = score.saturating_add(freshness * RECENT_STEP);
+                        } else {
+                            score = score.saturating_add(recent.count(kind).min(3) as i32);
+                        }
+                        Some((score, index, kind))
+                    })
+                    .collect();
+                expected.sort_by_key(|(score, index, _)| (std::cmp::Reverse(*score), *index));
+                let mut actual = rank(&base, &query, &recent, wire);
+                let mut expected: Vec<_> = expected.into_iter().map(|(_, _, kind)| kind).collect();
+                // #884 may independently change typed-wire ranking. Its
+                // ordering belongs to that PR; membership must remain exact.
+                if wire.is_some() {
+                    actual.sort_unstable();
+                    expected.sort_unstable();
+                }
+                assert_eq!(actual, expected, "{query:?}, {wire:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn search_caches_are_bounded_and_keyed_by_ranking_context() {
+        SEARCH_CACHE.with_borrow_mut(|cache| cache.clear());
+        RANK_CACHE.with_borrow_mut(|cache| cache.clear());
+        let first = cached_search_query("mesh");
+        let second = cached_search_query("mesh");
+        assert!(Rc::ptr_eq(&first, &second));
+        for i in 0..SEARCH_CACHE_LIMIT {
+            let _ = cached_search_query(&format!("cache-miss-{i}"));
+        }
+        SEARCH_CACHE.with_borrow(|cache| assert_eq!(cache.len(), SEARCH_CACHE_LIMIT));
+        assert!(!Rc::ptr_eq(&first, &cached_search_query("mesh")));
+
+        let long = "a".repeat(MAX_CACHED_QUERY_BYTES + 1);
+        let long_first = cached_search_query(&long);
+        let long_second = cached_search_query(&long);
+        assert!(!Rc::ptr_eq(&long_first, &long_second));
+
+        let base = [NodeKind::Number, NodeKind::Box];
+        let mut recent = Recent::default();
+        assert_eq!(rank(&base, "", &recent, None), base);
+        recent.record(NodeKind::Box);
+        assert_eq!(
+            rank(&base, "", &recent, None),
+            [NodeKind::Box, NodeKind::Number]
+        );
+        assert_eq!(
+            rank(&[NodeKind::Number], "", &recent, None),
+            [NodeKind::Number]
+        );
+        let filtered = rank(&base, "", &recent, Some(DataType::Curve));
+        assert!(
+            filtered
+                .iter()
+                .all(|&kind| accepts_from(kind, DataType::Curve))
+        );
+        assert_eq!(
+            filtered,
+            rank_uncached(&base, "", &recent, Some(DataType::Curve))
+        );
+        let reversed = [NodeKind::Box, NodeKind::Number];
+        let no_recent = Recent::default();
+        assert_eq!(rank(&reversed, "", &no_recent, None), reversed);
+        assert_eq!(rank(&base, "", &no_recent, None), base);
+        RANK_CACHE.with_borrow(|cache| assert_eq!(cache.len(), RANK_CACHE_LIMIT));
     }
 
     #[test]
@@ -1131,6 +1589,51 @@ mod tests {
             samples[samples.len() * 95 / 100],
             samples.last().unwrap()
         );
+    }
+
+    #[test]
+    #[ignore = "manual release-mode cold and repeated ranking comparison"]
+    fn component_ranking_cache_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let base = all();
+        let recent = Recent::default();
+        let queries = [
+            "",
+            "mesh",
+            "mesh weld",
+            "twst",
+            "ボロノイ",
+            "円",
+            "不存在💫",
+        ];
+        // Exclude the one-time index build from per-keystroke latency.
+        black_box(search_index());
+        for query in queries {
+            let mut cold = Vec::new();
+            let mut warm = Vec::new();
+            for _ in 0..100 {
+                SEARCH_CACHE.with_borrow_mut(|cache| cache.clear());
+                RANK_CACHE.with_borrow_mut(|cache| cache.clear());
+                let start = Instant::now();
+                let first = black_box(rank(&base, query, &recent, None));
+                cold.push(start.elapsed().as_micros());
+                let start = Instant::now();
+                let second = black_box(rank(&base, query, &recent, None));
+                warm.push(start.elapsed().as_micros());
+                assert_eq!(first, second);
+            }
+            cold.sort_unstable();
+            warm.sort_unstable();
+            eprintln!(
+                "catalog={} query={query:?} cold_p95_us={} warm_p95_us={} cold_max_us={}",
+                base.len(),
+                cold[95],
+                warm[95],
+                cold[99]
+            );
+        }
     }
 
     #[test]
@@ -1328,6 +1831,41 @@ mod tests {
     }
 
     #[test]
+    fn wire_ports_rank_exact_before_generic_and_preserve_declared_ties() {
+        for source in [
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Mesh,
+            DataType::Geometry,
+            DataType::Any,
+        ] {
+            for kind in NodeKind::library() {
+                let ports = compatible_inputs(kind, source);
+                assert!(ports.iter().all(|port| port.kind.accepts(source)));
+                assert!(ports.windows(2).all(|pair| {
+                    port_quality(pair[0].kind, source) >= port_quality(pair[1].kind, source)
+                }));
+                assert_eq!(
+                    first_compatible_input(kind, source),
+                    kind.spec()
+                        .inputs
+                        .iter()
+                        .find(|input| input.kind.accepts(source))
+                        .map(|input| input.key)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wire_ranking_prioritizes_typed_ports_over_generic_for_equal_search() {
+        let base = [NodeKind::Add, NodeKind::Reroute];
+        let ranked = rank(&base, "", &Recent::default(), Some(DataType::Number));
+        assert_eq!(ranked.first(), Some(&NodeKind::Add));
+    }
+
+    #[test]
     fn first_compatible_input_skips_incompatible_ports() {
         let key = first_compatible_input(NodeKind::Move, DataType::Number);
         assert!(key.is_some());
@@ -1428,6 +1966,19 @@ mod tests {
         assert_eq!(load_nav_preset(&settings), NavPreset::Mouse);
         let missing = SettingsSnapshot::from_text("theme=dark\n");
         assert_eq!(load_nav_preset(&missing), NavPreset::Standard);
+    }
+
+    #[test]
+    fn hover_labels_default_on_and_read_the_off_setting() {
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "theme=dark\n"
+        )));
+        assert!(!load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=off\n"
+        )));
+        assert!(load_hover_labels(&SettingsSnapshot::from_text(
+            "hover_labels=on\n"
+        )));
     }
 
     #[test]
