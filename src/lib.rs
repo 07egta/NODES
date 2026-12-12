@@ -4,6 +4,7 @@ pub mod baked;
 mod bio_patterns;
 mod biomorph;
 pub mod brep_edit_nodes;
+pub mod cad_scene;
 pub mod cad_command;
 pub mod cluster;
 pub mod cluster_reuse;
@@ -15,6 +16,8 @@ pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
 pub mod diagnostics;
+pub mod direct_creation;
+pub mod direct_creation_input;
 pub mod drafting;
 pub mod engine;
 pub mod export_3dm;
@@ -112,6 +115,7 @@ pub mod surface_development;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
+pub mod work_plane;
 pub mod xpbd;
 
 pub mod svg_io;

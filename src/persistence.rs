@@ -41,6 +41,12 @@ pub struct Project {
     /// unsavable. Files without this field load with an empty list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<NodeId>,
+    /// Independent document-local CAD objects, separate from graph preview.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cad_scene::CadScene::is_pristine"
+    )]
+    pub cad_scene: crate::cad_scene::CadScene,
 }
 
 fn default_zoom() -> f32 {
@@ -56,6 +62,7 @@ impl Project {
             pan: [32.0, 100.0],
             zoom: 1.0,
             controls: Vec::new(),
+            cad_scene: crate::cad_scene::CadScene::default(),
         }
     }
 
@@ -123,6 +130,7 @@ impl Project {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
         self.graph.validate_with_cancel(cancel)?;
+        self.cad_scene.validate(&self.graph, cancel)
         // Cluster validation checks its topology and exposed ports but does not
         // validate embedded fixed values or annotations. Do not call full
         // Graph::validate on a definition: its nested cluster references are
@@ -236,6 +244,17 @@ impl<W: Write> Write for ProjectWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Check the existing pretty-printed project size without allocating a copy.
+/// The caller has already validated the candidate document.
+pub(crate) fn check_encoded_size(project: &Project) -> Result<(), String> {
+    let mut writer = ProjectWriter {
+        inner: std::io::sink(),
+        remaining: MAX_PROJECT_BYTES,
+    };
+    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())
 }
 
 /// Encode the same bounded ordinary v1 bytes as manual save, for a caller
@@ -590,6 +609,72 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
+/// Call checkpoint immediately before an actual document edit.
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+}
+
+impl History {
+    pub fn checkpoint(&mut self, project: &Project) {
+        self.store_checkpoint(Cow::Borrowed(project));
+    }
+
+    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
+    pub fn checkpoint_owned(&mut self, project: Project) {
+        self.store_checkpoint(Cow::Owned(project));
+    }
+
+    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
+        if self.undo.last().is_none_or(|previous| {
+            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
+        }) {
+            self.undo.push(project.into_owned());
+            if self.undo.len() > HISTORY_LIMIT {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self, project: &mut Project) -> bool {
+        self.undo_replacing(project).is_some()
+    }
+
+    /// Returns the replaced project from the redo stack without cloning it.
+    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
+        let mut previous = self.undo.pop()?;
+        previous
+            .cad_scene
+            .preserve_id_high_water(&project.cad_scene);
+        self.redo.push(std::mem::replace(project, previous));
+        self.redo.last()
+    }
+
+    pub fn redo(&mut self, project: &mut Project) -> bool {
+        self.redo_replacing(project).is_some()
+    }
+
+    /// Returns the replaced project from the undo stack without cloning it.
+    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
+        let mut next = self.redo.pop()?;
+        next.cad_scene.preserve_id_high_water(&project.cad_scene);
+        self.undo.push(std::mem::replace(project, next));
+        self.undo.last()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+}
 mod history;
 pub use history::{History, same_history_document};
 

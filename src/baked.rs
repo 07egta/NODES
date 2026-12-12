@@ -292,7 +292,7 @@ fn size_error(bytes: usize) -> String {
 }
 
 /// Encodes a tree as the stored JSON. Returns the JSON and its serialized size in bytes.
-fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
+pub(crate) fn encode_data(tree: &Tree) -> Result<(serde_json::Value, usize), String> {
     // Refuse invalid snapshots before encoding or cutting the node's wires.
     crate::data_tree::validate_topology(tree)?;
     let mut branches = Vec::with_capacity(tree.branches.len());

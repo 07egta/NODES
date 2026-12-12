@@ -28,6 +28,7 @@ struct QueryKey {
     settings: SnapSettings,
     reference: Option<V3>,
     grid: Option<GridSnap>,
+    grid_points: Vec<V3>,
 }
 
 pub(super) struct SnapFrame<'a> {
@@ -37,12 +38,24 @@ pub(super) struct SnapFrame<'a> {
     pub camera: Camera,
     pub cursor: Pos2,
     pub grid: Option<GridSnap>,
+    pub grid_points: Vec<V3>,
 }
 
 impl ViewportSnap {
     /// Ctrl temporarily bypasses the hint, without changing persistent settings.
     pub fn enabled_for(&self, ctrl: bool) -> bool {
         self.settings.enabled && !ctrl
+    }
+
+    pub(super) fn grid_mode(&self) -> Option<bool> {
+        self.settings
+            .enabled
+            .then(|| self.settings.mode(SnapKind::Grid))
+    }
+
+    #[cfg(test)]
+    pub(super) fn enable_for_test(&mut self) {
+        self.settings.enabled = true;
     }
 
     pub fn status(&self, ctrl: bool) -> &'static str {
@@ -119,6 +132,7 @@ impl ViewportSnap {
             settings: self.settings.clone(),
             reference: self.reference_enabled.then_some(self.reference),
             grid: frame.grid,
+            grid_points: frame.grid_points,
         };
         if let Some((previous, hit)) = &self.last
             && *previous == key
@@ -135,12 +149,13 @@ impl ViewportSnap {
             scale: camera.scale,
             perspective: camera.perspective.then_some(camera.distance),
         };
-        let hit = self.index.as_ref()?.1.query(
+        let hit = self.index.as_ref()?.1.query_with_grid_candidates(
             view,
             &key.settings,
             [f64::from(key.cursor.x), f64::from(key.cursor.y)],
             key.reference,
             key.grid,
+            &key.grid_points,
         );
         self.last = Some((key, hit));
         hit
@@ -355,41 +370,20 @@ fn add_polyline_features(out: &mut Vec<SnapPrimitive>, owner: u64, points: &[V3]
     }
 }
 
-/// Match the already drawn XY grid, including the build-plate offset and cap.
-pub(super) fn grid_for(viewport: &Viewport, camera: Camera) -> Option<GridSnap> {
+/// Build-plate grid only. Ordinary grid candidates use GridSettings' shared plane.
+pub(super) fn printer_grid_for(viewport: &Viewport) -> Option<GridSnap> {
     if !viewport.show_grid {
         return None;
     }
-    if let Some(bed) = viewport.bed_plan() {
-        let x0 = bed.center[0] - bed.volume[0] * 0.5;
-        let y0 = bed.center[1] - bed.volume[1] * 0.5;
-        let nx = (bed.volume[0] / BED_GRID_MM).floor().min(200.0);
-        let ny = (bed.volume[1] / BED_GRID_MM).floor().min(200.0);
-        return Some(GridSnap {
-            origin: [x0, y0, bed.ground],
-            step: BED_GRID_MM,
-            extent: Some([[x0, y0], [x0 + nx * BED_GRID_MM, y0 + ny * BED_GRID_MM]]),
-        });
-    }
-    let desired = (viewport.span / 13.0).max(1e-9);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    let fraction = desired / power;
-    let step = power
-        * if fraction < 2.0 {
-            1.0
-        } else if fraction < 5.0 {
-            2.0
-        } else {
-            5.0
-        };
-    let x = (camera.target[0] / step).round() * step;
-    let y = (camera.target[1] / step).round() * step;
-    let z = viewport.scene.bounds.map_or(0.0, |b| b.min[2].min(0.0));
-    let radius = 26.0 * step;
+    let bed = viewport.bed_plan()?;
+    let x0 = bed.center[0] - bed.volume[0] * 0.5;
+    let y0 = bed.center[1] - bed.volume[1] * 0.5;
+    let nx = (bed.volume[0] / BED_GRID_MM).floor().min(200.0);
+    let ny = (bed.volume[1] / BED_GRID_MM).floor().min(200.0);
     Some(GridSnap {
-        origin: [x, y, z],
-        step,
-        extent: Some([[x - radius, y - radius], [x + radius, y + radius]]),
+        origin: [x0, y0, bed.ground],
+        step: BED_GRID_MM,
+        extent: Some([[x0, y0], [x0 + nx * BED_GRID_MM, y0 + ny * BED_GRID_MM]]),
     })
 }
 
