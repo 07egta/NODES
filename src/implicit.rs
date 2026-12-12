@@ -1,10 +1,12 @@
 //! Independent, bounded implicit geometry. Scalar fields use negative-inside
-//! semantics; only primitive sphere/box functions are exact signed distances.
+//! semantics; the basic primitive functions are exact signed distances for valid dimensions.
 //! TPMS, smooth blends, metaballs and noise are level-set approximations.
 use crate::engine::{as_mesh, num};
 use crate::model::{DataType, InputSpec, Mesh, NodeKind as K, NodeSpec, Value, i, n};
 use crate::nodes_shape::{EMPTY_SCALAR_BOUNDARY, mesh_scalar_field};
 use std::f64::consts::TAU;
+
+pub mod shrink_wrap;
 
 pub const DEFAULT_FORMULA: &str = "sqrt(x*x+y*y+z*z)-w";
 const EXTENT: InputSpec = n("extent", "立方体の半幅 (mm)", 32., 0.1, 1000., 1.);
@@ -289,6 +291,61 @@ pub fn box_sdf(p: [f64; 3], half: [f64; 3]) -> f64 {
     let q: [f64; 3] = std::array::from_fn(|a| p[a].abs() - half[a]);
     let outside = q[0].max(0.).hypot(q[1].max(0.)).hypot(q[2].max(0.));
     outside + q[0].max(q[1]).max(q[2]).min(0.)
+}
+
+/// Exact distance to a capped cylinder centred at the origin, with axis Z.
+/// `half_height` measures the distance from the centre to either planar cap.
+/// Negative inside, positive outside, in the same units as the input.
+/// Non-finite coordinates or non-positive/non-finite dimensions return NaN.
+pub fn cylinder_sdf(p: [f64; 3], radius: f64, half_height: f64) -> f64 {
+    if !p.iter().all(|v| v.is_finite())
+        || !radius.is_finite()
+        || radius <= 0.
+        || !half_height.is_finite()
+        || half_height <= 0.
+    {
+        return f64::NAN;
+    }
+    let radial = p[0].hypot(p[1]) - radius;
+    let axial = p[2].abs() - half_height;
+    radial.max(0.).hypot(axial.max(0.)) + radial.max(axial).min(0.)
+}
+
+/// Exact distance to a ring torus centred at the origin, with axis Z.
+/// The major radius is the distance to the tube centreline in the XY plane.
+/// Negative inside, positive outside, in the same units as the input.
+/// Requires finite coordinates and `major_radius > minor_radius > 0`;
+/// invalid input (including horn and spindle tori) returns NaN.
+pub fn torus_sdf(p: [f64; 3], major_radius: f64, minor_radius: f64) -> f64 {
+    if !p.iter().all(|v| v.is_finite())
+        || !major_radius.is_finite()
+        || !minor_radius.is_finite()
+        || minor_radius <= 0.
+        || major_radius <= minor_radius
+    {
+        return f64::NAN;
+    }
+    let radial = p[0].hypot(p[1]) - major_radius;
+    radial.hypot(p[2]) - minor_radius
+}
+
+/// Exact distance to the capsule around the Z-axis segment
+/// from `-half_segment` to `+half_segment`, with hemispherical ends.
+/// A zero-length segment is a sphere. Total height is twice the sum of
+/// the segment half-length and radius. Negative inside, positive outside.
+/// Non-finite coordinates, non-positive/non-finite radius or negative/
+/// non-finite segment half-length return NaN.
+pub fn capsule_sdf(p: [f64; 3], radius: f64, half_segment: f64) -> f64 {
+    if !p.iter().all(|v| v.is_finite())
+        || !radius.is_finite()
+        || radius <= 0.
+        || !half_segment.is_finite()
+        || half_segment < 0.
+    {
+        return f64::NAN;
+    }
+    let axial = (p[2].abs() - half_segment).max(0.);
+    p[0].hypot(p[1]).hypot(axial) - radius
 }
 
 /// Polynomial smooth minimum; k=0 is a sharp Boolean.

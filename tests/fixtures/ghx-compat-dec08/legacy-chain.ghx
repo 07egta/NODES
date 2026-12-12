@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Original synthetic NODES fixture; not a GH_IO export. -->
+<Archive name="Root">
+  <chunks count="1">
+    <chunk name="Definition">
+      <items count="0"></items>
+      <chunks count="1">
+        <chunk name="DefinitionProperties">
+          <items count="0"></items>
+          <chunks count="1">
+            <chunk name="DefinitionObjects">
+              <items count="1">
+                <item name="ObjectCount">6</item>
+              </items>
+              <chunks count="6">
+                <chunk name="Object" index="5">
+                  <items count="2">
+                    <item name="GUID">3581f42a-9592-4549-bd6b-1c0fc39d067b</item>
+                    <item name="Name">Construct Point</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="2">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000006</item>
+                        <item name="Name">Construct Point</item>
+                      </items>
+                      <chunks count="5">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>510</X><Y>120</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="2">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000003f</item>
+                            <item name="Name">Z</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000002</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="1">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000003e</item>
+                            <item name="Name">Y</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000001</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="0">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000003d</item>
+                            <item name="Name">X</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000034</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_output" index="0">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000040</item>
+                            <item name="Name">Result</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+                <chunk name="Object" index="2">
+                  <items count="2">
+                    <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                    <item name="Name">Number Slider</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="4">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000003</item>
+                        <item name="Name">Number Slider</item>
+                        <item name="NickName">Factor</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="2">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>10</X><Y>180</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="Slider">
+                          <items count="3">
+                            <item name="Min">-8</item>
+                            <item name="Max">8</item>
+                            <item name="Value">3</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+                <chunk name="Object" index="4">
+                  <items count="2">
+                    <item name="GUID">b8963bb1-aa57-476e-a20e-ed6cf635a49c</item>
+                    <item name="Name">Multiplication</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="2">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000005</item>
+                        <item name="Name">Multiplication</item>
+                      </items>
+                      <chunks count="4">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>440</X><Y>120</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="1">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000033</item>
+                            <item name="Name">B</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000003</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="0">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000032</item>
+                            <item name="Name">A</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-00000000002a</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_output" index="0">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000034</item>
+                            <item name="Name">Result</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+                <chunk name="Object" index="0">
+                  <items count="2">
+                    <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                    <item name="Name">Number Slider</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="4">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000001</item>
+                        <item name="Name">Number Slider</item>
+                        <item name="NickName">Negative</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="2">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>10</X><Y>40</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="Slider">
+                          <items count="5">
+                            <item name="Min">-8</item>
+                            <item name="Max">8</item>
+                            <item name="Value">-2.5</item>
+                            <item name="Digits">2</item>
+                            <item name="Interval">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+                <chunk name="Object" index="3">
+                  <items count="2">
+                    <item name="GUID">2c56ab33-c7cc-4129-886c-d5856b714010</item>
+                    <item name="Name">Subtraction</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="3">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000004</item>
+                        <item name="Name">Subtraction</item>
+                        <item name="Hidden">true</item>
+                      </items>
+                      <chunks count="4">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>370</X><Y>120</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="1">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000029</item>
+                            <item name="Name">B</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000001</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_input" index="0">
+                          <items count="4">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000028</item>
+                            <item name="Name">A</item>
+                            <item name="SourceCount">1</item>
+                            <item name="Source" index="0">d08c0000-0000-4000-8000-000000000002</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="param_output" index="0">
+                          <items count="3">
+                            <item name="InstanceGuid">d08c0000-0000-4000-8000-00000000002a</item>
+                            <item name="Name">Result</item>
+                            <item name="SourceCount">0</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+                <chunk name="Object" index="1">
+                  <items count="2">
+                    <item name="GUID">57da07bd-ecab-415d-9d86-af36d7073abc</item>
+                    <item name="Name">Number Slider</item>
+                  </items>
+                  <chunks count="1">
+                    <chunk name="Container">
+                      <items count="4">
+                        <item name="InstanceGuid">d08c0000-0000-4000-8000-000000000002</item>
+                        <item name="Name">Number Slider</item>
+                        <item name="NickName">Positive</item>
+                        <item name="SourceCount">0</item>
+                      </items>
+                      <chunks count="2">
+                        <chunk name="Attributes">
+                          <items count="1">
+                            <item name="Pivot"><X>10</X><Y>110</Y></item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                        <chunk name="Slider">
+                          <items count="3">
+                            <item name="Min">-8</item>
+                            <item name="Max">8</item>
+                            <item name="Value">4</item>
+                          </items>
+                          <chunks count="0"></chunks>
+                        </chunk>
+                      </chunks>
+                    </chunk>
+                  </chunks>
+                </chunk>
+              </chunks>
+            </chunk>
+          </chunks>
+        </chunk>
+      </chunks>
+    </chunk>
+  </chunks>
+</Archive>
