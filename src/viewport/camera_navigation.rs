@@ -450,7 +450,10 @@ mod tests {
             (huge.as_slice(), [0.0; 3]),
             (nearby.as_slice(), [22.0, 33.0, 44.0]),
             (distant.as_slice(), [-1.5e13, 0.5e13, 1.5e13]),
-            (translated.as_slice(), [1.0e9 + 2.0, 2.0e9 + 3.0, -3.0e9 + 4.0]),
+            (
+                translated.as_slice(),
+                [1.0e9 + 2.0, 2.0e9 + 3.0, -3.0e9 + 4.0],
+            ),
         ] {
             for orthographic in [true, false] {
                 for name in ["front", "right", "top", "iso"] {
