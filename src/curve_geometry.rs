@@ -1978,8 +1978,26 @@ impl LengthTable {
             if leaf.len == 0. {
                 return Ok(leaf.lo);
             }
-            let f = (target / leaf.len).clamp(0., 1.);
-            let t = f * w0 / ((1. - f) * w1 + f * w0);
+            // The rational linear inverse is a ratio of weighted distances.
+            // Computing 1 - (target / len) loses the small remaining distance
+            // near the endpoint, and the weight ratio can amplify that error.
+            let distance = target.clamp(0., leaf.len);
+            let remaining = leaf.len - distance;
+            // Scale tiny distances before multiplying by weights; the common
+            // power of two preserves their ratio without overflowing.
+            let scale = if leaf.len < 1. { 2_f64.powi(512) } else { 1. };
+            let weight_scale = w0.max(w1);
+            let a = (distance * scale) * (w0 / weight_scale);
+            let b = (remaining * scale) * (w1 / weight_scale);
+            // Divide by the larger term rather than adding large distances.
+            // Form the smaller endpoint complement before subtracting from 1.
+            let t = if a <= b {
+                let ratio = a / b;
+                ratio / (1. + ratio)
+            } else {
+                let ratio = b / a;
+                1. - ratio / (1. + ratio)
+            };
             return Ok((leaf.hi - leaf.lo)
                 .mul_add(t, leaf.lo)
                 .clamp(leaf.lo, leaf.hi));
