@@ -239,12 +239,16 @@ fn item_values(
             let Value::Surface(surface) = args[0] else {
                 return Err("曲面を接続してください。".into());
             };
-            let sample = surface
-                .geometry()
-                .evaluate(args[1].number()?, args[2].number()?)?;
+            let geometry = surface.geometry();
+            let (u, v) = (args[1].number()?, args[2].number()?);
+            let sample = geometry.evaluate(u, v)?;
+            // Analytic sphere normals remain defined at the UV poles even
+            // when the U derivative vanishes. Keep generic singularities
+            // as errors by delegating to the existing surface normal API.
+            let normal = sample.normal().or_else(|_| geometry.normal(u, v))?;
             Ok(single([
                 Value::Point(sample.point),
-                Value::Point(sample.normal()?),
+                Value::Point(normal),
                 Value::Point(sample.du),
                 Value::Point(sample.dv),
             ]))
