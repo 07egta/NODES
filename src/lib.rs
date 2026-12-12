@@ -130,4 +130,5 @@ pub mod pcb_enclosure;
 pub mod robot_clearance;
 pub mod xpbd;
 
+pub mod scan_registration;
 pub mod svg_io;
