@@ -1522,11 +1522,34 @@ impl Viewport {
         if cage_used {
             return None;
         }
-        if response.clicked()
-            && !response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            return self.pick(p);
+        if response.clicked() && !response.double_clicked() {
+            // A later move in the same frame isn't where the user picked.
+            let release = if response.clicked_by(PointerButton::Primary) {
+                let to_local = ui.ctx().layer_transform_from_global(response.layer_id);
+                ui.input(|input| {
+                    let mut releases = input.events.iter().filter_map(|event| match event {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } => Some(*pos),
+                        _ => None,
+                    });
+                    let pos = releases.next()?;
+                    // egui reports a click for the frame, not which raw release
+                    // qualified. Multiple releases can include a later drag.
+                    releases
+                        .next()
+                        .is_none()
+                        .then(|| to_local.map_or(pos, |transform| transform * pos))
+                })
+            } else {
+                None
+            };
+            if let Some(p) = release.or_else(|| response.interact_pointer_pos()) {
+                return self.pick(p);
+            }
         }
         None
     }
@@ -4139,6 +4162,112 @@ mod rendering_tests {
             command: true,
             ..Default::default()
         }
+    }
+
+    fn viewport_point_click(
+        tail: impl FnOnce(Pos2, Pos2) -> Vec<egui::Event>,
+        click: u64,
+    ) -> Option<u64> {
+        let ctx = egui::Context::default();
+        let mut v = Viewport::default();
+        v.set_view("top");
+        let items = Arc::new(vec![
+            PreviewItem {
+                node_id: 17,
+                tree: Tree::single(Value::Point([-30., 0., 0.])),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 29,
+                tree: Tree::single(Value::Point([30., 0., 0.])),
+                selected: false,
+            },
+        ]);
+        let frame = |v: &mut Viewport, events: Vec<egui::Event>| {
+            let mut selected = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720., 460.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        selected = v.show_shared(ui, &items);
+                    });
+                },
+            );
+            selected
+        };
+        frame(&mut v, vec![]);
+        frame(&mut v, vec![]);
+        let points = &v.projected.as_ref().unwrap().points;
+        let start = points.iter().find(|p| p.node_id == click).unwrap().p;
+        let other = points.iter().find(|p| p.node_id != click).unwrap().p;
+        assert!(start.distance(other) > 20.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: start,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut v, vec![egui::Event::PointerMoved(start)]);
+        frame(&mut v, vec![button(true)]);
+        let mut events = vec![button(false)];
+        events.extend(tail(start, other));
+        frame(&mut v, events)
+    }
+
+    #[test]
+    fn viewport_selects_clicked_node_not_another_point_under_queued_motion() {
+        assert_eq!(
+            viewport_point_click(|_, other| vec![egui::Event::PointerMoved(other)], 17),
+            Some(17)
+        );
+    }
+
+    #[test]
+    fn viewport_click_before_pointer_moves_into_blank_space_is_not_lost() {
+        assert_eq!(
+            viewport_point_click(
+                |_, other| vec![egui::Event::PointerMoved(other + Vec2::new(0., 60.))],
+                29
+            ),
+            Some(29)
+        );
+    }
+
+    #[test]
+    fn viewport_unbatched_point_click_still_selects_normally() {
+        assert_eq!(viewport_point_click(|_, _| Vec::new(), 29), Some(29));
+    }
+
+    #[test]
+    fn viewport_ambiguous_batch_does_not_use_a_later_nonclick_release() {
+        let selected = viewport_point_click(
+            |start, other| {
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                // The first release qualifies as a click. A second primary gesture
+                // moves too far to be a click, and then the pointer returns to start.
+                vec![
+                    button(start, true),
+                    egui::Event::PointerMoved(other),
+                    button(other, false),
+                    egui::Event::PointerMoved(start),
+                ]
+            },
+            17,
+        );
+        assert_eq!(
+            selected,
+            Some(17),
+            "ambiguous releases must use egui's existing pick fallback"
+        );
     }
 
     #[test]
