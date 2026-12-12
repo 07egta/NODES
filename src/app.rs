@@ -902,7 +902,22 @@ impl NodesApp {
         }
     }
 
+    // A confirmation or Save As picker owns its original departure. In
+    // particular, an OS close or file drop must not install a second action
+    // behind that modal (which could later discard a different document).
+    fn departure_modal_active(&self) -> bool {
+        self.confirm_action.is_some()
+            || self.after_save.is_some()
+            || self
+                .file_picker
+                .as_ref()
+                .is_some_and(|picker| picker.task == FileTask::Save)
+    }
+
     fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.departure_modal_active() {
+            return;
+        }
         self.apply_departing_gcode_drafts(ctx);
         if self.dirty {
             self.confirm_action = Some(action);
@@ -996,6 +1011,9 @@ impl NodesApp {
         self.import_target = None;
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
+        if self.departure_modal_active() {
+            return;
+        }
         self.file_picker = Some(FilePicker::new(
             FileTask::Open,
             self.start_directory(),
@@ -4844,6 +4862,7 @@ impl eframe::App for NodesApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let departure_modal_at_start = self.departure_modal_active();
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
             .allow_keyboard_zoom_once(!ctx.wants_keyboard_input() && !self.cad_commands.is_open());
@@ -5103,17 +5122,6 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            if self.dirty {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_action = Some(PendingAction::Exit);
-            }
-        }
-        self.save_recovery();
-        if let Some(remaining) = recovery_wake_delay(self.dirty, self.last_autosave.elapsed()) {
-            ctx.request_repaint_after(remaining);
-        }
         // Schedule after all edit, undo, document replacement and close paths.
         // An edit in this frame must not wait for another input event.
         if let Some(remaining) = compute_wake_delay(
@@ -5148,6 +5156,28 @@ impl eframe::App for NodesApp {
                             }));
                         });
                 });
+            ctx.request_repaint_after(remaining);
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && (departure_modal_at_start || self.departure_modal_active())
+        {
+            // Even if the first modal completed this frame, do not reinterpret
+            // a concurrent native close as permission to abandon the document.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                // Let an existing file picker finish/cancel before presenting
+                // a different modal. A subsequent native close can ask again.
+                if self.file_picker.is_none() {
+                    self.confirm_action = Some(PendingAction::Exit);
+                }
+            }
+        }
+        self.save_recovery();
+        if let Some(remaining) = recovery_wake_delay(self.dirty, self.last_autosave.elapsed()) {
             ctx.request_repaint_after(remaining);
         }
         if let Some(path) = self.screenshot.clone() {
@@ -5709,6 +5739,9 @@ mod signed_zero_tests;
 #[cfg(test)]
 #[path = "node_duplicate_command_tests.rs"]
 mod node_duplicate_command_tests;
+#[cfg(test)]
+#[path = "unsaved_departure_tests.rs"]
+mod unsaved_departure_tests;
 
 // Leave Shift+Tab and other modified Tab events to the normal focus/input route.
 fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
