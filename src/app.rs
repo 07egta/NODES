@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod toast;
 mod release_info;
 
 #[cfg(test)]
@@ -355,7 +356,7 @@ pub struct NodesApp {
     partial_3dm_notices: Vec<(PathBuf, String)>,
     partial_3dm_notice_open: bool,
     stl_export: StlExportUi,
-    toast: Option<(String, bool, Instant)>,
+    toast: toast::ToastQueue,
     confirm_action: Option<PendingAction>,
     allow_close: bool,
     preview_mode: u8,
@@ -540,7 +541,7 @@ impl NodesApp {
             partial_3dm_notices: Vec::new(),
             partial_3dm_notice_open: false,
             stl_export: StlExportUi::new(),
-            toast: None,
+            toast: toast::ToastQueue::default(),
             confirm_action: None,
             allow_close: false,
             preview_mode: 0,
@@ -582,7 +583,7 @@ impl NodesApp {
         app
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
-        self.toast = Some((message.into(), error, Instant::now()));
+        self.toast.notify(message, error, Instant::now());
     }
     fn stale(&self) -> bool {
         stale_state(
@@ -1131,13 +1132,8 @@ impl NodesApp {
                 if partial {
                     self.partial_3dm_notices.push((path, message));
                     self.partial_3dm_notice_open = true;
-                    if self
-                        .toast
-                        .as_ref()
-                        .is_some_and(|(text, _, _)| text == "3DM を書き出しています…")
-                    {
-                        self.toast = None;
-                    }
+                    self.toast
+                        .remove_message("3DM を書き出しています…", Instant::now());
                 } else {
                     if self.partial_3dm_notices.is_empty() {
                         self.partial_3dm_notice_open = false;
@@ -4856,15 +4852,19 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
-        if let Some((text, error, start)) = &self.toast
-            && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
-        {
+        let toast_now = Instant::now();
+        self.toast.tick(toast_now);
+        if let Some(toast) = self.toast.active() {
+            let mut close = false;
+            let error = toast.error;
+            let text = toast.message.clone();
+            let remaining = toast.remaining(toast_now);
             egui::Area::new(egui::Id::new("toast"))
                 .anchor(egui::Align2::CENTER_BOTTOM, [0., -45.])
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
                     egui::Frame::new()
-                        .fill(if *error {
+                        .fill(if error {
                             theme::error_fill()
                         } else {
                             theme::success_fill()
@@ -4873,14 +4873,34 @@ impl eframe::App for NodesApp {
                         .inner_margin(egui::Margin::symmetric(18, 12))
                         .show(ui, |ui| {
                             ui.set_max_width(650.);
-                            ui.label(RichText::new(text).size(12.).color(if *error {
-                                theme::error()
-                            } else {
-                                theme::on_success()
-                            }));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(if error { "エラー" } else { "通知" })
+                                        .strong()
+                                        .size(12.)
+                                        .color(if error {
+                                            theme::error()
+                                        } else {
+                                            theme::on_success()
+                                        }),
+                                );
+                                ui.label(RichText::new(&text).size(12.).color(if error {
+                                    theme::error()
+                                } else {
+                                    theme::on_success()
+                                }));
+                                if ui.button("×").on_hover_text("通知を閉じる").clicked() {
+                                    close = true;
+                                }
+                            });
                         });
                 });
-            ctx.request_repaint_after(Duration::from_millis(200));
+            if close {
+                self.toast.dismiss(Instant::now());
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             self.apply_departing_gcode_drafts(ctx);
@@ -5447,7 +5467,7 @@ mod export_3dm_ui_tests {
         assert_eq!(path, &partial);
         assert!(info.contains("未対応の形状 1 件"), "{info}");
         assert!(app.partial_3dm_notice_open);
-        assert!(app.toast.is_none());
+        assert!(app.toast.active().is_none());
         app.notify("別の操作", false);
         assert!(app.partial_3dm_notice_open);
         assert_eq!(app.partial_3dm_notices.len(), 1);
