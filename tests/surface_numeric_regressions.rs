@@ -302,7 +302,7 @@ mod fair_local_energy {
             assert!((out.report.movement - h).abs() < 1e-8);
             assert!(out.report.steps >= 1);
             assert_eq!([out.ctrl[0], out.ctrl[3]], [ctrl[0], ctrl[3]]);
-            for i in 1..=2 {
+            for i in [1, 2] {
                 assert!((out.ctrl[i][0] - ctrl[i][0]).abs() <= 1e-8);
                 assert!((out.ctrl[i][1] - origin[1]).abs() <= 1e-8);
                 assert!((out.ctrl[i][2] - origin[2]).abs() <= 1e-8);
