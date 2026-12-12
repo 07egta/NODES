@@ -10,6 +10,7 @@ use std::{
 mod certified_quadratic_length;
 mod evaluation;
 mod high_order;
+mod scalar_length_fast;
 mod scalar_quadratic_length;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
@@ -1372,6 +1373,11 @@ impl CurveGeometry {
         if let Some(length) = scalar_quadratic_length::try_length(self) {
             stopped(cancel)?;
             return Ok(length);
+        }
+        stopped(cancel)?;
+        if let Some(value) = scalar_length_fast::try_length(self) {
+            stopped(cancel)?;
+            return Ok(value);
         }
         let previous = self.length_table(cancel).map(|table| table.total());
         stopped(cancel)?;
