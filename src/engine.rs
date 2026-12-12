@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
@@ -393,18 +394,51 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-        let removed: Vec<_> = self
-            .cache
-            .keys()
-            .copied()
-            .filter(|id| !existing.contains(id))
-            .collect();
-        for id in removed {
-            self.remove_cached(id);
+        // The graph was validated above. Avoid building a membership tree and
+        // walking all cached IDs when the graph stores a contiguous ID range.
+        // Sparse ordered IDs can be merged with the ordered cache keys instead.
+        if !self.cache.is_empty() {
+            let removed: Vec<_> = if let (Some(first), Some(last)) =
+                (graph.nodes.first(), graph.nodes.last())
+                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            {
+                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
+                    self.cache
+                        .range(..first.id)
+                        .chain(self.cache.range((
+                            std::ops::Bound::Excluded(last.id),
+                            std::ops::Bound::Unbounded,
+                        )))
+                        .map(|(&id, _)| id)
+                        .collect()
+                } else {
+                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
+                    self.cache
+                        .keys()
+                        .copied()
+                        .filter(|&id| {
+                            while nodes.peek().is_some_and(|&current| current < id) {
+                                let _ = nodes.next();
+                            }
+                            nodes.peek().copied() != Some(id)
+                        })
+                        .collect()
+                }
+            } else {
+                // Empty or reordered imported graphs retain the exact old path.
+                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+                self.cache
+                    .keys()
+                    .copied()
+                    .filter(|id| !existing.contains(id))
+                    .collect()
+            };
+            for id in removed {
+                self.remove_cached(id);
+            }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
+        let threads = if graph.nodes.len() > 1 {
             self.max_threads
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
                 .clamp(1, MAX_THREADS)
@@ -470,51 +504,34 @@ impl Evaluator {
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
-            if threads > 1 && misses.len() > 1 {
-                let next = AtomicUsize::new(0);
-                let results: Vec<Mutex<Option<Computed>>> =
-                    misses.iter().map(|_| Mutex::new(None)).collect();
-                std::thread::scope(|scope| {
-                    let work = || {
-                        loop {
-                            let k = next.fetch_add(1, Ordering::Relaxed);
-                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                break;
-                            };
-                            if stop() {
-                                break;
-                            }
+            if scheduler::should_parallelize(
+                threads,
+                misses.iter().map(|&i| slots[i].node),
+                outputs,
+            ) {
+                // Each task owns its result slot; no atomic queue or per-slot lock.
+                // The existing batch limit bounds unpublished output memory.
+                let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
+                    std::array::from_fn(|_| None);
+                scheduler::with_pool(threads, misses.len(), |pool| {
+                    let work = |k: usize, cell: &mut Option<Computed>| {
+                        if !stop() {
+                            let i = misses[k];
                             let began = Instant::now();
                             let r =
                                 crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
-                            if let Ok(mut cell) = cell.lock() {
-                                *cell = Some((r, spent));
-                            }
+                            *cell = Some((r, spent));
                         }
                     };
-                    // The calling worker is also a compute lane. If the OS
-                    // refuses to create a helper, the remaining lanes drain
-                    // the same queue instead of panicking and losing the evaluator.
-                    let helpers: Vec<_> = (1..threads.min(misses.len()))
-                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                        .collect();
-                    work();
-                    for helper in helpers {
-                        // Preserve the existing panic semantics for node bugs.
-                        if let Err(payload) = helper.join() {
-                            std::panic::resume_unwind(payload);
-                        }
-                    }
+                    scheduler::for_each(pool, &mut results[..misses.len()], work);
                 });
-                for (k, cell) in results.into_iter().enumerate() {
-                    if let Some((r, spent)) = cell.into_inner().ok().flatten()
-                        && let Some(slot) = misses.get(k).and_then(|&i| slots.get_mut(i))
-                    {
-                        slot.fresh = r;
-                        slot.compute = spent;
+                for (i, cell) in misses.into_iter().zip(results) {
+                    if let Some((r, spent)) = cell {
+                        slots[i].fresh = r;
+                        slots[i].compute = spent;
                     }
                 }
             } else {
@@ -614,8 +631,6 @@ impl Evaluator {
     }
 }
 
-/// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
-const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
 /// Items one exact B-rep node may process in a single evaluation.
 const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
@@ -684,8 +699,17 @@ pub(crate) fn node_inputs<'a>(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
-    let mut inputs = Vec::with_capacity(specs.len());
-    for spec in specs {
+    let mut inputs: Vec<Cow<'a, Tree>> = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        // An unconnected, unselected Stream Filter arm is not a required input.
+        // Keep a vacant slot for the whole-tree adapter; this is not lazy scheduling.
+        if node.kind == NodeKind::StreamFilter && index > 0 && !node.inputs.contains_key(spec.key) {
+            let gate = inputs.first().ok_or("ゲートの値がありません。")?;
+            if index != crate::gh_sets::stream_filter_input(gate)? {
+                inputs.push(Cow::Owned(Tree::default()));
+                continue;
+            }
+        }
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
@@ -740,7 +764,7 @@ pub(crate) fn node_inputs<'a>(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 {
+                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,
@@ -1001,6 +1025,8 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_coordinates::is_list_kind(node.kind) {
+                crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
@@ -1025,50 +1051,68 @@ pub(crate) fn evaluate_node(
                 let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                let mut args = Vec::with_capacity(lists.len());
-                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
-                let mut processed = 0usize;
-                while matches.next_into(&mut args) {
-                    cancelled(cancel)?;
-                    // Exact B-rep operations cost milliseconds per item; a huge list
-                    // (for example a pattern with thousands of curves) would run for minutes.
-                    processed += 1;
-                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
-                        return Err(format!(
-                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
-                        ));
-                    }
-                    preflight_run(
-                        node.kind,
-                        &args,
-                        (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
-                        MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
-                    )?;
-                    let made = match (&formula, &implicit_formula) {
-                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
-                        (Some(f), None) => vec![Value::Number(f.eval([
-                            num(&args, 0)?,
-                            num(&args, 1)?,
-                            num(&args, 2)?,
-                            num(&args, 3)?,
-                        ])?)],
-                        (None, None) => run(node.kind, &args, cancel)?,
-                    };
-                    if values.len().saturating_add(made.len()) > MAX_ITEMS {
-                        return Err(
-                            "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                // The original matcher has already enforced cardinality and item
+                // limits. Only dense, weight-one Maths/Vector results can bypass
+                // item dispatch; every other operation uses the original path.
+                let count = matches.cardinality();
+                let batch = if item_mode != dt::MatchMode::Cross
+                    && formula.is_none()
+                    && implicit_formula.is_none()
+                    && count <= (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight)
+                {
+                    crate::math_nodes::batch::try_dense(node.kind, &lists, count, cancel)
+                } else {
+                    None
+                };
+                if let Some(batch) = batch {
+                    values = batch?;
+                    total_weight = total_weight.saturating_add(values.len());
+                } else {
+                    let mut args = Vec::with_capacity(lists.len());
+                    let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                    let mut processed = 0usize;
+                    while matches.next_into(&mut args) {
+                        cancelled(cancel)?;
+                        // Exact B-rep operations cost milliseconds per item; a huge list
+                        // (for example a pattern with thousands of curves) would run for minutes.
+                        processed += 1;
+                        if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                            return Err(format!(
+                                "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                            ));
+                        }
+                        preflight_run(
+                            node.kind,
+                            &args,
+                            (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                            MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
+                        )?;
+                        let made = match (&formula, &implicit_formula) {
+                            (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                            (Some(f), None) => vec![Value::Number(f.eval([
+                                num(&args, 0)?,
+                                num(&args, 1)?,
+                                num(&args, 2)?,
+                                num(&args, 3)?,
+                            ])?)],
+                            (None, None) => run(node.kind, &args, cancel)?,
+                        };
+                        if values.len().saturating_add(made.len()) > MAX_ITEMS {
+                            return Err(
+                                "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                            );
+                        }
+                        for value in &made {
+                            total_weight = total_weight.saturating_add(value.weight());
+                        }
+                        if total_weight > MAX_TOTAL_WEIGHT / 2 {
+                            return Err(
+                            "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
+                                .into(),
                         );
+                        }
+                        values.extend(made);
                     }
-                    for value in &made {
-                        total_weight = total_weight.saturating_add(value.weight());
-                    }
-                    if total_weight > MAX_TOTAL_WEIGHT / 2 {
-                        return Err(
-                        "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
-                            .into(),
-                    );
-                    }
-                    values.extend(made);
                 }
                 values
             };
@@ -1158,11 +1202,11 @@ fn preflight_run(
             (shape(args)?.weight().saturating_mul(count), count)
         }
         NodeKind::Series | NodeKind::Range => {
-            let count = num(args, 2)? as usize;
+            let count = generation_count(num(args, 2)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::GhRange => {
-            let count = (num(args, 2)? as usize).saturating_add(1);
+            let count = generation_count(num(args, 2)?, MAX_ITEMS - 1)? + 1;
             (count, count)
         }
         NodeKind::ConstructDomain => (2, 2),
@@ -1171,7 +1215,7 @@ fn preflight_run(
             (count, count)
         }
         NodeKind::Random | NodeKind::Populate => {
-            let count = num(args, 0)? as usize;
+            let count = generation_count(num(args, 0)?, MAX_ITEMS)?;
             (count, count)
         }
         NodeKind::NoiseDeform
@@ -1223,6 +1267,22 @@ pub(crate) fn cancelled(stop: &dyn Fn() -> bool) -> Result<(), String> {
         Ok(())
     }
 }
+/// Check generator cardinality before casting or allocating.
+pub(crate) fn generation_count(value: f64, max: usize) -> Result<usize, String> {
+    if !value.is_finite() || value < 0. || value > max as f64 || value.fract() != 0. {
+        return Err("生成個数が範囲外です。".into());
+    }
+    Ok(value as usize)
+}
+
+/// Reserve exactly once and surface capacity/allocation failures as node errors.
+pub(crate) fn generation_buffer<T>(count: usize) -> Result<Vec<T>, String> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| "生成データのメモリを確保できません。".to_owned())?;
+    Ok(out)
+}
+
 pub(crate) fn num(a: &[&Value], i: usize) -> Result<f64, String> {
     a.get(i).ok_or("数値の入力がありません。")?.number()
 }
@@ -1267,6 +1327,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_coordinates::is_item_kind(k) => {
+            crate::gh_coordinates::run_item(k, a, cancel)
+        }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
@@ -1317,7 +1380,15 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    x.rem_euclid(y)
+                    let remainder = x.rem_euclid(y);
+                    let bound = y.abs();
+                    // A negative tiny remainder can round up to the divisor.
+                    // Keep the closest representable value inside [0, |B|).
+                    if remainder == bound {
+                        bound.next_down()
+                    } else {
+                        remainder
+                    }
                 }
                 _ => {
                     if x == 0. && y < 0. {
@@ -1351,31 +1422,43 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Range => {
             let start = num(a, 0)?;
             let end = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            if count == 0 {
-                return Ok(Vec::new());
-            }
-            if count == 1 {
-                return Ok(vec![Value::Number(start)]);
-            }
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
             let span = end - start;
-            Ok((0..count)
-                .map(|i| {
-                    if i + 1 == count {
-                        Value::Number(end)
-                    } else {
-                        Value::Number(start + span * i as f64 / (count - 1) as f64)
-                    }
-                })
-                .collect())
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = if count == 1 {
+                    start
+                } else if i + 1 == count {
+                    end
+                } else {
+                    start + span * i as f64 / (count - 1) as f64
+                };
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Series => {
             let start = num(a, 0)?;
             let step = num(a, 1)?;
-            let count = num(a, 2)? as usize;
-            Ok((0..count)
-                .map(|i| Value::Number(start + step * i as f64))
-                .collect())
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = start + step * i as f64;
+                if !value.is_finite() {
+                    return Err("計算結果が有限の数値ではありません。".into());
+                }
+                out.push(Value::Number(value));
+            }
+            Ok(out)
         }
         Point => Ok(vec![Value::Point([num(a, 0)?, num(a, 1)?, num(a, 2)?])]),
         Circle => {
@@ -1533,7 +1616,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let axis = num(a, 2)? as usize;
             Ok(vec![map_affine_shape(
                 shape(a)?,
-                |p| rotate(p, rad, axis),
+                axis_rotation(rad, axis),
                 cancel,
             )?])
         }
@@ -1617,7 +1700,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                         count.saturating_sub(1).max(1)
                     };
                     let rad = total.to_radians() * index as f64 / divisor as f64;
-                    values.push(map_affine_shape(source, |p| rotate(p, rad, 2), cancel)?);
+                    values.push(map_affine_shape(source, axis_rotation(rad, 2), cancel)?);
                 }
             }
             Ok(values)
@@ -1744,13 +1827,32 @@ pub(crate) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 pub(crate) fn validate_mesh(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    validate_mesh_impl(m, cancel, false)
+}
+
+// Only the affine mapper may skip the vertex scan: it has already checked every
+// output point with finite_point before constructing the mesh. The size, index
+// and degeneracy checks are always performed, even for identity transforms.
+fn validate_mesh_impl(
+    m: &Mesh,
+    cancel: &dyn Fn() -> bool,
+    vertices_already_checked: bool,
+) -> Result<(), String> {
     if m.vertices.len() > MAX_VERTICES || m.triangles.len() > MAX_TRIANGLES {
         return Err("メッシュが上限を超えています。分割数を減らしてください。".into());
     }
-    for chunk in m.vertices.chunks(512) {
-        cancelled(cancel)?;
-        if chunk.iter().any(|p| !finite_point(*p)) {
-            return Err("メッシュに無効な座標があります。".into());
+    if vertices_already_checked {
+        // Preserve a cancellation checkpoint at the start of mesh validation.
+        // Mapping checked cancellation every 256 vertices; faces check every 512.
+        if !m.vertices.is_empty() {
+            cancelled(cancel)?;
+        }
+    } else {
+        for chunk in m.vertices.chunks(512) {
+            cancelled(cancel)?;
+            if chunk.iter().any(|p| !finite_point(*p)) {
+                return Err("メッシュに無効な座標があります。".into());
+            }
         }
     }
     for (index, t) in m.triangles.iter().enumerate() {
@@ -1771,17 +1873,28 @@ pub(crate) fn map_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    map_shape_impl(v, f, cancel, false)
+}
+
+fn map_shape_impl(
+    v: &Value,
+    f: impl Fn([f64; 3]) -> [f64; 3],
+    cancel: &dyn Fn() -> bool,
+    affine: bool,
+) -> Result<Value, String> {
     let map = |points: &[[f64; 3]]| -> Result<Vec<[f64; 3]>, String> {
         let mut out = Vec::with_capacity(points.len());
-        for (i, p) in points.iter().enumerate() {
-            if i % 256 == 0 {
-                cancelled(cancel)?;
+        // Keep the exact old cancellation stride and point order. Hoist the
+        // checkpoint out of the inner loop, with no intermediate point buffer.
+        for chunk in points.chunks(256) {
+            cancelled(cancel)?;
+            for p in chunk {
+                let q = f(*p);
+                if !finite_point(q) {
+                    return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
+                }
+                out.push(q);
             }
-            let q = f(*p);
-            if !finite_point(q) {
-                return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
-            }
-            out.push(q);
         }
         Ok(out)
     };
@@ -1804,7 +1917,7 @@ pub(crate) fn map_shape(
                 vertices: map(&m.vertices)?,
                 triangles: m.triangles.clone(),
             };
-            validate_mesh(&mesh, cancel)?;
+            validate_mesh_impl(&mesh, cancel, affine)?;
             Ok(Value::Mesh(Arc::new(mesh)))
         }
         Value::Number(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
@@ -1820,7 +1933,7 @@ pub(crate) fn map_affine_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    let mut mapped = map_shape(v, &f, cancel)?;
+    let mut mapped = map_shape_impl(v, &f, cancel, true)?;
     if let (Value::Curve(before), Value::Curve(after)) = (v, &mut mapped)
         && let Some(g) = &before.geometry
     {
@@ -1828,8 +1941,19 @@ pub(crate) fn map_affine_shape(
     }
     Ok(mapped)
 }
-fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+// Prepare invariant trigonometry once per affine operation, not per vertex or
+// exact-curve control point. Keep the original arithmetic (including untouched
+// axes and signed zero); a generic dense matrix would change those semantics.
+fn axis_rotation(r: f64, axis: usize) -> impl Fn([f64; 3]) -> [f64; 3] {
     let (s, c) = r.sin_cos();
+    move |p| rotate_with_trig(p, s, c, axis)
+}
+fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+    // Non-affine Twist has a different angle at every point.
+    let (s, c) = r.sin_cos();
+    rotate_with_trig(p, s, c, axis)
+}
+fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
     match axis {
         0 => [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c],
         1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
@@ -1868,24 +1992,42 @@ fn cylinder(
     if segments < 3 {
         return Err("周の分割は 3 以上にしてください。".into());
     }
-    checked_size(
-        segments.saturating_mul(2).saturating_add(2),
-        segments.saturating_mul(4),
-    )?;
-    let mut m = Mesh::default();
-    for z in [0., height] {
-        cancelled(cancel)?;
-        for j in 0..segments {
-            let angle = TAU * j as f64 / segments as f64;
-            m.vertices
-                .push([radius * angle.cos(), radius * angle.sin(), z]);
+    if !radius.is_finite() || !height.is_finite() || radius <= 0. || height <= 0. {
+        return Err("半径と高さには正の有限値が必要です。".into());
+    }
+    let vertex_count = segments.saturating_mul(2).saturating_add(2);
+    let triangle_count = segments.saturating_mul(4);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // The two rings have identical XY positions. Reuse the first ring
+    // without changing the legacy vertex or triangle order.
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
         }
+        let angle = TAU * j as f64 / segments as f64;
+        m.vertices
+            .push([radius * angle.cos(), radius * angle.sin(), 0.]);
+    }
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let [x, y, _] = m.vertices[j];
+        m.vertices.push([x, y, height]);
     }
     let bottom = (segments * 2) as u32;
     m.vertices.push([0., 0., 0.]);
     let top = bottom + 1;
     m.vertices.push([0., 0., height]);
     for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
         let a = j as u32;
         let b = ((j + 1) % segments) as u32;
         let c = a + segments as u32;
@@ -1972,23 +2114,34 @@ fn plane(
     if divisions < 1 {
         return Err("分割数は 1 以上にしてください。".into());
     }
+    if !width.is_finite() || !depth.is_finite() || width <= 0. || depth <= 0. {
+        return Err("幅と奥行には正の有限値が必要です。".into());
+    }
     let side = divisions.saturating_add(1);
-    checked_size(
-        side.saturating_mul(side),
-        divisions.saturating_mul(divisions).saturating_mul(2),
-    )?;
-    let mut m = Mesh::default();
+    let vertex_count = side.saturating_mul(side);
+    let triangle_count = divisions.saturating_mul(divisions).saturating_mul(2);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // X is identical in every row. Keep the legacy arithmetic and order,
+    // reusing the first row rather than recomputing all X coordinates.
     for iy in 0..side {
         cancelled(cancel)?;
+        let y = -depth / 2. + depth * iy as f64 / divisions as f64;
         for ix in 0..side {
-            m.vertices.push([
-                -width / 2. + width * ix as f64 / divisions as f64,
-                -depth / 2. + depth * iy as f64 / divisions as f64,
-                0.,
-            ]);
+            let x = if iy == 0 {
+                -width / 2. + width * ix as f64 / divisions as f64
+            } else {
+                m.vertices[ix][0]
+            };
+            m.vertices.push([x, y, 0.]);
         }
     }
     for iy in 0..divisions {
+        cancelled(cancel)?;
         for ix in 0..divisions {
             let a = (iy * side + ix) as u32;
             let b = a + 1;
@@ -2016,12 +2169,19 @@ fn mirror(
 ) -> Result<Vec<Value>, String> {
     match source {
         Value::Mesh(m) => {
-            let mut mesh = Mesh::default();
+            let copies = if keep { 2 } else { 1 };
+            let vertex_count = m.vertices.len().saturating_mul(copies);
+            let triangle_count = m.triangles.len().saturating_mul(copies);
             if keep {
-                checked_size(
-                    m.vertices.len().saturating_mul(2),
-                    m.triangles.len().saturating_mul(2),
-                )?;
+                checked_size(vertex_count, triangle_count)?;
+            }
+            // The final sizes are known; avoid geometric Vec growth while
+            // copying or reflecting a large mesh. Keep the existing validation.
+            let mut mesh = Mesh {
+                vertices: Vec::with_capacity(vertex_count),
+                triangles: Vec::with_capacity(triangle_count),
+            };
+            if keep {
                 mesh.vertices.extend(&m.vertices);
                 mesh.triangles.extend(&m.triangles);
             }
@@ -2557,9 +2717,13 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], eps: f
 }
 
 #[cfg(test)]
+mod affine_perf_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
@@ -2850,6 +3014,178 @@ mod tests {
         assert_eq!(m.vertices.len(), 48 * 23 + 2);
     }
     #[test]
+    fn legacy_mesh_generation_plane_order_normals_and_boundary() {
+        for divisions in [1usize, 7, 128, 499] {
+            let m = plane(12., 8., divisions, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            let side = divisions + 1;
+            assert_eq!(m.vertices.len(), side * side);
+            assert_eq!(m.triangles.len(), 2 * divisions * divisions);
+            for (i, p) in m.vertices.iter().enumerate() {
+                let ix = i % side;
+                let iy = i / side;
+                assert_eq!(
+                    *p,
+                    [
+                        -6. + 12. * ix as f64 / divisions as f64,
+                        -4. + 8. * iy as f64 / divisions as f64,
+                        0.,
+                    ]
+                );
+            }
+            let mut edges = BTreeMap::<(u32, u32), usize>::new();
+            let mut area = 0.;
+            for (i, pair) in m.triangles.as_chunks::<2>().0.iter().enumerate() {
+                let a = ((i / divisions) * side + i % divisions) as u32;
+                let b = a + 1;
+                let c = a + side as u32;
+                let d = c + 1;
+                assert_eq!(pair, &[[a, b, c], [b, d, c]]);
+                for &t in pair {
+                    let [a, b, c] = t.map(|j| m.vertices[j as usize]);
+                    let normal = cross(sub(b, a), sub(c, a));
+                    assert!(normal[2] > 0.);
+                    area += normal[2] / 2.;
+                    for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        *edges.entry((u.min(v), u.max(v))).or_default() += 1;
+                    }
+                }
+            }
+            assert!((area - 96.).abs() < 1e-7);
+            assert_eq!(edges.values().filter(|&&n| n == 1).count(), 4 * divisions);
+            assert!(edges.values().all(|&n| n == 1 || n == 2));
+            assert_eq!(m.vertices.len() + m.triangles.len(), edges.len() + 1);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_cylinder_order_caps_and_volume() {
+        for n in [3usize, 4, 17, 256, 4096] {
+            let m = cylinder(2., 3., n, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            closed_positive(&m);
+            assert_eq!(m.vertices.len(), 2 * n + 2);
+            assert_eq!(m.triangles.len(), 4 * n);
+            let bottom = (2 * n) as u32;
+            let top = bottom + 1;
+            assert_eq!(m.vertices[bottom as usize], [0., 0., 0.]);
+            assert_eq!(m.vertices[top as usize], [0., 0., 3.]);
+            let mut volume = 0.;
+            for j in 0..n {
+                let angle = TAU * j as f64 / n as f64;
+                assert_eq!(m.vertices[j], [2. * angle.cos(), 2. * angle.sin(), 0.]);
+                assert_eq!(m.vertices[n + j], [2. * angle.cos(), 2. * angle.sin(), 3.]);
+                let a = j as u32;
+                let b = ((j + 1) % n) as u32;
+                let c = a + n as u32;
+                let d = b + n as u32;
+                let faces = &m.triangles[4 * j..4 * j + 4];
+                assert_eq!(faces, &[[a, b, c], [b, d, c], [bottom, b, a], [top, c, d]]);
+                for (k, &t) in faces.iter().enumerate() {
+                    let [p, q, r] = t.map(|i| m.vertices[i as usize]);
+                    let normal = cross(sub(q, p), sub(r, p));
+                    match k {
+                        0 | 1 => assert!(dot(normal, [p[0], p[1], 0.]) > 0.),
+                        2 => assert!(normal[2] < 0.),
+                        3 => assert!(normal[2] > 0.),
+                        _ => unreachable!(),
+                    }
+                    volume += dot(p, cross(q, r)) / 6.;
+                }
+            }
+            let expected = n as f64 * 2. * 3. * (TAU / n as f64).sin();
+            assert!((volume - expected).abs() < expected * 1e-10);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_box_has_outward_faces() {
+        let m = box_mesh(2., 3., 4.);
+        validate_mesh(&m, &|| false).unwrap();
+        closed_positive(&m);
+        assert_eq!(m.vertices.len(), 8);
+        assert_eq!(m.triangles.len(), 12);
+        let center = [0., 0., 2.];
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            assert!(dot(cross(sub(b, a), sub(c, a)), sub(a, center)) > 0.);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_invalid_counts_dimensions_and_face_phase_cancel() {
+        assert!(plane(1., 1., 0, &|| false).is_err());
+        assert!(plane(1., 1., usize::MAX, &|| false).is_err());
+        assert!(plane(1., 1., 500, &|| false).is_err());
+        assert!(plane(-1., 1., 1, &|| false).is_err());
+        assert!(plane(1., f64::NAN, 1, &|| false).is_err());
+        assert!(cylinder(1., 1., 2, &|| false).is_err());
+        assert!(cylinder(1., 1., usize::MAX, &|| false).is_err());
+        assert!(cylinder(0., 1., 3, &|| false).is_err());
+        assert!(cylinder(1., -1., 3, &|| false).is_err());
+        assert!(cylinder(f64::INFINITY, 1., 3, &|| false).is_err());
+        assert!(plane(1., 1., 4, &|| true).is_err());
+        assert!(cylinder(1., 1., 16, &|| true).is_err());
+
+        // Initial check + 17 vertex rows, followed by the first face row.
+        let calls = Cell::new(0);
+        assert!(
+            plane(12., 8., 16, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 19
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 19);
+
+        // Initial check + two polls in each 1024-vertex ring, then faces.
+        calls.set(0);
+        assert!(
+            cylinder(2., 3., 1024, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 6
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 6);
+    }
+
+    #[test]
+    #[ignore = "manual release timing; no machine-dependent assertion"]
+    fn legacy_mesh_generation_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for (label, size) in [("plane", 499), ("cylinder", 100_000)] {
+            let generate = || {
+                if label == "plane" {
+                    plane(100., 100., size, &|| false)
+                } else {
+                    cylinder(1000., 100., size, &|| false)
+                }
+                .unwrap()
+            };
+            let warm = generate();
+            validate_mesh(&warm, &|| false).unwrap();
+            let (vertices, triangles) = (warm.vertices.len(), warm.triangles.len());
+            drop(warm);
+            let mut times = Vec::with_capacity(7);
+            for _ in 0..7 {
+                let start = Instant::now();
+                let m = generate();
+                validate_mesh(&m, &|| false).unwrap();
+                times.push(start.elapsed());
+                black_box(m);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{label}: {vertices} vertices, {triangles} triangles, median {:?}",
+                times[3]
+            );
+        }
+    }
+
+    #[test]
     fn concave_star_extrusion_has_expected_volume() {
         let mut g = Graph::default();
         let s = add(&mut g, NodeKind::Star);
@@ -2914,6 +3250,127 @@ mod tests {
         assert!(ev.outputs[&v].is_err());
         assert!(ev.outputs[&o].is_err());
     }
+    #[test]
+    fn dense_math_graph_preserves_matching_and_paths() {
+        let mut g = Graph::default();
+        let a = add(&mut g, NodeKind::Series);
+        let b = add(&mut g, NodeKind::Series);
+        let target = add(&mut g, NodeKind::Add);
+        g.node_mut(a).unwrap().params.insert("count".into(), 257.);
+        g.node_mut(b).unwrap().params.insert("count".into(), 1.);
+        g.connect(a, target, "a").unwrap();
+        g.connect(b, target, "b").unwrap();
+        for (mode, n) in [(0., 257), (1., 1), (2., 257)] {
+            g.node_mut(target)
+                .unwrap()
+                .params
+                .insert(dt::MATCH_PARAM.into(), mode);
+            let ev = Evaluator::default().evaluate(&g, &|| false);
+            let x = &ev.outputs[&a].as_ref().unwrap().branches[&vec![0]];
+            let y = &ev.outputs[&b].as_ref().unwrap().branches[&vec![0]];
+            let result = ev.outputs[&target].as_ref().unwrap();
+            assert_eq!(result.branches.len(), 1);
+            let actual = &result.branches[&vec![0]];
+            assert_eq!(actual.len(), n);
+            for (i, v) in actual.iter().enumerate() {
+                let expected = run(NodeKind::Add, &[&x[i], &y[0]], &|| false).unwrap();
+                assert_eq!(v, &expected[0]);
+            }
+        }
+        g.node_mut(b).unwrap().params.insert("count".into(), 0.);
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        assert_eq!(ev.outputs[&target].as_ref().unwrap().item_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "release benchmark of streamed dense node batches"]
+    fn benchmark_dense_math_vector_nodes() {
+        use std::hint::black_box;
+        const CHUNK: usize = 4096;
+        let numbers: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number(i as f64 / 17. - 20.))
+            .collect();
+        let numbers_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number((i % 97 + 1) as f64 / 19.))
+            .collect();
+        let points: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([i as f64 / 17., -2., 0.125]))
+            .collect();
+        let points_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([1., (i % 97) as f64 / 19., -0.25]))
+            .collect();
+        for kind in [
+            NodeKind::Add,
+            NodeKind::Subtract,
+            NodeKind::Multiply,
+            NodeKind::Divide,
+            NodeKind::DotProduct,
+            NodeKind::CrossProduct,
+            NodeKind::VectorLength,
+            NodeKind::Unitize,
+            NodeKind::VectorAddition,
+            NodeKind::VectorSubtraction,
+            NodeKind::VectorMultiply,
+            NodeKind::VectorDivide,
+        ] {
+            let (a, b): (&[Value], Option<&[Value]>) = match kind {
+                NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply | NodeKind::Divide => {
+                    (&numbers, Some(&numbers_b))
+                }
+                NodeKind::VectorLength | NodeKind::Unitize => (&points, None),
+                NodeKind::VectorMultiply | NodeKind::VectorDivide => (&points, Some(&numbers_b)),
+                _ => (&points, Some(&points_b)),
+            };
+            let scalar = |size: usize| {
+                let mut out = Vec::with_capacity(size);
+                for i in 0..size {
+                    let made = if let Some(b) = b {
+                        run(kind, &[&a[i], &b[i]], &|| false)
+                    } else {
+                        run(kind, &[&a[i]], &|| false)
+                    };
+                    out.extend(made.unwrap());
+                }
+                out
+            };
+            let batch = |size: usize| {
+                let lists: Vec<&[Value]> = if let Some(b) = b {
+                    vec![&a[..size], &b[..size]]
+                } else {
+                    vec![&a[..size]]
+                };
+                crate::math_nodes::batch::try_dense(kind, &lists, size, &|| false)
+                    .unwrap()
+                    .unwrap()
+            };
+            // Compare every lane of a representative batch before timing.
+            assert_eq!(scalar(CHUNK), batch(CHUNK));
+            for count in [100_000usize, 1_000_000, 10_000_000] {
+                let time = |evaluate: &dyn Fn(usize) -> Vec<Value>| {
+                    let start = std::time::Instant::now();
+                    for offset in (0..count).step_by(CHUNK) {
+                        black_box(evaluate((count - offset).min(CHUNK)));
+                    }
+                    start.elapsed().as_secs_f64() * 1000.
+                };
+                let mut before = [0.; 3];
+                let mut after = [0.; 3];
+                for trial in 0..3 {
+                    before[trial] = time(&scalar);
+                    after[trial] = time(&batch);
+                }
+                before.sort_by(f64::total_cmp);
+                after.sort_by(f64::total_cmp);
+                println!(
+                    "{kind:?} streamed n={count}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x",
+                    before[1],
+                    after[1],
+                    before[1] / after[1]
+                );
+            }
+        }
+    }
+
     #[test]
     fn lists_repeat_last_item_and_empty_branches_survive() {
         let mut g = Graph::default();
@@ -3085,5 +3542,33 @@ mod tests {
         assert!(ev.outputs[&d].is_err());
         assert!(ev.outputs[&a].is_err());
         assert!(ev.outputs[&b].is_ok());
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn series_and_range_at_graph_limit_and_invalid_counts() {
+        let start = Value::Number(2.5);
+        let step = Value::Number(-0.125);
+        let count = Value::Number(MAX_ITEMS as f64);
+        let args = [&start, &step, &count];
+        let series = run(NodeKind::Series, &args, &|| false).unwrap();
+        assert_eq!(series.len(), MAX_ITEMS);
+        for (i, value) in series.iter().enumerate() {
+            assert_eq!(*value, Value::Number(2.5 - 0.125 * i as f64));
+        }
+        let range = run(NodeKind::Range, &args, &|| false).unwrap();
+        assert_eq!(range.len(), MAX_ITEMS);
+        assert_eq!(range[0], start);
+        assert_eq!(range[MAX_ITEMS - 1], step);
+        for bad in [f64::MAX, -1., 1.5, f64::NAN, 1_000_000.] {
+            let count = Value::Number(bad);
+            assert!(run(NodeKind::Series, &[&start, &step, &count], &|| false).is_err());
+        }
+        assert!(run(NodeKind::Series, &args, &|| true).is_err());
+        assert!(generation_buffer::<Value>(usize::MAX).is_err());
     }
 }
