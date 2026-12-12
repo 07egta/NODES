@@ -363,6 +363,162 @@ mod trig_near_origin_graph {
             for id in [2, 3] {
                 let error = output.outputs[&id].as_ref().unwrap_err();
                 assert!(error.contains("sin が 0"), "{error}");
+
+// Numeric sequence edge cases, independently derived from binary64 units.
+// The smallest positive subnormal is 2^-1074; no decimal tolerance can
+// distinguish the answers at this scale.
+mod sequence_subnormal_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, MAX_ITEMS, NodeKind};
+
+    fn sequence(kind: NodeKind, settings: &[(&str, f64)]) -> Vec<f64> {
+        let mut graph = Graph::default();
+        let id = graph.add(kind, [0., 0.]).unwrap();
+        for &(key, value) in settings {
+            graph.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        evaluation.outputs[&id]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .flatten()
+            .map(|v| v.number().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn range_subnormal_midpoints_round_once_with_correct_sign() {
+        let tiny = f64::from_bits(1);
+        let odd_normal = f64::from_bits(0x0010_0000_0000_0001);
+        let sign = 1_u64 << 63;
+        let cases = [
+            (tiny, 0., 0),
+            (3. * tiny, 0., 2),
+            (-tiny, 0., sign),
+            (-3. * tiny, 0., sign | 2),
+            (0., tiny, 0),
+            (0., -tiny, sign),
+            (odd_normal, f64::MIN_POSITIVE, 0x0010_0000_0000_0000),
+        ];
+        // Both Range (3 points) and GhRange (2 segments) include the endpoints.
+        for (start, end, expected_midpoint) in cases {
+            for (kind, key, count) in [
+                (NodeKind::Range, "count", 3.),
+                (NodeKind::GhRange, "steps", 2.),
+            ] {
+                let actual = sequence(kind, &[("start", start), ("end", end), (key, count)]);
+                let bits: Vec<_> = actual.iter().map(|x| x.to_bits()).collect();
+                assert_eq!(
+                    bits,
+                    [start.to_bits(), expected_midpoint, end.to_bits()],
+                    "{kind:?}: {start:e} to {end:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn series_subnormal_step_avoids_rounding_the_product_before_cancellation() {
+        let step = f64::from_bits(0x000f_ffff_ffff_ffff);
+        // In units of 2^-1074 the start is -2^52 and the step is 2^52-1.
+        // At index 3 the exact answer is 2^53-3, which is representable.
+        let expected: [u64; 4] = [
+            0x8010_0000_0000_0000,
+            0x8000_0000_0000_0001,
+            0x000f_ffff_ffff_fffe,
+            0x001f_ffff_ffff_fffd,
+        ];
+        for direction in [1., -1.] {
+            let actual = sequence(
+                NodeKind::Series,
+                &[
+                    ("start", -direction * f64::MIN_POSITIVE),
+                    ("step", direction * step),
+                    ("count", 4.),
+                ],
+            );
+            let mask = if direction < 0. { 1_u64 << 63 } else { 0 };
+            let bits: Vec<_> = actual.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(bits, expected.map(|x| x ^ mask));
+        }
+    }
+
+    #[test]
+    fn sequence_keeps_legacy_decimal_rounding_and_bounded_repeated_values() {
+        assert_eq!(
+            sequence(
+                NodeKind::Series,
+                &[("start", 0.1), ("step", 0.1), ("count", 4.)]
+            ),
+            [0.1, 0.2, 0.300_000_000_000_000_04, 0.4]
+        );
+        assert_eq!(
+            sequence(
+                NodeKind::Range,
+                &[("start", 0.1), ("end", 0.3), ("count", 4.)]
+            ),
+            [0.1, 0.166_666_666_666_666_69, 0.233_333_333_333_333_34, 0.3]
+        );
+        let tiny = f64::from_bits(1);
+        for step in [tiny, -tiny] {
+            assert_eq!(
+                sequence(
+                    NodeKind::Series,
+                    &[("start", 1.), ("step", step), ("count", 512.)]
+                ),
+                vec![1.; 512]
+            );
+        }
+    }
+
+    #[test]
+    fn sequence_count_bounds_are_checked_at_the_graph_boundary_and_recover() {
+        for (kind, key) in [
+            (NodeKind::Range, "count"),
+            (NodeKind::Series, "count"),
+            (NodeKind::GhRange, "steps"),
+        ] {
+            let mut graph = Graph::default();
+            let id = graph.add(kind, [0., 0.]).unwrap();
+            let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+            let max = kind.spec().inputs[2].max;
+            let count = max as usize + if kind == NodeKind::GhRange { 1 } else { 0 };
+            assert!(count <= MAX_ITEMS);
+            let mut evaluator = Evaluator::default();
+            for invalid in [-1., 0.5, max + 1., MAX_ITEMS as f64 + 1., f64::MAX] {
+                let params = &mut graph.node_mut(id).unwrap().params;
+                params.insert(key.into(), invalid);
+                let evaluated = evaluator.evaluate(&graph, &|| false);
+                assert!(evaluated.outputs[&id].is_err(), "{kind:?}: {invalid}");
+                assert!(evaluated.outputs[&source].is_ok());
+            }
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let params = &mut graph.node_mut(id).unwrap().params;
+                params.insert(key.into(), invalid);
+                let evaluated = evaluator.evaluate(&graph, &|| false);
+                assert!(evaluated.outputs[&id].is_err(), "{kind:?}: {invalid}");
+            }
+            graph.node_mut(id).unwrap().params.insert(key.into(), max);
+            let evaluated = evaluator.evaluate(&graph, &|| false);
+            assert_eq!(evaluated.outputs[&id].as_ref().unwrap().item_count(), count);
+
+            // Connecting a numeric source must not bypass the target's count limit.
+            graph.connect(source, id, key).unwrap();
+            for input in [max + 1., max] {
+                graph
+                    .node_mut(source)
+                    .unwrap()
+                    .params
+                    .insert("value".into(), input);
+                let evaluated = evaluator.evaluate(&graph, &|| false);
+                assert!(evaluated.outputs[&source].is_ok());
+                if input == max {
+                    assert_eq!(evaluated.outputs[&id].as_ref().unwrap().item_count(), count);
+                } else {
+                    assert!(evaluated.outputs[&id].is_err());
+                }
             }
         }
     }
@@ -448,3 +604,4 @@ mod golden_ratio_subnormal_graph {
         }
     }
 }
+

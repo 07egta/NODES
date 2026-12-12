@@ -1484,17 +1484,27 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
             let mut out = generation_buffer(count)?;
             let span = end - start;
-            for i in 0..count {
-                if i % 256 == 0 {
-                    cancelled(cancel)?;
-                }
-                let value = if count == 1 {
+            let value_at = |i: usize| -> f64 {
+                if count == 1 {
                     start
                 } else if i + 1 == count {
                     end
                 } else {
-                    start + span * i as f64 / (count - 1) as f64
-                };
+                    let offset = span * i as f64 / (count - 1) as f64;
+                    // An underflowed offset can lose the correct rounding of
+                    // the final value. Keep the legacy formula elsewhere.
+                    if i != 0 && span != 0. && offset.abs() < f64::MIN_POSITIVE {
+                        crate::number_interpolation::lerp(start, end, i as f64 / (count - 1) as f64)
+                    } else {
+                        start + offset
+                    }
+                }
+            };
+            for i in 0..count {
+                if i % 256 == 0 {
+                    cancelled(cancel)?;
+                }
+                let value = value_at(i);
                 if !value.is_finite() {
                     return Err("計算結果が有限の数値ではありません。".into());
                 }
@@ -1505,13 +1515,17 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Series => {
             let start = num(a, 0)?;
             let step = num(a, 1)?;
-            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
-            let mut out = generation_buffer(count)?;
             for i in 0..count {
                 if i % 256 == 0 {
                     cancelled(cancel)?;
                 }
-                let value = start + step * i as f64;
+                // A subnormal step may round when its product becomes normal,
+                // before cancellation by start. Fuse only that exceptional path.
+                let value = if step.is_subnormal() {
+                    step.mul_add(i as f64, start)
+                } else {
+                    start + step * i as f64
+                };
                 if !value.is_finite() {
                     return Err("計算結果が有限の数値ではありません。".into());
                 }
