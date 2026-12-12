@@ -490,8 +490,9 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             .part(part_of(a, 3)?)
         }
         K::PlaneDeconstruct => frame_args(a)?.part(part_of(a, 3)?),
-        K::PlaneFromLinePoint => PlaneFrame::from_points(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)?
-            .part(part_of(a, 3)?),
+        K::PlaneFromLinePoint => {
+            PlaneFrame::from_points(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)?.part(part_of(a, 3)?)
+        }
         K::PlaneSignedDistance => {
             let n = unit(pt(a, 2)?)?;
             number(dot(n, sub(pt(a, 0)?, pt(a, 1)?)))
@@ -935,7 +936,10 @@ mod tests {
             let [o, x, y, z] = PlaneFrame::from_normal(origin, normal).unwrap().parts();
             assert_eq!(o, origin);
             let expected_z = unit(normal).unwrap();
-            assert!(dot(z, expected_z) > 1. - 1e-12, "normal={normal:?}, z={z:?}");
+            assert!(
+                dot(z, expected_z) > 1. - 1e-12,
+                "normal={normal:?}, z={z:?}"
+            );
             assert!((length(x) - 1.).abs() < 1e-12);
             assert!((length(y) - 1.).abs() < 1e-12);
             assert!((length(z) - 1.).abs() < 1e-12);
@@ -943,12 +947,9 @@ mod tests {
             assert!(dot(x, z).abs() < 1e-12);
             assert!(dot(y, z).abs() < 1e-12);
             near(cross(x, y), z);
-            let opposite = PlaneFrame::from_normal(
-                origin,
-                [-normal[0], -normal[1], -normal[2]],
-            )
-            .unwrap()
-            .parts();
+            let opposite = PlaneFrame::from_normal(origin, [-normal[0], -normal[1], -normal[2]])
+                .unwrap()
+                .parts();
             near(opposite[1], x);
             near(opposite[2], scale(y, -1.));
             near(opposite[3], scale(z, -1.));
@@ -964,13 +965,16 @@ mod tests {
         near(south[1], [1., 0., 0.]);
         near(south[2], [0., -1., 0.]);
         near(
-            PlaneFrame::from_normal(origin, [1., 0., 0.]).unwrap().parts()[1],
+            PlaneFrame::from_normal(origin, [1., 0., 0.])
+                .unwrap()
+                .parts()[1],
             [0., 1., 0.],
         );
-        let tied = PlaneFrame::from_normal(origin, [1., 1., 1.]).unwrap().parts();
+        let tied = PlaneFrame::from_normal(origin, [1., 1., 1.])
+            .unwrap()
+            .parts();
         let tie_z = unit([1., 1., 1.]).unwrap();
-        let tie_x = unit(sub([1., 0., 0.], scale(tie_z, dot([1., 0., 0.], tie_z))))
-            .unwrap();
+        let tie_x = unit(sub([1., 0., 0.], scale(tie_z, dot([1., 0., 0.], tie_z)))).unwrap();
         near(tied[1], tie_x);
     }
 
