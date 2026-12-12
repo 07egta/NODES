@@ -1,0 +1,28 @@
+name: Japanese UI resource audit
+
+on:
+  pull_request:
+    paths:
+      - "src/command_palette.rs"
+      - "src/help.rs"
+      - "src/node_shelf.rs"
+      - "scripts/audit_ja_ui.py"
+      - "scripts/test_audit_ja_ui.py"
+      - ".github/workflows/japanese-ui-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-ja-copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Assert Japanese labels, technical terminology, placeholders
+        run: python3 scripts/audit_ja_ui.py
+      - name: Test missing-label and placeholder regression fixtures
+        run: python3 -m unittest discover -s scripts -p test_audit_ja_ui.py -v

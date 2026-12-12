@@ -62,9 +62,9 @@ mod avx {
     pub(super) unsafe fn binary(op: Op, a: &mut [f64], b: &[f64]) {
         // chunks_exact guarantees four accessible doubles; unaligned loads
         // and stores deliberately impose no alignment requirement.
-        let mut left = a.chunks_exact_mut(4);
-        let mut right = b.chunks_exact(4);
-        for (x, y) in left.by_ref().zip(right.by_ref()) {
+        let (left, left_rem) = a.as_chunks_mut::<4>();
+        let (right, right_rem) = b.as_chunks::<4>();
+        for (x, y) in left.iter_mut().zip(right.iter()) {
             // SAFETY: x/y are four-element slices, x is exclusively borrowed.
             unsafe {
                 let p = _mm256_loadu_pd(x.as_ptr());
@@ -78,7 +78,7 @@ mod avx {
                 _mm256_storeu_pd(x.as_mut_ptr(), r);
             }
         }
-        super::binary_scalar(op, left.into_remainder(), right.remainder());
+        super::binary_scalar(op, left_rem, right_rem);
     }
 
     #[target_feature(enable = "avx")]
@@ -89,8 +89,8 @@ mod avx {
         let width = _mm256_set1_pd(target[1] - target[0]);
         let zero = _mm256_setzero_pd();
         let one = _mm256_set1_pd(1.);
-        let mut chunks = data.chunks_exact_mut(4);
-        for x in chunks.by_ref() {
+        let (chunks, remainder) = data.as_chunks_mut::<4>();
+        for x in chunks.iter_mut() {
             // SAFETY: every chunk has exactly four elements.
             unsafe {
                 let v = _mm256_loadu_pd(x.as_ptr());
@@ -105,7 +105,7 @@ mod avx {
                 _mm256_storeu_pd(x.as_mut_ptr(), result);
             }
         }
-        for v in chunks.into_remainder() {
+        for v in remainder {
             *v = super::remap_one(*v, source, target, clamp);
         }
     }
@@ -196,7 +196,7 @@ fn point(v: &Value) -> Option<[f64; 3]> {
     }
 }
 
-fn at<'a>(list: &'a [Value], i: usize) -> &'a Value {
+fn at(list: &[Value], i: usize) -> &Value {
     &list[if list.len() == 1 { 0 } else { i }]
 }
 
@@ -265,7 +265,7 @@ pub(crate) fn try_dense(
             let len = if vector { n * 3 } else { n };
             binary(op, &mut a[..len], &b[..len]);
             if vector {
-                for xyz in a[..len].chunks_exact(3) {
+                for xyz in a[..len].as_chunks::<3>().0 {
                     let p = [xyz[0], xyz[1], xyz[2]];
                     if !finite_point(p) {
                         return None;
