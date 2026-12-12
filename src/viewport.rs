@@ -1814,6 +1814,10 @@ impl Viewport {
                             8u8.hash(&mut hasher);
                             (Arc::as_ptr(j) as usize).hash(&mut hasher);
                         }
+                        Value::Text(t) => {
+                            9u8.hash(&mut hasher);
+                            t.hash(&mut hasher);
+                        }
                     }
                 }
             }
@@ -1899,6 +1903,8 @@ impl Viewport {
                         Value::Gcode(job) => {
                             add_gcode(&mut scene, job, item.node_id, item.selected);
                         }
+                        // Text has no shape to draw; it is shown in the value view.
+                        Value::Text(_) => {}
                     }
                 }
             }

@@ -3252,6 +3252,9 @@ impl NodesApp {
         if nodes::gcode_nodes::uses_script(node.kind) {
             crate::gcode_ui::script_editor(ui, &mut self.project.graph, id);
         }
+        if node.kind == NodeKind::TextPanel {
+            crate::text_ui::panel_editor(ui, &mut self.project.graph, id);
+        }
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
             if crate::gcode_ui::write_panel(ui, job.as_deref()) {

@@ -28,6 +28,8 @@ pub enum DataType {
     Cage,
     /// A G-code job (printer, settings, toolpaths). See `gcode_job.rs`.
     Gcode,
+    /// A text string (テキストパネル and the 文字列 nodes). See `text_nodes.rs`.
+    Text,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl DataType {
             Self::Brep => "厳密 B-rep",
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
+            Self::Text => "文字列",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1017,6 +1020,14 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Text values and the 文字列 nodes (`text_nodes.rs`), appended.
+    TextPanel,
+    TextJoin,
+    TextSplit,
+    TextLength,
+    TextCase,
+    TextReplace,
+    TextFormat,
     // Quaternion and coordinate adapters, appended.
     QuaternionCoefficients,
     QuaternionAxisAngle,
@@ -1911,6 +1922,13 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::TextPanel,
+            Self::TextJoin,
+            Self::TextSplit,
+            Self::TextLength,
+            Self::TextCase,
+            Self::TextReplace,
+            Self::TextFormat,
             Self::QuaternionCoefficients,
             Self::QuaternionAxisAngle,
             Self::QuaternionYawPitchRoll,
@@ -2588,6 +2606,7 @@ impl NodeKind {
             other if crate::remote_nodes::is_kind(other) => crate::remote_nodes::spec(other),
             other if crate::nurbs_nodes::is_kind(other) => crate::nurbs_nodes::spec(other),
             other if crate::gcode_nodes::is_kind(other) => crate::gcode_nodes::spec(other),
+            other if crate::text_nodes::is_kind(other) => crate::text_nodes::spec(other),
             other if crate::bio_patterns::is_kind(other) => crate::bio_patterns::spec(other),
             other if crate::field_nodes::is_kind(other) => crate::field_nodes::spec(other),
             other if crate::matter::is_kind(other) => crate::matter::spec(other),
@@ -3223,6 +3242,8 @@ pub enum Value {
     /// SubD / T-spline control cage.
     Cage(Arc<crate::subd::Cage>),
     Gcode(Arc<crate::gcode_job::GcodeJob>),
+    /// A text string. Length is limited by `text_nodes::MAX_TEXT_BYTES`.
+    Text(Arc<str>),
 }
 impl Value {
     pub fn kind(&self) -> DataType {
@@ -3236,6 +3257,7 @@ impl Value {
             Self::Brep(_) => DataType::Brep,
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
+            Self::Text(_) => DataType::Text,
         }
     }
     pub fn weight(&self) -> usize {
@@ -3255,6 +3277,7 @@ impl Value {
             Self::Brep(b) => b.weight(),
             Self::Cage(c) => c.weight(),
             Self::Gcode(j) => j.weight(),
+            Self::Text(t) => t.len().max(1),
         }
     }
     pub fn number(&self) -> Result<f64, String> {

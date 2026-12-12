@@ -5,7 +5,7 @@
 //! 保持した値を返す（評価側は `decode_tree` を通す。結果はキャッシュされる）。
 //!
 //! 保存形式は `.morph` のノードの任意フィールド `baked`（末尾追加・既定では書かない）。
-//! 対応する値は数値・点・メッシュ（従来どおり）に加え、NURBS 曲線（非周期・らせん以外）、
+//! 対応する値は数値・点・メッシュ（従来どおり）・文字列に加え、NURBS 曲線（非周期・らせん以外）、
 //! 厳密な曲面（平面・NURBS（非周期）・円錐台・球・トーラス）、厳密 B-rep（STEP 文字列）、
 //! 多角形の SubD ケージ（格子・T-spline を除く）。ソリッド（閉じた箱）・Gコードは断る。
 //! 旧版は未知の値の種類を読めないため、こうした値を含む作品は旧版で開けない。
@@ -52,6 +52,9 @@ enum ItemJson {
         vertices: Vec<[f64; 3]>,
         triangles: Vec<[u32; 3]>,
     },
+    Text {
+        text: String,
+    },
     /// A NURBS curve (or point list) with the display points it had when fixed.
     Curve {
         curve: CurveJson,
@@ -70,39 +73,35 @@ enum ItemJson {
     },
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CurveJson {
-    points: Vec<[f64; 3]>,
-    closed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    nurbs: Option<NurbsJson>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NurbsJson {
-    degree: usize,
-    knots: Vec<f64>,
-    weights: Vec<f64>,
-    points: Vec<[f64; 3]>,
-    interval: [f64; 2],
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CageJson {
-    vertices: Vec<[f64; 3]>,
-    faces: Vec<Vec<u32>>,
-    creases: Vec<[u32; 2]>,
-    semi_sharp: Vec<SemiSharpJson>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SemiSharpJson {
-    edge: [u32; 2],
-    weight: f64,
+// Keep the same JSON tags as ItemJson, without copying shared mesh arrays.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ItemRef<'a> {
+    Number {
+        value: f64,
+    },
+    Point {
+        point: [f64; 3],
+    },
+    Mesh {
+        vertices: &'a [[f64; 3]],
+        triangles: &'a [[u32; 3]],
+    },
+    Text {
+        text: &'a str,
+    },
+    Curve {
+        curve: CurveJson,
+    },
+    Surface {
+        surface: ExactSurface,
+    },
+    Brep {
+        step: String,
+    },
+    Cage {
+        cage: CageJson,
+    },
 }
 
 #[derive(Default)]
@@ -130,10 +129,10 @@ fn finite(p: [f64; 3]) -> bool {
     p.iter().all(|c| c.is_finite())
 }
 
-fn encode_item(value: &Value) -> Result<ItemJson, String> {
+fn encode_item(value: &Value) -> Result<ItemRef<'_>, String> {
     match value {
-        Value::Number(v) if v.is_finite() => Ok(ItemJson::Number { value: *v }),
-        Value::Point(p) if finite(*p) => Ok(ItemJson::Point { point: *p }),
+        Value::Number(v) if v.is_finite() => Ok(ItemRef::Number { value: *v }),
+        Value::Point(p) if finite(*p) => Ok(ItemRef::Point { point: *p }),
         Value::Mesh(m) => {
             // Refuse a single oversized mesh before scanning its coordinates.
             // Each JSON triplet plus its separators needs about eight bytes.
@@ -144,18 +143,24 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if !m.vertices.iter().all(|p| finite(*p)) {
                 return Err("メッシュの座標が有限の数値ではありません。".into());
             }
-            Ok(ItemJson::Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
+            Ok(ItemRef::Mesh {
+                vertices: m.vertices.as_slice(),
+                triangles: m.triangles.as_slice(),
             })
         }
-        Value::Curve(c) => encode_curve(c).map(|curve| ItemJson::Curve { curve }),
+        Value::Text(t) => {
+            if t.len() > crate::text_nodes::MAX_TEXT_BYTES {
+                return Err(crate::text_nodes::too_long_message());
+            }
+            Ok(ItemRef::Text { text: t })
+        }
+        Value::Curve(c) => encode_curve(c).map(|curve| ItemRef::Curve { curve }),
         Value::Surface(s) => {
             let surface = s
                 .geometry()
                 .exact_form()
                 .map_err(|_| "この曲面は値として固定できません。".to_string())?;
-            Ok(ItemJson::Surface { surface })
+            Ok(ItemRef::Surface { surface })
         }
         Value::Brep(b) => {
             // STEP keeps the NURBS faces exactly; the stored string must fit the limit.
@@ -164,11 +169,11 @@ fn encode_item(value: &Value) -> Result<ItemJson, String> {
             if step.len() > MAX_BAKED_BYTES {
                 return Err(size_error(step.len()));
             }
-            Ok(ItemJson::Brep { step })
+            Ok(ItemRef::Brep { step })
         }
-        Value::Cage(c) => encode_cage(c).map(|cage| ItemJson::Cage { cage }),
+        Value::Cage(c) => encode_cage(c).map(|cage| ItemRef::Cage { cage }),
         other => Err(format!(
-            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
+            "「{}」は値として固定できません。固定できるのは数値・点・メッシュ・文字列・曲線・曲面・B-rep・SubD（格子とT-splineを除く）です。",
             other.kind().label()
         )),
     }
@@ -239,6 +244,7 @@ fn decode_item(item: ItemJson, cancel: &dyn Fn() -> bool) -> Result<Value, Strin
             vertices,
             triangles,
         })),
+        ItemJson::Text { text } => Value::Text(Arc::from(text)),
         ItemJson::Curve { curve } => Value::Curve(Arc::new(decode_curve(curve)?)),
         ItemJson::Surface { surface } => {
             let geometry = Surface::from_exact_form(surface)?;

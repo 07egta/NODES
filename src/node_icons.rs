@@ -3078,6 +3078,74 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
             Part::Dot([0.5, 0.66]),
         ],
     ),
+    // 文字列 nodes: a text panel, joins, splits, a ruler for length, Aa for case,
+    // swapping arrows for replace and a fill-in mark for format.
+    (
+        NodeKind::TextPanel,
+        &[
+            Part::Line(&[
+                [0.18, 0.12],
+                [0.82, 0.12],
+                [0.82, 0.88],
+                [0.18, 0.88],
+                [0.18, 0.12],
+            ]),
+            Part::Line(&[[0.32, 0.36], [0.68, 0.36]]),
+            Part::Line(&[[0.32, 0.5], [0.68, 0.5]]),
+            Part::Line(&[[0.32, 0.64], [0.56, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::TextJoin,
+        &[
+            Part::Line(&[[0.12, 0.25], [0.45, 0.5], [0.12, 0.75]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.5]]),
+        ],
+    ),
+    (
+        NodeKind::TextSplit,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.45, 0.5]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.25]]),
+            Part::Line(&[[0.45, 0.5], [0.88, 0.75]]),
+        ],
+    ),
+    (
+        NodeKind::TextLength,
+        &[
+            Part::Line(&[[0.12, 0.5], [0.88, 0.5]]),
+            Part::Line(&[[0.12, 0.36], [0.12, 0.64]]),
+            Part::Line(&[[0.5, 0.42], [0.5, 0.58]]),
+            Part::Line(&[[0.88, 0.36], [0.88, 0.64]]),
+        ],
+    ),
+    (
+        NodeKind::TextCase,
+        &[
+            Part::Line(&[[0.06, 0.8], [0.25, 0.2], [0.44, 0.8]]),
+            Part::Line(&[[0.13, 0.56], [0.37, 0.56]]),
+            Part::Ring([0.72, 0.62, 0.13]),
+            Part::Line(&[[0.85, 0.48], [0.85, 0.78]]),
+        ],
+    ),
+    (
+        NodeKind::TextReplace,
+        &[
+            Part::Line(&[[0.12, 0.35], [0.8, 0.35]]),
+            Part::Line(&[[0.66, 0.22], [0.8, 0.35], [0.66, 0.48]]),
+            Part::Line(&[[0.88, 0.65], [0.2, 0.65]]),
+            Part::Line(&[[0.34, 0.52], [0.2, 0.65], [0.34, 0.78]]),
+        ],
+    ),
+    (
+        NodeKind::TextFormat,
+        &[
+            Part::Line(&[[0.12, 0.28], [0.88, 0.28]]),
+            Part::Line(&[[0.12, 0.46], [0.5, 0.46]]),
+            Part::Ring([0.7, 0.66, 0.14]),
+            Part::Line(&[[0.12, 0.66], [0.4, 0.66]]),
+        ],
+    ),
     (
         NodeKind::ExactTrimByFace,
         &[

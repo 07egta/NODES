@@ -113,6 +113,7 @@ pub fn key_extra(graph: &Graph, node: &Node) -> String {
         | NodeKind::PathMapper
         | NodeKind::SplitTree
         | NodeKind::SubdCageEdit
+        | NodeKind::TextPanel
         | NodeKind::ExactSketch => node.script.clone(),
         kind if crate::optimization_nodes::default_expression(kind).is_some() => {
             node.script.clone()

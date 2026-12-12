@@ -138,6 +138,7 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
                         (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
                         (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
                         (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        (Value::Text(a), Value::Text(b)) => a == b,
                         _ => false,
                     })
             })
@@ -854,6 +855,11 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    // テキストパネル: the text is in `script` and it has no inputs (see `text_nodes`).
+    if node.kind == NodeKind::TextPanel {
+        let text = crate::text_nodes::panel_value(&node.script)?;
+        return checked_tree(Tree::single(text), cancel);
+    }
     if node.kind == NodeKind::ExactStepImport {
         return checked_tree(crate::nurbs_nodes::read_step(&node.script, cancel)?, cancel);
     }
@@ -1322,6 +1328,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::gh_extra::is_item_kind(k) => crate::gh_extra::run_item(k, a, cancel),
         k if crate::gh_maths::is_item_kind(k) => crate::gh_maths::run_item(k, a, cancel),
         k if crate::gh_vector::is_item_kind(k) => crate::gh_vector::run_item(k, a, cancel),
+        k if crate::text_nodes::is_kind(k) => crate::text_nodes::run_item(k, a, cancel),
         k if crate::time_view_nodes::is_kind(k) => crate::time_view_nodes::run(k, a, cancel),
         k if crate::nurbs_nodes::is_kind(k) => crate::nurbs_nodes::run(k, a, cancel),
         k if crate::bio_patterns::is_kind(k) => crate::bio_patterns::run_item(k, a, cancel),
@@ -1867,7 +1874,9 @@ pub(crate) fn map_shape(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
+        Value::Gcode(_) | Value::Text(_) => {
+            Err("点・曲線・メッシュのいずれかを接続してください。".into())
+        }
     }
 }
 pub(crate) fn map_affine_shape(

@@ -20,6 +20,7 @@ mod script_ui;
 mod sketch_ui;
 mod startup;
 mod stl_export_ui;
+mod text_ui;
 mod theme;
 mod tutorial;
 mod typed_port_editor;

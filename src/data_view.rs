@@ -163,6 +163,7 @@ pub fn value_text(value: &Value) -> String {
             }
         ),
         Value::Gcode(j) => j.summary(),
+        Value::Text(t) => nodes::text_nodes::summary(t),
         Value::Solid(s) => format!(
             "閉じた B-rep · {} 面 / {} 稜線 · 体積 {}",
             s.brep().shell().faces().len(),
