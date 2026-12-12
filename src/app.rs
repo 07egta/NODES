@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod layers;
 mod release_info;
 
 #[cfg(test)]
@@ -301,6 +302,7 @@ pub struct NodesApp {
     evaluation_serial: u64,
     /// Preview items of the last frame, reused while nothing they depend on changed.
     preview_cache: Option<PreviewCache>,
+    layers: layers::Layers,
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
@@ -492,6 +494,7 @@ impl NodesApp {
             evaluation: None,
             evaluation_serial: 0,
             preview_cache: None,
+            layers: layers::Layers::default(),
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
@@ -741,10 +744,12 @@ impl NodesApp {
         };
         let key: Vec<(NodeId, bool)> = ids
             .into_iter()
+            .filter(|&id| self.layers.visible(id))
             .map(|id| {
                 (
                     id,
-                    self.canvas.selected.contains(&id) || self.preview_mode == 0,
+                    self.layers.selectable(id)
+                        && (self.canvas.selected.contains(&id) || self.preview_mode == 0),
                 )
             })
             .collect();
@@ -889,6 +894,7 @@ impl NodesApp {
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
             self.project = project;
+            self.layers = layers::Layers::default();
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -1502,7 +1508,7 @@ impl NodesApp {
         let nodes: BTreeSet<_> = selection
             .nodes
             .into_iter()
-            .filter(|id| live.contains(id))
+            .filter(|id| live.contains(id) && self.layers.selectable(*id))
             .collect();
         match selection.mode {
             crate::viewport::BoxSelectMode::Replace => self.canvas.selected = nodes,
@@ -1827,6 +1833,8 @@ impl NodesApp {
     fn undo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.undo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            self.layers.graph_restored();
+            self.suppress_history = true;
             self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
@@ -1838,6 +1846,8 @@ impl NodesApp {
     fn redo(&mut self, ctx: &egui::Context) {
         if let Some(replaced) = self.history.redo_replacing(&mut self.project) {
             crate::gcode_ui::script_graph_restored(ctx, &replaced.graph, &self.project.graph);
+            self.layers.graph_restored();
+            self.suppress_history = true;
             self.start_history_restore();
             self.dirty = true;
             self.queue_compute();
@@ -2278,6 +2288,10 @@ impl NodesApp {
                                     self.workspace_mode.panels();
                                 self.show_inspector =
                                     self.workspace_mode != WorkspaceMode::Presentation;
+                                ui.close();
+                            }
+                            if ui.button("レイヤー管理").clicked() {
+                                self.layers.open = true;
                                 ui.close();
                             }
                             if ui.button("操作盤").clicked() {
@@ -3237,7 +3251,9 @@ impl NodesApp {
             crate::sketch_ui::editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::SubdCageEdit {
-            if self.stale() {
+            if !self.layers.selectable(id) {
+                ui.label("レイヤーが非表示またはロック中です。");
+            } else if self.stale() {
                 ui.label("ケージの更新を待っています。");
             } else {
                 self.cage_edit
@@ -3453,7 +3469,9 @@ impl NodesApp {
                     // node. Only a completed current preview may select nodes;
                     // camera controls remain live while showing adopted geometry.
                     if current
-                        && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
+                        && let Some(id) = picked.filter(|id| {
+                            self.layers.selectable(*id) && self.project.graph.node(*id).is_some()
+                        })
                     {
                         self.canvas.select_only(id);
                     }
@@ -4489,6 +4507,7 @@ impl NodesApp {
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
                     self.project = recovery;
+                    self.layers = layers::Layers::default();
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
@@ -4630,6 +4649,18 @@ impl eframe::App for NodesApp {
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
+        self.layers.prune(&self.project.graph);
+        if self.confirm_action.is_none()
+            && self.recovery.is_empty()
+            && self.file_picker.is_none()
+            && self.external_open_failure.is_none()
+            && self
+                .layers
+                .show(ctx, &self.project.graph, &mut self.canvas.selected)
+        {
+            // Layer-only changes must not commit a cage drag or invalidate evaluation.
+            self.cage_edit = Default::default();
+        }
         if !self.focus_mode && self.workspace_mode != WorkspaceMode::Easy {
             self.shelf_panel(ctx);
         }
