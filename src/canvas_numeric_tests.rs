@@ -593,6 +593,167 @@ fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
     );
 }
 
+// RawInput takes logical points, just like the native integration. The physical
+// pixel rounding below is an independent fixture, not a second DPI transform
+// in the production canvas.
+fn hidpi_frame(
+    ctx: &egui::Context,
+    canvas: &mut GraphCanvas,
+    project: &mut Project,
+    native_scale: f32,
+    effective_scale: f32,
+    physical_size: Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            physical_size / effective_scale,
+        )),
+        events,
+        ..Default::default()
+    };
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(native_scale);
+    ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(30.);
+            canvas.show(ui, project, None, false);
+        });
+    })
+}
+
+#[test]
+fn hidpi_canvas_painted_header_and_click_agree_across_scale_transitions() {
+    let ctx = egui::Context::default();
+    let mut graph = Graph::default();
+    let first = graph.add(NodeKind::Number, [30., 65.]).unwrap();
+    let second = graph.add(NodeKind::Number, [300., 65.]).unwrap();
+    let mut project = Project::new("HiDPI canvas", graph);
+    let mut canvas = GraphCanvas::default();
+    project.pan = [17., -9.];
+    canvas.select_only(second);
+    let mut target = first;
+    for app_scale in [1., 1.25] {
+        ctx.set_zoom_factor(app_scale);
+        // Reuse the context and canvas, including the return to the first DPI.
+        for (native_scale, physical_size) in [
+            (1., egui::vec2(1600., 1000.)),
+            (1.25, egui::vec2(1920., 1080.)),
+            (1.5, egui::vec2(1800., 1200.)),
+            (2., egui::vec2(1920., 1200.)),
+            (1., egui::vec2(1600., 1000.)),
+        ] {
+            let effective_scale = native_scale * app_scale;
+            for zoom in [0.8, 1.2] {
+                project.zoom = zoom;
+                let pan = project.pan;
+                let mut frame = |events| {
+                    hidpi_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        native_scale,
+                        effective_scale,
+                        physical_size,
+                        events,
+                    )
+                };
+                // Let egui apply its pending zoom factor and lay out widgets.
+                frame(vec![]);
+                let painted = frame(vec![]);
+                assert!((ctx.pixels_per_point() - effective_scale).abs() < 0.001);
+                let rect = canvas.last_rect.unwrap();
+                let node = project.graph.node(target).unwrap();
+                let world = node.position;
+                // Expected header in points, independently of to_screen().
+                let min = rect.min + egui::vec2(world[0] * zoom + pan[0], world[1] * zoom + pan[1]);
+                let expected = Rect::from_min_size(min, egui::vec2(WIDTH, HEADER) * zoom);
+                assert!(painted.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, Shape::Rect(shape)
+                        if shape.rect.min.distance(expected.min) < 0.01
+                            && shape.rect.max.distance(expected.max) < 0.01
+                            && clipped.clip_rect.contains(expected.center()))
+                }));
+                let inside = min + egui::vec2(55., 18.) * zoom;
+                let pixels = inside.to_vec2() * effective_scale;
+                let click = egui::pos2(
+                    pixels.x.round() / effective_scale,
+                    pixels.y.round() / effective_scale,
+                );
+                assert!(rect.contains(click));
+                let hit = canvas.world_at(&project, click).unwrap();
+                // Half a physical pixel per axis, plus float arithmetic.
+                let tolerance = 0.5 / effective_scale / zoom + 0.001;
+                assert!((hit[0] - (world[0] + 55.)).abs() <= tolerance);
+                assert!((hit[1] - (world[1] + 18.)).abs() <= tolerance);
+
+                hidpi_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    native_scale,
+                    effective_scale,
+                    physical_size,
+                    vec![egui::Event::PointerMoved(click)],
+                );
+                for pressed in [true, false] {
+                    hidpi_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        native_scale,
+                        effective_scale,
+                        physical_size,
+                        vec![egui::Event::PointerButton {
+                            pos: click,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+                assert_eq!(canvas.selected, BTreeSet::from([target]));
+                assert_eq!(project.graph.node(target).unwrap().position, world);
+                assert_eq!((project.pan, project.zoom), (pan, zoom));
+                target = if target == first { second } else { first };
+            }
+        }
+    }
+}
+
+#[test]
+fn hidpi_canvas_zoom_anchor_stays_within_one_physical_pixel() {
+    for native_scale in [1., 1.25, 1.5, 2.] {
+        for app_scale in [1., 1.25] {
+            let scale = native_scale * app_scale;
+            let rect = Rect::from_min_size(egui::pos2(73., 51.), egui::vec2(1400., 900.) / scale);
+            for (zoom, scroll) in [(0.8, 120.), (1.2, -100.), (2.5, 500.), (0.1, -500.)] {
+                let mut project = Project::new("HiDPI zoom", Graph::default());
+                project.pan = [31., -47.];
+                project.zoom = zoom;
+                for anchor in [rect.center(), rect.min + egui::vec2(65., 90.)] {
+                    let pixel = anchor.to_vec2() * scale;
+                    let pointer = egui::pos2(pixel.x.round() / scale, pixel.y.round() / scale);
+                    let world = [
+                        (pointer.x - rect.min.x - project.pan[0]) / project.zoom,
+                        (pointer.y - rect.min.y - project.pan[1]) / project.zoom,
+                    ];
+                    zoom_about(&mut project, rect, pointer, scroll);
+                    let displayed = to_screen(world, rect, project.pan, project.zoom);
+                    assert!(
+                        displayed.distance(pointer) * scale < 1.,
+                        "DPI {native_scale}, app scale {app_scale}, zoom {zoom}, scroll {scroll}"
+                    );
+                    assert!((0.1..=2.5).contains(&project.zoom));
+                }
+            }
+        }
+    }
+}
+
 // RawInput drives the actual node-header gesture used by the desktop UI.
 #[test]
 fn grid_snap_respects_ctrl_at_release_and_configured_spacing() {

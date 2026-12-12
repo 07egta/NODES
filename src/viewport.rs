@@ -2471,12 +2471,10 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         scene.reduced = true;
         return;
     }
-    let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
-    for p in mesh.vertices.iter().step_by(bound_stride) {
-        scene.include(*p);
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.vertices.len(), MAX_BOUND_SAMPLES) {
+        scene.include(mesh.vertices[index]);
     }
-    let stride = mesh.triangles.len().div_ceil(remaining).max(1);
-    if stride > 1 {
+    if mesh.triangles.len() > remaining {
         scene.reduced = true;
     }
 
@@ -2487,7 +2485,8 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
     // Face storage grows with the faces that survive validation; nothing is
     // reserved for the sampled budget, which may be mostly rejected.
     let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
-    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.triangles.len(), remaining) {
+        let indices = &mesh.triangles[index];
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
             continue;
@@ -2604,12 +2603,10 @@ fn add_mesh_reference(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bo
         scene.reduced = true;
         return;
     }
-    let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
-    for p in mesh.vertices.iter().step_by(bound_stride) {
-        scene.include(*p);
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.vertices.len(), MAX_BOUND_SAMPLES) {
+        scene.include(mesh.vertices[index]);
     }
-    let stride = mesh.triangles.len().div_ceil(remaining).max(1);
-    if stride > 1 {
+    if mesh.triangles.len() > remaining {
         scene.reduced = true;
     }
 
@@ -2617,7 +2614,8 @@ fn add_mesh_reference(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bo
     // creases. Normals are only built when the source Arc changes.
     let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
     let mut adjacency = std::collections::HashMap::<u32, Vec<usize>>::new();
-    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.triangles.len(), remaining) {
+        let indices = &mesh.triangles[index];
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
             continue;

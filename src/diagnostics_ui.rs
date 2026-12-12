@@ -160,7 +160,7 @@ impl DiagnosticsWindow {
             .show(ctx, |ui| {
                 if stale {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        // Worker completion wakes the UI; no animated repaint is needed.
                         ui.label("計算中です。更新後の診断をお待ちください。");
                     });
                     if report.is_some() {
