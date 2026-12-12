@@ -2,6 +2,7 @@ pub mod annotations;
 pub mod baked;
 mod bio_patterns;
 mod biomorph;
+pub mod blocks;
 pub mod brep_edit_nodes;
 pub mod cluster;
 pub mod compatibility;
