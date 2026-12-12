@@ -999,7 +999,7 @@ pub(crate) fn evaluate_node(
                 return Ok(Vec::new());
             }
             let values = if node.kind == NodeKind::Merge {
-                vec![Value::Mesh(Arc::new(merge_meshes(lists[0], cancel)?))]
+                vec![Value::Mesh(merge_meshes(lists[0], cancel)?)]
             } else if node.kind == NodeKind::Loft {
                 let cap = lists
                     .get(1)
@@ -2533,26 +2533,46 @@ pub(crate) fn orient_outward(m: &mut Mesh) {
         }
     }
 }
-fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
-    let mut m = Mesh::default();
+fn merge_meshes(values: &[Value], cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
+    // A one-mesh branch is an identity operation. Keep the immutable payload
+    // shared with upstream and siblings; checked_tree still validates the result.
+    if let [Value::Mesh(part)] = values {
+        cancelled(cancel)?;
+        checked_size(part.vertices.len(), part.triangles.len())?;
+        return Ok(Arc::clone(part));
+    }
+
+    // Validate the combined size before allocating or copying any payload.
+    // With multiple meshes an independent result is necessary, but we can
+    // reserve its final capacity once rather than growing both vectors.
+    let (mut vertices, mut triangles) = (0usize, 0usize);
     for value in values {
         cancelled(cancel)?;
         let Value::Mesh(part) = value else {
             return Err("メッシュだけを接続してください。".into());
         };
-        checked_size(
-            m.vertices.len().saturating_add(part.vertices.len()),
-            m.triangles.len().saturating_add(part.triangles.len()),
-        )?;
+        vertices = vertices.saturating_add(part.vertices.len());
+        triangles = triangles.saturating_add(part.triangles.len());
+        checked_size(vertices, triangles)?;
+    }
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertices),
+        triangles: Vec::with_capacity(triangles),
+    };
+    for value in values {
+        cancelled(cancel)?;
+        let Value::Mesh(part) = value else {
+            return Err("メッシュだけを接続してください。".into());
+        };
         let offset = m.vertices.len() as u32;
-        m.vertices.extend(&part.vertices);
+        m.vertices.extend_from_slice(&part.vertices);
         m.triangles.extend(
             part.triangles
                 .iter()
                 .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
         );
     }
-    Ok(m)
+    Ok(Arc::new(m))
 }
 
 // Ear clipping supports concave profiles; a fan would incorrectly fill star-shaped cutouts.
@@ -2744,6 +2764,195 @@ mod tests {
             })
             .sum::<f64>();
         assert!(v > 0., "negative volume {v}");
+    }
+
+    // A deterministic non-degenerate triangle soup, with exact representable coordinates.
+    fn merge_fixture(face_count: usize) -> Arc<Mesh> {
+        let mut mesh = Mesh {
+            vertices: Vec::with_capacity(face_count * 3),
+            triangles: Vec::with_capacity(face_count),
+        };
+        for i in 0..face_count {
+            let x = 2. * i as f64;
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices
+                .extend([[x, -0.0, 0.], [x + 1., 0., 0.], [x, 1., 0.]]);
+            mesh.triangles.push([base, base + 1, base + 2]);
+        }
+        Arc::new(mesh)
+    }
+
+    #[test]
+    fn mesh_merge_single_branch_shares_payload_and_preserves_upstream() {
+        let mut graph = Graph::default();
+        let source = add(&mut graph, NodeKind::Vase);
+        let merge = add(&mut graph, NodeKind::Merge);
+        let sibling = add(&mut graph, NodeKind::Merge);
+        graph.connect(source, merge, "geometry").unwrap();
+        graph.connect(source, sibling, "geometry").unwrap();
+        let input = merge_fixture(4096);
+        let input_tree = Tree::single(Value::Mesh(Arc::clone(&input)));
+        let outputs = BTreeMap::from([(source, Ok(input_tree))]);
+        let mut a = evaluate_node(graph.node(merge).unwrap(), &outputs, &|| false).unwrap();
+        let b = evaluate_node(graph.node(sibling).unwrap(), &outputs, &|| false).unwrap();
+        let path = vec![0];
+        let Value::Mesh(a_mesh) = &mut a.branches.get_mut(&path).unwrap()[0] else {
+            panic!("expected a mesh")
+        };
+        let Value::Mesh(b_mesh) = &b.branches[&path][0] else {
+            panic!("expected a mesh")
+        };
+        assert!(Arc::ptr_eq(a_mesh, &input));
+        assert!(Arc::ptr_eq(b_mesh, &input));
+        assert_eq!(a_mesh.vertices[0][1].to_bits(), (-0.0f64).to_bits());
+        // A downstream copy-on-write edit must not mutate either retained input.
+        Arc::make_mut(a_mesh).vertices[0][0] = 42.;
+        assert!(!Arc::ptr_eq(a_mesh, &input));
+        assert_eq!(input.vertices[0][0], 0.);
+        assert_eq!(b_mesh.vertices[0][0], 0.);
+    }
+
+    #[test]
+    fn mesh_merge_multiple_parts_offsets_indices_and_keeps_inputs() {
+        let a = merge_fixture(2);
+        let b = merge_fixture(3);
+        let result = merge_meshes(
+            &[Value::Mesh(Arc::clone(&a)), Value::Mesh(Arc::clone(&b))],
+            &|| false,
+        )
+        .unwrap();
+        assert!(!Arc::ptr_eq(&result, &a));
+        assert!(!Arc::ptr_eq(&result, &b));
+        assert_eq!(result.vertices.len(), 15);
+        assert_eq!(&result.vertices[..6], a.vertices.as_slice());
+        assert_eq!(&result.vertices[6..], b.vertices.as_slice());
+        assert_eq!(
+            result.triangles,
+            vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14]]
+        );
+        assert_eq!(b.triangles[0], [0, 1, 2]);
+        assert!(validate_mesh(&result, &|| false).is_ok());
+    }
+
+    #[test]
+    fn mesh_merge_keeps_type_size_validation_and_cancellation() {
+        let input = merge_fixture(1);
+        assert!(merge_meshes(&[Value::Mesh(Arc::clone(&input))], &|| true).is_err());
+        assert!(
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&input)), Value::Number(1.)],
+                &|| false
+            )
+            .is_err()
+        );
+        let large = Arc::new(Mesh {
+            vertices: vec![[0.; 3]; MAX_VERTICES / 2 + 1],
+            triangles: Vec::new(),
+        });
+        assert!(
+            merge_meshes(
+                &[Value::Mesh(Arc::clone(&large)), Value::Mesh(large)],
+                &|| false
+            )
+            .is_err()
+        );
+        let invalid = Arc::new(Mesh {
+            vertices: vec![[0.; 3]; 3],
+            triangles: vec![[0, 1, 9]],
+        });
+        let shared = merge_meshes(&[Value::Mesh(invalid)], &|| false).unwrap();
+        assert!(checked_tree(Tree::single(Value::Mesh(shared)), &|| false).is_err());
+        let empty = merge_meshes(&[], &|| false).unwrap();
+        assert!(empty.vertices.is_empty() && empty.triangles.is_empty());
+    }
+
+    /// Run explicitly with:
+    /// cargo test --locked --release --lib mesh_merge_payload_benchmark -- --ignored --nocapture
+    /// Compare the old copy loop with the production merge path, with all input
+    /// and output payloads live at the measurement point. Payload capacity is
+    /// reported separately from wall time; it is not whole-process RSS.
+    #[test]
+    #[ignore = "opt-in timing comparison; no machine-dependent timing assertions"]
+    fn mesh_merge_payload_benchmark() {
+        fn baseline(values: &[Value]) -> Arc<Mesh> {
+            let mut mesh = Mesh::default();
+            for value in values {
+                let Value::Mesh(part) = value else {
+                    panic!("mesh fixture")
+                };
+                checked_size(
+                    mesh.vertices.len().saturating_add(part.vertices.len()),
+                    mesh.triangles.len().saturating_add(part.triangles.len()),
+                )
+                .unwrap();
+                let offset = mesh.vertices.len() as u32;
+                mesh.vertices.extend(&part.vertices);
+                mesh.triangles.extend(
+                    part.triangles
+                        .iter()
+                        .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+                );
+            }
+            Arc::new(mesh)
+        }
+        fn bytes(m: &Mesh) -> usize {
+            m.vertices.capacity() * std::mem::size_of::<[f64; 3]>()
+                + m.triangles.capacity() * std::mem::size_of::<[u32; 3]>()
+        }
+        fn sample<T>(mut f: impl FnMut() -> T) -> f64 {
+            for _ in 0..5 {
+                drop(std::hint::black_box(f()));
+            }
+            let mut times: Vec<f64> = (0..41)
+                .map(|_| {
+                    let start = Instant::now();
+                    let output = std::hint::black_box(f());
+                    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                    drop(output);
+                    elapsed
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times[20]
+        }
+        for (parts, faces) in [(1, 1000), (1, 40000), (8, 5000)] {
+            let inputs: Vec<Value> = (0..parts)
+                .map(|_| Value::Mesh(merge_fixture(faces)))
+                .collect();
+            let old = baseline(&inputs);
+            let new = merge_meshes(&inputs, &|| false).unwrap();
+            assert_eq!(old.as_ref(), new.as_ref());
+            let input_bytes: usize = inputs
+                .iter()
+                .map(|v| match v {
+                    Value::Mesh(m) => bytes(m),
+                    _ => unreachable!(),
+                })
+                .sum();
+            let shared = inputs
+                .iter()
+                .any(|v| matches!(v, Value::Mesh(m) if Arc::ptr_eq(m, &new)));
+            let new_extra = if shared { 0 } else { bytes(&new) };
+            let old_live_payload = input_bytes + bytes(&old);
+            let new_live_payload = input_bytes + new_extra;
+            drop((old, new));
+            let old_ms = sample(|| baseline(std::hint::black_box(&inputs)));
+            let new_ms = sample(|| {
+                let inputs = std::hint::black_box(&inputs);
+                merge_meshes(inputs, &|| false).unwrap()
+            });
+            let old_checked_ms = sample(|| {
+                let merged = baseline(std::hint::black_box(&inputs));
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
+            let new_checked_ms = sample(|| {
+                let merged = merge_meshes(std::hint::black_box(&inputs), &|| false).unwrap();
+                checked_tree(Tree::single(Value::Mesh(merged)), &|| false).unwrap()
+            });
+            println!(
+                "parts={parts} faces_per_part={faces} old_ms={old_ms:.6} new_ms={new_ms:.6} old_checked_ms={old_checked_ms:.6} new_checked_ms={new_checked_ms:.6} old_live_payload_bytes={old_live_payload} new_live_payload_bytes={new_live_payload}"
+            );
+        }
     }
 
     #[test]
