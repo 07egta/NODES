@@ -1,0 +1,118 @@
+name: PR integration audit
+
+on:
+  pull_request:
+    paths:
+      - scripts/audit_merge_queue.py
+      - .github/workflows/merge-audit.yml
+      - .github/workflows/auto-merge.yml
+  workflow_dispatch:
+    inputs:
+      start:
+        description: Zero-based PR number sorted detail offset
+        type: string
+        default: '0'
+      count:
+        description: Number of PRs to inspect in detail
+        type: string
+        default: '10000'
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: nodes-integration-audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  self-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify and test checked-out audit source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m py_compile scripts/audit_merge_queue.py
+          python3 scripts/audit_merge_queue.py --self-test
+          python3 - <<'PY'
+          from pathlib import Path
+          import textwrap
+          text = Path(".github/workflows/auto-merge.yml").read_text()
+          marker = "          python3 - <<'PY'\n"
+          assert text.count(marker) == 1
+          source = text.split(marker, 1)[1].split("\n          PY", 1)[0]
+          source = textwrap.dedent(source)
+          compile(source, "auto-merge.yml inline Python", "exec")
+          import ast
+          import json
+          import re
+          from datetime import datetime, timezone
+          tree = ast.parse(source)
+          functions = [node for node in tree.body
+                       if isinstance(node, ast.FunctionDef) and node.name in {"coordination_clear", "latest"}]
+          assert len(functions) == 2
+          head = "a" * 40
+          base = "b" * 40
+          ns = {
+              "json": json, "re": re, "datetime": datetime, "timezone": timezone,
+              "sha_re": re.compile(r"^[0-9a-f]{40}$"),
+              "pages": lambda path: [{"filename": "src/allowed.rs"}],
+          }
+          exec(compile(ast.Module(body=functions, type_ignores=[]), "queue-fixture", "exec"), ns)
+          declaration = {"version": 1, "priority": "P0", "state": "review",
+                         "base_sha": base, "verified_sha": head, "issues": [1051],
+                         "depends_on": [], "scope": ["src/allowed.rs"],
+                         "checked_at": datetime.now(timezone.utc).isoformat()}
+          def pr(d):
+              return {"number": 999, "head": {"sha": head}, "changed_files": 1,
+                      "body": "```nodes-coordination\n" + json.dumps(d) + "\n```"}
+          assert ns["coordination_clear"](pr(declaration), base)
+          assert not ns["coordination_clear"](pr(dict(declaration, verified_sha=None)), base)
+          assert not ns["coordination_clear"](pr(dict(declaration, verified_sha=base)), base)
+          duplicate = pr(declaration)
+          duplicate["body"] += "\n```nodes-coordination"
+          assert not ns["coordination_clear"](duplicate, base)
+          ns["pages"] = lambda path: [{"filename": "src/allowed.rs", "previous_filename": "src/outside.rs"}]
+          assert not ns["coordination_clear"](pr(declaration), base)
+          assert ns["latest"]([{"id": 1, "run_attempt": 1}, {"id": 1, "run_attempt": 2}])["run_attempt"] == 2
+          print("queue coordination fixture passed")
+          PY
+
+  live-audit:
+    # Temporary trusted same-repository coordination PR run; no write permissions.
+    # This permits observing the full live audit before adopting the workflow on main.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.number == 1103 &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.ref == 'develop/1051-integration-audit-20261207')
+    needs: self-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Collect read-only report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          START: ${{ inputs.start || '0' }}
+          COUNT: ${{ inputs.count || '10000' }}
+        run: |
+          python3 scripts/audit_merge_queue.py --repo "$GITHUB_REPOSITORY" --start "$START" --count "$COUNT" --output "$RUNNER_TEMP/merge-audit.json"
+      - name: Preserve report even when incomplete
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: merge-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/merge-audit.json
+          if-no-files-found: warn
+          retention-days: 14
