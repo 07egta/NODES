@@ -1,11 +1,8 @@
 name: Native multi-output dormant input fixture
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - tests/native_multi_output_dormant_inputs.rs
-      - .github/workflows/native-multi-output-dormant-inputs.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

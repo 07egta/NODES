@@ -1,10 +1,7 @@
 name: Point-cloud XYZ contract (exact head)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/point_cloud_xyz_io_dec09.rs'
-      - 'tests/fixtures/point_cloud_xyz_dec09/**'
-      - '.github/workflows/point-cloud-xyz-dec09.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

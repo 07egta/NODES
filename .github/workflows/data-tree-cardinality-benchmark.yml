@@ -1,13 +1,8 @@
 name: Data Tree cardinality benchmark
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'examples/data_tree_cardinality_benchmark.rs'
-      - 'docs/development/DATA_TREE_CARDINALITY_BENCHMARK.md'
-      - '.github/workflows/data-tree-cardinality-benchmark.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

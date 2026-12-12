@@ -1,13 +1,8 @@
 name: 3DM free geometry audit (not fidelity certification)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'examples/rhino_free_geometry_audit.rs'
-      - 'scripts/audit_3dm_free_geometry.py'
-      - '.github/workflows/3dm-free-geometry-audit.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

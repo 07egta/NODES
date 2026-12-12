@@ -1,14 +1,8 @@
 name: GPU implicit field checks
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tools/gpu-compute/src/fields.rs'
-      - 'tools/gpu-compute/src/batch.wgsl'
-      - 'tools/gpu-compute/examples/field_grid.rs'
-      - '.github/workflows/gpu-implicit-fields.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

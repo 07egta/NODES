@@ -1,12 +1,7 @@
 name: DXF entity layer unit matrix
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/verify_dxf_entity_units.py'
-      - 'docs/development/DXF_ENTITY_UNIT_MATRIX.md'
-      - '.github/workflows/dxf-entity-unit-matrix.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

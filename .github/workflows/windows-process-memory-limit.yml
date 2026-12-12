@@ -1,13 +1,8 @@
 name: Windows process memory limit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/windows_process_memory_fixture.py'
-      - '.github/workflows/windows-process-memory-limit.yml'
-      - 'docs/development/WINDOWS_PROCESS_MEMORY_LIMIT.md'
   workflow_dispatch:
-
 permissions:
   contents: read
 

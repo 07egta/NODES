@@ -2,17 +2,9 @@ name: Product performance comparison
 
 # Broad, expensive release measurements are opt-in; regular correctness CI
 # remains independent. The existing perf-regression label also runs engine CI.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: Full baseline commit SHA (same fixed fixtures)
-        required: true
-        type: string
-
 permissions:
   contents: read
 

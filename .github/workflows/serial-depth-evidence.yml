@@ -1,13 +1,8 @@
 name: Serial depth evidence
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - examples/serial_depth_benchmark.rs
-      - docs/development/SERIAL_DEPTH_STACK.md
-      - .github/workflows/serial-depth-evidence.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -1,12 +1,8 @@
 name: Integrated performance regression evidence
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/integrated_perf_regression.py'
-      - '.github/workflows/integrated-perf-regression.yml'
-      - 'docs/development/INTEGRATED_PERF_REGRESSION.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

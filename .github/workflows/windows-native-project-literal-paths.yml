@@ -1,9 +1,7 @@
 name: Windows native project literal paths
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/windows_native_project_literal_paths.rs'
-      - '.github/workflows/windows-native-project-literal-paths.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 env:

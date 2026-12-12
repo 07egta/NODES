@@ -1,13 +1,8 @@
 name: Command search performance
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/command_palette.rs'
-      - 'src/ui_polish.rs'
-      - '.github/workflows/command-search-perf.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

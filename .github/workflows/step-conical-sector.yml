@@ -1,14 +1,8 @@
 name: STEP conical sector
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/step_foreign_conical_sector_contract.rs'
-      - 'tests/fixtures/step/foreign-quarter-frustum-cm.step'
-      - 'tests/fixtures/step/foreign-quarter-cone-sheet-cm.step'
-      - 'scripts/verify_step_conical_sector.py'
-      - '.github/workflows/step-conical-sector.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

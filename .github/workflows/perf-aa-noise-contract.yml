@@ -1,13 +1,8 @@
 name: A/A performance noise contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/audit_perf_noise.py'
-      - 'scripts/test_audit_perf_noise.py'
-      - 'scripts/compare_engine_perf.py'
-      - '.github/workflows/perf-aa-noise-contract.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

@@ -1,14 +1,8 @@
 name: Cold connected fan-out benchmark
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - examples/cold_connected_fanout.rs
-      - docs/development/COLD_CONNECTED_FANOUT.md
-      - .github/workflows/cold-connected-fanout.yml
   workflow_dispatch:
-
 permissions:
   contents: read
 

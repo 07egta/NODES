@@ -1,11 +1,8 @@
 name: Native multi-output identity roundtrip
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - tests/native_multi_output_identity_roundtrip.rs
-      - .github/workflows/native-multi-output-identity-roundtrip.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

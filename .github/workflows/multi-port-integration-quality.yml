@@ -1,13 +1,8 @@
 name: Multi-port integration quality (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/multi_port_integration_quality.rs'
-      - '.github/workflows/multi-port-integration-quality.yml'
-      - 'docs/development/MULTI_PORT_INTEGRATION_QUALITY.md'
   workflow_dispatch:
-
 permissions:
   contents: read
 

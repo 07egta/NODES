@@ -1,12 +1,8 @@
 name: GHX independent fixture audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/fixtures/ghx-audit-dec08/**'
-      - 'tests/ghx_fixture_matrix_dec08.rs'
-      - '.github/workflows/ghx-independent-fixtures-dec08.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

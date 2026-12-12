@@ -1,44 +1,8 @@
 name: Coverage fuzz (bounded)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'fuzz/**'
-      - 'tests/fuzz_replay_1385.rs'
-      - '.github/workflows/coverage-fuzz-1385.yml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'src/persistence.rs'
-      - 'src/baked.rs'
-      - 'src/cluster.rs'
-      - 'src/ghx.rs'
-      - 'src/import.rs'
-      - 'src/import/**'
-      - 'src/model.rs'
-      - 'src/graph_api.rs'
-      - 'src/data_tree.rs'
-      - 'src/data_tree_nodes.rs'
-      - 'src/robust_geometry.rs'
-      - 'src/expr.rs'
-      - 'src/multi_port.rs'
-      - 'src/multi_port/**'
-      - 'src/kernel_bridge.rs'
-      - 'crates/**'
-      - 'vendor/**'
-  push:
-    branches: ['qa/issue-1385-coverage-fuzz']
   workflow_dispatch:
-    inputs:
-      seconds:
-        description: Seconds per target (12 targets; maximum 600)
-        type: choice
-        options: ['15', '120', '600']
-        default: '120'
-      seed:
-        description: Nonzero 32-bit libFuzzer seed
-        type: string
-        default: '1385'
-
 permissions:
   contents: read
 

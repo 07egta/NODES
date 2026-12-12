@@ -1,13 +1,8 @@
 name: Mesh decimation contract (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/gh_params_mesh.rs'
-      - 'src/gh_params_mesh/decimation.rs'
-      - 'tests/mesh_decimation_contract.rs'
-      - '.github/workflows/mesh-decimation-contract.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

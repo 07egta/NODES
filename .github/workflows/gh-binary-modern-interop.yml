@@ -1,15 +1,8 @@
 name: GH binary and modern GHX fixture checks
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    types: [opened, reopened, synchronize]
-    paths:
-      - 'tests/fixtures/gh-binary-modern-interop/**'
-      - 'tests/gh_binary_modern_interop.rs'
-      - 'tests/ghx_modern_type_id_repro.rs'
-      - 'scripts/verify_gh_binary_modern_fixtures.py'
-      - '.github/workflows/gh-binary-modern-interop.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

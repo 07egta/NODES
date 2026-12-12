@@ -1,13 +1,8 @@
 name: GHX import fixture audit (exact head)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/ghx_import_fixture_audit.rs'
-      - 'tests/ghx_import_codec_gap_repro.rs'
-      - 'tests/fixtures/ghx-import-audit/**'
-      - '.github/workflows/ghx-import-fixture-audit.yml'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

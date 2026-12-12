@@ -1,13 +1,8 @@
 name: Local LLM HTTP fixture (mock only)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - scripts/local_llm_http_fixture.py
-      - docs/development/LOCAL_LLM_HTTP_FIXTURE.md
-      - .github/workflows/local-llm-http-fixture.yml
   workflow_dispatch:
-
 permissions:
   contents: read
 

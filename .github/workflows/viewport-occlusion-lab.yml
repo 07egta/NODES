@@ -1,14 +1,7 @@
 name: Viewport occlusion lab
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tools/viewport-occlusion-lab/**'
-      - '.github/workflows/viewport-occlusion-lab.yml'
-  push:
-    branches: ['perf/viewport-depth-occlusion-lab-1368-1369']
-    paths:
-      - 'tools/viewport-occlusion-lab/**'
-      - '.github/workflows/viewport-occlusion-lab.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

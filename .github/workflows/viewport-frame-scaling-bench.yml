@@ -1,12 +1,8 @@
 name: Viewport frame scaling benchmark
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/viewport/frame_scaling_bench_tests.rs'
-      - '.github/workflows/viewport-frame-scaling-bench.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

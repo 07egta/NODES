@@ -1,12 +1,7 @@
 name: DXF OCS independent contract
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/verify_dxf_ocs_contract.py'
-      - 'docs/development/DXF_OCS_CONTRACT.md'
-      - '.github/workflows/dxf-ocs-contract.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

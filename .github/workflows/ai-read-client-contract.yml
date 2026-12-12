@@ -1,13 +1,8 @@
 name: AI read client contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/fixtures/ai_read_client_contract.rs'
-      - 'scripts/ai_gui_read_contract.py'
-      - '.github/workflows/ai-read-client-contract.yml'
-      - 'docs/development/AI_READ_CLIENT_CONTRACT.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

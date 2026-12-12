@@ -1,13 +1,9 @@
 name: Data Tree storage scaling
 
 # Dedicated opt-in workload. No additional job for unrelated pull requests.
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - examples/data_tree_storage_scaling.rs
-      - .github/workflows/data-tree-storage-scaling.yml
-
+  workflow_dispatch:
 permissions:
   contents: read
 

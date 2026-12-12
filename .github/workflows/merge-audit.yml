@@ -1,22 +1,8 @@
 name: PR integration audit
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - scripts/audit_merge_queue.py
-      - .github/workflows/merge-audit.yml
-      - .github/workflows/auto-merge.yml
   workflow_dispatch:
-    inputs:
-      start:
-        description: Zero-based PR number sorted detail offset
-        type: string
-        default: '0'
-      count:
-        description: Number of PRs to inspect in detail
-        type: string
-        default: '10000'
-
 permissions:
   contents: read
   pull-requests: read

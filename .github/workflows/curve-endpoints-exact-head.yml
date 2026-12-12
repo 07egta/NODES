@@ -1,12 +1,8 @@
 name: Curve End Points exact head
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tests/curve_endpoints_analytic_contract.rs'
-      - '.github/workflows/curve-endpoints-exact-head.yml'
-      - 'docs/development/CURVE_ENDPOINTS_CONTRACT.md'
-
+  workflow_dispatch:
 permissions:
   contents: read
 

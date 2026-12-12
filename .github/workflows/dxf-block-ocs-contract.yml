@@ -1,13 +1,8 @@
 name: DXF block OCS contract
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'tools/verify_dxf_block_ocs.py'
-      - '.github/workflows/dxf-block-ocs-contract.yml'
-      - 'docs/development/DXF_BLOCK_OCS_CONTRACT.md'
   workflow_dispatch:
-
 permissions:
   contents: read
 

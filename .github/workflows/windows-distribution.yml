@@ -1,17 +1,8 @@
 name: Windows distribution candidate
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'packaging/windows/**'
-      - 'scripts/windows_distribution.py'
-      - 'scripts/test-windows-installer.ps1'
-      - 'scripts/test-windows-startup.ps1'
-      - 'src/startup.rs'
-      - 'src/main.rs'
-      - '.github/workflows/windows-distribution.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

@@ -1,13 +1,7 @@
 name: CAD multi-selection inspector (target SHA)
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'src/cad_multi_properties.rs'
-      - 'src/app.rs'
-      - 'src/main.rs'
-      - '.github/workflows/cad-multi-properties.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 

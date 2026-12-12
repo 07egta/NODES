@@ -1,13 +1,8 @@
 name: CAD GUI capture receipts (synthetic only)
 
+# PR ごとの実行はランナーを圧迫するため手動起動のみ（Check が必須ゲート）。
 on:
-  pull_request:
-    paths:
-      - 'scripts/cad_gui_capture.py'
-      - 'docs/development/CAD_GUI_OPERATION_CAPTURE.md'
-      - '.github/workflows/cad-gui-capture-receipts.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
 
