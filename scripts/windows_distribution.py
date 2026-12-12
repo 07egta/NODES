@@ -152,7 +152,7 @@ def prepare(binaries, output, build_id, source):
         require(not external, f"{name}: external MSVC runtime imports: {external}")
         add(name, raw)
     for name in ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
-                 "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
+                 "docs/USER_GUIDE_JA.md", "docs/OFFLINE_MANUAL_JA.md", "docs/DEPENDENCIES.md",
                  "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json"):
         add(name, read_file(ROOT / name))
     for folder in ("licenses", "examples"):
@@ -189,9 +189,30 @@ def prepare(binaries, output, build_id, source):
         win_name = name.replace("/", "\\")
         install.extend([f'  SetOutPath "{dest}"', '  IfErrors failed',
                         f'  File "${{PAYLOAD}}\\{win_name}"', '  IfErrors failed'])
-        # A failed partial install may not have every file. Ignore missing files, not locks.
-        uninstall.extend([f'  IfFileExists "$INSTDIR\\{win_name}" 0 +3',
-                          f'  Delete "$INSTDIR\\{win_name}"', '  IfErrors busy'])
+        # A shipped project can be edited by the user. Embed the pristine bytes
+        # in the uninstaller; compare before deleting, not by time or filename.
+        if p.parts[0] == "examples" and p.suffix == ".morph":
+            tag = len(uninstall)
+            preserve = f"preserve_example_{tag}"
+            done = f"example_done_{tag}"
+            uninstall.extend([
+                f'  IfFileExists "$INSTDIR\\{win_name}" 0 {done}',
+                '  ClearErrors',
+                f'  File "/oname=$PLUGINSDIR\\original-example.morph" "${{PAYLOAD}}\\{win_name}"',
+                f'  IfErrors {preserve}',
+                f'  Push "$INSTDIR\\{win_name}"',
+                '  Call un.RemoveUnchangedExample',
+                '  IfErrors busy',
+                f'  Goto {done}',
+                f'  {preserve}:',
+                f'  DetailPrint "Preserving user project: $INSTDIR\\{win_name}"',
+                '  ClearErrors',
+                f'  {done}:',
+            ])
+        else:
+            # Ignore missing files after a failed partial install, not locks.
+            uninstall.extend([f'  IfFileExists "$INSTDIR\\{win_name}" 0 +3',
+                              f'  Delete "$INSTDIR\\{win_name}"', '  IfErrors busy'])
     uninstall.extend(f'  RMDir "$INSTDIR\\{p.replace("/", chr(92))}"'
                      for p in sorted(parents, key=lambda p: (-p.count("/"), p)))
     # Nonempty directories may contain user files; leave them and clear RMDir errors.
@@ -243,7 +264,7 @@ def packaging_fixture():
             root = Path(tmp)
             ROOT = root / "source"
             files = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
-                     "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
+                     "docs/USER_GUIDE_JA.md", "docs/OFFLINE_MANUAL_JA.md", "docs/DEPENDENCIES.md",
                      "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
                      "licenses/example.txt", "examples/日本語.morph")
             for name in files:
@@ -266,8 +287,14 @@ def packaging_fixture():
                 for entry in records:
                     assert hashlib.sha256(z.read(entry["path"])).hexdigest() == entry["sha256"]
             include = (a / "payload.nsh").read_text(encoding="utf-8-sig")
+            assert "docs/OFFLINE_MANUAL_JA.md" in {x["path"] for x in records}
+            with zipfile.ZipFile(a / archive) as z:
+                assert z.read("docs/OFFLINE_MANUAL_JA.md") == b"docs/OFFLINE_MANUAL_JA.md"
             assert 'File "${PAYLOAD}\\examples\\日本語.morph"' in include
-            assert 'Delete "$INSTDIR\\examples\\日本語.morph"' in include
+            assert 'Push "$INSTDIR\\examples\\日本語.morph"' in include
+            assert 'Call un.RemoveUnchangedExample' in include
+            assert 'Delete "$INSTDIR\\examples\\日本語.morph"' not in include
+            assert 'Delete "$INSTDIR\\NODES.exe"' in include
             assert "RMDir /r" not in include
             # Both direct and delay imports must cause rejection before archive output.
             for i, raw in enumerate((synthetic_pe(direct=b"VCRUNTIME140.dll"),

@@ -8,11 +8,11 @@
 //!   cooperative cancel callback every few milliseconds and tells the script to stop
 //!   through an atomic flag that `Engine::on_progress` checks on every operation.
 //!   A wall-clock limit is checked in the same place.
-//! * Meshes made by scripts are charged against a budget and finally pass through the
+//! * Native arrays and meshes are charged against a logical allocation budget. Meshes pass through the
 //!   engine's normal `checked_tree` (size limits, finite coordinates, no zero-area faces).
 //! * Every failure becomes a Japanese `Err(String)`; nothing here panics on bad input.
 use crate::model::*;
-use rhai::{Array, Dynamic, Engine, EvalAltResult, OptimizationLevel, Scope};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, Map, OptimizationLevel, Position, Scope};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -33,6 +33,9 @@ pub const MAX_MAP_SIZE: usize = 1_000;
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 const SCRIPT_STACK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MERGE_PARTS: usize = 4_096;
+const MAX_OUTPUT_BRANCHES: usize = 256;
+const MAX_SCRIPT_VARIABLES: usize = 256;
+const MAX_SCRIPT_FUNCTIONS: usize = 128;
 const CANCELLED: &str = "計算を停止しました。";
 
 type UnaryMathFunction = fn(f64) -> f64;
@@ -69,7 +72,7 @@ static SCRIPT_INPUTS: [InputSpec; 5] = [
 pub static SCRIPT_SPEC: NodeSpec = NodeSpec {
     label: "スクリプト",
     category: "データ",
-    description: "短いスクリプト（Rhai）で数値・数値のリスト・点・メッシュを作ります。入力 a〜d と形状 g を使えます。設定パネルで書きます。",
+    description: "短いスクリプト（Rhai）で数値・点・メッシュとリストを作ります。入力 a〜d と形状 g、複数の結果を枝に分ける #{outputs: [...]} を使えます。",
     keywords: "script rhai code program 式 コード プログラム スクリプト 自由 関数",
     inputs: &SCRIPT_INPUTS,
     output: DataType::Any,
@@ -127,6 +130,12 @@ pub fn evaluate_node(
             let tree = linked(outputs, *source, spec.label)?;
             let mut list = Vec::new();
             for value in tree.branches.values().flatten() {
+                if cancel() {
+                    return Err(CANCELLED.into());
+                }
+                if list.len() == MAX_ITEMS {
+                    return Err(format!("「{}」の入力が多すぎます。", spec.label));
+                }
                 list.push(
                     value
                         .number()
@@ -152,19 +161,29 @@ pub fn evaluate_node(
     }
     if let Some(source) = node.inputs.get("g") {
         let tree = linked(outputs, *source, "g")?;
-        inputs.geometry = Some(tree.branches.values().flatten().cloned().collect());
+        let mut values = Vec::new();
+        for value in tree.branches.values().flatten() {
+            if cancel() {
+                return Err(CANCELLED.into());
+            }
+            if values.len() == MAX_ITEMS {
+                return Err("「g」の入力が多すぎます。".into());
+            }
+            values.push(value.clone());
+        }
+        inputs.geometry = Some(values);
     }
     let tree = run_script(&node.script, &inputs, cancel)?;
     crate::engine::checked_tree(tree, cancel)
 }
 
-fn linked(
-    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+fn linked<'a>(
+    outputs: &'a BTreeMap<NodeId, Result<Tree, String>>,
     source: NodeId,
     label: &str,
-) -> Result<Tree, String> {
+) -> Result<&'a Tree, String> {
     match outputs.get(&source) {
-        Some(Ok(t)) => Ok(t.clone()),
+        Some(Ok(t)) => Ok(t),
         Some(Err(_)) => Err(format!(
             "「{label}」の入力元にエラーがあります。上流の赤いノードを確認してください。"
         )),
@@ -173,7 +192,8 @@ fn linked(
 }
 
 /// Run `source` in the sandbox. `cancel` is the engine's cooperative cancel callback.
-/// The result is a single branch `{0}`; callers should still run `checked_tree`.
+/// Ordinary results use branch `{0}`; an explicit `#{outputs: [...]}` creates indexed branches.
+/// Callers should still run `checked_tree` for full geometry validation.
 pub fn run_script(
     source: &str,
     inputs: &ScriptInputs,
@@ -192,8 +212,21 @@ pub fn run_script(
     if cancel() {
         return Err(CANCELLED.into());
     }
+    let started = Instant::now();
+    validate_inputs(inputs, &|| {
+        if cancel() {
+            Err(CANCELLED.into())
+        } else if started.elapsed() >= TIME_LIMIT {
+            Err(timeout_message())
+        } else {
+            Ok(())
+        }
+    })?;
     let stop = Arc::new(AtomicBool::new(false));
-    let worker_stop = stop.clone();
+    let control = RunControl {
+        stop: stop.clone(),
+        started,
+    };
     let (sender, receiver) = mpsc::channel();
     let source = source.to_owned();
     let inputs = inputs.clone();
@@ -201,7 +234,7 @@ pub fn run_script(
         .name("morphlet-script".into())
         .stack_size(SCRIPT_STACK_BYTES)
         .spawn(move || {
-            let result = execute(&source, &inputs, worker_stop);
+            let result = execute(&source, &inputs, control);
             let _ = sender.send(result);
         })
         .map_err(|e| format!("スクリプトを実行する準備に失敗しました: {e}"))?;
@@ -219,40 +252,147 @@ pub fn run_script(
         }
     };
     let _ = handle.join();
-    if cancelled {
+    if cancelled || cancel() {
         return Err(CANCELLED.into());
+    }
+    if started.elapsed() >= TIME_LIMIT {
+        return Err(timeout_message());
     }
     result.unwrap_or_else(|| Err("スクリプトの実行中に内部エラーが起きました。".into()))
 }
 
-fn execute(source: &str, inputs: &ScriptInputs, stop: Arc<AtomicBool>) -> Result<Tree, String> {
-    let engine = build_engine(stop);
+fn timeout_message() -> String {
+    // Existing evaluator recognizes this marker and does not cache wall-clock failures.
+    format!(
+        "{} スクリプトの実行時間が上限（{} 秒）を超えました。",
+        crate::optimization_nodes::TIMEOUT_ERROR,
+        TIME_LIMIT.as_secs()
+    )
+}
+
+#[derive(Clone)]
+struct RunControl {
+    stop: Arc<AtomicBool>,
+    started: Instant,
+}
+
+impl RunControl {
+    fn check(&self) -> Result<(), String> {
+        if self.stop.load(Ordering::Relaxed) {
+            Err(CANCELLED.into())
+        } else if self.started.elapsed() >= TIME_LIMIT {
+            Err(timeout_message())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+// Validate host-provided values before copying them into Rhai. The interpreter's
+// limits alone do not bound the work of converting externally supplied data.
+fn validate_inputs(
+    inputs: &ScriptInputs,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut weight = 0usize;
+    for (index, list) in inputs.numbers.iter().enumerate() {
+        if list.len() > MAX_ITEMS {
+            return Err(format!(
+                "入力 {} のリストが長すぎます。",
+                ["a", "b", "c", "d"][index]
+            ));
+        }
+        for number in list {
+            check()?;
+            if !number.is_finite() {
+                return Err("入力に有限でない数値が含まれています。".into());
+            }
+        }
+        weight = weight.saturating_add(list.len());
+    }
+    if let Some(values) = &inputs.geometry {
+        if values.len() > MAX_ITEMS {
+            return Err("「g」の入力が多すぎます。".into());
+        }
+        let mut curve_points = 0usize;
+        for value in values {
+            check()?;
+            match value {
+                Value::Number(n) if n.is_finite() => {}
+                Value::Point(p) if p.iter().all(|v| v.is_finite() && v.abs() <= 1e9) => {}
+                Value::Curve(c) => {
+                    curve_points = curve_points.saturating_add(c.points.len());
+                    if curve_points > MAX_ITEMS {
+                        return Err("「g」の曲線を点に変換するとリストが長すぎます。".into());
+                    }
+                    for p in &c.points {
+                        check()?;
+                        if p.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+                            return Err("「g」の曲線の座標が無効です。".into());
+                        }
+                    }
+                }
+                Value::Mesh(m) => {
+                    if m.vertices.len() > MAX_VERTICES || m.triangles.len() > MAX_TRIANGLES {
+                        return Err("「g」のメッシュが大きすぎます。".into());
+                    }
+                    // Charge before traversing even when several entries share one Arc.
+                    if weight.saturating_add(value.weight()) > MAX_TOTAL_WEIGHT / 2 {
+                        return Err("スクリプトの入力データの合計が大きすぎます。".into());
+                    }
+                    for p in &m.vertices {
+                        check()?;
+                        if p.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+                            return Err("「g」のメッシュの座標が無効です。".into());
+                        }
+                    }
+                    for triangle in &m.triangles {
+                        check()?;
+                        if triangle.iter().any(|&i| i as usize >= m.vertices.len()) {
+                            return Err("「g」のメッシュの頂点番号が無効です。".into());
+                        }
+                    }
+                }
+                Value::Surface(_)
+                | Value::Solid(_)
+                | Value::Brep(_)
+                | Value::Cage(_)
+                | Value::Gcode(_) => {
+                    return Err("精密形状・Gコードはスクリプトで未対応です。".into());
+                }
+                _ => return Err("「g」に無効な数値または座標が含まれています。".into()),
+            }
+            weight = weight.saturating_add(value.weight().max(1));
+            if weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("スクリプトの入力データの合計が大きすぎます。".into());
+            }
+        }
+    }
+    check()
+}
+
+fn execute(source: &str, inputs: &ScriptInputs, control: RunControl) -> Result<Tree, String> {
+    control.check()?;
+    let engine = build_engine(control.clone());
     let ast = engine.compile(source).map_err(|e| {
         format!(
             "スクリプトの書き方に誤りがあります{}: {}",
-            line_suffix(e.position().line()),
+            position_suffix(e.position()),
             e.err_type()
         )
     })?;
+    control.check()?;
     let mut scope = Scope::new();
     for (slot, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         scope.push_dynamic(name, numbers_to_dynamic(&inputs.numbers[slot]));
     }
     match &inputs.geometry {
         Some(values) => {
-            if values.iter().any(|v| {
-                matches!(
-                    v,
-                    Value::Surface(_)
-                        | Value::Solid(_)
-                        | Value::Brep(_)
-                        | Value::Cage(_)
-                        | Value::Gcode(_)
-                )
-            }) {
-                return Err("精密曲面と B-rep はスクリプトで未対応です。先に明示的にメッシュ化してください。".into());
+            let mut items = Vec::with_capacity(values.len());
+            for value in values {
+                control.check()?;
+                items.push(value_to_dynamic(value));
             }
-            let items: Vec<Dynamic> = values.iter().map(value_to_dynamic).collect();
             let g = if items.len() == 1 {
                 items.into_iter().next().unwrap_or(Dynamic::UNIT)
             } else {
@@ -264,34 +404,31 @@ fn execute(source: &str, inputs: &ScriptInputs, stop: Arc<AtomicBool>) -> Result
             scope.push_dynamic("g", Dynamic::UNIT);
         }
     }
-    let result = engine
-        .eval_ast_with_scope::<Dynamic>(&mut scope, &ast)
-        .map_err(|e| describe_error(&e))?;
-    let values = output_values(result)?;
-    if values.len() > MAX_ITEMS {
-        return Err("返した値が多すぎます。".into());
-    }
-    Ok(Tree {
-        branches: BTreeMap::from([(vec![0], values)]),
-    })
+    control.check()?;
+    let result = engine.eval_ast_with_scope::<Dynamic>(&mut scope, &ast);
+    control.check()?;
+    let tree = output_tree(result.map_err(|e| describe_error(&e))?, &control)?;
+    control.check()?;
+    Ok(tree)
 }
 
-fn line_suffix(line: Option<usize>) -> String {
-    line.map(|l| format!("（{l} 行目）")).unwrap_or_default()
+fn position_suffix(position: Position) -> String {
+    match (position.line(), position.position()) {
+        (Some(line), Some(column)) => format!("（{line} 行目、{column} 列目）"),
+        (Some(line), None) => format!("（{line} 行目）"),
+        _ => String::new(),
+    }
 }
 
 fn describe_error(error: &EvalAltResult) -> String {
-    let line = line_suffix(error.position().line());
+    let line = position_suffix(error.position());
     match error {
         EvalAltResult::ErrorTooManyOperations(..) => format!(
             "スクリプトの実行回数が上限（{MAX_OPERATIONS} 回）を超えたため止めました{line}。無限ループになっていないか確認してください。"
         ),
         EvalAltResult::ErrorTerminated(token, _) => {
             if token.to_string() == "timeout" {
-                format!(
-                    "スクリプトの実行時間が上限（{} 秒）を超えたため止めました。",
-                    TIME_LIMIT.as_secs()
-                )
+                format!("{}{line}", timeout_message())
             } else {
                 CANCELLED.to_string()
             }
@@ -319,7 +456,7 @@ fn describe_error(error: &EvalAltResult) -> String {
     }
 }
 
-fn build_engine(stop: Arc<AtomicBool>) -> Engine {
+fn build_engine(control: RunControl) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_call_levels(MAX_CALL_LEVELS);
@@ -327,22 +464,24 @@ fn build_engine(stop: Arc<AtomicBool>) -> Engine {
     engine.set_max_string_size(MAX_STRING_SIZE);
     engine.set_max_array_size(MAX_ITEMS);
     engine.set_max_map_size(MAX_MAP_SIZE);
+    engine.set_max_variables(MAX_SCRIPT_VARIABLES);
+    engine.set_max_functions(MAX_SCRIPT_FUNCTIONS);
     // Nothing is evaluated at compile time, so no native call escapes the progress checks.
     engine.set_optimization_level(OptimizationLevel::None);
     engine.disable_symbol("eval");
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
-    let started = Instant::now();
+    let progress = control.clone();
     engine.on_progress(move |ops| {
-        if stop.load(Ordering::Relaxed) {
+        if progress.stop.load(Ordering::Relaxed) {
             return Some(Dynamic::from("cancel".to_string()));
         }
-        if ops % 64 == 0 && started.elapsed() > TIME_LIMIT {
+        if ops % 64 == 0 && progress.started.elapsed() >= TIME_LIMIT {
             return Some(Dynamic::from("timeout".to_string()));
         }
         None
     });
-    register_api(&mut engine);
+    register_api(&mut engine, control);
     engine
 }
 
@@ -371,7 +510,32 @@ fn bounded(d: &Dynamic, name: &str, low: f64, high: f64) -> ScriptResult<f64> {
     Ok(v)
 }
 
-fn register_api(engine: &mut Engine) {
+struct NativeBudget {
+    weight: Cell<usize>,
+    control: RunControl,
+}
+
+impl NativeBudget {
+    fn check(&self) -> ScriptResult<()> {
+        self.control.check().map_err(Into::into)
+    }
+
+    fn charge(&self, weight: usize) -> ScriptResult<()> {
+        self.check()?;
+        let total = self.weight.get().saturating_add(weight);
+        if total > MAX_TOTAL_WEIGHT / 2 {
+            return Err("スクリプトが作るデータの合計が大きすぎます。".into());
+        }
+        self.weight.set(total);
+        Ok(())
+    }
+}
+
+fn register_api(engine: &mut Engine, control: RunControl) {
+    let budget = Rc::new(NativeBudget {
+        weight: Cell::new(0),
+        control,
+    });
     engine.register_type_with_name::<SPoint>("Point");
     engine.register_type_with_name::<SMesh>("Mesh");
     engine.register_get("x", |p: &mut SPoint| p.0[0]);
@@ -432,19 +596,24 @@ fn register_api(engine: &mut Engine) {
     );
     // `n` evenly spaced numbers from a to b, both included (like the 「範囲」 node).
     // Rhai's built-in integer `range(a, b)` keeps its usual meaning.
+    let b = budget.clone();
     engine.register_fn(
         "linspace",
-        |a: Dynamic, b: Dynamic, n: Dynamic| -> ScriptResult<Array> {
-            let (a, b) = (num(&a)?, num(&b)?);
+        move |a: Dynamic, end: Dynamic, n: Dynamic| -> ScriptResult<Array> {
+            let (a, end) = (num(&a)?, num(&end)?);
             let n = bounded(&n, "個数", 1., MAX_ITEMS as f64)?.round() as usize;
+            b.charge(n)?;
             let mut out = Array::with_capacity(n);
             for i in 0..n {
+                if i % 256 == 0 {
+                    b.check()?;
+                }
                 let t = if n == 1 {
                     0.
                 } else {
                     i as f64 / (n - 1) as f64
                 };
-                out.push(Dynamic::from(finite(crate::math_nodes::lerp(a, b, t))?));
+                out.push(Dynamic::from(finite(crate::math_nodes::lerp(a, end, t))?));
             }
             Ok(out)
         },
@@ -461,8 +630,7 @@ fn register_api(engine: &mut Engine) {
         },
     );
 
-    // Everything below that makes a mesh is charged against one budget per script run.
-    let budget = Rc::new(Cell::new(0usize));
+    // Native arrays and meshes share a cumulative logical allocation budget.
     let b = budget.clone();
     engine.register_fn(
         "mesh_box",
@@ -526,6 +694,7 @@ fn register_api(engine: &mut Engine) {
         }
         let mut parts = Vec::with_capacity(list.len());
         for item in list {
+            b.check()?;
             match item.try_cast::<SMesh>() {
                 Some(m) => parts.push(m.0),
                 None => return Err("リストにメッシュ以外が含まれています。".into()),
@@ -537,66 +706,77 @@ fn register_api(engine: &mut Engine) {
     engine.register_fn("mesh_vertices", |m: SMesh| m.0.vertices.len() as i64);
 }
 
-fn charge(budget: &Cell<usize>, mesh: &Mesh) -> ScriptResult<()> {
-    if mesh.vertices.len() > MAX_VERTICES || mesh.triangles.len() > MAX_TRIANGLES {
+fn charge_mesh(budget: &NativeBudget, vertices: usize, triangles: usize) -> ScriptResult<()> {
+    if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
         return Err("メッシュが大きすぎます。分割数や個数を減らしてください。".into());
     }
-    let total = budget
-        .get()
-        .saturating_add(mesh.vertices.len())
-        .saturating_add(mesh.triangles.len().saturating_mul(3));
-    if total > MAX_TOTAL_WEIGHT / 2 {
-        return Err(
-            "スクリプトが作るメッシュの合計が大きすぎます。個数や分割数を減らしてください。".into(),
-        );
-    }
-    budget.set(total);
-    Ok(())
+    budget.charge(vertices.saturating_add(triangles.saturating_mul(3)))
 }
-fn made(budget: &Cell<usize>, mesh: Mesh) -> ScriptResult<SMesh> {
-    charge(budget, &mesh)?;
+
+fn made(budget: &NativeBudget, mesh: Mesh) -> ScriptResult<SMesh> {
+    charge_mesh(budget, mesh.vertices.len(), mesh.triangles.len())?;
     Ok(SMesh(Arc::new(mesh)))
 }
 fn transformed(
-    budget: &Cell<usize>,
+    budget: &NativeBudget,
     m: &SMesh,
     f: impl Fn([f64; 3]) -> [f64; 3],
 ) -> ScriptResult<SMesh> {
-    let vertices: Vec<[f64; 3]> = m.0.vertices.iter().map(|p| f(*p)).collect();
-    if vertices
-        .iter()
-        .any(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 1e9))
-    {
-        return Err("座標が大きすぎるか、無効な値になりました。".into());
+    charge_mesh(budget, m.0.vertices.len(), m.0.triangles.len())?;
+    let mut vertices = Vec::with_capacity(m.0.vertices.len());
+    for (i, p) in m.0.vertices.iter().enumerate() {
+        if i % 256 == 0 {
+            budget.check()?;
+        }
+        let p = f(*p);
+        if p.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
+            return Err("座標が大きすぎるか、無効な値になりました。".into());
+        }
+        vertices.push(p);
     }
-    made(
-        budget,
-        Mesh {
-            vertices,
-            triangles: m.0.triangles.clone(),
-        },
-    )
+    let mut triangles = Vec::with_capacity(m.0.triangles.len());
+    for chunk in m.0.triangles.chunks(256) {
+        budget.check()?;
+        triangles.extend_from_slice(chunk);
+    }
+    Ok(SMesh(Arc::new(Mesh {
+        vertices,
+        triangles,
+    })))
 }
-fn merged(budget: &Cell<usize>, parts: &[Arc<Mesh>]) -> ScriptResult<SMesh> {
-    let vertices: usize = parts.iter().map(|m| m.vertices.len()).sum();
-    let triangles: usize = parts.iter().map(|m| m.triangles.len()).sum();
-    if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
-        return Err("まとめたメッシュが大きすぎます。".into());
+
+fn merged(budget: &NativeBudget, parts: &[Arc<Mesh>]) -> ScriptResult<SMesh> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for part in parts {
+        budget.check()?;
+        vertices = vertices.saturating_add(part.vertices.len());
+        triangles = triangles.saturating_add(part.triangles.len());
+        if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
+            return Err("まとめたメッシュが大きすぎます。".into());
+        }
     }
+    charge_mesh(budget, vertices, triangles)?;
     let mut out = Mesh {
         vertices: Vec::with_capacity(vertices),
         triangles: Vec::with_capacity(triangles),
     };
     for part in parts {
         let offset = out.vertices.len() as u32;
-        out.vertices.extend(&part.vertices);
-        out.triangles.extend(
-            part.triangles
-                .iter()
-                .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
-        );
+        for chunk in part.vertices.chunks(256) {
+            budget.check()?;
+            out.vertices.extend_from_slice(chunk);
+        }
+        for chunk in part.triangles.chunks(256) {
+            budget.check()?;
+            out.triangles.extend(
+                chunk
+                    .iter()
+                    .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+            );
+        }
     }
-    made(budget, out)
+    Ok(SMesh(Arc::new(out)))
 }
 
 /// Closed box, XY-centred, base at Z=0, outward-facing triangles.
@@ -678,7 +858,39 @@ fn value_to_dynamic(value: &Value) -> Dynamic {
     }
 }
 
-fn output_values(result: Dynamic) -> Result<Vec<Value>, String> {
+fn output_tree(result: Dynamic, control: &RunControl) -> Result<Tree, String> {
+    let mut branches = BTreeMap::new();
+    if result.is::<Map>() {
+        let mut map = result
+            .try_cast::<Map>()
+            .ok_or("出力を読み取れませんでした。")?;
+        if map.len() != 1 {
+            return Err("複数結果は #{outputs: [...]} で指定してください。".into());
+        }
+        let outputs = map
+            .remove("outputs")
+            .and_then(|value| value.try_cast::<Array>())
+            .ok_or("複数結果は #{outputs: [...]} で指定してください。")?;
+        if outputs.is_empty() || outputs.len() > MAX_OUTPUT_BRANCHES {
+            return Err(format!(
+                "出力の枝は 1 〜 {MAX_OUTPUT_BRANCHES} 個にしてください。"
+            ));
+        }
+        for (index, output) in outputs.into_iter().enumerate() {
+            control.check()?;
+            branches.insert(vec![index as u32], output_values(output, control)?);
+        }
+    } else {
+        branches.insert(vec![0], output_values(result, control)?);
+    }
+    let tree = Tree { branches };
+    if tree.item_count() > MAX_ITEMS || tree.weight() > MAX_TOTAL_WEIGHT / 2 {
+        return Err("返したデータの合計が大きすぎます。".into());
+    }
+    Ok(tree)
+}
+
+fn output_values(result: Dynamic, control: &RunControl) -> Result<Vec<Value>, String> {
     if result.is_array() {
         let list = result
             .try_cast::<Array>()
@@ -686,7 +898,12 @@ fn output_values(result: Dynamic) -> Result<Vec<Value>, String> {
         if list.len() > MAX_ITEMS {
             return Err("返したリストが長すぎます。".into());
         }
-        list.iter().map(single_value).collect()
+        list.iter()
+            .map(|value| {
+                control.check()?;
+                single_value(value)
+            })
+            .collect()
     } else {
         Ok(vec![single_value(&result)?])
     }
@@ -707,11 +924,19 @@ fn single_value(d: &Dynamic) -> Result<Value, String> {
     if let Ok(i) = d.as_int() {
         return Ok(Value::Number(i as f64));
     }
-    if let Some(p) = d.clone().try_cast::<SPoint>() {
-        return Ok(Value::Point(p.0));
+    if d.is::<SPoint>() {
+        return d
+            .clone()
+            .try_cast::<SPoint>()
+            .map(|p| Value::Point(p.0))
+            .ok_or_else(|| "点の出力を読み取れませんでした。".into());
     }
-    if let Some(m) = d.clone().try_cast::<SMesh>() {
-        return Ok(Value::Mesh(m.0));
+    if d.is::<SMesh>() {
+        return d
+            .clone()
+            .try_cast::<SMesh>()
+            .map(|m| Value::Mesh(m.0))
+            .ok_or_else(|| "メッシュの出力を読み取れませんでした。".into());
     }
     Err(format!(
         "返せるのは数値・数値のリスト・点・メッシュ（のリスト）です（今回の型: {}）。",

@@ -1,0 +1,2300 @@
+{
+  "schema": 1,
+  "source_sha": "29305e2b9b9015ac1143966cab004438eed03623",
+  "source_tree": "9d63c83b423004b358658c63b8b09b49418898ef",
+  "release_ready": false,
+  "decision": "HOLD_PENDING_RIGHTS_AND_FINAL_BINARY_REVIEW",
+  "method": "GitHub recursive Git tree (not truncated); original file blob IDs and sizes; manual source inspection for seven entries. Path/extension candidates only; not exhaustive legal review or binary membership.",
+  "counts": {
+    "total": 169,
+    "by_category": {
+      "font": 1,
+      "fixture": 42,
+      "media": 17,
+      "model_or_data": 7,
+      "example": 102
+    },
+    "unreviewed": 162,
+    "static_expected": 93,
+    "development_expected": 126
+  },
+  "lock_summary": {
+    "blob": "2e75d0a09777c90922a67d6dac5467b3f97aa550",
+    "total": 441,
+    "registry": 431,
+    "path_or_workspace": 10,
+    "historical_ledger_identity_checksum_matches": 122,
+    "not_covered_by_two_historical_ledgers": 309,
+    "coverage_is_not_binary_membership": true,
+    "native_name_candidates": [
+      {
+        "name": "cc",
+        "version": "1.11.3"
+      },
+      {
+        "name": "core-foundation-sys",
+        "version": "0.8.7"
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.3.1"
+      },
+      {
+        "name": "jni-sys",
+        "version": "0.4.1"
+      },
+      {
+        "name": "js-sys",
+        "version": "0.3.107"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.191"
+      },
+      {
+        "name": "linux-raw-sys",
+        "version": "0.4.15"
+      },
+      {
+        "name": "linux-raw-sys",
+        "version": "0.12.1"
+      },
+      {
+        "name": "manifold-rust",
+        "version": "0.19.6"
+      },
+      {
+        "name": "ndk-sys",
+        "version": "0.6.0+11769913"
+      },
+      {
+        "name": "objc-sys",
+        "version": "0.3.5"
+      },
+      {
+        "name": "pkg-config",
+        "version": "0.3.34"
+      },
+      {
+        "name": "renderdoc-sys",
+        "version": "1.1.0"
+      },
+      {
+        "name": "wayland-sys",
+        "version": "0.31.11"
+      },
+      {
+        "name": "web-sys",
+        "version": "0.3.107"
+      },
+      {
+        "name": "wgpu",
+        "version": "27.0.1"
+      },
+      {
+        "name": "wgpu-core",
+        "version": "27.0.3"
+      },
+      {
+        "name": "wgpu-core-deps-emscripten",
+        "version": "27.0.0"
+      },
+      {
+        "name": "wgpu-core-deps-windows-linux-android",
+        "version": "27.0.0"
+      },
+      {
+        "name": "wgpu-hal",
+        "version": "27.0.4"
+      },
+      {
+        "name": "wgpu-types",
+        "version": "27.0.1"
+      },
+      {
+        "name": "windows",
+        "version": "0.58.0"
+      },
+      {
+        "name": "windows-core",
+        "version": "0.58.0"
+      },
+      {
+        "name": "windows-core",
+        "version": "0.62.2"
+      },
+      {
+        "name": "windows-implement",
+        "version": "0.58.0"
+      },
+      {
+        "name": "windows-implement",
+        "version": "0.60.2"
+      },
+      {
+        "name": "windows-interface",
+        "version": "0.58.0"
+      },
+      {
+        "name": "windows-interface",
+        "version": "0.59.3"
+      },
+      {
+        "name": "windows-link",
+        "version": "0.2.1"
+      },
+      {
+        "name": "windows-result",
+        "version": "0.2.0"
+      },
+      {
+        "name": "windows-result",
+        "version": "0.4.1"
+      },
+      {
+        "name": "windows-strings",
+        "version": "0.1.0"
+      },
+      {
+        "name": "windows-strings",
+        "version": "0.5.1"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.52.0"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.59.0"
+      },
+      {
+        "name": "windows-sys",
+        "version": "0.61.2"
+      },
+      {
+        "name": "windows-targets",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_aarch64_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_aarch64_msvc",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_gnu",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_i686_msvc",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_gnu",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_gnullvm",
+        "version": "0.52.6"
+      },
+      {
+        "name": "windows_x86_64_msvc",
+        "version": "0.52.6"
+      }
+    ]
+  },
+  "generated_asset_candidates": [
+    {
+      "path": "NODES.ico",
+      "generator": "scripts/windows_distribution.py::icon_bytes",
+      "generator_blob": "5d81ec2bee44b15221d51065ed63d4c28e5c9be7",
+      "status": "generated_by_local_function_owner_and_trademark_review_pending"
+    }
+  ],
+  "assets": [
+    {
+      "path": "assets/MorphletJP.ttf",
+      "category": "font",
+      "git_blob": "2ba38277c07f94b6e7b870e2b0f6f05d48768de9",
+      "bytes": 5766880,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": true,
+      "release_clearance": false,
+      "status": "declared_ofl_internal_name_verified_upstream_pin_pending",
+      "license_declaration": "OFL-1.1",
+      "sha256": "f22a262ff47f85a483d460de5dbd5d03133964f805f19fac23c1efd8149b2c9b",
+      "evidence": [
+        "assets/FONT-LICENSE.txt",
+        "licenses/fonts/Noto-Sans-JP-OFL.txt",
+        "docs/THIRD_PARTY_NOTICES.md"
+      ],
+      "observations": {
+        "family": "Morphlet JP",
+        "full_name": "Morphlet JP Regular",
+        "postscript_name": "MorphletJP-Regular",
+        "copyright": "(c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.",
+        "font_license_metadata": "SIL Open Font License, Version 1.1",
+        "fvar_present": false,
+        "decoded_family_reserved_source_present": false,
+        "upstream_original_revision_verified": false
+      }
+    },
+    {
+      "path": "crates/sc-kernel/src/native/fixtures/box-fillet-v4.json",
+      "category": "fixture",
+      "git_blob": "cb6f314edfc4ef42476aed77f9625b693f47a25e",
+      "bytes": 44243,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": true,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/Morphlet.png",
+      "category": "media",
+      "git_blob": "a909ee4515423b2b2da24467bbfc9e3f87d18d7d",
+      "bytes": 439544,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/gui-exports/omega-contact_01.stl",
+      "category": "model_or_data",
+      "git_blob": "486b3223f09e0ea45bd5a457db00136d5c6d910b",
+      "bytes": 684,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/gui-exports/omega-contact_02.stl",
+      "category": "model_or_data",
+      "git_blob": "bb6990da6ed81769db1b14c023c7bf2e372fbc49",
+      "bytes": 684,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/gui-sphere-before-numeric-fix.morph",
+      "category": "model_or_data",
+      "git_blob": "51bf17ebbe805def543d3f9210b13868a633eb3f",
+      "bytes": 717,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/gui-sphere-exact.morph",
+      "category": "model_or_data",
+      "git_blob": "6f9c9fb19a9cc9ce6661026ca2bdec48b8d7131b",
+      "bytes": 729,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/gui-vase-36.morph",
+      "category": "model_or_data",
+      "git_blob": "2f0131c17217cc69bf69e03508e3c1973188ef3a",
+      "bytes": 1144,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/omega-gui-contact.morph",
+      "category": "model_or_data",
+      "git_blob": "4fbe3f4f83851f9a694dc203f375d24c2afb0981",
+      "bytes": 1320,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/omega-gui-signed-zero.morph",
+      "category": "model_or_data",
+      "git_blob": "f176dcf32b024e2c93275a35e4fca26edc7a24e8",
+      "bytes": 757,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/linux-after-inspector-layout.png",
+      "category": "media",
+      "git_blob": "2667f503bb4e8d922d159a8912a9239477f64bc0",
+      "bytes": 501099,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/linux-before-inspector-layout.png",
+      "category": "media",
+      "git_blob": "dfa9a2a9830d4f20acf2dc4482a062d8e219f9fd",
+      "bytes": 495722,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/linux-exact-radius-reopened.png",
+      "category": "media",
+      "git_blob": "53d3bcec661629a557bb3702dccd0401dd584390",
+      "bytes": 435885,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-canvas-direct-entry.jpg",
+      "category": "media",
+      "git_blob": "96e8e11c7cd1ad45625e8ddcfb0512892a418dca",
+      "bytes": 134428,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-contact-viewport.jpg",
+      "category": "media",
+      "git_blob": "92d66c2161788db8a00de9b67833b76acc4531eb",
+      "bytes": 145072,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-export-action.jpg",
+      "category": "media",
+      "git_blob": "4bfa97a00c7982b914aa5831899d03655247530a",
+      "bytes": 164554,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-export-after.jpg",
+      "category": "media",
+      "git_blob": "40d41eb6c798d2b29af592b948bff4fe4f62545c",
+      "bytes": 163184,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-export-before.jpg",
+      "category": "media",
+      "git_blob": "d954fcec6854b718c49c3d59c962663d9bdc17c6",
+      "bytes": 191971,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-export-success.jpg",
+      "category": "media",
+      "git_blob": "0b50da1f9d9349586bb0509fa906b3cdcc78b93e",
+      "bytes": 165156,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-help-after.jpg",
+      "category": "media",
+      "git_blob": "f152343aa049d309e7a4fae4ced1a9258a2ad433",
+      "bytes": 158851,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-help-before.jpg",
+      "category": "media",
+      "git_blob": "51b98c88992df710b9131c40d245b62d0256a50a",
+      "bytes": 149117,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-signed-zero-entered.jpg",
+      "category": "media",
+      "git_blob": "3013e3dcba96c086722caace67ff9adad3e63ae6",
+      "bytes": 127986,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/development/screenshots/omega-signed-zero-reopened.jpg",
+      "category": "media",
+      "git_blob": "73412df67cede40996905f092dbeb420212b865f",
+      "bytes": 127692,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/qa/2026-12-02-715-overlap-linux.jpg",
+      "category": "media",
+      "git_blob": "e0a47c19e44ff5a9e2b9a5634ed1152b1165b982",
+      "bytes": 63677,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/qa/2026-12-02-715-pinned-linux.jpg",
+      "category": "media",
+      "git_blob": "464967f53c54b6f0656d150d5b3ecd03a34700f8",
+      "bytes": 62440,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "docs/windows-vase.png",
+      "category": "media",
+      "git_blob": "fcaa3a60ebeab1780696587c35dbb60edd9c26ae",
+      "bytes": 434451,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/01.morph",
+      "category": "example",
+      "git_blob": "bedbd8a92801293b48def739aebfdbc66c7222fe",
+      "bytes": 1119,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/01.stl",
+      "category": "example",
+      "git_blob": "531055a0ddae41a8d0a4633ccc1fe089518e01a8",
+      "bytes": 590484,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/02.morph",
+      "category": "example",
+      "git_blob": "4cacafba27cb9f3fcc704921ec38ede0cc1fe451",
+      "bytes": 1361,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/02.stl",
+      "category": "example",
+      "git_blob": "4858c82941ca7f488a272b288194075cc15f1df5",
+      "bytes": 608084,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/03.morph",
+      "category": "example",
+      "git_blob": "4009faf2c45de2d840c5c0ab4b7e6776471f6a8d",
+      "bytes": 1332,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/03.stl",
+      "category": "example",
+      "git_blob": "fa3178d4ee2c83e5fd827ca7a363282f177673f4",
+      "bytes": 57284,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/04.morph",
+      "category": "example",
+      "git_blob": "310cc8702706b188f2ec080ed3d23df216a5dd5c",
+      "bytes": 754,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/05.morph",
+      "category": "example",
+      "git_blob": "f830411edc6cea835b14ffccd5866c4a86a0ca87",
+      "bytes": 1421,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/05.stl",
+      "category": "example",
+      "git_blob": "6db4f4461ff57be5f04a9b7527968e01329bd23c",
+      "bytes": 4884,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/06.morph",
+      "category": "example",
+      "git_blob": "0a9737f3ddb4243f78d762bf4a079dc20817ec5a",
+      "bytes": 1965,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/06.stl",
+      "category": "example",
+      "git_blob": "ff25e2c9c262a45e1021a48277091b23512ab39b",
+      "bytes": 38284,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/07.morph",
+      "category": "example",
+      "git_blob": "977d62c9f7fcb274668b865e38acf8b720629235",
+      "bytes": 2386,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/08.morph",
+      "category": "example",
+      "git_blob": "f93e782dd402a89370b4a482cd2b7779e658db0a",
+      "bytes": 2637,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/09.morph",
+      "category": "example",
+      "git_blob": "e97f06ac180f7c5ffbace2744e082b661b6f6354",
+      "bytes": 2832,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/10.morph",
+      "category": "example",
+      "git_blob": "fb43be4ce8829372cf0d9de98c858817f4c0470b",
+      "bytes": 3071,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/11.morph",
+      "category": "example",
+      "git_blob": "1c39773c3c0bb78c0b30f164d09764721eb2754c",
+      "bytes": 1096,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/12.morph",
+      "category": "example",
+      "git_blob": "e3ef74ace492c1272ee48371d461dbb76af75239",
+      "bytes": 1461,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/13.morph",
+      "category": "example",
+      "git_blob": "60be50c687db0e5ada7f747dc5b631d4730640d3",
+      "bytes": 3268,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/14.morph",
+      "category": "example",
+      "git_blob": "34ad32a8bc068ac78e2706cedf635534a6e6b38c",
+      "bytes": 4137,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/11-circle-divisions.morph",
+      "category": "example",
+      "git_blob": "e5ba842db68b3ec798a8914d378912176deeafe1",
+      "bytes": 975,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/12-helix-frames.morph",
+      "category": "example",
+      "git_blob": "9e58591a39d0491ebfbf7f0ff385a643c186f14b",
+      "bytes": 2010,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/13-furniture-profile.morph",
+      "category": "example",
+      "git_blob": "1e0cef143e827bf11fac04ad7813444112406d54",
+      "bytes": 1731,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/14-offset-preview.morph",
+      "category": "example",
+      "git_blob": "4e9a7601777500c67503990b0f7841f7ff2dfcf6",
+      "bytes": 758,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/15-line-intersection.morph",
+      "category": "example",
+      "git_blob": "6763ce1b36132b012cc72d44463dd0421eecd367",
+      "bytes": 2103,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/curves/16-trim-loft.morph",
+      "category": "example",
+      "git_blob": "d24eff8b69f863c6d018756323e28b620473eb8f",
+      "bytes": 1699,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/experimental/point-ports-v2.json",
+      "category": "example",
+      "git_blob": "c8ce87ab9096398c5e922067ad3a1cc0126057ff",
+      "bytes": 655,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/01-twisted-tower.morph",
+      "category": "example",
+      "git_blob": "d41fe944a32d5fc91e61aa89a6bacd247220b995",
+      "bytes": 1579,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/02-voronoi-lamp.morph",
+      "category": "example",
+      "git_blob": "b16940628e063a8b0e372d77911a1ce8db7f6e66",
+      "bytes": 1445,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/03-wave-facade.morph",
+      "category": "example",
+      "git_blob": "1f7797a6b10573b425b8ef96c833c4d914776ca0",
+      "bytes": 1682,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/04-slat-chair.morph",
+      "category": "example",
+      "git_blob": "59c647b7188a82696968bfe07af479ab33429e2b",
+      "bytes": 3813,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/05-spiral-stair.morph",
+      "category": "example",
+      "git_blob": "aea235fa9647d3d0cf18e62ca146718fe56f29e4",
+      "bytes": 2174,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/06-honeycomb.morph",
+      "category": "example",
+      "git_blob": "1df8dd4b198750d3dad549ca6c58cd1dadea81d8",
+      "bytes": 1031,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/07-organic-sculpture.morph",
+      "category": "example",
+      "git_blob": "11dd1a9a6816b131d41f0f74f50ff116b17ec19d",
+      "bytes": 1390,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/08-fractal-tree.morph",
+      "category": "example",
+      "git_blob": "571d659369e252b66996d34fd5cca5ec17953235",
+      "bytes": 749,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/09-density-wall.morph",
+      "category": "example",
+      "git_blob": "4aafe3bc7e7fcf1746c32d0ba9f43d324e1f75b7",
+      "bytes": 3484,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/10-surface-lattice.morph",
+      "category": "example",
+      "git_blob": "22b13248b7f80b3e1cc6c464e4557b1f6e4ad02b",
+      "bytes": 1060,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/generative/11-curve-shape-morph.morph",
+      "category": "example",
+      "git_blob": "26de1275db94e1b5ab5cab57a296b217f79908dd",
+      "bytes": 2239,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/genesis/facade.morph",
+      "category": "example",
+      "git_blob": "a872881246e687585ce40423e117ef3aded83509",
+      "bytes": 1804,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/genesis/sculpture.morph",
+      "category": "example",
+      "git_blob": "e3464de76892df40aba84baa6b4aed160d372994",
+      "bytes": 1806,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/cellular.morph",
+      "category": "example",
+      "git_blob": "8e99e58df846762aa4d220f5f59e0cf02d0b140d",
+      "bytes": 787,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/formula-superellipsoid.morph",
+      "category": "example",
+      "git_blob": "896082a611be4408fef6e538bc7dff5a5e337e4e",
+      "bytes": 778,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/formula-torus.morph",
+      "category": "example",
+      "git_blob": "aec040932f028fe2badca25d8c9fbee978d675dc",
+      "bytes": 778,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/lattice.morph",
+      "category": "example",
+      "git_blob": "af50c676a7e50aeebb8cee74d9784682b2160b56",
+      "bytes": 745,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/metaballs.morph",
+      "category": "example",
+      "git_blob": "914bc5dea9bbd6b62e8800ccaec3f712300edc54",
+      "bytes": 782,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/perlin.morph",
+      "category": "example",
+      "git_blob": "54c7566fa2f07443e6bbd0ab17124761246f9b64",
+      "bytes": 807,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/rounded-box-intersection.morph",
+      "category": "example",
+      "git_blob": "83809472509e7edf66c949c5ce3bb3fbd6cf498d",
+      "bytes": 971,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/schwarz-d.morph",
+      "category": "example",
+      "git_blob": "d5e595d04eea9c4bfaca404839a10e463ae57aa2",
+      "bytes": 741,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/schwarz-p.morph",
+      "category": "example",
+      "git_blob": "3cbc3bff6b0dc40128c605faa3f677ecdee9da42",
+      "bytes": 756,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/smooth-difference.morph",
+      "category": "example",
+      "git_blob": "c611aec94a0366f81cab52a3040f3cb471f4e760",
+      "bytes": 835,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/smooth-intersection.morph",
+      "category": "example",
+      "git_blob": "b4f3834c8fbb8f4ff3d5dcf3f177d864e973d9ff",
+      "bytes": 831,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/implicit/smooth-union.morph",
+      "category": "example",
+      "git_blob": "9932415d10c1485d95e934a0902ac9052642bbbb",
+      "bytes": 830,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/interop/ai-add.json",
+      "category": "example",
+      "git_blob": "fb3135e012c9d4291bf2d74eeb30c2164c45ddd1",
+      "bytes": 793,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/interop/ai-vase.json",
+      "category": "example",
+      "git_blob": "d7fb7e0e230651f90c24e7096466e8eb280e28b7",
+      "bytes": 970,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/interop/scalar-add.ghx",
+      "category": "example",
+      "git_blob": "0b921a9ae226b5c1826554efdc4ffffe537cd1c8",
+      "bytes": 3108,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/interop/scalar-point.ghx",
+      "category": "example",
+      "git_blob": "7b9c4f4bbcd5af900871bf630754e8ee71dcbeab",
+      "bytes": 3723,
+      "static_payload_expected": false,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/loom-ring.morph",
+      "category": "example",
+      "git_blob": "7b707d4158cdbf0532ee96b60bd942fa1cce9331",
+      "bytes": 2972,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/loom-shell.morph",
+      "category": "example",
+      "git_blob": "b2aae193a25887278955d7f3236bea0eea762b0c",
+      "bytes": 2972,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/loom-vase.morph",
+      "category": "example",
+      "git_blob": "e1ef214aa8e45cc76e593b26a407d02c003ef5d2",
+      "bytes": 2969,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/math/smooth-vase-radius.morph",
+      "category": "example",
+      "git_blob": "bdcd31e13dc3a1b8c3764dcd1a80c92f245fa7e5",
+      "bytes": 1506,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/catenoid.morph",
+      "category": "example",
+      "git_blob": "364993c1c16486a72dce937c97bcea1ee535e6ff",
+      "bytes": 774,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/dini_surface.morph",
+      "category": "example",
+      "git_blob": "696487bab984e4b4208fbb0bf39b00042e6df165",
+      "bytes": 850,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/enneper_surface.morph",
+      "category": "example",
+      "git_blob": "222db1bb193641feac3e2f1b50fa63c34c896bc6",
+      "bytes": 787,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/helicoid.morph",
+      "category": "example",
+      "git_blob": "835f1689859010cc0efb91cc49e335437abf26ed",
+      "bytes": 793,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/klein_bottle.morph",
+      "category": "example",
+      "git_blob": "492c3d574507ec5ee5700f0429674dc8b14e1679",
+      "bytes": 790,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mathematical/mobius_strip.morph",
+      "category": "example",
+      "git_blob": "5c0e67ea4766f6189b47dc2353c84a3080287f0c",
+      "bytes": 786,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/matter/rotating-squares.morph",
+      "category": "example",
+      "git_blob": "3c9c4578eda277abe3d0dff36328ff93d375e0fb",
+      "bytes": 2486,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/hollow-vessel-check.morph",
+      "category": "example",
+      "git_blob": "c3f7f04234ba56394e5592ea2304fa3e2920922c",
+      "bytes": 2999,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/multi-part-check.morph",
+      "category": "example",
+      "git_blob": "38580d20e0d77e3a9f68b98bdd30901a44bcaff3",
+      "bytes": 1829,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/rounded-box.morph",
+      "category": "example",
+      "git_blob": "4f3695234b15bb60850e05d7053c4dc32c02ca73",
+      "bytes": 1763,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/topology-laboratory.morph",
+      "category": "example",
+      "git_blob": "620314c1be78e588f81c7b4013dd7d9932b8e381",
+      "bytes": 1802,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/twisted-vase-check.morph",
+      "category": "example",
+      "git_blob": "5822a6b81717a6a972fe64b7e7661186ae42a6ab",
+      "bytes": 1642,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/mesh-fabrication/wave-panel-check.morph",
+      "category": "example",
+      "git_blob": "52c32e56a0b27b059294931aa7ed1d475432cd0b",
+      "bytes": 1640,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/omega-expansion11-brep-edit.morph",
+      "category": "example",
+      "git_blob": "a99543d8ee30c9e971a47b8ff402d70620d7cd4e",
+      "bytes": 2809,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/omega08_curl_field.morph",
+      "category": "example",
+      "git_blob": "00ae3533f8372a411948633b00f864496683312f",
+      "bytes": 2060,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/omega43-exact-curve-array.morph",
+      "category": "example",
+      "git_blob": "c725126fa206f1caa4c5219abd4e194e96fa0ff2",
+      "bytes": 3070,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/optimization/01-bounded-search.morph",
+      "category": "example",
+      "git_blob": "5d16c1e1d9d784bced08e7dce54dd19992eb0c72",
+      "bytes": 1353,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/ornament/asanoha-screen.morph",
+      "category": "example",
+      "git_blob": "aaca181ffd99bc101414a36616636bab7ba8731b",
+      "bytes": 712,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/ornament/centroidal-cells.morph",
+      "category": "example",
+      "git_blob": "8e82200ae9f85076e6d16620ed55579054bec6df",
+      "bytes": 1399,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/ornament/shippo-jewelry.morph",
+      "category": "example",
+      "git_blob": "c89ea9124227136751cdcf3744ff5174c1025165",
+      "bytes": 772,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/ornament/truchet-cylinder.morph",
+      "category": "example",
+      "git_blob": "a962fc8500272853bcc47ca8f826fbd08a3451b5",
+      "bytes": 1108,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/ornament/weighted-cells.morph",
+      "category": "example",
+      "git_blob": "c8094ff5f584b72331fdc28e24165cf0f46d820d",
+      "bytes": 1431,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/01-voronoi-lamp.morph",
+      "category": "example",
+      "git_blob": "63a165fb7973d4d75569e4e590e845fc8b95e986",
+      "bytes": 1766,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/02-tpms.morph",
+      "category": "example",
+      "git_blob": "a6a4fd958d847aea66e98de681562f6ede14e8dc",
+      "bytes": 791,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/03-twisted-sculpture.morph",
+      "category": "example",
+      "git_blob": "a0b0378732c89f61bdca874f927684b36141d70e",
+      "bytes": 1604,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/04-modular-shelf.morph",
+      "category": "example",
+      "git_blob": "2de593c1ed8afaaa121989e30e87b02cfc4c2071",
+      "bytes": 2400,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/05-wave-facade.morph",
+      "category": "example",
+      "git_blob": "63af7fe112e658faddd7c847605e7ead5a27d944",
+      "bytes": 1693,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/06-helix.morph",
+      "category": "example",
+      "git_blob": "e7955323ef6e00daa7fe024cfddd6b6476e87f7b",
+      "bytes": 1090,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/07-spur-gear.morph",
+      "category": "example",
+      "git_blob": "165011207152a5d944f8b0634a8ab8bdd4fda133",
+      "bytes": 1034,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/08-organic.morph",
+      "category": "example",
+      "git_blob": "c9500ac0db649ea736676b4d12d1ee0bc721060a",
+      "bytes": 1412,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/09-reaction-diffusion.morph",
+      "category": "example",
+      "git_blob": "f67d26e90e12fe5487bfd0e13aa08652ca78f867",
+      "bytes": 1437,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/10-lattice.morph",
+      "category": "example",
+      "git_blob": "f5d2d7603f20b8d08f1d8f708e0f07d537440abf",
+      "bytes": 1081,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/11-fractal.morph",
+      "category": "example",
+      "git_blob": "a78312c1e5ce1b5b763b0be46c963acad29f0934",
+      "bytes": 1035,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/12-precision-block.morph",
+      "category": "example",
+      "git_blob": "59c3bd1632f38fef95113ea344293a8f4ad2439b",
+      "bytes": 1865,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/13-curved-chair.morph",
+      "category": "example",
+      "git_blob": "f5c970e786525fa3fdaff14cc1eab28f40cb10e7",
+      "bytes": 1345,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/14-accessory.morph",
+      "category": "example",
+      "git_blob": "27738dbb47290367c91b2df99fd0b267b6a6ce4a",
+      "bytes": 1084,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/reality/15-mathematical-knot.morph",
+      "category": "example",
+      "git_blob": "fb65a1d3106703f118bcb11c8e636faf18b516f0",
+      "bytes": 1112,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-box-intersection.morph",
+      "category": "example",
+      "git_blob": "61c26417d1207d5dadab90917f9a12f00e5fb102",
+      "bytes": 1850,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-curvature-study.morph",
+      "category": "example",
+      "git_blob": "2c4b2ec03867a09d192662bfb651133805d92717",
+      "bytes": 3454,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-exact-cylinder.morph",
+      "category": "example",
+      "git_blob": "423a1362a86d2666b4c4c0ed60e55fa5f511413c",
+      "bytes": 2253,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-panel.morph",
+      "category": "example",
+      "git_blob": "4539c1b9b0f6d91f0e531dae586ce490c4927da8",
+      "bytes": 1058,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-ruled.morph",
+      "category": "example",
+      "git_blob": "8042fccff1c6cc96698c3009ccfe877dc06b5360",
+      "bytes": 1340,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "examples/surface-vase.morph",
+      "category": "example",
+      "git_blob": "c801a987d05b83f44be62711b8b1bef09550ed6a",
+      "bytes": 1043,
+      "static_payload_expected": true,
+      "development_payload_expected": true,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/arc-active-trim-unit-plain64.morph",
+      "category": "fixture",
+      "git_blob": "53c0032f06921a6bb753b9f7970b468ac86e86a7",
+      "bytes": 3800,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/arc-active-trim-unit-short16.morph",
+      "category": "fixture",
+      "git_blob": "92c7f166c5b5e6dc8df889d28a6f91c9d34e9d2a",
+      "bytes": 3843,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/arc-active-trim-unit-short64.morph",
+      "category": "fixture",
+      "git_blob": "7dbaaa8b4cf7ffdb8539e44a9bf31bd6b22c376a",
+      "bytes": 3845,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/arc-active-trim-weak-short64.morph",
+      "category": "fixture",
+      "git_blob": "dde8f2c393c9025235eca2d55e52e2381cec17f5",
+      "bytes": 3863,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/boolean-tiny-corner-cut.morph",
+      "category": "fixture",
+      "git_blob": "5c1c6d8f4cbb68280ba8a37f0579142d25880586",
+      "bytes": 1162,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/boolean-tiny-corner-intersect.morph",
+      "category": "fixture",
+      "git_blob": "5ca3c978e82a6b0bfbdc1447915e69745925ae2d",
+      "bytes": 1166,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/curve-scalar-length-weak.morph",
+      "category": "fixture",
+      "git_blob": "b123ebc2e4daf03130d433de897e0729234ad649",
+      "bytes": 3650,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/curve-scalar-trim-inverse-still-refused.morph",
+      "category": "fixture",
+      "git_blob": "98f25354b28c1e803a13adade4a83e5eaa4ed065",
+      "bytes": 3969,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/curve-scalar-trim-resolved.morph",
+      "category": "fixture",
+      "git_blob": "60e3198253576d3e8f029ee244a5e4fdd0269bdc",
+      "bytes": 3832,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/diagnostics/numeric-details.morph",
+      "category": "fixture",
+      "git_blob": "914d6ac284c6054cedcfe285532d2ed4fff43190",
+      "bytes": 1999,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/diagnostics/paging.morph",
+      "category": "fixture",
+      "git_blob": "caa561845dd0da5010479415ffcbaa8e95ed076a",
+      "bytes": 15862,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/diagnostics/two-roots.morph",
+      "category": "fixture",
+      "git_blob": "2542c900bcf4efaf53bc95f6cd03b4bd291487bb",
+      "bytes": 1919,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/ghx-explicit-zero-output.ghx",
+      "category": "fixture",
+      "git_blob": "a3d25478d2a1c31da41d707206c3af8e33d79e19",
+      "bytes": 3633,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/ghx/ordered.ghx",
+      "category": "fixture",
+      "git_blob": "c993a8b1986dc1e1e95762e20ecc314f4c087390",
+      "bytes": 4578,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/ghx/reversed.ghx",
+      "category": "fixture",
+      "git_blob": "9325941cff188cd3d8f921eeccad57c274b3a443",
+      "bytes": 4578,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/interpolation_oracle.json",
+      "category": "fixture",
+      "git_blob": "53e1c066e30f00ca1a1234d99e61b927c3a709be",
+      "bytes": 36816,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/mirror-array-budget.morph",
+      "category": "fixture",
+      "git_blob": "38e21794c78003c213bb965f97eb863ea415cfc3",
+      "bytes": 1396,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/nearest-stable-axis-tie.morph",
+      "category": "fixture",
+      "git_blob": "fd4ecd0fc4a711ed98ff3273d3684a64bba1cc7a",
+      "bytes": 1849,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/normalized-knot-torsion.morph",
+      "category": "fixture",
+      "git_blob": "0511555f01444ff4d01325fe99b425dcb525bd98",
+      "bytes": 11736,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/opennurbs/v7_my_mesh.3dm",
+      "category": "fixture",
+      "git_blob": "2005fa39bbed5dace1dba3db5c494557289331c3",
+      "bytes": 4301,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "upstream_blob_matches_sample_permission_pending",
+      "evidence": [
+        "docs/development/3DM_MESH_IMPORT.md",
+        "docs/development/license-evidence/opennurbs-LICENSE.txt"
+      ],
+      "upstream": {
+        "commit": "eb92af3ba1806b0a34a99aba0d3bda83e3d46083",
+        "path": "example_files/V7/v7_my_mesh.3dm",
+        "repository": "https://github.com/mcneel/opennurbs",
+        "blob": "2005fa39bbed5dace1dba3db5c494557289331c3",
+        "license_blob": "101db5f8f5b99e27d7142bc1074c8159924e68de"
+      },
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/polyline-empty-sibling.morph",
+      "category": "fixture",
+      "git_blob": "d8cbdbc2283590dc9835aa910b6eebb2da213416",
+      "bytes": 1922,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/r25-dyadic-circle-forward-reverse.morph",
+      "category": "fixture",
+      "git_blob": "e202cdf27c481db4a94c9f919203532ced6c4fcd",
+      "bytes": 7275,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/rhino/box_rhino8_a80.3dm",
+      "category": "fixture",
+      "git_blob": "bbfece021bfae7e7102eee1e711c519a62a601c0",
+      "bytes": 26154,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "generation_documented_redistribution_pending",
+      "sha256": "3f44542f79a087e342b3be4d191e087a8ec663cb26a62808c4b399ff21bf5b91",
+      "evidence": [
+        "tests/import_3dm_brep_tests.rs",
+        "docs/development/3DM_PLANAR_NURBS_IMPORT.md"
+      ],
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/rhino/control_rhino_box_a70.3dm",
+      "category": "fixture",
+      "git_blob": "06374ca3fca29835121c965a1ea59105879200f2",
+      "bytes": 27577,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "generation_documented_redistribution_pending",
+      "sha256": "4be91ba9b54877e958f6cab4ead4fdc630db11170656c7605c64de80c6e771a5",
+      "evidence": [
+        "tests/import_3dm_brep_tests.rs",
+        "docs/development/3DM_PLANAR_NURBS_IMPORT.md"
+      ],
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/rhino/sheet_rhino8_a80.3dm",
+      "category": "fixture",
+      "git_blob": "00196bdbfe54aba51a35579af757a74c49586692",
+      "bytes": 12395,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "generation_documented_redistribution_pending",
+      "sha256": "87490249a7a6c03d9efc12dcfddaf3c66520550ba9c47b5214613c84abc7c7c1",
+      "evidence": [
+        "tests/import_3dm_brep_tests.rs",
+        "docs/development/3DM_PLANAR_NURBS_IMPORT.md"
+      ],
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/short-knot-span-baked.morph",
+      "category": "fixture",
+      "git_blob": "77c85ca29c0383096b878100f1a463044e2dd622",
+      "bytes": 2833,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/short-knot-span-overestimate.morph",
+      "category": "fixture",
+      "git_blob": "c40233fc99abe9b1be427ebdb00e36b727359666",
+      "bytes": 6913,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/slender-circle-r16-reversed-translated.morph",
+      "category": "fixture",
+      "git_blob": "8cf1f0b4d5bf9b43026491055b06b197da832712",
+      "bytes": 5062,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/foreign-full-cylinder.step",
+      "category": "fixture",
+      "git_blob": "48bd644fade5b8de9b3a5d84d1effeaac34b645b",
+      "bytes": 4297,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "generator_header_only_redistribution_pending",
+      "generator_header": "Open CASCADE STEP processor 7.8",
+      "evidence": [
+        "STEP FILE_DESCRIPTION/FILE_NAME header"
+      ],
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/foreign-tilted-cylinder.step",
+      "category": "fixture",
+      "git_blob": "9962e64e5fa3b397bad884bdae7ad39c8a260a1f",
+      "bytes": 4453,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "generator_header_only_redistribution_pending",
+      "generator_header": "Open CASCADE STEP processor 7.8",
+      "evidence": [
+        "STEP FILE_DESCRIPTION/FILE_NAME header"
+      ],
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/mapped-occurrences.step",
+      "category": "fixture",
+      "git_blob": "13e11747e498c2cddb5d8a6a30e1ddbab145137f",
+      "bytes": 5287,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/open-square.step",
+      "category": "fixture",
+      "git_blob": "c5809d27afb94c5c5bd22a8f0a32b82bf9a32b18",
+      "bytes": 1345,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/retracing-planar-edge.step",
+      "category": "fixture",
+      "git_blob": "c9759e4bae89acd48e969140824fb778a25456e0",
+      "bytes": 1636,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/tilted-normal.step",
+      "category": "fixture",
+      "git_blob": "d177e1bc72e37ae3e3ddc9830309a501ee3dca83",
+      "bytes": 7292,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/tilted-swapped.step",
+      "category": "fixture",
+      "git_blob": "4cd3cdfac4d40f0c88ac1325dd7cc036321d8c1f",
+      "bytes": 7292,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/step/uncertainty-open-cylinder.step",
+      "category": "fixture",
+      "git_blob": "278604d34d72d743eca8fd38701af507e3dbd278",
+      "bytes": 7442,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/sum_oracle.json",
+      "category": "fixture",
+      "git_blob": "e9be613f87e9a5becf4599db52ff7062bba548d9",
+      "bytes": 52426,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/vector-sum-order-branches.morph",
+      "category": "fixture",
+      "git_blob": "1af522f188abaef659defa4e8643a0e92c971ad7",
+      "bytes": 2637,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/weighted-quadratic-arc-turn.morph",
+      "category": "fixture",
+      "git_blob": "9b338c10fd74879c9c9809639d33db8b90009b79",
+      "bytes": 8089,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/weighted-uniform-tiny.morph",
+      "category": "fixture",
+      "git_blob": "3822c13b98f320623664fd7e51fe7c31efa7a73c",
+      "bytes": 2673,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    },
+    {
+      "path": "tests/fixtures/wide-closed-cylinder-compound.morph",
+      "category": "fixture",
+      "git_blob": "37ef618500f7ece87cb3917a3b295ecbe2e66cb1",
+      "bytes": 2641,
+      "static_payload_expected": false,
+      "development_payload_expected": false,
+      "possible_embedded_asset": false,
+      "release_clearance": false,
+      "status": "unreviewed",
+      "license_declaration": null
+    }
+  ]
+}

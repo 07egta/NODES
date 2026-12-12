@@ -1,0 +1,39 @@
+name: Release v0.1.0 remaining compatibility
+on:
+  pull_request:
+    paths:
+      - 'tests/release_v010_remaining.rs'
+      - 'tests/fixtures/release_v010/**'
+      - '.github/workflows/release-v010-remaining.yml'
+permissions:
+  contents: read
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  release-v010-windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact source and historical blobs
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(git rev-parse HEAD:tests/fixtures/release_v010/04.morph)" = 310cc8702706b188f2ec080ed3d23df216a5dd5c
+          test "$(git rev-parse HEAD:tests/fixtures/release_v010/05.morph)" = f830411edc6cea835b14ffccd5866c4a86a0ca87
+          test "$(git rev-parse HEAD:tests/fixtures/release_v010/06.morph)" = 0a9737f3ddb4243f78d762bf4a079dc20817ec5a
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Check fixture formatting
+        run: rustfmt --edition 2024 --check tests/release_v010_remaining.rs
+      - name: Test frozen release examples
+        run: cargo test --locked --test release_v010_remaining
