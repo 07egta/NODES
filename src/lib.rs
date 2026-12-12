@@ -72,6 +72,7 @@ pub mod point_cloud;
 pub mod polygon_triangulation;
 pub mod print_info;
 pub mod project_diff;
+pub mod quality_report;
 pub mod raster;
 pub mod remote_nodes;
 pub mod robust_geometry;

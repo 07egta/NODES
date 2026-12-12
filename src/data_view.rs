@@ -8,6 +8,9 @@ use nodes::model::{Tree, Value};
 #[path = "brep_inspector_ui.rs"]
 mod brep_inspector_ui;
 
+#[path = "quality_report_ui.rs"]
+mod quality_report_ui;
+
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
 
@@ -374,6 +377,25 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         inspection = None;
         ui.data_mut(|data| data.remove::<brep_inspector_ui::Inspection>(inspection_id));
     }
+    let quality_settings = if tree
+        .branches
+        .values()
+        .flatten()
+        .any(quality_report_ui::supports)
+    {
+        quality_report_ui::settings(ui, salt)
+    } else {
+        nodes::quality_report::Settings::default()
+    };
+    let quality_id = ui.make_persistent_id((salt, "quality_inspection"));
+    let mut quality = ui.data_mut(|d| d.get_temp::<quality_report_ui::Panel>(quality_id));
+    if let Some(item) = &quality
+        && !item.matches_tree(tree)
+    {
+        item.cancel();
+        quality = None;
+        ui.data_mut(|d| d.remove::<quality_report_ui::Panel>(quality_id));
+    }
     let branch_page_id = ui.make_persistent_id((salt, "branches"));
     let previous_page = ui.data_mut(|d| d.get_temp::<usize>(branch_page_id).unwrap_or_default());
     let (start, end) = page_control(ui, branch_page_id, tree.branches.len(), BRANCH_PAGE);
@@ -428,8 +450,30 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
                                         inspection = Some(next);
                                     }
                                     show_value(ui, value);
+                                    if quality_report_ui::supports(value)
+                                        && ui
+                                            .add_enabled(
+                                                !quality_report_ui::busy(),
+                                                egui::Button::new("品質診断").small(),
+                                            )
+                                            .clicked()
+                                        && let Some(next) = quality_report_ui::Panel::start(
+                                            value,
+                                            path,
+                                            i,
+                                            quality_settings,
+                                            ui.ctx(),
+                                        )
+                                    {
+                                        quality = Some(next);
+                                    }
                                 });
                                 if let Some(item) = &inspection
+                                    && item.is_at(path, i)
+                                {
+                                    item.show(ui);
+                                }
+                                if let Some(item) = &quality
                                     && item.is_at(path, i)
                                 {
                                     item.show(ui);
@@ -459,6 +503,9 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
         });
     if let Some(inspection) = inspection {
         ui.data_mut(|data| data.insert_temp(inspection_id, inspection));
+    }
+    if let Some(quality) = quality {
+        ui.data_mut(|d| d.insert_temp(quality_id, quality));
     }
 }
 
