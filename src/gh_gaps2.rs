@@ -576,8 +576,60 @@ fn douglas_peucker(
     Ok(keep)
 }
 
+/// A join is allowed only when both endpoints have exactly one candidate.
+/// This avoids assigning arbitrary continuations at branches or ambiguous gaps.
+fn join_endpoint_links(
+    pieces: &[&Arc<Curve>],
+    tolerance: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Option<usize>>, String> {
+    let endpoints: Vec<_> = pieces
+        .iter()
+        .flat_map(|c| [c.points[0], c.points[c.points.len() - 1]])
+        .collect();
+    let mut counts = vec![0; endpoints.len()];
+    let mut partners = vec![None; endpoints.len()];
+    for (i, &p) in endpoints.iter().enumerate() {
+        cancelled(stop)?;
+        for (j, &q) in endpoints.iter().enumerate().skip(i + 1) {
+            // Closing removes one sample; retain at least three vertex slots.
+            if i / 2 == j / 2 && pieces[i / 2].points.len() < 4 {
+                continue;
+            }
+            if length(sub(p, q)) <= tolerance {
+                counts[i] += 1;
+                counts[j] += 1;
+                partners[i] = Some(j);
+                partners[j] = Some(i);
+            }
+        }
+    }
+    Ok(partners
+        .iter()
+        .enumerate()
+        .map(|(i, partner)| partner.filter(|&j| counts[i] == 1 && counts[j] == 1))
+        .collect())
+}
+
+fn join_end_order(pieces: &[&Arc<Curve>], a: usize, b: usize) -> Ordering {
+    let left = &pieces[a / 2].points;
+    let right = &pieces[b / 2].points;
+    // Compare oriented point sequences, not input indices. This also fixes
+    // the seam and direction for cycles of otherwise unambiguous pieces.
+    for k in 0..left.len().min(right.len()) {
+        let p = left[if a & 1 == 0 { k } else { left.len() - 1 - k }];
+        let q = right[if b & 1 == 0 { k } else { right.len() - 1 - k }];
+        for (x, y) in p.iter().zip(q.iter()) {
+            let order = x.total_cmp(y);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
 /// Chains open curves whose end points meet within `tolerance`.
-#[allow(clippy::needless_range_loop)]
 fn join_curves(
     list: &[Value],
     tolerance: f64,
@@ -598,69 +650,72 @@ fn join_curves(
             pieces.push(c);
         }
     }
-    let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
+    let links = join_endpoint_links(&pieces, tolerance, stop)?;
+    let mut starts: Vec<_> = (0..links.len()).collect();
+    starts.sort_by(|&a, &b| {
+        links[a]
+            .is_some()
+            .cmp(&links[b].is_some())
+            .then_with(|| join_end_order(&pieces, a, b))
+    });
+
     let mut used = vec![false; pieces.len()];
-    for start in 0..pieces.len() {
-        if used[start] {
+    let mut results = Vec::new();
+    for start in starts {
+        cancelled(stop)?;
+        if used[start / 2] {
             continue;
         }
-        used[start] = true;
-        let mut chain = pieces[start].points.clone();
-        let mut joined = false;
-        loop {
+        let mut entry = start;
+        let mut members = Vec::new();
+        let mut chain = Vec::new();
+        let closed = loop {
             cancelled(stop)?;
-            let mut grown = false;
-            for k in 0..pieces.len() {
-                if used[k] {
-                    continue;
-                }
-                let piece = &pieces[k].points;
-                let (Some(&ps), Some(&pe)) = (piece.first(), piece.last()) else {
-                    continue;
-                };
-                let (Some(&cs), Some(&ce)) = (chain.first(), chain.last()) else {
-                    break;
-                };
-                if close(ce, ps) {
-                    chain.extend(piece.iter().skip(1).copied());
-                } else if close(ce, pe) {
-                    chain.extend(piece.iter().rev().skip(1).copied());
-                } else if close(cs, pe) {
-                    let mut head: Vec<[f64; 3]> = piece.clone();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else if close(cs, ps) {
-                    let mut head: Vec<[f64; 3]> = piece.iter().rev().copied().collect();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else {
-                    continue;
-                }
-                used[k] = true;
-                joined = true;
-                grown = true;
+            let piece_index = entry / 2;
+            used[piece_index] = true;
+            members.push(piece_index);
+            let piece = &pieces[piece_index].points;
+            let skip = usize::from(!chain.is_empty());
+            if entry & 1 == 0 {
+                chain.extend(piece.iter().skip(skip).copied());
+            } else {
+                chain.extend(piece.iter().rev().skip(skip).copied());
             }
-            if !grown {
-                break;
+            match links[entry ^ 1] {
+                Some(next) if next == start => break true,
+                Some(next) if !used[next / 2] => entry = next,
+                _ => break false,
             }
-        }
-        let closed = match (chain.first(), chain.last()) {
-            (Some(&f), Some(&l)) => chain.len() >= 4 && close(f, l),
-            _ => false,
         };
-        if !joined && !closed && chain.iter().all(|&p| finite_point(p)) {
-            // Do not replace a standalone exact curve with its display chords.
-            // The untouched value also preserves the existing parameterization.
-            out.push(Value::Curve(Arc::clone(pieces[start])));
+
+        if closed && chain.len() < 4 {
+            // A two-edge backtrack is not a valid closed polyline. Keep both
+            // original inputs rather than discarding an edge or a vertex.
+            for index in members {
+                results.push((index, Value::Curve(Arc::clone(pieces[index]))));
+            }
+            continue;
+        }
+
+        let first = members.iter().copied().min().unwrap_or(start / 2);
+        let untouched = members.len() == 1 && !closed && chain.iter().all(|&p| finite_point(p));
+        let value = if untouched {
+            // Preserve the exact geometry and original direction of inputs
+            // that could not be joined.
+            Value::Curve(Arc::clone(pieces[first]))
         } else {
             if closed {
                 chain.pop();
             }
-            out.push(plain_curve(chain, closed)?);
-        }
+            plain_curve(chain, closed)?
+        };
+        results.push((first, value));
     }
+
+    // Preserve the existing output grouping: pre-closed curves first,
+    // followed by chains in the order of their earliest input member.
+    results.sort_by_key(|(first, _)| *first);
+    out.extend(results.into_iter().map(|(_, value)| value));
     Ok(out)
 }
 
