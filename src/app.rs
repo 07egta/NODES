@@ -4654,22 +4654,23 @@ impl NodesApp {
             });
         self.values_open = open;
     }
+    fn write_recovery_snapshot(&mut self) -> Result<(), String> {
+        if self.recovery_slot.is_none() {
+            let legacy_path =
+                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+            self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+        }
+        self.recovery_slot
+            .as_ref()
+            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
+            .save(&self.project)
+    }
+
     fn save_recovery(&mut self) {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
-        let result = (|| {
-            if self.recovery_slot.is_none() {
-                let legacy_path =
-                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
-                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
-            }
-            self.recovery_slot
-                .as_ref()
-                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save(&self.project)
-        })();
-        if let Err(error) = result {
+        if let Err(error) = self.write_recovery_snapshot() {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
@@ -4679,7 +4680,135 @@ impl NodesApp {
     }
 }
 
+// An unexpected renderer/event-loop exit can bypass a user-approved close.
+// Reuse the existing recovery slot, never the original project file.
+// This is not GPU-loss detection or OpenGL context recreation: it protects
+// committed in-memory edits only when eframe reaches its shutdown callback.
+fn checkpoint_unexpected_exit(
+    dirty: bool,
+    allow_close: bool,
+    screenshot_active: bool,
+    checkpoint: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if dirty && !allow_close && !screenshot_active {
+        checkpoint()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod unexpected_exit_checkpoint_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn injected_checkpoint_failure_is_returned_without_retry() {
+        let calls = Cell::new(0);
+        let result = checkpoint_unexpected_exit(true, false, false, || {
+            calls.set(calls.get() + 1);
+            Err("injected recovery write failure".into())
+        });
+        assert_eq!(result, Err("injected recovery write failure".into()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn clean_approved_and_screenshot_exits_skip_checkpoint() {
+        for (dirty, allow_close, screenshot_active) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let result = checkpoint_unexpected_exit(dirty, allow_close, screenshot_active, || {
+                panic!("unexpected recovery write")
+            });
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn unexpected_exit_without_gl_preserves_latest_edit_and_original_file() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        slot.save(&original).unwrap();
+        let recovery_file = slot.path().to_path_buf();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        // Suppress normal profile settings writes while constructing the app.
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let latest = app.project.clone();
+
+        // The ordinary autosave would skip this edit: the timer is not due.
+        app.save_recovery();
+        assert_eq!(persistence::load(&recovery_file).unwrap(), original);
+        // Inject the shutdown callback with no usable GL context. No driver
+        // reset, OS crash or actual context loss is simulated by this fixture.
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+        assert_eq!(
+            persistence::load(&recovery_file.with_file_name("previous.morph")).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        assert!(app.dirty);
+        assert!(
+            persistence::list_recovery_paths(&legacy_path)
+                .unwrap()
+                .contains(&recovery_file)
+        );
+
+        // An explicit discard/close must not overwrite the last snapshot.
+        app.project.graph.add(NodeKind::Add, [180., 120.]).unwrap();
+        app.allow_close = true;
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+}
+
 impl eframe::App for NodesApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // No GL calls: the renderer may already be unavailable. Do not wait
+        // for the autosave timer or override an explicit discard/close.
+        if let Err(error) = checkpoint_unexpected_exit(
+            self.dirty,
+            self.allow_close,
+            self.screenshot.is_some(),
+            || self.write_recovery_snapshot(),
+        ) {
+            eprintln!("Emergency recovery snapshot failed: {error}");
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
