@@ -157,7 +157,13 @@ fn every_editable_example_roundtrips_evaluates_and_uses_the_cache() {
         let cold = evaluator.evaluate(&decoded.graph, &|| false);
         assert!(!cold.cancelled);
         assert_eq!(cold.outputs.len(), decoded.graph.nodes.len());
+        // The scalar-compiler example deliberately divides by zero at node 5.
+        let expects_division_error = path.ends_with("optimization/02-scalar-compiler.morph");
         for (id, result) in &cold.outputs {
+            if expects_division_error && *id == 5 {
+                assert!(result.is_err(), "{} node {id} should fail", path.display());
+                continue;
+            }
             assert!(result.is_ok(), "{} node {id}: {result:?}", path.display());
         }
         let warm = evaluator.evaluate(&decoded.graph, &|| false);
