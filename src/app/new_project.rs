@@ -56,7 +56,10 @@ impl NodesApp {
                     let mut choice = None;
                     for (label, description, mode) in STARTS {
                         let available = ui.available_width();
-                        if ui.add_sized([available, 32.], egui::Button::new(label)).clicked() {
+                        if ui
+                            .add_sized([available, 32.], egui::Button::new(label))
+                            .clicked()
+                        {
                             choice = Some(match mode {
                                 Some(mode) => PendingAction::NewInWorkspace(mode),
                                 None => PendingAction::New,
@@ -174,7 +177,8 @@ mod tests {
         }
 
         fn open_command(&mut self) {
-            self.app.execute_command(CommandAction::NewProject, &self.ctx);
+            self.app
+                .execute_command(CommandAction::NewProject, &self.ctx);
             self.run(vec![]);
             assert!(self.app.new_project_open);
         }
@@ -277,10 +281,9 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = Scratch(std::env::temp_dir().join(format!(
-            "nodes-new-project-{}-{nonce}",
-            std::process::id()
-        )));
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-new-project-{}-{nonce}", std::process::id())),
+        );
         std::fs::create_dir(&root.0).unwrap();
         let path = root.0.join("編集中.morph");
         let mut h = Harness::new();
