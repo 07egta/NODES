@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "3Dセルオートマトン",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "sim_life3d",
+        "name": "3Dセルオートマトン",
+        "position": [
+          30,
+          40
+        ],
+        "params": {
+          "side": 12,
+          "spacing": 2,
+          "density": 0.2,
+          "steps": 2,
+          "birth": 32,
+          "survive": 48,
+          "boundary": 0,
+          "seed": 7
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          530,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

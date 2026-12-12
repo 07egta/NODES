@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "菌糸風分岐ネットワーク",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "sim_mycelium_network",
+        "name": "菌糸風分岐ネットワーク",
+        "position": [
+          30,
+          40
+        ],
+        "params": {
+          "side": 48,
+          "spacing": 2,
+          "steps": 65,
+          "probability": 0.8,
+          "population": 900,
+          "gradient": 0.5,
+          "boundary": 2,
+          "seed": 7
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "output",
+        "name": "出力",
+        "position": [
+          530,
+          40
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
