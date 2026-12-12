@@ -97,8 +97,6 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     let format = format_of(Path::new(path)).ok_or(
         "STL・OBJ・3MF・3DM・glTF・GLB 以外のファイルは読み込めません。拡張子を確認してください。",
     )?;
-    let format = format_of(Path::new(path))
-        .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
     if format == Format::Stl {
         return read_stl_file(Path::new(path), cancel);
     }

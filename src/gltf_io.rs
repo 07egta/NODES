@@ -88,7 +88,7 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
         let end = start
             .checked_add(len)
             .ok_or_else(|| fail("チャンク長が不正です"))?;
-        if len % 4 != 0 {
+        if !len.is_multiple_of(4) {
             return Err(fail("チャンクの4バイト境界が不正です"));
         }
         let chunk = bytes
@@ -111,7 +111,7 @@ fn split_glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
 
 fn base64_decode(text: &str, maximum: usize) -> Result<Vec<u8>> {
     let bytes = text.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(fail("base64 の長さが不正です"));
     }
     let padding = (bytes.last() == Some(&b'=')) as usize
@@ -859,7 +859,7 @@ impl Accessor<'_> {
 }
 
 fn pad(bytes: &mut Vec<u8>, value: u8) {
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(value);
     }
 }
