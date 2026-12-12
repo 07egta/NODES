@@ -936,6 +936,8 @@ specs! {
     MeshDeleteFace => ("メッシュ面削除","0始まりの面番号を1枚削除します。穴が開く可能性があります。","mesh delete face cull 面削除",Mesh,[M,i("index","面番号",0.,0.,499999.)]);
     MeshSelfContact => ("メッシュ自己接触候補","共有頂点のない面同士の接触ペア数。近似判定。隣接面の重なりは未検査。上限超過はエラー。","mesh self intersection contact 自己交差",Number,[M]);
     MeshThicknessSample => ("肉厚サンプル推定","面中心から内向き法線に沿った出口距離の最小サンプル値と実サンプル数。真の最小肉厚ではありません。","mesh thickness thin wall sample 肉厚",Number,[M,i("samples","サンプル数",64.,1.,512.)]);
+    MeshMinThickness => ("最小肉厚の色分け検査","各三角形について、重心と辺の中点から内側へ最短で壁に届く距離を測り、最小肉厚より薄い面を分類します。出力は面の順に 0=十分・1=薄い・2=判定不能の数値。閉じて向きのそろったメッシュが必要。サンプル点による近似で、真の最小肉厚の厳密値ではありません。上限 100,000 面。","mesh minimum thickness wall thin color 最小肉厚 薄い 色分け 肉厚",Number,[M,n("min","最小肉厚 mm",0.8,0.01,100.,0.01)]);
+    MeshBedFit => ("ベッド収まり確認","メッシュの外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshBedFit => ("ベッド収まり確認","面から参照される頂点の外接箱の大きさ（いまの向きのまま）を機種のベッドと比べ、[はみ出し X, Y, Z (mm。収まる軸は 0), 収まるなら 1・収まらないなら 0] を出力。機種 0=Bambu A1 mini（角）1=同（中心）2=FlashForge Creator 5 3=粘土 4=Marlin 汎用。機種名のある設定はメーカー公表の造形寸法です。Marlin 汎用の寸法は例です。ベッドの XYZ を 0 より大きくすると機種の値の代わりに使います。","mesh bed fit build volume overflow print ベッド はみ出し 範囲 収まり 印刷",Number,[M,i("preset","機種（0〜4）",0.,0.,4.),n("bed_x","ベッドX（0=機種の値）",0.,0.,1000.,1.),n("bed_y","ベッドY（0=機種の値）",0.,0.,1000.,1.),n("bed_z","ベッド高さ（0=機種の値）",0.,0.,1000.,1.)]);
     MeshCompact => ("未使用頂点削除","面が参照しない頂点を削除して面番号を更新します。","mesh compact cull unused vertices 整理",Mesh,[M]);
     MeshNonManifold => ("メッシュ非多様体辺","3枚以上の面が共有する辺を線分で出力（8192本まで）。","mesh non manifold edges 非多様体 辺",Curve,[M]);
@@ -1205,6 +1207,27 @@ pub fn run_item(
             let (w, n) =
                 crate::mesh_geometry_checks::sampled_thickness(m, num(a, 1)? as usize, stop)?;
             Ok(numbers([w, n as f64]))
+        }
+        MeshMinThickness => {
+            let limit = num(a, 1)?;
+            if !(limit.is_finite() && limit > 0.) {
+                return Err("最小肉厚は 0 より大きい値にしてください。".into());
+            }
+            if !audit(m, stop)?.closed_oriented() {
+                return Err(
+                    "閉じて向きのそろったメッシュだけ検査できます。境界や面の向きを確認してください。"
+                        .into(),
+                );
+            }
+            if signed_volume(m, stop)? <= 0. {
+                return Err("正の向き付き体積が必要です。面方向を確認してください。".into());
+            }
+            let walls = crate::mesh_geometry_checks::wall_distances(m, stop)?;
+            Ok(numbers(walls.into_iter().map(|w| match w {
+                Some(d) if d >= limit => 0.,
+                Some(_) => 1.,
+                None => 2.,
+            })))
         }
         MeshBedFit => {
             let preset = crate::gcode_job::Preset::from_index(num(a, 1)? as i64)
