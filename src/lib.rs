@@ -1,4 +1,5 @@
 pub mod ai_plan;
+pub mod ai_session;
 pub mod annotations;
 pub mod assembly;
 pub mod baked;
