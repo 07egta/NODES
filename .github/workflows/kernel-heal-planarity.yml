@@ -1,0 +1,44 @@
+name: Native kernel heal planarity
+
+on:
+  pull_request:
+    paths:
+      - 'crates/sc-kernel/src/heal.rs'
+      - 'tests/kernel_heal_planarity_259_407.rs'
+      - '.github/workflows/kernel-heal-planarity.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-heal-${{ github.event.pull_request.head.repo.full_name }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  planarity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify PR head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Check kernel formatting
+        run: cargo fmt -p solidcraft-kernel -- --check
+      - name: Kernel planarity contract
+        run: cargo test --locked -p solidcraft-kernel --lib planar_support -- --nocapture
