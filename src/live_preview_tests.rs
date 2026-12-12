@@ -93,3 +93,65 @@ fn export_and_interaction_wait_for_the_latest_revision() {
     assert!(interactions_are_current(false));
     assert!(stale_state(true, 5, 5, false));
 }
+
+#[test]
+fn idle_compute_wakes_only_for_a_pending_submission_deadline() {
+    assert_eq!(compute_wake_delay(false, None, Duration::ZERO), None);
+    assert_eq!(compute_wake_delay(false, Some(3), Duration::ZERO), None);
+    assert_eq!(compute_wake_delay(true, Some(3), Duration::ZERO), None);
+    assert_eq!(
+        compute_wake_delay(true, None, Duration::from_millis(34)),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(
+        compute_wake_delay(true, None, Duration::from_millis(35)),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        compute_wake_delay(true, None, Duration::from_secs(1)),
+        Some(Duration::ZERO)
+    );
+}
+
+#[test]
+fn toast_and_recovery_wake_at_their_actual_deadlines() {
+    assert_eq!(
+        toast_wake_delay(false, Duration::from_millis(3900)),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(toast_wake_delay(false, Duration::from_secs(4)), None);
+    assert_eq!(
+        toast_wake_delay(true, Duration::from_secs(4)),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(toast_wake_delay(true, Duration::from_secs(9)), None);
+    assert_eq!(recovery_wake_delay(false, Duration::ZERO), None);
+    assert_eq!(
+        recovery_wake_delay(true, Duration::from_secs(19)),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        recovery_wake_delay(true, Duration::from_secs(21)),
+        Some(Duration::ZERO)
+    );
+}
+
+#[test]
+fn worker_exit_wakes_after_result_channel_disconnect_even_on_unwind() {
+    for should_panic in [false, true] {
+        let (tx, rx) = latest_channel::channel::<()>();
+        let disconnected = std::cell::Cell::new(false);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _wake_on_exit = WakeOnWorkerExit(|| {
+                disconnected.set(matches!(
+                    rx.try_recv(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected)
+                ));
+            });
+            let _result_sender = tx;
+            assert!(!should_panic, "simulated worker failure");
+        }));
+        assert_eq!(result.is_err(), should_panic);
+        assert!(disconnected.get());
+    }
+}
