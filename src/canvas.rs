@@ -835,6 +835,8 @@ impl GraphCanvas {
                         _ => None,
                     }) == Some(true)
             })
+    }
+
     /// Context actions on an already selected node keep the whole selection.
     fn select_for_action(&mut self, id: NodeId) {
         if !self.selected.contains(&id) {
@@ -898,6 +900,8 @@ impl GraphCanvas {
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
         let grid = f32::from(self.grid_step());
+        // The nearest grid point can lie outside the persisted coordinate
+        // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
         let limit = (1_000_000.0_f32 / grid).floor() * grid;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
@@ -906,18 +910,10 @@ impl GraphCanvas {
                     ui_polish::snap(m.position[0], grid).clamp(-limit, limit),
                     ui_polish::snap(m.position[1], grid).clamp(-limit, limit),
                 ];
-        // The nearest grid point can lie outside the persisted coordinate
-        // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
-        let limit = (1e6 / GRID).floor() * GRID;
-        for id in &self.selected {
-            if let Some(index) = self.node_indices.get(*id) {
-                let m = &mut p.graph.nodes[index];
-                m.position = m
-                    .position
-                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
             }
         }
     }
+
     pub fn fit(&self, project: &mut Project, rect: Rect) {
         self.fit_nodes(project, rect, false);
     }
