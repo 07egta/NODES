@@ -22,10 +22,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-cad-{label}-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-cad-{label}-{}-{nonce}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -135,9 +133,7 @@ fn lifecycle(label: &str, initial: Value, edited: Value) {
         .unwrap();
     assert_eq!(project.graph, before_bake);
     let a = project.cad_reference(id, [100., 0.], &|| false).unwrap();
-    let b = project
-        .cad_reference(id, [100., 100.], &|| false)
-        .unwrap();
+    let b = project.cad_reference(id, [100., 100.], &|| false).unwrap();
     let sink = project.graph.add(NodeKind::Reroute, [200., 0.]).unwrap();
     project.cad_connect(a, sink, "value").unwrap();
     persistence::save(&file, &project).unwrap();
@@ -147,7 +143,9 @@ fn lifecycle(label: &str, initial: Value, edited: Value) {
     let mut history = History::default();
     history.checkpoint(&project);
 
-    project.cad_replace_geometry(id, &edited, &|| false).unwrap();
+    project
+        .cad_replace_geometry(id, &edited, &|| false)
+        .unwrap();
     project.cad_set_metadata(id, metadata(label, true)).unwrap();
     assert_eq!(project.graph, original.graph);
     assert_eq!(project.cad_scene.get(id).unwrap().revision(), 1);
@@ -180,8 +178,14 @@ fn lifecycle(label: &str, initial: Value, edited: Value) {
             (sink, &initial),
         ],
     );
-    let stale_a = CadDiagnostic::StaleReference { object: id, node: a };
-    let stale_b = CadDiagnostic::StaleReference { object: id, node: b };
+    let stale_a = CadDiagnostic::StaleReference {
+        object: id,
+        node: a,
+    };
+    let stale_b = CadDiagnostic::StaleReference {
+        object: id,
+        node: b,
+    };
     let diagnostics = project.cad_scene.diagnostics(&project.graph);
     assert_eq!(diagnostics.len(), 2);
     assert!(diagnostics.contains(&stale_a));
