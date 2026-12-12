@@ -95,7 +95,13 @@ fn cad_right_click_menu_is_available_on_empty_typed_input() {
         p.zoom,
     );
     let before = p.clone();
-    let painted = click(&ctx, &mut canvas, &mut p, at, egui::PointerButton::Secondary);
+    let painted = click(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        at,
+        egui::PointerButton::Secondary,
+    );
     assert!(find_text(&painted, "CAD オブジェクトを参照…").is_some());
     assert_eq!(p, before);
 }
