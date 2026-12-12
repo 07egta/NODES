@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
@@ -437,7 +438,7 @@ impl Evaluator {
             }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
+        let threads = if graph.nodes.len() > 1 {
             self.max_threads
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
                 .clamp(1, MAX_THREADS)
@@ -503,51 +504,34 @@ impl Evaluator {
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
-            if threads > 1 && misses.len() > 1 {
-                let next = AtomicUsize::new(0);
-                let results: Vec<Mutex<Option<Computed>>> =
-                    misses.iter().map(|_| Mutex::new(None)).collect();
-                std::thread::scope(|scope| {
-                    let work = || {
-                        loop {
-                            let k = next.fetch_add(1, Ordering::Relaxed);
-                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                break;
-                            };
-                            if stop() {
-                                break;
-                            }
+            if scheduler::should_parallelize(
+                threads,
+                misses.iter().map(|&i| slots[i].node),
+                outputs,
+            ) {
+                // Each task owns its result slot; no atomic queue or per-slot lock.
+                // The existing batch limit bounds unpublished output memory.
+                let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
+                    std::array::from_fn(|_| None);
+                scheduler::with_pool(threads, misses.len(), |pool| {
+                    let work = |k: usize, cell: &mut Option<Computed>| {
+                        if !stop() {
+                            let i = misses[k];
                             let began = Instant::now();
                             let r =
                                 crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
-                            if let Ok(mut cell) = cell.lock() {
-                                *cell = Some((r, spent));
-                            }
+                            *cell = Some((r, spent));
                         }
                     };
-                    // The calling worker is also a compute lane. If the OS
-                    // refuses to create a helper, the remaining lanes drain
-                    // the same queue instead of panicking and losing the evaluator.
-                    let helpers: Vec<_> = (1..threads.min(misses.len()))
-                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                        .collect();
-                    work();
-                    for helper in helpers {
-                        // Preserve the existing panic semantics for node bugs.
-                        if let Err(payload) = helper.join() {
-                            std::panic::resume_unwind(payload);
-                        }
-                    }
+                    scheduler::for_each(pool, &mut results[..misses.len()], work);
                 });
-                for (k, cell) in results.into_iter().enumerate() {
-                    if let Some((r, spent)) = cell.into_inner().ok().flatten()
-                        && let Some(slot) = misses.get(k).and_then(|&i| slots.get_mut(i))
-                    {
-                        slot.fresh = r;
-                        slot.compute = spent;
+                for (i, cell) in misses.into_iter().zip(results) {
+                    if let Some((r, spent)) = cell {
+                        slots[i].fresh = r;
+                        slots[i].compute = spent;
                     }
                 }
             } else {
@@ -647,8 +631,6 @@ impl Evaluator {
     }
 }
 
-/// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
-const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
 /// Items one exact B-rep node may process in a single evaluation.
 const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
@@ -2633,6 +2615,7 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], eps: f
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
