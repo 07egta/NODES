@@ -240,7 +240,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathDivideDomain2 => node_spec!(
             "2次元区間を等分割",
             "数値",
-            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。",
+            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。反転区間は方向を保ち、数値精度で分割できない場合はエラーにします。",
             "divide domain2 grid cells 2d domain 2次元区間 格子 等分割",
             DataType::Number,
             [
@@ -759,19 +759,34 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 return Err("分割数は 1〜64 の整数です。".into());
             }
             let (cu, cv) = (cu as usize, cv as usize);
-            let at = |from: f64, to: f64, step: usize, count: usize| {
-                lerp(from, to, step as f64 / count as f64)
+            // Compute each boundary once, preserving the original endpoints
+            // and signed direction. Never emit collapsed cells accidentally.
+            let bounds = |from: f64, to: f64, count: usize| -> Result<Vec<f64>, String> {
+                let mut edges = Vec::with_capacity(count + 1);
+                edges.push(from);
+                for step in 1..count {
+                    cancelled(stop)?;
+                    edges.push(lerp(from, to, step as f64 / count as f64));
+                }
+                edges.push(to);
+                if edges.iter().any(|x| !x.is_finite())
+                    || edges
+                        .windows(2)
+                        .any(|w| (from < to && w[0] >= w[1]) || (from > to && w[0] <= w[1]))
+                {
+                    return Err(
+                        "分割境界を数値精度で区別できません。分割数を減らしてください。".into(),
+                    );
+                }
+                Ok(edges)
             };
+            let u = bounds(u0, u1, cu)?;
+            let v = bounds(v0, v1, cv)?;
             let mut out = Vec::with_capacity(cu * cv * 4);
-            for row in 0..cv {
+            for vv in v.windows(2) {
                 cancelled(stop)?;
-                for col in 0..cu {
-                    out.extend([
-                        at(u0, u1, col, cu),
-                        at(u0, u1, col + 1, cu),
-                        at(v0, v1, row, cv),
-                        at(v0, v1, row + 1, cv),
-                    ]);
+                for uu in u.windows(2) {
+                    out.extend([uu[0], uu[1], vv[0], vv[1]]);
                 }
             }
             many(out)
@@ -1222,6 +1237,28 @@ mod tests {
     }
 
     #[test]
+    fn domain2_preserves_direction_and_rejects_unrepresentable_cells() {
+        assert_eq!(
+            item(K::MathDivideDomain2, &[2., 0., 4., 2., 2., 2.]),
+            Ok(vec![
+                2., 1., 4., 3., 1., 0., 4., 3., 2., 1., 3., 2., 1., 0., 3., 2.,
+            ])
+        );
+        let next = f64::from_bits(1_f64.to_bits() + 1);
+        for (a, b) in [(1., next), (next, 1.)] {
+            assert!(item(K::MathDivideDomain2, &[a, b, 0., 1., 2., 1.]).is_err());
+            assert_eq!(
+                item(K::MathDivideDomain2, &[a, b, 0., 1., 1., 1.]),
+                Ok(vec![a, b, 0., 1.])
+            );
+        }
+        assert_eq!(
+            item(K::MathDivideDomain2, &[1., 1., 0., 1., 2., 1.]),
+            Ok(vec![1., 1., 0., 1., 1., 1., 0., 1.])
+        );
+        for bad in [0., 1.5, 65., f64::NAN, f64::INFINITY] {
+            assert!(item(K::MathDivideDomain2, &[0., 1., 0., 1., bad, 1.]).is_err());
+        }
     fn triangle_solvers_are_scale_invariant() {
         for scale in [1e-200, 1e200] {
             let (a, b, c) = (3. * scale, 4. * scale, 5. * scale);
