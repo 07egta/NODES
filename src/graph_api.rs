@@ -131,12 +131,14 @@ pub fn permitted(kind: NodeKind) -> bool {
     ) || crate::math_nodes::spec(kind).is_some()
         || crate::curve_nodes::is_curve_kind(kind)
         || crate::surface_nodes::KINDS.contains(&kind)
-        || (crate::nurbs_nodes::is_kind(kind) && !matches!(kind, ExactStepExport | ExactStepImport))
+        || (crate::nurbs_nodes::is_kind(kind)
+            && !matches!(kind, ExactStepExport | ExactStepImport | Exact3dmImport))
         || crate::gcode_nodes::is_kind(kind)
         || crate::gh_gaps::is_kind(kind)
         || crate::gh_gaps2::is_kind(kind)
         || crate::gh_sets::is_kind(kind)
         || crate::gh_params_mesh::is_kind(kind)
+        || crate::gh_coordinates::is_kind(kind)
         || crate::gh_curve_surface::is_kind(kind)
         || crate::gh_flow::is_kind(kind)
         || crate::gh_extra::is_kind(kind)
@@ -297,10 +299,17 @@ fn validate_numeric(kind: NodeKind, key: &str, value: f64) -> Result<(), String>
 }
 
 pub fn validate_safe(graph: &Graph) -> Result<(), String> {
+    validate_safe_with_cancel(graph, &|| false)
+}
+
+pub(crate) fn validate_safe_with_cancel(
+    graph: &Graph,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
     if !graph.clusters.is_empty() {
         return Err("clusters not allowed in untrusted API graphs".into());
     }
-    graph.validate()?;
+    graph.validate_with_cancel(cancel)?;
     for node in &graph.nodes {
         if !permitted(node.kind) || !node.script.is_empty() || node.cluster.is_some() {
             return Err("untrusted graph contains an executable or unsupported node".into());
