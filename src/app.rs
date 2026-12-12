@@ -8106,6 +8106,9 @@ mod tests {
         assert!(!inspector_number_valid(3601., angle));
         assert!(inspector_number_valid(1., axis));
         assert!(!inspector_number_valid(1.5, axis));
+    }
+
+    #[test]
     fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
         let mut graph = Graph::default();
         let mut selected = BTreeSet::new();
