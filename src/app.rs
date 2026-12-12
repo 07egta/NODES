@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod palette_type_filter;
 mod release_info;
 
 #[cfg(test)]
@@ -3594,6 +3595,17 @@ impl NodesApp {
                                 ui.separator();
                                 let n = self.canvas.selected.len();
                                 if ui
+                                    .add_enabled(n >= 2, egui::Button::new("選択：自動整列"))
+                                    .clicked()
+                                {
+                                    if let Err(reason) =
+                                        self.canvas.auto_arrange_selected(&mut self.project)
+                                    {
+                                        self.notify(reason, true);
+                                    }
+                                    ui.close();
+                                }
+                                if ui
                                     .add_enabled(n >= 2, egui::Button::new("選択：左端を揃える"))
                                     .clicked()
                                 {
@@ -3887,9 +3899,9 @@ impl NodesApp {
                 ui.set_width(width);
                 let r = ui.add(egui::TextEdit::singleline(&mut self.palette_query)
                     .hint_text(if wire_type.is_some() {
-                        "円 / twist / 点を並べたい"
+                        "円 / twist / 出力:曲線"
                     } else {
-                        "箱 / move / 操作: > 保存"
+                        "箱 / move / 入力:数値 / > 保存"
                     })
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
@@ -3935,7 +3947,7 @@ impl NodesApp {
                 if wire_type.is_none() {
                     ui.label(theme::small("「>」から保存・書き出しなどの操作を検索できます。"));
                 }
-                let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
+                let matches = palette_type_filter::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
                 if down && !r.changed() {
                     self.palette_cursor = (self.palette_cursor + 1).min(last);
@@ -7369,6 +7381,87 @@ mod tests {
     }
 
     #[test]
+    fn card_wire_splice_and_drag_share_one_native_history_edit() {
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        let middle = graph.add(NodeKind::Reroute, [300., 250.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let mut p = Project::new("native splice history", graph);
+        p.zoom = 1.;
+        p.pan = [0., 0.];
+        let original = p.clone();
+        let mut history = History::default();
+        let mut tracker = EditTracker::new(&p);
+        let frame = |canvas: &mut GraphCanvas,
+                     p: &mut Project,
+                     tracker: &mut EditTracker,
+                     history: &mut History,
+                     events: Vec<egui::Event>,
+                     press: bool,
+                     down: bool| {
+            tracker.begin(p, press);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 550.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        canvas.show(ui, p, None, false);
+                    });
+                },
+            );
+            tracker.finish(p, down, false, history);
+        };
+        frame(
+            &mut canvas,
+            &mut p,
+            &mut tracker,
+            &mut history,
+            vec![],
+            false,
+            false,
+        );
+        let origin = canvas.last_rect.unwrap().min;
+        let start = origin + egui::vec2(317., 263.);
+        let end = origin + egui::vec2(404., 111.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for (events, press, down) in [
+            (vec![egui::Event::PointerMoved(start)], false, false),
+            (vec![button(start, true)], true, true),
+            (vec![egui::Event::PointerMoved(end)], false, true),
+            (vec![button(end, false)], false, false),
+        ] {
+            frame(
+                &mut canvas,
+                &mut p,
+                &mut tracker,
+                &mut history,
+                events,
+                press,
+                down,
+            );
+        }
+        assert_eq!(p.graph.node(to).unwrap().inputs["a"], middle);
+        assert_eq!(p.graph.node(middle).unwrap().inputs["value"], from);
+        let edited = p.clone();
+        assert!(history.undo(&mut p));
+        assert_eq!(p, original);
+        assert!(!history.can_undo());
+        assert!(history.redo(&mut p));
+        assert_eq!(p, edited);
     fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
         let mut project = Project::new("メモ編集", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();

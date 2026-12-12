@@ -12,6 +12,9 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_smart_edit.rs"]
+mod smart_edit;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -837,19 +840,38 @@ impl GraphCanvas {
     }
 
     pub fn auto_arrange(&mut self, p: &mut Project) {
-        let Ok(order) = p.graph.topological_order() else {
-            return;
-        };
+        let _ = self.auto_arrange_impl(p, false);
+    }
+
+    /// Arrange only the selected induced subgraph, without editing any wires.
+    pub fn auto_arrange_selected(&mut self, p: &mut Project) -> Result<(), &'static str> {
+        self.auto_arrange_impl(p, true)
+    }
+
+    fn auto_arrange_impl(
+        &mut self,
+        p: &mut Project,
+        selected_only: bool,
+    ) -> Result<(), &'static str> {
+        let order = p
+            .graph
+            .topological_order()
+            .map_err(|_| "グラフを整列できません。")?;
         self.node_indices.update(&p.graph.nodes);
+        let included = |id: NodeId| !selected_only || self.selected.contains(&id);
         let mut depth = vec![0usize; p.graph.nodes.len()];
         let mut layers: Vec<Vec<usize>> = Vec::new();
         for id in order {
+            if !included(id) {
+                continue;
+            }
             let Some(index) = self.node_indices.get(id) else {
-                return;
+                return Err("ノードが見つかりません。");
             };
             let d = p.graph.nodes[index]
                 .inputs
                 .values()
+                .filter(|source| included(**source))
                 .filter_map(|source| self.node_indices.get(*source))
                 .map(|parent| depth[parent] + 1)
                 .max()
@@ -861,8 +883,8 @@ impl GraphCanvas {
             layers[d].push(index);
         }
 
-        // Place each layer near the mean vertical center of its predecessors.
-        // Stable ID tie-breaking makes equal scores independent of storage order.
+        // Target the mean top coordinate that aligns actual input sockets
+        // with already placed predecessor outputs; preserve stable ordering.
         let mut positions = vec![[0.; 2]; p.graph.nodes.len()];
         let mut fits = true;
         for (d, layer) in layers.iter().enumerate() {
@@ -872,12 +894,21 @@ impl GraphCanvas {
                     let node = &p.graph.nodes[index];
                     let mut sum = 0.;
                     let mut count = 0;
-                    for parent in node
-                        .inputs
-                        .values()
-                        .filter_map(|id| self.node_indices.get(*id))
-                    {
-                        sum += positions[parent][1] + height(&p.graph.nodes[parent]) / 2.;
+                    for (input_index, input) in node.kind.spec().inputs.iter().enumerate() {
+                        let Some(parent) = node
+                            .inputs
+                            .get(input.key)
+                            .filter(|id| included(**id))
+                            .and_then(|id| self.node_indices.get(*id))
+                        else {
+                            continue;
+                        };
+                        sum += positions[parent][1]
+                            + smart_edit::port_alignment_offset(
+                                &p.graph.nodes[parent],
+                                node,
+                                input_index,
+                            );
                         count += 1;
                     }
                     let score = if count == 0 {
@@ -889,9 +920,12 @@ impl GraphCanvas {
                 })
                 .collect();
             ranked.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let mut y = 30.;
-            for (_, _, index) in ranked {
+            let mut y = 30_f32;
+            for (score, _, index) in ranked {
                 let x = 30. + d as f32 * 285.;
+                if d > 0 {
+                    y = y.max(score);
+                }
                 positions[index] = [x, y];
                 fits &= x <= 1e6 && y <= 1e6;
                 y += height(&p.graph.nodes[index]) + 45.;
@@ -902,7 +936,12 @@ impl GraphCanvas {
         // clamping many cards to the same location.
         if !fits {
             let columns = 128;
-            let row_height = p.graph.nodes.iter().map(height).fold(0., f32::max) + 45.;
+            let row_height = layers
+                .iter()
+                .flatten()
+                .map(|&index| height(&p.graph.nodes[index]))
+                .fold(0., f32::max)
+                + 45.;
             for (i, index) in layers.iter().flatten().copied().enumerate() {
                 positions[index] = [
                     30. + (i % columns) as f32 * 285.,
@@ -910,17 +949,36 @@ impl GraphCanvas {
                 ];
             }
         }
+        if selected_only {
+            let selected_indices: Vec<_> = layers.iter().flatten().copied().collect();
+            if selected_indices.len() < 2 {
+                return Err("2つ以上のノードを選択してください。");
+            }
+            smart_edit::anchor_selected_layout(
+                &p.graph,
+                &self.selected,
+                &selected_indices,
+                &mut positions,
+            )?;
+        }
         if positions
             .iter()
             .flatten()
             .any(|v| !v.is_finite() || v.abs() > 1e6)
         {
-            return;
+            return Err("整列結果が座標の上限を超えています。");
         }
         for (node, position) in p.graph.nodes.iter_mut().zip(positions) {
-            node.position = position;
+            if included(node.id) {
+                node.position = position;
+            }
         }
-        self.fit_requested = true;
+        if selected_only {
+            self.fit_selection_requested = true;
+        } else {
+            self.fit_requested = true;
+        }
+        Ok(())
     }
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {
@@ -1403,7 +1461,7 @@ impl GraphCanvas {
                 ui.close();
             }
         });
-        self.draw_groups(ui, &painter, p, rect, pan_active);
+        let group_dragged = self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
             if !primary_click_has_shift(ui, &response) {
@@ -2464,6 +2522,77 @@ impl GraphCanvas {
                 .on_hover_text(message);
             }
         }
+        // Smart guides are visual only, and use the final moved positions rather
+        // than the pre-drag card snapshot. Alt temporarily hides them.
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        let focused = ui.input(|i| i.raw.focused);
+        if cancel_wire || !focused {
+            // Do not splice on a release following Escape or focus loss.
+            self.dragging = None;
+        }
+        let smart_gesture =
+            !pan_active && !over_map && !cancel_wire && self.connecting.is_none() && focused;
+        if smart_gesture
+            && primary_down
+            && (self.dragging.is_some() || group_dragged)
+            && !ui.input(|i| i.modifiers.alt)
+        {
+            smart_edit::draw_guides(
+                &painter,
+                p,
+                rect,
+                &self.node_indices,
+                &self.selected,
+                &cards,
+            );
+        }
+        // A lost pointer or focus is not a drop. Only the actual primary
+        // release event inside the canvas can commit a splice.
+        let released_inside = ui.input(|i| {
+            i.pointer.primary_released()
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            ..
+                        } if rect.contains(*pos)
+                    )
+                })
+        });
+        if smart_gesture
+            && !group_dragged
+            && (released_inside || (primary_down && pointer.is_some_and(|pos| rect.contains(pos))))
+            && self.selected.len() == 1
+            && let Some(id) = self.dragging.filter(|id| self.selected.contains(id))
+            && let Some(hit) = smart_edit::nearest_insertion(p, &self.node_indices, rect, id)
+        {
+            let plan = smart_edit::insertion_plan(&p.graph, &self.node_indices, id, hit);
+            let (color, hint) = match &plan {
+                Ok(_) => (theme::teal(), "ここに挿入します"),
+                Err(reason) => (theme::error(), *reason),
+            };
+            bezier(&painter, hit.a, hit.b, Stroke::new(4.5, color));
+            painter.text(
+                hit.a.lerp(hit.b, 0.5) + egui::vec2(0., -10.),
+                Align2::CENTER_BOTTOM,
+                hint,
+                FontId::proportional(12.),
+                color,
+            );
+            if released_inside && !primary_down {
+                match plan {
+                    Ok(plan) => {
+                        if let Err(error) = smart_edit::commit_insertion(&mut p.graph, plan) {
+                            out.error = Some(error);
+                        }
+                    }
+                    Err(reason) => out.error = Some(reason.into()),
+                }
+            }
+        }
         // egui captures the pointer for the output widget during a drag, so
         // Response::hovered on the target is not a reliable release test.
         if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
@@ -2756,7 +2885,8 @@ impl GraphCanvas {
         p: &mut Project,
         rect: Rect,
         pan_active: bool,
-    ) {
+    ) -> bool {
+        let mut group_dragged = false;
         let mut remove = None;
         for gi in 0..p.graph.groups.len() {
             let Some(group) = p.graph.groups.get(gi).cloned() else {
@@ -2803,6 +2933,7 @@ impl GraphCanvas {
                     .collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
+                group_dragged = true;
                 // On threshold crossing, include movement since pointer-down.
                 // Subsequent frames apply only their new motion.
                 let delta = if lr.drag_started_by(egui::PointerButton::Primary) {
@@ -2860,6 +2991,7 @@ impl GraphCanvas {
         {
             p.graph.groups.remove(gi);
         }
+        group_dragged
     }
 
     /// Sticky notes: drag to move, double-click to edit, right-click to delete.
