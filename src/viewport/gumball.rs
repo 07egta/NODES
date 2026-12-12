@@ -283,9 +283,10 @@ impl Target {
                 _ => {}
             }
         }
-        min.into_iter().chain(max).all(f64::is_finite).then_some(Self {
-            min, max, wires,
-        })
+        min.into_iter()
+            .chain(max)
+            .all(f64::is_finite)
+            .then_some(Self { min, max, wires })
     }
 
     fn center(&self) -> V3 {
@@ -305,15 +306,18 @@ impl Commit {
         if self.steps.is_empty() {
             return Ok(None);
         }
-        let (upstream, terminal) = source(graph, self.key.id)
-            .ok_or("選択中の形状を変換できません。")?;
+        let (upstream, terminal) =
+            source(graph, self.key.id).ok_or("選択中の形状を変換できません。")?;
         let at = graph.node(upstream).ok_or("接続元がありません。")?.position;
         let len = graph.nodes.len();
         let next = graph.next_id;
         let result = (|| {
             let mut previous = upstream;
             for (index, step) in self.steps.into_iter().enumerate() {
-                let id = graph.add(step.kind(), [at[0] + 250. * (index + 1) as f32, at[1] + 80.])?;
+                let id = graph.add(
+                    step.kind(),
+                    [at[0] + 250. * (index + 1) as f32, at[1] + 80.],
+                )?;
                 let node = graph.node_mut(id).ok_or("変換ノードがありません。")?;
                 for (key, value) in step.params() {
                     node.params.insert(key.into(), value);
@@ -327,7 +331,10 @@ impl Commit {
                 graph.connect(previous, self.key.id, "geometry")?;
                 Ok(Some(self.key.id))
             } else {
-                graph.node_mut(previous).ok_or("変換ノードがありません。")?.preview = true;
+                graph
+                    .node_mut(previous)
+                    .ok_or("変換ノードがありません。")?
+                    .preview = true;
                 Ok(Some(previous))
             }
         })();
@@ -358,9 +365,16 @@ impl Screen {
             p[i] += length * 0.01;
             (camera.project(p) - origin) * 100.
         });
-        (origin.x.is_finite() && origin.y.is_finite() && length.is_finite() && length > 0.
+        (origin.x.is_finite()
+            && origin.y.is_finite()
+            && length.is_finite()
+            && length > 0.
             && axes.iter().all(|a| a.x.is_finite() && a.y.is_finite()))
-            .then_some(Self { origin, axes, length })
+        .then_some(Self {
+            origin,
+            axes,
+            length,
+        })
     }
 
     fn oriented(mut self, angles: V3) -> Self {
@@ -403,7 +417,9 @@ impl Screen {
 
     fn hit(self, p: Pos2, mode: Mode, c: Constraint) -> bool {
         if mode == Mode::Rotate {
-            return self.ring_angle(p, c.axes()[0]).is_some_and(|(_, r)| (r - 1.).abs() < 0.18);
+            return self
+                .ring_angle(p, c.axes()[0])
+                .is_some_and(|(_, r)| (r - 1.).abs() < 0.18);
         }
         let h = self.handle(c);
         let valid = match c.axes() {
@@ -524,11 +540,14 @@ impl Gumball {
             self.cancel();
             self.error = None;
             self.key = key;
-            self.target = candidate.and_then(|(key, graph, tree)| Target::from_tree(key, graph, tree));
+            self.target =
+                candidate.and_then(|(key, graph, tree)| Target::from_tree(key, graph, tree));
             if !same_node || self.target.is_none() {
                 self.custom_pivot = false;
             }
-            if !self.custom_pivot && let Some(target) = &self.target {
+            if !self.custom_pivot
+                && let Some(target) = &self.target
+            {
                 self.pivot = target.center();
             }
         }
@@ -538,14 +557,20 @@ impl Gumball {
         self.target.as_ref().map(|target| Operation {
             mode: self.mode,
             constraint: self.constraint,
-            pivot: if self.custom_pivot { self.pivot } else { target.center() },
+            pivot: if self.custom_pivot {
+                self.pivot
+            } else {
+                target.center()
+            },
             angles: if self.local { self.angles } else { [0.; 3] },
             amount: self.amount,
         })
     }
 
     fn apply_draft(&mut self) {
-        let Some(operation) = self.operation() else { return };
+        let Some(operation) = self.operation() else {
+            return;
+        };
         match operation.plan() {
             Ok(steps) => {
                 self.error = None;
@@ -585,7 +610,15 @@ impl Gumball {
                 self.constraint = Constraint::X;
             }
             ui.horizontal_wrapped(|ui| {
-                for c in [Constraint::X, Constraint::Y, Constraint::Z, Constraint::Xy, Constraint::Yz, Constraint::Zx, Constraint::All] {
+                for c in [
+                    Constraint::X,
+                    Constraint::Y,
+                    Constraint::Z,
+                    Constraint::Xy,
+                    Constraint::Yz,
+                    Constraint::Zx,
+                    Constraint::All,
+                ] {
                     if (self.mode != Mode::Rotate || c.axes().len() == 1)
                         && (self.mode == Mode::Scale || c != Constraint::All)
                     {
@@ -602,25 +635,48 @@ impl Gumball {
                     ui.small("ローカル軸の向き（ワールド X → Y → Z 回転・度）");
                     ui.horizontal_wrapped(|ui| {
                         for (i, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
-                            ui.add(egui::DragValue::new(&mut self.angles[i]).prefix(label).speed(0.5));
+                            ui.add(
+                                egui::DragValue::new(&mut self.angles[i])
+                                    .prefix(label)
+                                    .speed(0.5),
+                            );
                         }
                     });
                 }
-                ui.checkbox(&mut self.custom_pivot, "任意のピボット（既定：形状の外接中心）");
+                ui.checkbox(
+                    &mut self.custom_pivot,
+                    "任意のピボット（既定：形状の外接中心）",
+                );
                 if self.custom_pivot {
                     ui.horizontal_wrapped(|ui| {
                         for (i, label) in ["X ", "Y ", "Z "].into_iter().enumerate() {
-                            ui.add(egui::DragValue::new(&mut self.pivot[i]).prefix(label).speed(0.5));
+                            ui.add(
+                                egui::DragValue::new(&mut self.pivot[i])
+                                    .prefix(label)
+                                    .speed(0.5),
+                            );
                         }
                     });
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let axes = if self.constraint == Constraint::All { &[0][..] } else { self.constraint.axes() };
+                let axes = if self.constraint == Constraint::All {
+                    &[0][..]
+                } else {
+                    self.constraint.axes()
+                };
                 for &i in axes {
-                    let suffix = match self.mode { Mode::Move => " mm", Mode::Rotate => "°", Mode::Scale => "×" };
-                    ui.add(egui::DragValue::new(&mut self.amount[i]).prefix(["X ", "Y ", "Z "][i])
-                        .suffix(suffix).speed(if self.mode == Mode::Scale { 0.01 } else { 0.5 }));
+                    let suffix = match self.mode {
+                        Mode::Move => " mm",
+                        Mode::Rotate => "°",
+                        Mode::Scale => "×",
+                    };
+                    ui.add(
+                        egui::DragValue::new(&mut self.amount[i])
+                            .prefix(["X ", "Y ", "Z "][i])
+                            .suffix(suffix)
+                            .speed(if self.mode == Mode::Scale { 0.01 } else { 0.5 }),
+                    );
                 }
                 if ui.small_button("適用").clicked() {
                     self.apply_draft();
@@ -661,35 +717,40 @@ impl Gumball {
                 match e {
                     egui::Event::WindowFocused(false) => focused = false,
                     egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    ..
-                } => press = Some(*pos),
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => press = Some(*pos),
                     egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    ..
-                } => release = Some(*pos),
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => release = Some(*pos),
                     _ => {}
                 }
             }
-            (i.pointer.primary_down(), focused, i.key_pressed(egui::Key::Escape), press, release)
+            (
+                i.pointer.primary_down(),
+                focused,
+                i.key_pressed(egui::Key::Escape),
+                press,
+                release,
+            )
         });
         let transform = ui.ctx().layer_transform_from_global(response.layer_id);
         let local = |p| transform.map_or(p, |t| t * p);
         let captured = self.capture;
-        if !allowed
-            || !focused
-            || escape
-            || self.drag.as_ref().is_some_and(|d| d.camera != camera)
+        if !allowed || !focused || escape || self.drag.as_ref().is_some_and(|d| d.camera != camera)
         {
             if self.capture || escape {
                 self.cancel();
                 self.error = None;
             }
-        } else if !self.capture && down && release.is_none()
+        } else if !self.capture
+            && down
+            && release.is_none()
             && let Some(start) = press.map(local)
             && response.is_pointer_button_down_on()
             && response.rect.contains(start)
@@ -701,14 +762,20 @@ impl Gumball {
             self.error = None;
             self.capture = true;
             self.drag = Some(Drag {
-                camera, screen, start,
-                last_angle: screen.ring_angle(start, self.constraint.axes()[0]).map_or(0., |(a, _)| a),
+                camera,
+                screen,
+                start,
+                last_angle: screen
+                    .ring_angle(start, self.constraint.axes()[0])
+                    .map_or(0., |(a, _)| a),
                 accumulated: 0.,
                 moved: false,
             });
         }
         if let Some(drag) = &mut self.drag {
-            let pointer = release.map(local).or_else(|| response.interact_pointer_pos());
+            let pointer = release
+                .map(local)
+                .or_else(|| response.interact_pointer_pos());
             if let Some(p) = pointer {
                 drag.moved |= p.distance(drag.start) >= 2.;
                 if self.mode == Mode::Rotate {
@@ -719,7 +786,10 @@ impl Gumball {
                         drag.last_angle = angle;
                         self.amount[axis] = drag.accumulated;
                     }
-                } else if let Some(amount) = drag.screen.delta(p - drag.start, self.constraint, self.mode) {
+                } else if let Some(amount) =
+                    drag.screen
+                        .delta(p - drag.start, self.constraint, self.mode)
+                {
                     self.amount = amount;
                 }
             }
@@ -740,26 +810,43 @@ impl Gumball {
     }
 
     pub(super) fn paint(&self, painter: &egui::Painter, camera: Camera, rect: Rect) {
-        let Some(screen) = self.screen(camera) else { return };
+        let Some(screen) = self.screen(camera) else {
+            return;
+        };
         if !rect.expand(4.).contains(screen.origin) {
             return;
         }
-        let colors = [Color32::from_rgb(225, 85, 85), Color32::from_rgb(75, 185, 110), Color32::from_rgb(85, 145, 240)];
+        let colors = [
+            Color32::from_rgb(225, 85, 85),
+            Color32::from_rgb(75, 185, 110),
+            Color32::from_rgb(85, 145, 240),
+        ];
         for (i, color) in colors.into_iter().enumerate() {
             let end = screen.origin + screen.axes[i];
             painter.line_segment([screen.origin, end], Stroke::new(1.5, color));
-            painter.text(end, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][i], egui::FontId::proportional(12.), color);
+            painter.text(
+                end,
+                egui::Align2::CENTER_CENTER,
+                ["X", "Y", "Z"][i],
+                egui::FontId::proportional(12.),
+                color,
+            );
         }
         let color = Color32::from_rgb(235, 175, 75);
         if self.mode == Mode::Rotate {
             let axis = self.constraint.axes()[0];
             let a = screen.axes[(axis + 1) % 3];
             let b = screen.axes[(axis + 2) % 3];
-            if screen.pair(Vec2::ZERO, (axis + 1) % 3, (axis + 2) % 3).is_some() {
-                let ring = (0..=48).map(|i| {
-                    let t = i as f32 * std::f32::consts::TAU / 48.;
-                    screen.origin + a * t.cos() + b * t.sin()
-                }).collect();
+            if screen
+                .pair(Vec2::ZERO, (axis + 1) % 3, (axis + 2) % 3)
+                .is_some()
+            {
+                let ring = (0..=48)
+                    .map(|i| {
+                        let t = i as f32 * std::f32::consts::TAU / 48.;
+                        screen.origin + a * t.cos() + b * t.sin()
+                    })
+                    .collect();
                 painter.add(egui::Shape::line(ring, Stroke::new(2., color)));
             }
         } else {
@@ -807,8 +894,13 @@ mod tests {
 
     #[test]
     fn axis_and_plane_respect_local_frame() {
-        let mut op = Operation { mode: Mode::Move, constraint: Constraint::Xy,
-            pivot: [0.; 3], angles: [0., 0., 90.], amount: [3., 4., 99.] };
+        let mut op = Operation {
+            mode: Mode::Move,
+            constraint: Constraint::Xy,
+            pivot: [0.; 3],
+            angles: [0., 0., 90.],
+            amount: [3., 4., 99.],
+        };
         near(point(op, [1., 2., 3.]), [-3., 5., 3.]);
         op.constraint = Constraint::X;
         near(point(op, [1., 2., 3.]), [1., 5., 3.]);
@@ -816,8 +908,13 @@ mod tests {
 
     #[test]
     fn rotation_and_scaling_preserve_pivot() {
-        let mut op = Operation { mode: Mode::Rotate, constraint: Constraint::Z,
-            pivot: [10., 20., 30.], angles: [0.; 3], amount: [0., 0., 90.] };
+        let mut op = Operation {
+            mode: Mode::Rotate,
+            constraint: Constraint::Z,
+            pivot: [10., 20., 30.],
+            angles: [0.; 3],
+            amount: [0., 0., 90.],
+        };
         near(point(op, [11., 20., 30.]), [10., 21., 30.]);
         near(point(op, op.pivot), op.pivot);
         op.mode = Mode::Scale;
@@ -830,8 +927,13 @@ mod tests {
 
     #[test]
     fn invalid_inputs_and_identity() {
-        let mut op = Operation { mode: Mode::Scale, constraint: Constraint::All,
-            pivot: [0.; 3], angles: [0.; 3], amount: [1.; 3] };
+        let mut op = Operation {
+            mode: Mode::Scale,
+            constraint: Constraint::All,
+            pivot: [0.; 3],
+            angles: [0.; 3],
+            amount: [1.; 3],
+        };
         assert!(op.plan().unwrap().is_empty());
         op.amount[0] = 0.;
         assert!(op.plan().is_err());
@@ -848,8 +950,14 @@ mod tests {
         graph.connect(p, out, "geometry").unwrap();
         graph.connect(p, other, "geometry").unwrap();
         let original = graph.node(p).unwrap().clone();
-        let key = Key { id: out, revision: 1 };
-        let commit = Commit { key, steps: vec![Step::Move([2., 3., 4.])] };
+        let key = Key {
+            id: out,
+            revision: 1,
+        };
+        let commit = Commit {
+            key,
+            steps: vec![Step::Move([2., 3., 4.])],
+        };
         assert_eq!(commit.apply(&mut graph).unwrap(), Some(out));
         assert_eq!(graph.node(p), Some(&original));
         assert_eq!(graph.node(other).unwrap().inputs["geometry"], p);
@@ -861,7 +969,14 @@ mod tests {
             panic!("expected point");
         };
         let old = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let Value::Point(before) = &old.outputs[&p].as_ref().unwrap().branches.values().next().unwrap()[0] else {
+        let Value::Point(before) = &old.outputs[&p]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .next()
+            .unwrap()[0]
+        else {
             panic!("expected source point");
         };
         near(*value, add(*before, [2., 3., 4.]));
@@ -873,8 +988,10 @@ mod tests {
         let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         graph.next_id = u64::MAX - 1;
         let before = graph.clone();
-        let commit = Commit { key: Key { id, revision: 1 },
-            steps: vec![Step::Move([1., 0., 0.]), Step::Move([0., 1., 0.])] };
+        let commit = Commit {
+            key: Key { id, revision: 1 },
+            steps: vec![Step::Move([1., 0., 0.]), Step::Move([0., 1., 0.])],
+        };
         assert!(commit.apply(&mut graph).is_err());
         assert_eq!(graph, before);
     }
@@ -902,9 +1019,22 @@ mod tests {
         let transformed = commit.apply(&mut graph).unwrap().unwrap();
         assert_eq!(graph.node(id), Some(&original));
         assert!(graph.node(transformed).unwrap().preview);
-        assert!(graph.nodes.iter().filter(|n| n.id != id && n.id != transformed).all(|n| !n.preview));
+        assert!(
+            graph
+                .nodes
+                .iter()
+                .filter(|n| n.id != id && n.id != transformed)
+                .all(|n| !n.preview)
+        );
         let eval = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let Value::Point(p) = &eval.outputs[&transformed].as_ref().unwrap().branches.values().next().unwrap()[0] else {
+        let Value::Point(p) = &eval.outputs[&transformed]
+            .as_ref()
+            .unwrap()
+            .branches
+            .values()
+            .next()
+            .unwrap()[0]
+        else {
             panic!("expected point");
         };
         near(*p, [10., 20., 29.]);
@@ -916,7 +1046,10 @@ mod tests {
         let id = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         let key = Key { id, revision: 1 };
         let tree = Tree {
-            branches: std::collections::BTreeMap::from([(vec![0], vec![Value::Point([0.; 3]), Value::Number(3.)])]),
+            branches: std::collections::BTreeMap::from([(
+                vec![0],
+                vec![Value::Point([0.; 3]), Value::Number(3.)],
+            )]),
         };
         assert!(Target::from_tree(key, &graph, &tree).is_none());
     }
@@ -940,12 +1073,17 @@ mod tests {
                 ..Default::default()
             };
             view.gumball.enabled = true;
-            view.gumball.sync(Some((Key { id, revision: 1 }, &graph, &tree)));
+            view.gumball
+                .sync(Some((Key { id, revision: 1 }, &graph, &tree)));
             let mut fixture = Self {
                 ctx: egui::Context::default(),
                 view,
                 graph,
-                items: vec![super::super::PreviewItem { node_id: id, tree, selected: true }],
+                items: vec![super::super::PreviewItem {
+                    node_id: id,
+                    tree,
+                    selected: true,
+                }],
                 screen: None,
             };
             fixture.frame(vec![]);
@@ -994,7 +1132,9 @@ mod tests {
         let before = f.graph.clone();
         let yaw = f.view.yaw;
         let (screen, start) = f.press_handle();
-        f.frame(vec![egui::Event::PointerMoved(start + screen.axes[0] * 0.4)]);
+        f.frame(vec![egui::Event::PointerMoved(
+            start + screen.axes[0] * 0.4,
+        )]);
         assert_eq!(f.graph, before);
         assert!(f.view.gumball.take_commit().is_none());
         assert!(f.view.gumball.amount[0] > 0.);
@@ -1002,7 +1142,9 @@ mod tests {
         f.button(end, false);
         assert_eq!(f.view.yaw, yaw);
         let commit = f.view.gumball.take_commit().expect("release should commit");
-        let expected = screen.delta(end - start, Constraint::X, Mode::Move).unwrap();
+        let expected = screen
+            .delta(end - start, Constraint::X, Mode::Move)
+            .unwrap();
         let [Step::Move(actual)] = commit.steps.as_slice() else {
             panic!("expected one Move");
         };
@@ -1023,7 +1165,10 @@ mod tests {
                 f.view.gumball.sync(None);
                 f.view.box_select_enabled = false;
             } else {
-                f.frame(vec![egui::Event::WindowFocused(false), egui::Event::WindowFocused(true)]);
+                f.frame(vec![
+                    egui::Event::WindowFocused(false),
+                    egui::Event::WindowFocused(true),
+                ]);
             }
             f.button(end, false);
             assert!(f.view.gumball.take_commit().is_none());
@@ -1043,10 +1188,27 @@ mod tests {
 
     #[test]
     fn screen_constraints_reject_edge_on_and_scale_independently() {
-        let screen = Screen { origin: Pos2::ZERO,
-            axes: [Vec2::new(60., 0.), Vec2::new(0., 60.), Vec2::new(0., 0.)], length: 12. };
-        near(screen.delta(Vec2::new(30., 15.), Constraint::Xy, Mode::Move).unwrap(), [6., 3., 0.]);
-        near(screen.delta(Vec2::new(60., 30.), Constraint::Xy, Mode::Scale).unwrap(), [2., 1.5, 1.]);
-        assert!(screen.delta(Vec2::new(30., 15.), Constraint::Zx, Mode::Move).is_none());
+        let screen = Screen {
+            origin: Pos2::ZERO,
+            axes: [Vec2::new(60., 0.), Vec2::new(0., 60.), Vec2::new(0., 0.)],
+            length: 12.,
+        };
+        near(
+            screen
+                .delta(Vec2::new(30., 15.), Constraint::Xy, Mode::Move)
+                .unwrap(),
+            [6., 3., 0.],
+        );
+        near(
+            screen
+                .delta(Vec2::new(60., 30.), Constraint::Xy, Mode::Scale)
+                .unwrap(),
+            [2., 1.5, 1.],
+        );
+        assert!(
+            screen
+                .delta(Vec2::new(30., 15.), Constraint::Zx, Mode::Move)
+                .is_none()
+        );
     }
 }

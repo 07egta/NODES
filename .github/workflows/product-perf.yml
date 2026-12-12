@@ -1,0 +1,104 @@
+name: Product performance comparison
+
+# Broad, expensive release measurements are opt-in; regular correctness CI
+# remains independent. The existing perf-regression label also runs engine CI.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Full baseline commit SHA (same fixed fixtures)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  compare:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'perf-regression') }}
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          path: baseline
+          persist-credentials: false
+      - name: Checkout candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source revisions
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          if ($env:BASE_SHA -notmatch '^[0-9a-f]{40}$') { throw "A full baseline SHA is required" }
+          $base = git -C baseline rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $base -ne $env:BASE_SHA) { throw "Baseline mismatch" }
+          $candidate = git -C candidate rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -ne $env:CANDIDATE_SHA) { throw "Candidate mismatch" }
+          if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+            $parents = git -C candidate show -s --format=%P HEAD
+            if ($LASTEXITCODE -ne 0 -or $parents -ne "$env:BASE_SHA $env:HEAD_SHA") {
+              throw "Merge candidate parent mismatch"
+            }
+          }
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Self-test collector
+        shell: pwsh
+        run: |
+          # Use base-side code except on initial installation.
+          $collector = "baseline/scripts/product_perf.py"
+          if (!(Test-Path $collector)) { $collector = "candidate/scripts/product_perf.py" }
+          python $collector self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Paired release benchmark
+        shell: pwsh
+        run: |
+          $collector = "baseline/scripts/product_perf.py"
+          if (!(Test-Path $collector)) { $collector = "candidate/scripts/product_perf.py" }
+          python $collector compare --base baseline --candidate candidate --output-dir "$env:RUNNER_TEMP/product-perf" --warmups 1 --samples 7 --machine-class github-hosted-windows
+          exit $LASTEXITCODE
+      - name: Publish comparison summary
+        if: ${{ always() }}
+        shell: pwsh
+        run: |
+          $report = "$env:RUNNER_TEMP/product-perf/report.md"
+          if (Test-Path $report) { Get-Content -Encoding utf8 $report | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY }
+      - name: Upload evidence (not binaries or build intermediates)
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: product-perf-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/product-perf/report.json
+            ${{ runner.temp }}/product-perf/report.md
+            ${{ runner.temp }}/product-perf/*-build.log
+            ${{ runner.temp }}/product-perf/run-*/*.stdout
+            ${{ runner.temp }}/product-perf/run-*/*.stderr
+            ${{ runner.temp }}/product-perf/run-*/*.rss
+          if-no-files-found: warn
+          retention-days: 14
