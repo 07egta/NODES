@@ -3,6 +3,7 @@
 //! painted primitives and visible Japanese text via egui's existing UI harness.
 //! The separate raster comparator is required for genuine PNG visual diffs.
 use super::*;
+use eframe::egui;
 
 #[derive(Clone, Copy, Debug)]
 struct VisualCase {
