@@ -10,6 +10,8 @@ use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n}
 use crate::number_interpolation::lerp;
 use std::f64::consts::{E, PI};
 
+mod retained_product;
+
 const BIG: f64 = 1e12;
 /// Poles of secant / cosecant / cotangent are rejected within this distance of zero.
 const POLE: f64 = 4.0 * f64::EPSILON;
@@ -268,8 +270,8 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathMassAddition => node_spec!(
             "累積和",
             "数値",
-            "リストを先頭から足していった途中経過のリスト。最後の値が全体の合計です。",
-            "mass addition running total cumulative sum partial 累積和 合計 途中経過",
+            "枝ごとに入力順の累積値を返します。空枝は空リスト。GrasshopperのPartial Results (Pr) に相当します。総和は「合計」を使用してください。",
+            "mass addition partial results running total cumulative sum 累積和 合計 途中経過",
             DataType::Number,
             [g("values", "数値のリスト", DataType::Number)]
         ),
@@ -735,8 +737,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let s = checked_sine_for_reciprocal(v, "余接は sin が 0 になる角では未定義です。")?;
             number(v.cos() / s)
         }
-        // Form φ first so a subnormal result rounds only once.
-        K::MathGoldenRatio => number(x()? * ((1. + 5f64.sqrt()) * 0.5)),
+        K::MathGoldenRatio => number(scale_golden_ratio(x()?)),
         K::MathEpsilon => number(x()? * f64::EPSILON),
         K::MathNaturalE => number(x()? * E),
         K::MathRightTriangle => {
@@ -785,47 +786,23 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
 
 // ---------------------------------------------------------------- list nodes
 
-/// Keep the normal multiplication path. When a nonzero prefix rounds to a
-/// subnormal or zero, keep its scale separately so a later factor can recover it.
+fn scale_golden_ratio(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let ticks = bits & !(1_u64 << 63);
+    if (1..(1_u64 << 52)).contains(&ticks) {
+        // A nonzero subnormal is n*2^-1074. Its magnitude after scaling
+        // stays below 2^53 ticks, so this integer tick spacing also covers
+        // any result in the first normal binade. sqrt(5*n*n) is irrational;
+        // the ceiling after integer division rounds the exact value once.
+        let n = ticks as u128;
+        let rounded = (n + (5 * n * n).isqrt()).div_ceil(2);
+        return f64::from_bits((bits & (1_u64 << 63)) | rounded as u64);
+    }
+    x * ((1. + 5_f64.sqrt()) * 0.5)
+}
+
 fn cumulative_products(list: &[Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
-    let values = numbers(list)?;
-    if values.len() > MAX_ITEMS {
-        return Err("結果の個数が上限を超えました。".into());
-    }
-    let mut out = Vec::with_capacity(values.len());
-    let mut prefix: f64 = 1.;
-    let mut tiny = None;
-    for factor in values {
-        cancelled(stop)?;
-        let product = prefix * factor;
-        if factor != 0. && (tiny.is_some() || (prefix != 0. && product.abs() < f64::MIN_POSITIVE)) {
-            let (mut mantissa, mut exponent) =
-                tiny.unwrap_or_else(|| crate::math_nodes::binary_parts(prefix.abs()));
-            let (m, e) = crate::math_nodes::binary_parts(factor.abs());
-            mantissa *= m;
-            exponent += e; // Bounded by MAX_ITEMS finite f64 factors.
-            if mantissa >= 2. {
-                mantissa *= 0.5;
-                exponent += 1;
-            }
-            let magnitude = match exponent {
-                ..=-1076 => 0.,
-                -1075..=-1023 => {
-                    (mantissa * f64::MIN_POSITIVE)
-                        * f64::from_bits(((exponent + 2045) as u64) << 52)
-                }
-                -1022..=1023 => mantissa * f64::from_bits(((exponent + 1023) as u64) << 52),
-                _ => return Err("計算結果が大きすぎます。".into()),
-            };
-            prefix = magnitude.copysign(product);
-            tiny = (magnitude < f64::MIN_POSITIVE).then_some((mantissa, exponent));
-        } else {
-            prefix = product;
-            tiny = None; // An actual zero must never recover.
-        }
-        out.push(prefix);
-    }
-    many(out)
+    many(retained_product::prefixes(&numbers(list)?, stop)?)
 }
 
 pub fn run_list(

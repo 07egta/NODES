@@ -1,0 +1,81 @@
+name: Data Tree storage scaling
+
+# Dedicated opt-in workload. No additional job for unrelated pull requests.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - examples/data_tree_storage_scaling.rs
+      - .github/workflows/data-tree-storage-scaling.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-tree-storage-scaling-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+      RUST_TOOLCHAIN: 1.100.0
+      BENCH_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Verify exact head and record environment
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:BENCH_HEAD) {
+            throw "Checkout SHA mismatch"
+          }
+          $dir = Join-Path $env:RUNNER_TEMP "data-tree-scaling"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          @(
+            "head=$actual"
+            "profile=release"
+            "lock_sha256=$((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
+            "fixture_sha256=$((Get-FileHash examples/data_tree_storage_scaling.rs -Algorithm SHA256).Hash)"
+            (rustc --version --verbose)
+            (cargo --version)
+            (Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors | Out-String)
+            (Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Out-String)
+            (Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | Out-String)
+          ) | Set-Content -Encoding utf8 (Join-Path $dir "environment.txt")
+          Get-Content (Join-Path $dir "environment.txt")
+      - name: Build and run bounded measurements
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "data-tree-scaling"
+          cargo build --release --locked --example data_tree_storage_scaling
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark build failed" }
+          & target/release/examples/data_tree_storage_scaling.exe | Tee-Object -FilePath (Join-Path $dir "samples.csv")
+          if ($LASTEXITCODE -ne 0) { throw "Benchmark failed" }
+          $rows = @(Import-Csv (Join-Path $dir "samples.csv"))
+          if ($rows.Count -ne 72) { throw "Incomplete benchmark rows" }
+      - name: Upload exact-head evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: data-tree-storage-scaling-${{ env.BENCH_HEAD }}
+          path: ${{ runner.temp }}/data-tree-scaling
+          if-no-files-found: error
+          retention-days: 14
