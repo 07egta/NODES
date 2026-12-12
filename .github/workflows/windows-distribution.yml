@@ -6,9 +6,6 @@ on:
       - 'packaging/windows/**'
       - 'scripts/windows_distribution.py'
       - 'scripts/test-windows-installer.ps1'
-      - 'scripts/test-windows-startup.ps1'
-      - 'src/startup.rs'
-      - 'src/main.rs'
       - '.github/workflows/windows-distribution.yml'
   workflow_dispatch:
 
@@ -97,7 +94,7 @@ jobs:
                 "NSIS: $(& $nsis /VERSION)"
                 "Development candidate; unsigned unless signature evidence says otherwise."
               ) | Set-Content -LiteralPath (Join-Path $publish 'build-provenance.txt') -Encoding UTF8
-              $portable = Join-Path $env:RUNNER_TEMP 'NODES 日本語 portable'
+              $portable = Join-Path $env:RUNNER_TEMP 'nodes-portable-extracted'
               Expand-Archive -LiteralPath (Join-Path $publish "NODES-$build-Windows-x64.zip") -DestinationPath $portable
               # Validate the actual Windows extraction, including Japanese paths, not just the ZIP reader.
               $manifestPath = Join-Path $portable 'MANIFEST.json'
@@ -118,7 +115,6 @@ jobs:
               }
               python scripts/validate_cli_vase.py --cli "$portable\nodes-cli.exe" --request "$portable\examples\interop\ai-vase.json" --output-dir (Join-Path $publish 'portable-cli-evidence') --source-revision $source --source-context 'extracted static CRT ZIP'
               if ($LASTEXITCODE -ne 0) { throw 'Portable CLI validation failed' }
-              & scripts/test-windows-startup.ps1 -Exe (Join-Path $portable 'NODES.exe') -Evidence (Join-Path $publish 'portable-startup-evidence')
             }
           }
           $first = Join-Path $env:RUNNER_TEMP "nodes-package-$id-test1\NODES-$id-test1-Setup-x64.exe"

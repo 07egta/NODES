@@ -125,27 +125,6 @@ fn matches_gh1(mask: &[ExtendedPart], path: &[u32]) -> bool {
     reachable[path.len()]
 }
 
-/// Compiled GH1-style path-only mask for Path Compare and Replace Paths.
-/// Unlike legacy Split Tree masks, `*` consumes zero or more indices and
-/// `?` consumes exactly one. No item selectors or expression syntax.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathMask(Vec<ExtendedPart>);
-
-impl PathMask {
-    pub fn parse(text: &str) -> Result<Self, String> {
-        if text.len() > MAX_MASK_TEXT {
-            return Err("パスのマスクが長すぎます。".into());
-        }
-        let text = text.trim();
-        parse_gh1(text.strip_prefix("GH1:").unwrap_or(text)).map(Self)
-    }
-
-    pub fn matches(&self, path: &[u32]) -> Result<bool, String> {
-        validate_path(path)?;
-        Ok(matches_gh1(&self.0, path))
-    }
-}
-
 /// Keep matching paths (`side` 0) or the complementary paths (`side` 1).
 pub fn split_tree(tree: &Tree, mask_text: &str, side: usize) -> Result<Tree, String> {
     split_tree_cancellable(tree, mask_text, side, &|| false)
@@ -157,25 +136,6 @@ pub(crate) fn split_tree_cancellable(
     side: usize,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Tree, String> {
-    let [positive, negative] = partition_tree(tree, mask_text, Some(side == 0), cancel)?;
-    Ok(if side == 0 { positive } else { negative })
-}
-
-/// Reuse the legacy mask parser and classify each path once.
-pub(crate) fn split_tree_pair(
-    tree: &Tree,
-    mask_text: &str,
-    cancel: &dyn Fn() -> bool,
-) -> Result<[Tree; 2], String> {
-    partition_tree(tree, mask_text, None, cancel)
-}
-
-fn partition_tree(
-    tree: &Tree,
-    mask_text: &str,
-    selected: Option<bool>,
-    cancel: &dyn Fn() -> bool,
-) -> Result<[Tree; 2], String> {
     if mask_text.len() > MAX_MASK_TEXT {
         return Err("パスのマスクが長すぎます。".into());
     }
@@ -186,7 +146,7 @@ fn partition_tree(
     } else {
         Vec::new()
     };
-    let mut out = [Tree::default(), Tree::default()];
+    let mut out = Tree::default();
     for (i, (path, values)) in tree.branches.iter().enumerate() {
         if i % 64 == 0 {
             crate::engine::cancelled(cancel)?;
@@ -195,10 +155,8 @@ fn partition_tree(
             Some(mask) => matches_gh1(mask, path),
             None => matches(&legacy, path),
         };
-        if selected.is_none_or(|want| hit == want) {
-            out[usize::from(!hit)]
-                .branches
-                .insert(path.clone(), values.clone());
+        if hit == (side == 0) {
+            out.branches.insert(path.clone(), values.clone());
         }
     }
     Ok(out)

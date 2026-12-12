@@ -2,8 +2,6 @@
 //! Profiles must include all wall-clock costs at the worker boundary.
 use std::time::Duration;
 
-pub mod residency;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precision {
     ExactCad,

@@ -14,7 +14,6 @@
 //! [`crate::section`]. See `docs/drawing-hlr.md` for the contract and its measured limits.
 
 pub(crate) mod curve;
-pub mod perspective;
 mod silhouette;
 pub(crate) mod surface;
 mod trim;

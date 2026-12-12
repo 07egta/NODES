@@ -151,13 +151,6 @@ fn trace_tol_of(size: f64) -> f64 {
     (size * 2e-3).max(1e-4)
 }
 
-/// Grid key in a face-local parameter chart. Absolute UVs can overflow an i64
-/// cell index after translation; a fixed minimum cell width can also collapse a
-/// valid, very small parameter range. Normalize before quantizing.
-fn trace_cell(uv: (f64, f64), min: (f64, f64), span: (f64, f64)) -> (i64, i64) {
-    ((((uv.0 - min.0) / span.0) * 1e9).round() as i64, (((uv.1 - min.1) / span.1) * 1e9).round() as i64)
-}
-
 /// Trace the zero set of `g` over a face: chains of exact points.
 fn trace(face: &mt::Face, g: &Field, size: f64) -> Result<Vec<Chain>> {
     if let Some(chains) = trace_flat(face, g, size) {
@@ -178,20 +171,15 @@ fn trace(face: &mt::Face, g: &Field, size: f64) -> Result<Vec<Chain>> {
     let mut corner_uv: Vec<(f64, f64)> = Vec::new();
     let (mut umin, mut umax, mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for uv in uvs {
-        if !uv.x.is_finite() || !uv.y.is_finite() {
-            return Err(KernelError::Failed("mesh has non-finite face parameters".into()));
-        }
         umin = umin.min(uv.x);
         umax = umax.max(uv.x);
         vmin = vmin.min(uv.y);
         vmax = vmax.max(uv.y);
     }
-    let span = (umax - umin, vmax - vmin);
-    if !(span.0.is_finite() && span.1.is_finite() && span.0 > 0.0 && span.1 > 0.0) {
-        return Err(KernelError::Failed("mesh has a degenerate face parameter range".into()));
-    }
+    let qu = ((umax - umin).abs() * 1e-9).max(1e-12);
+    let qv = ((vmax - vmin).abs() * 1e-9).max(1e-12);
     let mut corner = |uv: (f64, f64)| -> usize {
-        let k = trace_cell(uv, (umin, vmin), span);
+        let k = ((uv.0 / qu).round() as i64, (uv.1 / qv).round() as i64);
         *ids.entry(k).or_insert_with(|| {
             corner_uv.push(uv);
             corner_uv.len() - 1
@@ -202,10 +190,7 @@ fn trace(face: &mt::Face, g: &Field, size: f64) -> Result<Vec<Chain>> {
         let mut c = [((0.0, 0.0), mt::Point3::new(0.0, 0.0, 0.0)); 3];
         for (k, v) in t.iter().enumerate() {
             let Some(uv) = v.uv.and_then(|i| uvs.get(i)) else { return Err(KernelError::Failed("mesh without parameters".into())) };
-            let p = pos.get(v.pos).copied().ok_or_else(|| KernelError::Failed("mesh has an invalid vertex index".into()))?;
-            if !from_p3(p).is_finite() {
-                return Err(KernelError::Failed("mesh has a non-finite vertex".into()));
-            }
+            let p = pos.get(v.pos).copied().unwrap_or(mt::Point3::new(0.0, 0.0, 0.0));
             c[k] = ((uv.x, uv.y), p);
         }
         base.push(c);
@@ -370,9 +355,7 @@ fn trace_flat(face: &mt::Face, g: &Field, size: f64) -> Option<Vec<Chain>> {
     if !hits.len().is_multiple_of(2) {
         return None;
     }
-    if let Some(origin) = hits.first().copied().map(from_p3) {
-        hits.sort_by(|a, b| (from_p3(*a) - origin).dot(along).total_cmp(&(from_p3(*b) - origin).dot(along)));
-    }
+    hits.sort_by(|a, b| from_p3(*a).dot(along).total_cmp(&from_p3(*b).dot(along)));
     let uv = |p: mt::Point3| surface.search_nearest_parameter(p, None, 50);
     let mut chains = Vec::new();
     for pair in hits.chunks(2) {
@@ -523,42 +506,27 @@ fn fit_on(g: &Field, face: &mt::Face, pts: &[mt::Point3], scale: f64) -> Result<
 /// pieces in the edge's absolute direction.
 fn cut_edge(e: &mt::Edge, t: f64, p: mt::Point3, tol: f64) -> Result<(mt::Vertex, Option<(mt::Edge, mt::Edge)>)> {
     let abs = if e.orientation() { e.clone() } else { e.inverse() };
-    if !from_p3(p).is_finite() {
-        return Err(KernelError::Invalid("non-finite edge split point".into()));
-    }
-    if abs.front().point().distance(p) <= tol {
+    if abs.front().point().distance2(p) <= tol * tol {
         return Ok((abs.front().clone(), None));
     }
-    if abs.back().point().distance(p) <= tol {
+    if abs.back().point().distance2(p) <= tol * tol {
         return Ok((abs.back().clone(), None));
     }
-    // A previous cut can reparameterize a piece (in particular a Line). Check
-    // both the range and the actual point before using the original parameter.
-    let curve = abs.curve();
-    let (t0, t1) = curve.range_tuple();
-    let at = |t: f64, accept: f64| {
-        if !t.is_finite() || t <= t0.min(t1) || t >= t0.max(t1) {
-            return None;
-        }
-        let q = curve.subs(t);
-        (from_p3(q).is_finite() && q.distance(p) <= accept).then_some((t, q))
-    };
-    let (t, q) = at(t, tol)
-        .or_else(|| nearest(&curve, p).and_then(|t| at(t, tol * 10.0)))
-        .ok_or_else(|| KernelError::Failed("split point does not lie on the current edge".into()))?;
-    // Use the point on the native curve, not the nearby pick point. Every face
-    // sharing the edge then receives the same exact curve endpoint and vertex.
-    let v = mt::Vertex::new(q);
-    let (a, b) = abs.cut_with_parameter(&v, t).ok_or_else(|| KernelError::Failed("cannot cut an edge at the split line".into()))?;
+    let v = mt::Vertex::new(p);
+    // `t` is on the edge as it was: when an earlier crossing already cut it (a split line
+    // crossing it twice), the parameter is found again on the piece.
+    let cut = abs.cut_with_parameter(&v, t).or_else(|| {
+        use mt::SearchNearestParameter;
+        let t = abs.curve().search_nearest_parameter(p, None, 100)?;
+        abs.cut_with_parameter(&v, t)
+    });
+    let (a, b) = cut.ok_or_else(|| KernelError::Failed("cannot cut an edge at the split line".into()))?;
     Ok((v, Some((a, b))))
 }
 
-type EdgeCut = (mt::Edge, (mt::Edge, mt::Edge));
-
 /// Replace cut edges (absolute edge → its two pieces) in a face's loops.
-fn recut(face: &mt::Face, cuts: &[EdgeCut]) -> mt::Face {
-    let by_id: HashMap<_, _> = cuts.iter().map(|cut| (cut.0.id(), cut)).collect();
-    let touches = face.absolute_boundaries().iter().flat_map(|w| w.edge_iter()).any(|e| by_id.contains_key(&e.id()));
+fn recut(face: &mt::Face, cuts: &[(mt::Edge, (mt::Edge, mt::Edge))]) -> mt::Face {
+    let touches = face.absolute_boundaries().iter().flat_map(|w| w.edge_iter()).any(|e| cuts.iter().any(|(c, _)| c.id() == e.id()));
     if !touches {
         return face.clone();
     }
@@ -568,7 +536,7 @@ fn recut(face: &mt::Face, cuts: &[EdgeCut]) -> mt::Face {
         .map(|w| {
             let mut out: Vec<mt::Edge> = Vec::new();
             for e in w.edge_iter() {
-                expand(e, &by_id, &mut out);
+                expand(e, cuts, &mut out, 0);
             }
             out.into()
         })
@@ -582,22 +550,17 @@ fn recut(face: &mt::Face, cuts: &[EdgeCut]) -> mt::Face {
 
 /// `e` as the pieces it was cut into, in its direction; a piece cut again (a line crossing an
 /// edge twice) as its own pieces.
-fn expand(e: &mt::Edge, cuts: &HashMap<mt::EdgeID, &EdgeCut>, out: &mut Vec<mt::Edge>) {
-    // Cuts always point to newly created edges. Walk that acyclic tree with a
-    // stack rather than dropping descendants beyond a fixed recursion depth.
-    let mut pending = vec![e.clone()];
-    while let Some(edge) = pending.pop() {
-        match cuts.get(&edge.id()).copied() {
-            Some((c, (a, b))) if c.orientation() == edge.orientation() => {
-                pending.push(b.clone());
-                pending.push(a.clone());
-            }
-            Some((_, (a, b))) => {
-                pending.push(a.inverse());
-                pending.push(b.inverse());
-            }
-            None => out.push(edge),
+fn expand(e: &mt::Edge, cuts: &[(mt::Edge, (mt::Edge, mt::Edge))], out: &mut Vec<mt::Edge>, depth: usize) {
+    match cuts.iter().find(|(c, _)| c.id() == e.id()).filter(|_| depth < 64) {
+        Some((c, (a, b))) if c.orientation() == e.orientation() => {
+            expand(a, cuts, out, depth + 1);
+            expand(b, cuts, out, depth + 1);
         }
+        Some((_, (a, b))) => {
+            expand(&b.inverse(), cuts, out, depth + 1);
+            expand(&a.inverse(), cuts, out, depth + 1);
+        }
+        None => out.push(e.clone()),
     }
 }
 
@@ -628,20 +591,18 @@ pub(crate) fn split_edges_at(body: &Body, points: &[Vec3]) -> Result<Body> {
             })
             .collect();
         for p in points {
-            if !p.is_finite() {
-                return Err(KernelError::Invalid("non-finite edge split point".into()));
-            }
             let q = p3(*p);
-            let hit = current.iter().enumerate().find_map(|(k, (e, _))| {
+            let hit = current.iter().position(|(e, _)| {
                 if e.front().point().distance(q) <= tol * 10.0 || e.back().point().distance(q) <= tol * 10.0 {
-                    return None;
+                    return false;
                 }
                 let c = e.curve();
                 let (t0, t1) = c.range_tuple();
-                nearest(&c, q).filter(|t| *t > t0.min(t1) && *t < t0.max(t1) && c.subs(*t).distance(q) <= tol * 10.0).map(|t| (k, t))
+                nearest(&c, q).is_some_and(|t| t > t0.min(t1) && t < t0.max(t1) && c.subs(t).distance(q) <= tol * 10.0)
             });
-            let Some((k, t)) = hit else { continue };
+            let Some(k) = hit else { continue };
             let (e, root) = current.swap_remove(k);
+            let Some(t) = nearest(&e.curve(), q) else { continue };
             let (_, cut) = cut_edge(&e, t, q, tol)?;
             if let Some((a, b)) = cut {
                 rec.piece(&a, &root);
@@ -745,21 +706,8 @@ fn split_one(faces: &mut Vec<mt::Face>, fi: usize, g: &Field, size: f64, new_edg
     let tol = size * 1e-7 + 1e-9;
     let hits = boundary_hits(&face, g);
     let ends = chain_ends(&chains, &hits, trace_tol(&face, size));
-    // Pieces of the original face as they are split. An imported planar face
-    // may store its holes before its outer loop. The slit/containment code
-    // below requires the outer loop first; reuse the kernel's loop classifier.
-    let mut pieces = if face.absolute_boundaries().len() > 1 && matches!(face.surface(), mt::Surface::Plane(_)) {
-        let mut info = crate::face_params::FaceLoops::of(&face, tol * 10.0, "splitting")?;
-        if info.outer == 0 {
-            vec![face.clone()]
-        } else {
-            let outer = info.wires.remove(info.outer);
-            info.wires.insert(0, outer);
-            vec![face_like(&face, info.wires)]
-        }
-    } else {
-        vec![face.clone()]
-    };
+    // Pieces of the original face as they are split.
+    let mut pieces: Vec<mt::Face> = vec![face.clone()];
     let mut all_cuts: Vec<(mt::Edge, (mt::Edge, mt::Edge))> = Vec::new();
     let mut made = 0;
     for (ch, end) in chains.into_iter().zip(ends) {
@@ -1745,85 +1693,6 @@ mod tests {
         assert!(split_faces(&b, &[side], &SplitTool::Plane(mid)).is_ok());
         let e = split_faces(&b, &[side, t], &SplitTool::Plane(mid)).unwrap_err().to_string();
         assert!(e.contains(&format!("face {t}")), "{e}");
-    }
-
-    #[test]
-    fn trace_keys_use_local_parameter_ranges() {
-        assert_eq!(trace_cell((1e12 + 0.25, -1e12 + 0.75), (1e12, -1e12), (1.0, 1.0)), (250_000_000, 750_000_000));
-        assert_eq!(trace_cell((2.5e-16, 7.5e-16), (0.0, 0.0), (1e-15, 1e-15)), (250_000_000, 750_000_000));
-    }
-
-    #[test]
-    fn cut_edge_rechecks_the_parameter_and_uses_the_native_curve() {
-        let a = mt::Vertex::new(p3(Vec3::ZERO));
-        let b = mt::Vertex::new(p3(Vec3::new(100.0, 0.0, 0.0)));
-        let line = mt::builder::line(&a, &b);
-        let (_, first) = cut_edge(&line, 0.5, p3(Vec3::new(50.0, 0.0, 0.0)), 1e-6).unwrap();
-        let (_, right) = first.unwrap();
-        // The original line's 0.75 is not necessarily the piece's parameter.
-        // A slightly off-curve pick must not displace the actual boundary.
-        let (v, next) = cut_edge(&right, 0.75, p3(Vec3::new(75.0, 5e-6, 0.0)), 1e-6).unwrap();
-        assert!(from_p3(v.point()).dist(Vec3::new(75.0, 0.0, 0.0)) < 1e-9);
-        let (left, right) = next.unwrap();
-        assert_eq!(left.back().id(), right.front().id());
-        for e in [left, right] {
-            let c = e.oriented_curve();
-            let (a, b) = c.range_tuple();
-            assert!(c.subs(a).distance(e.front().point()) < 1e-9);
-            assert!(c.subs(b).distance(e.back().point()) < 1e-9);
-        }
-        assert!(cut_edge(&line, 0.5, p3(Vec3::new(50.0, 1.0, 0.0)), 1e-6).is_err());
-    }
-
-    #[test]
-    fn deep_shared_edge_cuts_keep_both_orientations_and_volume() {
-        let b = box_solid(Vec3::ZERO, Vec3::new(100.0, 10.0, 10.0)).unwrap();
-        let points: Vec<_> = (1..=96).map(|x| Vec3::new(x as f64, 0.0, 0.0)).collect();
-        let s = split_edges_at(&b, &points).unwrap();
-        assert_eq!(s.face_count(), 6);
-        let mut uses: HashMap<mt::EdgeID, Vec<bool>> = HashMap::new();
-        for f in s.solid.face_iter() {
-            for w in f.boundaries() {
-                assert!(w.is_closed());
-                for e in w.edge_iter() {
-                    let (a, b) = (from_p3(e.front().point()), from_p3(e.back().point()));
-                    if [a, b].iter().all(|p| p.y.abs() < 1e-9 && p.z.abs() < 1e-9) {
-                        uses.entry(e.id()).or_default().push(e.orientation());
-                        assert!((a.x - b.x).abs() > 0.0);
-                        let c = e.oriented_curve();
-                        let (t0, t1) = c.range_tuple();
-                        assert!(c.subs(t0).distance(e.front().point()) < 1e-9);
-                        assert!(c.subs(t1).distance(e.back().point()) < 1e-9);
-                    }
-                }
-            }
-        }
-        assert_eq!(uses.len(), 97);
-        assert!(uses.values().all(|d| d.len() == 2 && d[0] != d[1]));
-        assert!(!s.is_surface());
-        assert!(rel(measure(&s).unwrap().volume, 10_000.0) < 1e-9);
-    }
-
-    #[test]
-    fn split_planar_hole_first_and_reversed_face() {
-        use solidcraft_geom::{Loop2, Region2};
-        let r = Region2 {
-            outer: Loop2::polygon(&[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)]),
-            holes: vec![Loop2::polygon(&[Vec2::new(4.0, 4.0), Vec2::new(4.0, 6.0), Vec2::new(6.0, 6.0), Vec2::new(6.0, 4.0)])],
-        };
-        let sheet = crate::patch_region(&Plane::XY, &r).unwrap();
-        let face = sheet.solid.face_iter().next().unwrap();
-        let mut wires = face.absolute_boundaries().clone();
-        wires.reverse();
-        let swapped = face_like(face, wires);
-        let plane = Plane::new(Vec3::new(5.0, 0.0, 0.0), Vec3::Y, Vec3::Z).unwrap();
-        for face in [swapped.clone(), swapped.inverse()] {
-            let b = crate::surfaces::surface_body(vec![face]);
-            let s = split_faces(&b, &[0], &SplitTool::Plane(plane)).unwrap();
-            assert_eq!(s.face_count(), 2);
-            assert!(s.solid.face_iter().all(|f| f.boundaries().len() == 1 && f.boundaries().iter().all(|w| w.is_closed())));
-            assert!(rel(measure(&s).unwrap().area, 96.0) < 1e-9);
-        }
     }
 
     #[test]

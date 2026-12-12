@@ -1,7 +1,5 @@
 //! Bounded, independent scalar optimization and iteration. No new dependencies.
 //! A loop is local to one node; graph edges remain acyclic and evaluations are pure.
-pub mod evolution_search;
-
 use crate::engine::cancelled;
 use crate::expr;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n};

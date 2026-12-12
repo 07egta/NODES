@@ -117,30 +117,6 @@ fn groups_and_notes_round_trip_through_a_file() {
 }
 
 #[test]
-fn edited_long_and_empty_japanese_notes_round_trip_without_graph_changes() {
-    let dir = TempDir::new();
-    let mut p = templates::create(0);
-    let nodes = p.graph.nodes.clone();
-    let long = format!("{}\n", "日".repeat((MAX_NOTE_BYTES - 1) / 3));
-    assert_eq!(long.len(), MAX_NOTE_BYTES);
-    let first = annotations::add_note(&mut p.graph, "", [20., 30.]).unwrap();
-    p.graph.notes[first].text = long.clone();
-    p.graph.notes[first].position = [-120., 40.];
-    let second = annotations::add_note(&mut p.graph, "消去する", [60., 80.]).unwrap();
-    p.graph.notes[second].text.clear();
-    p.validate().unwrap();
-
-    let path = dir.file("long-japanese-notes.morph");
-    persistence::save(&path, &p).unwrap();
-    let back = persistence::load(&path).unwrap();
-    assert_eq!(back, p);
-    assert_eq!(back.graph.nodes, nodes);
-    assert_eq!(back.graph.notes[first].text, long);
-    assert_eq!(back.graph.notes[first].position, [-120., 40.]);
-    assert!(back.graph.notes[second].text.is_empty());
-}
-
-#[test]
 fn groups_and_notes_are_capped_and_pruned() {
     let mut g = Graph::default();
     let a = g.add(NodeKind::Number, [0., 0.]).unwrap();

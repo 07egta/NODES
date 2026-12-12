@@ -19,37 +19,6 @@ pub struct Vertex {
     pub rgb: [f32; 3],
 }
 
-use std::cell::RefCell;
-
-// The CPU viewport renders on the native UI thread. Reuse its depth scratch
-// between completed frames; each thread gets its own pool and may have only
-// one retained depth allocation. Picking/color output stays owned by the
-// caller, so no visible frame or selection data is ever reused prematurely.
-const MAX_RETAINED_DEPTH_PIXELS: usize = 1_500_000;
-thread_local! {
-    static DEPTH_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-}
-
-fn take_depth(pixels: usize) -> Vec<f32> {
-    let mut key = DEPTH_SCRATCH.with(|scratch| std::mem::take(&mut *scratch.borrow_mut()));
-    key.resize(pixels, f32::NEG_INFINITY);
-    key.fill(f32::NEG_INFINITY);
-    key
-}
-
-fn return_depth(key: Vec<f32>) {
-    // Do not keep a pathological allocation alive if another caller uses the
-    // standalone rasterizer with a frame larger than the viewport's budget.
-    if key.capacity() <= MAX_RETAINED_DEPTH_PIXELS {
-        DEPTH_SCRATCH.with(|scratch| {
-            let mut scratch = scratch.borrow_mut();
-            if key.capacity() > scratch.capacity() {
-                *scratch = key;
-            }
-        });
-    }
-}
-
 pub struct Frame {
     width: usize,
     height: usize,
@@ -66,7 +35,7 @@ impl Frame {
             width,
             height,
             rgba: vec![0; pixels.saturating_mul(4)],
-            key: take_depth(pixels),
+            key: vec![f32::NEG_INFINITY; pixels],
             owners: None,
         }
     }
@@ -83,19 +52,13 @@ impl Frame {
     }
 
     pub fn into_rgba(self) -> Vec<u8> {
-        let Self { rgba, key, .. } = self;
-        return_depth(key);
-        rgba
+        self.rgba
     }
 
     /// Consume the frame, including the optional pick buffer. The owner at a
     /// pixel changes only when the same pixel wins the colour/depth test.
     pub fn into_rgba_and_owners(self) -> (Vec<u8>, Option<Vec<u32>>) {
-        let Self {
-            rgba, key, owners, ..
-        } = self;
-        return_depth(key);
-        (rgba, owners)
+        (self.rgba, self.owners)
     }
 
     /// Shade the pixels whose centres lie inside `v`, where they are nearer than
@@ -115,23 +78,10 @@ impl Frame {
         let [a, b, c] = v;
         let max_x = (self.width as f32 - 1.0).max(0.0);
         let max_y = (self.height as f32 - 1.0).max(0.0);
-        let min_x = a.x.min(b.x).min(c.x);
-        let max_x_triangle = a.x.max(b.x).max(c.x);
-        let min_y = a.y.min(b.y).min(c.y);
-        let max_y_triangle = a.y.max(b.y).max(c.y);
-        // Reject completely offscreen faces before clamping. Otherwise an
-        // offscreen triangle can still visit boundary rows/columns needlessly.
-        if max_x_triangle < 0.5
-            || min_x > max_x + 0.5
-            || max_y_triangle < 0.5
-            || min_y > max_y + 0.5
-        {
-            return;
-        }
-        let min_px = min_x.floor().clamp(0.0, max_x) as usize;
-        let max_px = max_x_triangle.ceil().clamp(0.0, max_x) as usize;
-        let min_py = min_y.floor().clamp(0.0, max_y) as usize;
-        let max_py = max_y_triangle.ceil().clamp(0.0, max_y) as usize;
+        let min_px = a.x.min(b.x).min(c.x).floor().clamp(0.0, max_x) as usize;
+        let max_px = a.x.max(b.x).max(c.x).ceil().clamp(0.0, max_x) as usize;
+        let min_py = a.y.min(b.y).min(c.y).floor().clamp(0.0, max_y) as usize;
+        let max_py = a.y.max(b.y).max(c.y).ceil().clamp(0.0, max_y) as usize;
         for py in min_py..=max_py {
             let y = py as f32 + 0.5;
             for px in min_px..=max_px {
@@ -305,53 +255,6 @@ mod tests {
         frame.triangle(tri(x, y, 2.0, [0.0; 3]));
         assert_eq!(frame.owners.as_ref().unwrap()[0], 0);
         assert!(Frame::new(1, 1).into_rgba_and_owners().1.is_none());
-    }
-
-    #[test]
-    fn depth_scratch_is_reused_and_cleared_without_leaking_pick_owners() {
-        let mut first = Frame::with_picking(16, 16);
-        let depth_ptr = first.key.as_ptr();
-        let face = tri([0.0, 15.0, 0.0], [0.0, 0.0, 15.0], 2.0, [255.0; 3]);
-        first.triangle_with_owner(face, 42);
-        let (_, owners) = first.into_rgba_and_owners();
-        assert_eq!(owners.unwrap()[0], 42);
-
-        let second = Frame::with_picking(16, 16);
-        assert_eq!(second.key.as_ptr(), depth_ptr);
-        assert!(second.key.iter().all(|v| *v == f32::NEG_INFINITY));
-        assert!(second.owners.as_ref().unwrap().iter().all(|v| *v == 0));
-        assert!(second.rgba.iter().all(|v| *v == 0));
-        let _ = second.into_rgba();
-        let smaller = Frame::new(2, 2);
-        assert_eq!(smaller.key.len(), 4);
-        assert!(smaller.key.iter().all(|v| *v == f32::NEG_INFINITY));
-    }
-
-    #[test]
-    fn completely_offscreen_triangles_do_not_modify_depth_or_picking() {
-        let mut frame = Frame::with_picking(8, 8);
-        for (x, y) in [
-            ([-100.0, -50.0, -10.0], [0.0, 4.0, 8.0]),
-            ([10.0, 50.0, 100.0], [0.0, 4.0, 8.0]),
-            ([0.0, 4.0, 8.0], [-100.0, -50.0, -10.0]),
-            ([0.0, 4.0, 8.0], [10.0, 50.0, 100.0]),
-        ] {
-            frame.triangle_with_owner(tri(x, y, 1.0, [255.0; 3]), 99);
-        }
-        let (rgba, owners) = frame.into_rgba_and_owners();
-        assert!(rgba.iter().all(|v| *v == 0));
-        assert!(owners.unwrap().iter().all(|v| *v == 0));
-    }
-
-    #[test]
-    fn edge_pixel_centres_remain_visible_after_offscreen_culling() {
-        let mut frame = Frame::with_picking(8, 8);
-        // The last raster pixel is sampled at 7.5, not at width - 1.
-        let right = tri([7.25, 8.0, 7.25], [0.0, 0.0, 8.0], 1.0, [255.0; 3]);
-        frame.triangle_with_owner(right, 77);
-        let (rgba, owners) = frame.into_rgba_and_owners();
-        assert_eq!(owners.unwrap()[3 * 8 + 7], 77);
-        assert_eq!(rgba[(3 * 8 + 7) * 4 + 3], 255);
     }
 
     #[test]

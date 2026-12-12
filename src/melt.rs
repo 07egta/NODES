@@ -17,32 +17,14 @@ pub enum Marker {
     Diamond,
     Pill,
     Square,
-    Triangle,
-    DownTriangle,
-    Pentagon,
-    Hexagon,
-    Octagon,
-    Cross,
-    Ring,
-    VerticalPill,
 }
 
-/// Stable, non-colour cue for every declared port type. The type tooltip and
-/// help legend remain available when a small canvas zoom obscures the outline.
 pub fn marker_of(kind: DataType) -> Marker {
     match kind {
-        DataType::Number => Marker::Circle,
+        DataType::Number | DataType::Any => Marker::Circle,
         DataType::Point => Marker::Diamond,
         DataType::Curve => Marker::Pill,
-        DataType::Surface => Marker::Square,
-        DataType::Mesh => Marker::Triangle,
-        DataType::Brep => Marker::DownTriangle,
-        DataType::Geometry => Marker::Pentagon,
-        DataType::Solid => Marker::Hexagon,
-        DataType::DisplayGeometry => Marker::Octagon,
-        DataType::Cage => Marker::Cross,
-        DataType::Any => Marker::Ring,
-        DataType::Gcode => Marker::VerticalPill,
+        _ => Marker::Square,
     }
 }
 
@@ -87,66 +69,6 @@ pub fn port_marker(
             let rect = Rect::from_center_size(center, egui::vec2(r * 1.9, r * 1.9));
             painter.rect(rect, radius(r * 0.3), fill, stroke, StrokeKind::Inside);
         }
-        Marker::Triangle
-        | Marker::DownTriangle
-        | Marker::Pentagon
-        | Marker::Hexagon
-        | Marker::Octagon => {
-            let (sides, start) = match marker_of(kind) {
-                Marker::Triangle => (3, -std::f32::consts::FRAC_PI_2),
-                Marker::DownTriangle => (3, std::f32::consts::FRAC_PI_2),
-                Marker::Pentagon => (5, -std::f32::consts::FRAC_PI_2),
-                Marker::Hexagon => (6, 0.0),
-                _ => (8, std::f32::consts::FRAC_PI_8),
-            };
-            let points = (0..sides)
-                .map(|i| {
-                    let angle = start + std::f32::consts::TAU * i as f32 / sides as f32;
-                    center + egui::vec2(angle.cos(), angle.sin()) * (r * 1.25)
-                })
-                .collect();
-            painter.add(Shape::convex_polygon(points, fill, stroke));
-        }
-        Marker::Cross => {
-            let rect = Rect::from_center_size(center, egui::vec2(r * 1.9, r * 1.9));
-            painter.rect(rect, radius(r * 0.15), fill, stroke, StrokeKind::Inside);
-            let detail = Stroke::new(
-                width,
-                if color == fill {
-                    theme::canvas_bg()
-                } else {
-                    color
-                },
-            );
-            painter.line_segment(
-                [
-                    center - egui::vec2(r * 0.55, 0.0),
-                    center + egui::vec2(r * 0.55, 0.0),
-                ],
-                detail,
-            );
-            painter.line_segment(
-                [
-                    center - egui::vec2(0.0, r * 0.55),
-                    center + egui::vec2(0.0, r * 0.55),
-                ],
-                detail,
-            );
-        }
-        Marker::Ring => {
-            painter.circle_filled(center, r, fill);
-            painter.circle_stroke(center, r, stroke);
-            let detail = if color == fill {
-                theme::canvas_bg()
-            } else {
-                color
-            };
-            painter.circle_stroke(center, r * 0.44, Stroke::new(width * 0.75, detail));
-        }
-        Marker::VerticalPill => {
-            let rect = Rect::from_center_size(center, egui::vec2(r * 1.35, r * 2.65));
-            painter.rect(rect, radius(r * 0.65), fill, stroke, StrokeKind::Inside);
-        }
     }
 }
 
@@ -186,7 +108,7 @@ pub fn failed_input(
 }
 
 /// Follows failed inputs upstream until a node whose own inputs are all fine: the root cause.
-/// A malformed dependency cycle has no root; in that case keep the hovered node.
+/// Bounded, so a malformed graph cannot loop.
 pub fn root_cause(
     graph: &Graph,
     is_failed: &dyn Fn(NodeId) -> bool,
@@ -194,25 +116,8 @@ pub fn root_cause(
     start: NodeId,
 ) -> NodeId {
     let mut current = start;
-    let mut by_id = None;
-    for step in 0..graph.nodes.len() {
-        // Shallow tooltips need no allocation. Deep walks must not linearly rescan the
-        // entire graph at each hop.
-        let node = if step < 32 {
-            graph.node(current)
-        } else {
-            by_id
-                .get_or_insert_with(|| {
-                    let mut index = BTreeMap::new();
-                    for node in &graph.nodes {
-                        index.entry(node.id).or_insert(node);
-                    }
-                    index
-                })
-                .get(&current)
-                .copied()
-        };
-        let Some(node) = node else {
+    for _ in 0..256 {
+        let Some(node) = graph.node(current) else {
             return current;
         };
         match failed_input(graph, node, is_failed, remote_inputs) {
@@ -220,13 +125,7 @@ pub fn root_cause(
             _ => return current,
         }
     }
-    // After as many hops as there are nodes, a remaining in-graph ID was already
-    // visited. A missing source still produces the same dangling-source fallback.
-    if graph.node(current).is_some() {
-        start
-    } else {
-        current
-    }
+    current
 }
 
 /// Root errors are red; blocked downstream nodes use the muted theme token.
@@ -672,57 +571,6 @@ mod tests {
         assert_eq!(root_cause(&graph, &only_c, &BTreeMap::new(), c), c);
     }
 
-    fn long_failure_chain(hops: NodeId) -> (Graph, NodeId, NodeId) {
-        let mut graph = Graph::default();
-        let root = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
-        graph.node_mut(root).unwrap().name = "実際の原因".into();
-        graph.node_mut(root).unwrap().params.insert("b".into(), 0.);
-        let first = graph.add(NodeKind::Reroute, [1., 0.]).unwrap();
-        let prototype = graph.node(first).unwrap().clone();
-        graph.nodes.pop();
-        let mut upstream = root;
-        for hop in 1..=hops {
-            let mut node = prototype.clone();
-            // Sparse IDs keep this fixture independent of Vec indices.
-            node.id = hop * 3;
-            node.position = [hop as f32, 0.];
-            node.inputs.insert("value".into(), upstream);
-            upstream = node.id;
-            graph.nodes.push(node);
-        }
-        graph.next_id = upstream + 1;
-        graph.nodes.reverse();
-        graph.validate().unwrap();
-        (graph, root, upstream)
-    }
-
-    #[test]
-    fn root_cause_reaches_the_real_evaluator_error_beyond_256_hops() {
-        let (graph, root, end) = long_failure_chain(260);
-        let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| evaluation.outputs.get(&id).is_some_and(Result::is_err);
-        assert!(graph.nodes.iter().all(|node| failed(node.id)));
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
-    }
-
-    #[test]
-    fn root_cause_walk_is_bounded_on_large_chains_and_malformed_cycles() {
-        let (mut graph, root, end) = long_failure_chain(8_192);
-        let lookups = std::cell::Cell::new(0);
-        let failed = |_| {
-            lookups.set(lookups.get() + 1);
-            true
-        };
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
-        assert_eq!(lookups.get(), 8_192);
-
-        graph.node_mut(root).unwrap().inputs.insert("a".into(), end);
-        assert!(graph.validate().is_err());
-        lookups.set(0);
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), end);
-        assert_eq!(lookups.get(), graph.nodes.len());
-    }
-
     #[test]
     fn failed_input_ignores_inactive_and_undeclared_edges() {
         let mut graph = Graph::default();
@@ -804,37 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn a_deep_chain_preserves_the_live_remote_root_and_clears_on_recovery() {
-        let (mut graph, source, _, receiver, mut end) = remote_failure_graph();
-        graph.node_mut(source).unwrap().name = "実際の原因".into();
-        for i in 0..260 {
-            let next = graph
-                .add(NodeKind::Reroute, [800. + 8. * i as f32, 0.])
-                .unwrap();
-            graph.connect(end, next, "value").unwrap();
-            end = next;
-        }
-        let view = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| view.outputs.get(&id).is_some_and(Result::is_err);
-        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
-        assert!(failed(end));
-        assert_eq!(remote.get(&receiver), Some(&source));
-        assert_eq!(root_cause(&graph, &failed, &remote, end), source);
-
-        graph
-            .node_mut(source)
-            .unwrap()
-            .params
-            .insert("b".into(), 2.);
-        let recovered = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| recovered.outputs.get(&id).is_some_and(Result::is_err);
-        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
-        assert!(recovered.outputs.get(&end).is_some_and(Result::is_ok));
-        assert!(!failed(end));
-        assert!(remote.is_empty());
-    }
-
-    #[test]
     fn remote_input_diagnostics_do_not_reclassify_local_or_fixed_states() {
         use nodes::model::{Tree, Value};
         let (base, source, sender, receiver, _) = remote_failure_graph();
@@ -889,28 +706,8 @@ mod tests {
         assert_eq!(marker_of(DataType::Number), Marker::Circle);
         assert_eq!(marker_of(DataType::Point), Marker::Diamond);
         assert_eq!(marker_of(DataType::Curve), Marker::Pill);
-        let kinds = [
-            DataType::Number,
-            DataType::Point,
-            DataType::Curve,
-            DataType::Surface,
-            DataType::Mesh,
-            DataType::Brep,
-            DataType::Geometry,
-            DataType::Solid,
-            DataType::DisplayGeometry,
-            DataType::Cage,
-            DataType::Any,
-            DataType::Gcode,
-        ];
-        for (index, kind) in kinds.iter().enumerate() {
-            for other in &kinds[index + 1..] {
-                assert_ne!(
-                    marker_of(*kind),
-                    marker_of(*other),
-                    "{kind:?} and {other:?}"
-                );
-            }
+        for kind in [DataType::Surface, DataType::Solid, DataType::Mesh] {
+            assert_eq!(marker_of(kind), Marker::Square);
         }
     }
 

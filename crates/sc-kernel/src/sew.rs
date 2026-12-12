@@ -6,7 +6,6 @@
 //! sheet metal.
 
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use mt::builder;
@@ -79,14 +78,23 @@ impl EdgeSpec {
         }
     }
 
-    /// A type-aware canonical key for the edge between two separately welded endpoints.
-    fn shape_key(&self) -> EdgeShape {
+    /// A point telling apart edges with the same ends, whichever way they run.
+    fn mid_key(&self) -> Option<Key> {
         match self {
-            EdgeSpec::Line { .. } => EdgeShape::Line,
-            EdgeSpec::Arc { mid, .. } => EdgeShape::Arc(key(*mid)),
-            EdgeSpec::Chain { degree, ctrl } => {
-                let (a, b) = self.ends();
-                EdgeShape::Chain { degree: *degree, ctrl: ctrl.clone(), reversed: key(a) > key(b) }
+            EdgeSpec::Line { .. } => None,
+            EdgeSpec::Arc { mid, .. } => Some(key(*mid)),
+            EdgeSpec::Chain { ctrl, .. } => {
+                // Summed in pairs from both ends, so that the chain run either way gives the very
+                // same point: a font's control points are simple fractions, whose mean can fall
+                // exactly halfway between two steps of the key, where summing in another order
+                // would round it to the other one.
+                let n = ctrl.len();
+                let sum = (0..n.div_ceil(2)).fold(Vec3::ZERO, |s, i| match (ctrl.get(i), ctrl.get(n - 1 - i)) {
+                    (Some(p), Some(q)) if i != n - 1 - i => s + (*p + *q),
+                    (Some(p), _) => s + *p,
+                    _ => s,
+                });
+                Some(key(sum * (1.0 / n.max(1) as f64)))
             }
         }
     }
@@ -134,51 +142,6 @@ type Key = (i64, i64, i64);
 fn key(p: Vec3) -> Key {
     let q = |x: f64| (x * 1e6).round() as i64;
     (q(p.x), q(p.y), q(p.z))
-}
-
-/// Geometry in the same grid as vertices, without storing a second copy of
-/// large Bézier chains. A mean control point cannot distinguish different
-/// boundary shapes with the same endpoints.
-#[derive(Clone, Debug)]
-enum EdgeShape {
-    Line,
-    Arc(Key),
-    Chain { degree: usize, ctrl: Arc<[Vec3]>, reversed: bool },
-}
-
-fn control_keys(ctrl: &[Vec3], reversed: bool) -> impl Iterator<Item = Key> + '_ {
-    (1..ctrl.len().saturating_sub(1)).map(move |i| key(ctrl[if reversed { ctrl.len() - 1 - i } else { i }]))
-}
-
-impl PartialEq for EdgeShape {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Line, Self::Line) => true,
-            (Self::Arc(a), Self::Arc(b)) => a == b,
-            (Self::Chain { degree: a, ctrl: ca, reversed: ra }, Self::Chain { degree: b, ctrl: cb, reversed: rb }) => {
-                a == b && ca.len() == cb.len() && (ra == rb && Arc::ptr_eq(ca, cb) || control_keys(ca, *ra).eq(control_keys(cb, *rb)))
-            }
-            _ => false,
-        }
-    }
-}
-impl Eq for EdgeShape {}
-
-impl Hash for EdgeShape {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        std::mem::discriminant(self).hash(h);
-        match self {
-            Self::Line => {}
-            Self::Arc(mid) => mid.hash(h),
-            Self::Chain { degree, ctrl, reversed } => {
-                degree.hash(h);
-                ctrl.len().hash(h);
-                for p in control_keys(ctrl, *reversed) {
-                    p.hash(h);
-                }
-            }
-        }
-    }
 }
 
 /// How near (mm) two edge ends weld into one vertex wherever they fall on the grid of [`key`].
@@ -260,7 +223,7 @@ fn welded(faces: &[FaceSpec]) -> Option<Vec<FaceSpec>> {
 struct Cache {
     /// Vertices by point and fan (see [`corner_fans`]).
     verts: HashMap<(Key, usize), mt::Vertex>,
-    edges: HashMap<(Key, usize, Key, usize, EdgeShape, usize), mt::Edge>,
+    edges: HashMap<(Key, usize, Key, usize, Option<Key>, usize), mt::Edge>,
 }
 
 impl Cache {
@@ -270,12 +233,12 @@ impl Cache {
     /// The edge `e` on boundary sheet `sheet`, between the vertices of fans `fans` at its ends.
     fn edge(&mut self, e: &EdgeSpec, sheet: usize, (fa, fb): (usize, usize)) -> Result<mt::Edge> {
         let (a, b) = e.ends();
+        let mid = e.mid_key();
         let (ka, kb) = (key(a), key(b));
-        let shape = e.shape_key();
-        if let Some(found) = self.edges.get(&(ka, fa, kb, fb, shape.clone(), sheet)) {
+        if let Some(found) = self.edges.get(&(ka, fa, kb, fb, mid, sheet)) {
             return Ok(found.clone());
         }
-        if let Some(found) = self.edges.get(&(kb, fb, ka, fa, shape.clone(), sheet)) {
+        if let Some(found) = self.edges.get(&(kb, fb, ka, fa, mid, sheet)) {
             return Ok(found.inverse());
         }
         let (va, vb) = (self.vertex(a, fa), self.vertex(b, fb));
@@ -287,7 +250,7 @@ impl Cache {
                 mt::Edge::try_new(&va, &vb, mt::Curve::BSplineCurve(curve)).map_err(|e| KernelError::Failed(format!("sew: chain edge: {e}")))?
             }
         };
-        self.edges.insert((ka, fa, kb, fb, shape, sheet), made.clone());
+        self.edges.insert((ka, fa, kb, fb, mid, sheet), made.clone());
         Ok(made)
     }
 
@@ -566,12 +529,12 @@ type Corner = (usize, usize, usize);
 /// gets its own vertex, so that a face's loops share no vertex (truck's faces need that) and
 /// every vertex of the solid is a manifold one.
 fn corner_fans(faces: &[FaceSpec], sheets: &HashMap<EdgeUse, usize>) -> HashMap<Corner, usize> {
-    type EdgeId = (Key, Key, EdgeShape, usize);
+    type EdgeId = (Key, Key, Option<Key>, usize);
     let id = |fi: usize, li: usize, ei: usize, e: &EdgeSpec| -> EdgeId {
         let (a, b) = e.ends();
         let (ka, kb) = (key(a), key(b));
         let sheet = sheets.get(&(fi, li, ei)).copied().unwrap_or(0);
-        if ka <= kb { (ka, kb, e.shape_key(), sheet) } else { (kb, ka, e.shape_key(), sheet) }
+        if ka <= kb { (ka, kb, e.mid_key(), sheet) } else { (kb, ka, e.mid_key(), sheet) }
     };
     // Every corner at each point, with the two edges it lies between.
     let mut at: HashMap<Key, Vec<(Corner, [EdgeId; 2])>> = HashMap::new();
@@ -1010,8 +973,10 @@ mod tests {
         vec![quad(a, d, c, b), quad(e, f, g, h), quad(a, b, f, e), quad(b, c, g, f), quad(c, d, h, g), quad(d, a, e, h)]
     }
 
-    /// A chain's key is the same whichever way it runs, including the quantized
-    /// controls of a narrow stroke on a grid step.
+    /// A chain's key is the same whichever way it runs. These control points (a joining stroke
+    /// of a script font) have their mean exactly halfway between two steps of the key, and
+    /// summed in order one way and the other they rounded to different steps: a wall and the cap
+    /// beside it, reading the curve opposite ways, got two edges and the solid did not close.
     #[test]
     fn a_chain_has_one_key_both_ways() {
         let p = |x: f64, y: f64| Vec3::new(x, y, 40.0);
@@ -1022,7 +987,7 @@ mod tests {
             p(35.53081944444444, 11.885361111111111),
         ];
         let forward = EdgeSpec::Chain { degree: 3, ctrl: ctrl.to_vec().into() };
-        assert_eq!(forward.shape_key(), forward.reversed().shape_key());
+        assert_eq!(forward.mid_key(), forward.reversed().mid_key());
     }
 
     #[test]

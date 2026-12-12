@@ -3,35 +3,6 @@ use crate::engine::{cancelled, num};
 use crate::mesh_tools::raw_check;
 use crate::model::{DataType, InputSpec, MAX_ITEMS, Mesh, NodeKind, NodeSpec, Value, g, i};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, Weak};
-
-pub mod adjacency;
-use adjacency::Incidence;
-
-struct CachedIncidence {
-    mesh: Weak<Mesh>,
-    index: Arc<Incidence>,
-}
-
-// Keep at most one validated index. Weak identity prevents stale hits after
-// Arc::make_mut or replacement, without pinning a potentially large Mesh.
-// Never hold the lock during validation, construction, or a query.
-static LAST_INCIDENCE: Mutex<Option<CachedIncidence>> = Mutex::new(None);
-
-fn cached_incidence(mesh: &Arc<Mesh>) -> Option<Arc<Incidence>> {
-    let cache = LAST_INCIDENCE.lock().ok()?;
-    let entry = cache.as_ref()?;
-    (entry.mesh.as_ptr() == Arc::as_ptr(mesh)).then(|| Arc::clone(&entry.index))
-}
-
-fn remember_incidence(mesh: &Arc<Mesh>, index: &Arc<Incidence>) {
-    if let Ok(mut cache) = LAST_INCIDENCE.lock() {
-        *cache = Some(CachedIncidence {
-            mesh: Arc::downgrade(mesh),
-            index: Arc::clone(index),
-        });
-    }
-}
 
 const M: InputSpec = g("mesh", "メッシュ", DataType::Mesh);
 const V: InputSpec = i("vertex", "頂点番号", 0., 0., 249999.);
@@ -83,17 +54,15 @@ fn bounded_push(out: &mut Vec<Value>, index: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Reuse a validated compact incidence table for repeated queries of the same
-/// immutable mesh snapshot. Uses original indices, not coordinate welding.
+/// One scan per matched item; no global adjacency allocation for a local query.
+/// Uses original vertex indices, even when two coordinates are equal.
 pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     let Some(Value::Mesh(mesh)) = args.first().copied() else {
         return Err("メッシュを接続してください。".into());
     };
     cancelled(stop)?;
-    let cached = cached_incidence(mesh);
-    if cached.is_none() {
-        raw_check(mesh, stop)?;
-    }
+    raw_check(mesh, stop)?;
+    let mesh: &Mesh = mesh;
     let is_facet = kind == NodeKind::MeshFacetNeighbours;
     let limit = if is_facet {
         mesh.triangles.len()
@@ -101,7 +70,7 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
         mesh.vertices.len()
     };
     let selected = index(num(args, 1)?, limit)?;
-    let vertex = selected as u32;
+    let selected_vertex = selected as u32;
     let other = if kind == NodeKind::MeshEdgeFacets {
         let v = index(num(args, 2)?, mesh.vertices.len())?;
         if v == selected {
@@ -111,29 +80,24 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
     } else {
         None
     };
-    let incidence = match cached {
-        Some(index) => index,
-        None => {
-            let index = Arc::new(Incidence::build(
-                mesh.vertices.len(),
-                &mesh.triangles,
-                stop,
-            )?);
-            cancelled(stop)?;
-            remember_incidence(mesh, &index);
-            index
-        }
+    let target = if is_facet {
+        Some(mesh.triangles[selected])
+    } else {
+        None
     };
     let mut out = Vec::new();
     let mut neighbours = BTreeSet::new();
-    match kind {
-        NodeKind::MeshVertexNeighbours => {
-            for (i, &face) in incidence.vertex_faces(vertex).iter().enumerate() {
-                if i.is_multiple_of(512) {
-                    cancelled(stop)?;
-                }
-                for v in mesh.triangles[face as usize] {
-                    if v != vertex {
+    for (f, t) in mesh.triangles.iter().enumerate() {
+        if f.is_multiple_of(512) {
+            cancelled(stop)?;
+        }
+        if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+            return Err("同じ頂点番号を繰り返す面は位相を照会できません。".into());
+        }
+        match kind {
+            NodeKind::MeshVertexNeighbours if t.contains(&selected_vertex) => {
+                for &v in t {
+                    if v != selected_vertex {
                         neighbours.insert(v);
                         if neighbours.len() > MAX_ITEMS {
                             return Err("隣接頂点の個数が上限を超えました。".into());
@@ -141,52 +105,39 @@ pub fn run(kind: NodeKind, args: &[&Value], stop: &dyn Fn() -> bool) -> Result<V
                     }
                 }
             }
-        }
-        NodeKind::MeshVertexFacets => {
-            for (i, &face) in incidence.vertex_faces(vertex).iter().enumerate() {
-                if i.is_multiple_of(512) {
-                    cancelled(stop)?;
+            NodeKind::MeshVertexFacets if t.contains(&selected_vertex) => {
+                bounded_push(&mut out, f)?;
+            }
+            NodeKind::MeshEdgeFacets
+                if t.contains(&selected_vertex) && other.is_some_and(|v| t.contains(&v)) =>
+            {
+                bounded_push(&mut out, f)?;
+            }
+            NodeKind::MeshFacetNeighbours if f != selected => {
+                if let Some(target) = target
+                    && t.iter().filter(|v| target.contains(v)).count() >= 2
+                {
+                    bounded_push(&mut out, f)?;
                 }
-                bounded_push(&mut out, face as usize)?;
             }
+            NodeKind::MeshVertexNeighbours
+            | NodeKind::MeshVertexFacets
+            | NodeKind::MeshEdgeFacets
+            | NodeKind::MeshFacetNeighbours => {}
+            _ => return Err("未対応のメッシュ位相照会です。".into()),
         }
-        NodeKind::MeshEdgeFacets => {
-            let Some(other) = other else {
-                return Err("辺には異なる2つの頂点番号が必要です。".into());
-            };
-            incidence.visit_edge_faces(vertex, other, stop, |face| {
-                bounded_push(&mut out, face as usize)
-            })?;
-        }
-        NodeKind::MeshFacetNeighbours => {
-            let [a, b, c] = mesh.triangles[selected];
-            for (a, b) in [(a, b), (b, c), (c, a)] {
-                incidence.visit_edge_faces(a, b, stop, |face| {
-                    if face != vertex {
-                        neighbours.insert(face);
-                        if neighbours.len() > MAX_ITEMS {
-                            return Err("接続番号の個数が上限を超えました。".into());
-                        }
-                    }
-                    Ok(())
-                })?;
-            }
-        }
-        _ => return Err("未対応のメッシュ位相照会です。".into()),
-    }
-    for (i, v) in neighbours.into_iter().enumerate() {
-        if i.is_multiple_of(512) {
-            cancelled(stop)?;
-        }
-        bounded_push(&mut out, v as usize)?;
     }
     cancelled(stop)?;
+    for v in neighbours {
+        bounded_push(&mut out, v as usize)?;
+    }
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn sample() -> Value {
         // Faces 0 and 1 share an edge; face 2 shares only vertex 0 with face 0.
@@ -309,30 +260,6 @@ mod tests {
             triangles: vec![[0, 1, 2]; MAX_ITEMS + 1],
         }));
         assert!(query(NodeKind::MeshVertexFacets, &m, 0., 0.).is_err());
-    }
-
-    #[test]
-    fn duplicate_faces_and_snapshot_edits_preserve_exact_ids() {
-        let mut m = sample();
-        assert_eq!(
-            query(NodeKind::MeshFacetNeighbours, &m, 0., 0.).unwrap(),
-            numbers(&[1])
-        );
-        if let Value::Mesh(mesh) = &mut m {
-            Arc::make_mut(mesh).triangles.extend([[2, 1, 0], [0, 1, 2]]);
-        }
-        assert_eq!(
-            query(NodeKind::MeshFacetNeighbours, &m, 0., 0.).unwrap(),
-            numbers(&[1, 4, 5])
-        );
-        assert_eq!(
-            query(NodeKind::MeshEdgeFacets, &m, 1., 2.).unwrap(),
-            numbers(&[0, 1, 4, 5])
-        );
-        if let Value::Mesh(mesh) = &mut m {
-            Arc::make_mut(mesh).triangles.push([0, 0, 1]);
-        }
-        assert!(query(NodeKind::MeshVertexFacets, &m, 7., 0.).is_err());
     }
 
     #[test]

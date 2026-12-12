@@ -71,7 +71,7 @@ pub struct FailureInput<'a> {
     pub check: InputCheck<'a>,
 }
 
-fn value_issue(spec: &InputSpec, value: &Value, rounds: bool) -> Option<InputIssue> {
+fn value_issue(spec: &InputSpec, value: &Value) -> Option<InputIssue> {
     if !spec.kind.accepts(value.kind()) {
         return Some(InputIssue::TypeMismatch(value.kind()));
     }
@@ -88,14 +88,14 @@ fn value_issue(spec: &InputSpec, value: &Value, rounds: bool) -> Option<InputIss
                 max: spec.max,
             });
         }
-        if spec.integer && !rounds && n.fract() != 0. {
+        if spec.integer && n.fract() != 0. {
             return Some(InputIssue::NonInteger(*n));
         }
     }
     None
 }
 
-fn check_tree<'a>(spec: &InputSpec, tree: &'a Tree, rounds: bool) -> InputCheck<'a> {
+fn check_tree<'a>(spec: &InputSpec, tree: &'a Tree) -> InputCheck<'a> {
     let mut remaining = MAX_INPUT_PREVIEW_WORK;
     for (path, values) in &tree.branches {
         if remaining == 0 {
@@ -107,7 +107,7 @@ fn check_tree<'a>(spec: &InputSpec, tree: &'a Tree, rounds: bool) -> InputCheck<
                 return InputCheck::NoIssueInPreview { limited: true };
             }
             remaining -= 1;
-            if let Some(issue) = value_issue(spec, value, rounds) {
+            if let Some(issue) = value_issue(spec, value) {
                 return InputCheck::Issue {
                     path: Some(path),
                     index: Some(index),
@@ -186,17 +186,15 @@ pub fn inspect_failure_inputs<'a>(
                 InputState::Connected {
                     result: SourceResult::Available(tree),
                     ..
-                } => check_tree(spec, tree, node.kind.rounds_wired_numbers()),
-                InputState::LocalNumber(value) => {
-                    match value_issue(spec, &Value::Number(value), false) {
-                        Some(issue) => InputCheck::Issue {
-                            path: None,
-                            index: None,
-                            issue,
-                        },
-                        None => InputCheck::NoIssueInPreview { limited: false },
-                    }
-                }
+                } => check_tree(spec, tree),
+                InputState::LocalNumber(value) => match value_issue(spec, &Value::Number(value)) {
+                    Some(issue) => InputCheck::Issue {
+                        path: None,
+                        index: None,
+                        issue,
+                    },
+                    None => InputCheck::NoIssueInPreview { limited: false },
+                },
                 _ => InputCheck::NotChecked,
             }
         } else {

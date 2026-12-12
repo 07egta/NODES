@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-pub mod graph;
 mod legacy_copy;
 pub mod session;
 
@@ -410,10 +409,7 @@ impl PortProject {
 
         let mut needed = BTreeSet::new();
         let mut targets = BTreeSet::new();
-        for (index, wire) in self.wires.iter().enumerate() {
-            if index.is_multiple_of(64) && cancel() {
-                return Err("evaluation cancelled".into());
-            }
+        for wire in &self.wires {
             let output = output_type(wire.from)?;
             let target = authored_nodes.get(&wire.to).ok_or("unknown target node")?;
             let spec = target
@@ -433,19 +429,13 @@ impl PortProject {
                 needed.insert(wire.from);
             }
         }
-        for (index, &source) in requested.iter().enumerate() {
-            if index.is_multiple_of(64) && cancel() {
-                return Err("evaluation cancelled".into());
-            }
+        for &source in requested {
             output_type(source)?;
             if source.port != PRIMARY_PORT {
                 needed.insert(source);
             }
         }
 
-        if cancel() {
-            return Err("evaluation cancelled".into());
-        }
         let mut project = self.project.clone();
         let mut adapters = BTreeMap::new();
         // A separate namespace keeps a Z wire's runtime identity unchanged
@@ -477,9 +467,6 @@ impl PortProject {
         project.graph.nodes.reserve(needed.len());
         let mut highest = None::<NodeId>;
         for (offset, source) in needed.into_iter().enumerate() {
-            if offset.is_multiple_of(64) && cancel() {
-                return Err("evaluation cancelled".into());
-            }
             let authored = *authored_nodes.get(&source.node).ok_or("missing source")?;
             let (adapter_kind, setting, value) = if authored.kind == NodeKind::SetDispatch {
                 if authored.baked.is_some() {
@@ -546,10 +533,7 @@ impl PortProject {
             .enumerate()
             .map(|(index, node)| (node.id, index))
             .collect();
-        for (index, wire) in self.wires.iter().enumerate() {
-            if index.is_multiple_of(64) && cancel() {
-                return Err("evaluation cancelled".into());
-            }
+        for wire in &self.wires {
             let source = if wire.from.port == PRIMARY_PORT {
                 wire.from.node
             } else {
@@ -620,27 +604,9 @@ pub struct PortEvaluation {
 pub struct PortEvaluator {
     evaluator: Evaluator,
     stable_adapter_ids: Option<bool>,
-    max_threads: Option<usize>,
 }
 
 impl PortEvaluator {
-    /// Limit the existing engine's worker lanes (1 = serial). This is a cap,
-    /// not a guarantee that a particular graph will use that many workers.
-    pub fn set_max_threads(&mut self, threads: usize) {
-        self.max_threads = Some(threads);
-        self.evaluator.set_max_threads(threads);
-    }
-
-    /// Discard all results when changing document or kernel context, keeping
-    /// the caller's worker cap. This never modifies the authored graph.
-    pub fn clear_cache(&mut self) {
-        self.evaluator = Evaluator::default();
-        if let Some(threads) = self.max_threads {
-            self.evaluator.set_max_threads(threads);
-        }
-        self.stable_adapter_ids = None;
-    }
-
     /// Entry point for untrusted requests; unlike the trusted library evaluator,
     /// this rejects scripts, imports, clusters and other forbidden capabilities.
     pub fn evaluate_safe(
@@ -729,7 +695,7 @@ impl PortEvaluator {
         {
             // Neither authored IDs nor sequential adapters may reuse cache
             // entries left by a different namespace after file/ID changes.
-            self.clear_cache();
+            self.evaluator = Evaluator::default();
         }
         self.stable_adapter_ids = Some(lowered.stable_adapter_ids);
         let result = self.evaluator.evaluate(&lowered.project.graph, cancel);

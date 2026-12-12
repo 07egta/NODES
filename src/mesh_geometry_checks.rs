@@ -179,8 +179,6 @@ struct ContactSearch<'a> {
     work: usize,
     candidates: usize,
     hits: usize,
-    /// Approximate place of the first contacting pair (mean of both triangle centroids).
-    first: Option<P>,
 }
 
 impl ContactSearch<'_> {
@@ -233,10 +231,6 @@ impl ContactSearch<'_> {
         };
         if hit {
             self.hits += 1;
-            if self.first.is_none() {
-                let centre = |t: [P; 3]| add(add(t[0], t[1]), t[2]);
-                self.first = Some(mul(add(centre(a), centre(b)), 1. / 6.));
-            }
         }
         Ok(())
     }
@@ -311,17 +305,9 @@ fn triangle_boxes(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<Vec<Box3>, String
 /// Returns an error instead of a partial count if a search budget is exhausted.
 /// Contacts at edges/points count, even between otherwise separate bodies.
 pub fn nonadjacent_contacts(m: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
-    nonadjacent_contact_site(m, stop).map(|(count, _)| count)
-}
-
-/// Like [`nonadjacent_contacts`], also returning the approximate place of the first contact (mm).
-pub fn nonadjacent_contact_site(
-    m: &Mesh,
-    stop: &dyn Fn() -> bool,
-) -> Result<(usize, Option<P>), String> {
     let mut boxes = triangle_boxes(m, stop)?;
     if boxes.is_empty() {
-        return Ok((0, None));
+        return Ok(0);
     }
     let tree = Bvh::build(&mut boxes, 0, stop)?;
     let mut search = ContactSearch {
@@ -335,11 +321,10 @@ pub fn nonadjacent_contact_site(
         work: 0,
         candidates: 0,
         hits: 0,
-        first: None,
     };
     search.within(&tree)?;
     cancelled(stop)?;
-    Ok((search.hits, search.first))
+    Ok(search.hits)
 }
 
 /// Count approximate contacting triangle pairs across two independent meshes.
@@ -347,15 +332,6 @@ pub fn nonadjacent_contact_site(
 /// Zero contacts does not distinguish containment from separation and is not a
 /// Boolean result. Uses the same SAT tolerance and budgets as self contact.
 pub fn mesh_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
-    mesh_contacts_impl(a, b, false, stop).map(|(count, _)| count)
-}
-
-/// Like [`mesh_contacts`], also returning the approximate place of the first contact (mm).
-pub fn mesh_contact_site(
-    a: &Mesh,
-    b: &Mesh,
-    stop: &dyn Fn() -> bool,
-) -> Result<(usize, Option<P>), String> {
     mesh_contacts_impl(a, b, false, stop)
 }
 
@@ -364,7 +340,7 @@ pub fn mesh_contact_site(
 /// Open meshes are allowed. Containment and intersection coordinates are not
 /// evaluated. The smaller exact-predicate budget fails closed on exhaustion.
 pub fn mesh_exact_contacts(a: &Mesh, b: &Mesh, stop: &dyn Fn() -> bool) -> Result<usize, String> {
-    mesh_contacts_impl(a, b, true, stop).map(|(count, _)| count)
+    mesh_contacts_impl(a, b, true, stop)
 }
 
 fn mesh_contacts_impl(
@@ -372,7 +348,7 @@ fn mesh_contacts_impl(
     b: &Mesh,
     exact: bool,
     stop: &dyn Fn() -> bool,
-) -> Result<(usize, Option<P>), String> {
+) -> Result<usize, String> {
     let mut a_boxes = triangle_boxes(a, stop)?;
     let mut b_boxes = triangle_boxes(b, stop)?;
     if exact {
@@ -388,7 +364,7 @@ fn mesh_contacts_impl(
         }
     }
     if a_boxes.is_empty() || b_boxes.is_empty() {
-        return Ok((0, None));
+        return Ok(0);
     }
     let a_tree = Bvh::build(&mut a_boxes, 0, stop)?;
     let b_tree = Bvh::build(&mut b_boxes, 0, stop)?;
@@ -403,11 +379,10 @@ fn mesh_contacts_impl(
         work: 0,
         candidates: 0,
         hits: 0,
-        first: None,
     };
     search.between(&a_tree, &b_tree)?;
     cancelled(stop)?;
-    Ok((search.hits, search.first))
+    Ok(search.hits)
 }
 // A bounded first plane-split kernel. A cut must be transverse to all
 // vertices; the cap path accepts zero or one simple section ring per side.
@@ -994,7 +969,6 @@ mod tests {
             work: 0,
             candidates: MAX_PAIRS,
             hits: 0,
-            first: None,
         };
         // Exercise the same guard without executing four million SAT tests.
         assert!(search.pair(tree_boxes[0], tree_boxes[1]).is_err());
@@ -1026,7 +1000,6 @@ mod tests {
                 work: 0,
                 candidates: 0,
                 hits: 0,
-                first: None,
             };
             search.within(&tree).unwrap();
             assert_eq!(search.hits, 0);

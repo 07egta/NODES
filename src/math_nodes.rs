@@ -1,13 +1,9 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
-pub(crate) mod batch;
-
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::collections::BTreeSet;
 use std::f64::consts::{E, PI, TAU};
-
-pub mod domain_deconstruct;
 
 pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
     use NodeKind::*;
@@ -302,28 +298,22 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         }
         Variance => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "分散 (母集団/標本)",
+                label: "分散 (母集団)",
                 category: "数値",
-                description: "枝ごとに母分散 (N、既定) または不偏標本分散 (N-1、2要素以上)。",
-                keywords: "variance statistics population sample unbiased",
-                inputs: &[
-                    g("values", "数値リスト", DataType::Number),
-                    i("sample", "標本 (0/1)", 0., 0., 1.),
-                ],
+                description: "枝ごとに母分散 (N で割る)。",
+                keywords: "variance statistics",
+                inputs: &[g("values", "数値リスト", DataType::Number)],
                 output: DataType::Number,
             };
             Some(&SPEC)
         }
         StdDeviation => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "標準偏差 (母集団/標本)",
+                label: "標準偏差 (母集団)",
                 category: "数値",
-                description: "枝ごとに母標準偏差 (既定) または不偏標本分散の平方根。",
-                keywords: "standard deviation statistics population sample",
-                inputs: &[
-                    g("values", "数値リスト", DataType::Number),
-                    i("sample", "標本 (0/1)", 0., 0., 1.),
-                ],
+                description: "枝ごとに母標準偏差。",
+                keywords: "standard deviation statistics",
+                inputs: &[g("values", "数値リスト", DataType::Number)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -809,12 +799,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "2点間ベクトル",
                 category: "数値",
-                description: "点 A から点 B への差分 B − A。単位化を 1 にすると長さ 1 にします（同じ点はエラー）。0 は従来の差分です。長さが必要な場合はベクトル長ノードを使用してください。",
-                keywords: "vector between points vector 2pt unitize 2点間 単位化",
+                description: "点 A から点 B への差分 B − A。",
+                keywords: "vector between points",
                 inputs: &[
                     g("a", "点 A", DataType::Point),
                     g("b", "点 B", DataType::Point),
-                    i("unitize", "単位化 (0/1)", 0., 0., 1.),
                 ],
                 output: DataType::Point,
             };
@@ -1504,7 +1493,7 @@ fn stable_sum(a: &[f64]) -> f64 {
 
 /// A positive finite nonzero float as mantissa in [1, 2) times 2^exponent.
 /// Normalizing subnormals with an exact power of two avoids reciprocal overflow.
-pub(crate) fn binary_parts(value: f64) -> (f64, i64) {
+fn binary_parts(value: f64) -> (f64, i64) {
     let (value, correction) = if value < f64::MIN_POSITIVE {
         (value * 4_503_599_627_370_496.0, -52)
     } else {
@@ -1568,15 +1557,9 @@ fn stable_product(data: &[f64], stop: &dyn Fn() -> bool) -> Result<f64, String> 
     Ok(if negative { -magnitude } else { magnitude })
 }
 
-/// Return (normalized variance, scale). Center before scaling so a large
-/// shared offset cannot erase a small but representable spread. The midpoint
-/// avoids overflow for opposite extrema. A binary scale avoids introducing
-/// rounding from division by an arbitrary spread.
-fn scaled_second_moment(
-    data: &mut [f64],
-    divisor: usize,
-    stop: &dyn Fn() -> bool,
-) -> Result<(f64, f64), String> {
+/// Center before scaling: scaling a large shared offset first can erase a small
+/// but representable spread. The midpoint avoids overflow for opposite extrema.
+fn population_stddev(data: &mut [f64], stop: &dyn Fn() -> bool) -> Result<f64, String> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for &value in data.iter() {
@@ -1585,7 +1568,7 @@ fn scaled_second_moment(
         hi = hi.max(value);
     }
     if lo == hi {
-        return Ok((0.0, 1.0));
+        return Ok(0.0);
     }
     let center = lo * 0.5 + hi * 0.5;
     let mut spread = 0.0_f64;
@@ -1595,25 +1578,18 @@ fn scaled_second_moment(
         spread = spread.max(value.abs());
     }
     if spread == 0.0 {
-        return Ok((0.0, 1.0));
+        return Ok(0.0);
     }
-    // For subnormal spreads, MIN_POSITIVE still keeps the normalized
-    // nonzero deviations large enough for their squares to be representable.
-    let scale = if spread < f64::MIN_POSITIVE {
-        f64::MIN_POSITIVE
-    } else {
-        f64::from_bits(spread.to_bits() & 0x7ff0_0000_0000_0000)
-    };
     for value in data.iter_mut() {
         cancelled(stop)?;
-        *value /= scale;
+        *value /= spread;
     }
     let mean = stable_sum(data) / data.len() as f64;
     for value in data.iter_mut() {
         cancelled(stop)?;
         *value = (*value - mean).powi(2);
     }
-    Ok((stable_sum(data) / divisor as f64, scale))
+    Ok((stable_sum(data) / data.len() as f64).sqrt() * spread)
 }
 
 // A matrix is transported as a row-major numeric list; dimensions are explicit.
@@ -1783,15 +1759,6 @@ pub fn run_list(
         }
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
-            if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {
-                // Explicitly empty interval data has no intersection, but a
-                // nonempty operand must still describe a valid interval.
-                let other = if a.is_empty() { b } else { a };
-                if !other.is_empty() {
-                    domain(other)?;
-                }
-                return Ok(vec![]);
-            }
             if a.is_empty() {
                 return Ok(vec![]);
             }
@@ -1963,30 +1930,8 @@ pub fn run_list(
                 });
             }
             if matches!(kind, Variance | StdDeviation) {
-                // Missing mode in legacy direct callers means population.
-                // An explicitly empty mode branch has no output, like other
-                // list adapters with a FirstItem setting.
-                let sample = match (lists.get(1), b.first()) {
-                    (None, _) => false,
-                    (Some(_), None) => return Ok(vec![]),
-                    (_, Some(mode)) => match mode.number()? {
-                        0.0 => false,
-                        1.0 => true,
-                        _ => return Err("標本の指定は 0 または 1 です。".into()),
-                    },
-                };
-                if sample && data.len() < 2 {
-                    return Err("不偏標本分散には 2 個以上の数値が必要です。".into());
-                }
-                let divisor = data.len() - usize::from(sample);
-                let (moment, scale) = scaled_second_moment(&mut data, divisor, stop)?;
-                // Do not square a rounded standard deviation to get variance,
-                // or square scale before applying the normalized moment.
-                return scalar(if kind == Variance {
-                    (moment * scale) * scale
-                } else {
-                    moment.sqrt() * scale
-                });
+                let sd = population_stddev(&mut data, stop)?;
+                return scalar(if kind == Variance { sd * sd } else { sd });
             }
             scalar(crate::number_aggregates::sum_divided(
                 &data,
@@ -2076,22 +2021,16 @@ pub fn run_item(
         }
         GhRange => {
             let (s, e) = (x()?, y()?);
-            let steps = crate::engine::generation_count(num(a, 2)?, MAX_ITEMS - 1)?;
-            if steps == 0 {
-                return Err("分割数は 1 以上です。".into());
+            let steps = num(a, 2)? as usize;
+            if !(1..=512).contains(&steps) {
+                return Err("分割数は 1〜512。".into());
             }
-            let mut out = crate::engine::generation_buffer(steps + 1)?;
+            let mut out = Vec::with_capacity(steps + 1);
             for j in 0..=steps {
-                if j % 256 == 0 {
-                    cancelled(stop)?;
-                }
-                let value = lerp(s, e, j as f64 / steps as f64);
-                if !value.is_finite() {
-                    return Err("生成した数値が有限でないか、個数が上限を超えています。".into());
-                }
-                out.push(Value::Number(value));
+                cancelled(stop)?;
+                out.push(lerp(s, e, j as f64 / steps as f64));
             }
-            return Ok(out);
+            return values(out);
         }
         ConstructDomain => return values(vec![x()?, y()?]),
         GraphMapper => mapper(
@@ -2140,15 +2079,7 @@ pub fn run_item(
         }
         VectorAddition => return point(plus(v()?, w()?)),
         VectorSubtraction => return point(sub(v()?, w()?)),
-        VectorBetweenPoints => {
-            let direction = sub(w()?, v()?);
-            let normalize = a.get(2).map_or(Ok(false), |v| bool_value(v.number()?))?;
-            return point(if normalize {
-                unit(direction)?
-            } else {
-                direction
-            });
-        }
+        VectorBetweenPoints => return point(sub(w()?, v()?)),
         VectorProjection => {
             let u = unit(w()?)?;
             return point(scale(u, dot(v()?, u)));
@@ -2308,53 +2239,6 @@ mod tests {
         assert!((a - b).abs() < 1e-10, "{a} != {b}");
     }
     #[test]
-    fn vector_between_points_optional_unitize() {
-        let a = Value::Point([1., 2., 3.]);
-        let b = Value::Point([4., 6., 3.]);
-        let input = [a.clone(), b.clone()];
-        assert_eq!(
-            run(VectorBetweenPoints, &input),
-            Ok(vec![Value::Point([3., 4., 0.])])
-        );
-        assert_eq!(
-            run(
-                VectorBetweenPoints,
-                &[a.clone(), b.clone(), Value::Number(0.)],
-            ),
-            Ok(vec![Value::Point([3., 4., 0.])])
-        );
-        let normalized = run(
-            VectorBetweenPoints,
-            &[a.clone(), b.clone(), Value::Number(1.)],
-        )
-        .unwrap();
-        match normalized.as_slice() {
-            [Value::Point(p)] => {
-                close(p[0], 0.6);
-                close(p[1], 0.8);
-                close(p[2], 0.);
-                close(norm(*p), 1.);
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        assert_eq!(
-            run(VectorBetweenPoints, &[a.clone(), a.clone()]),
-            Ok(vec![Value::Point([0.; 3])])
-        );
-        assert!(
-            run(
-                VectorBetweenPoints,
-                &[a.clone(), a.clone(), Value::Number(1.)]
-            )
-            .is_err()
-        );
-        assert!(run(VectorBetweenPoints, &[a, b, Value::Number(0.5)]).is_err());
-        let input = &spec(VectorBetweenPoints).unwrap().inputs[2];
-        assert_eq!(input.key, "unitize");
-        assert_eq!(input.default, Some(0.));
-    }
-
-    #[test]
     fn scalar_domains_and_errors() {
         assert_eq!(
             run(Factorial, &[Value::Number(0.0)]).unwrap(),
@@ -2496,27 +2380,5 @@ mod tests {
             run(RandomNormal, &a).unwrap(),
             run(RandomNormal, &a).unwrap()
         );
-    }
-}
-
-#[cfg(test)]
-mod generation_regressions {
-    use super::*;
-
-    #[test]
-    fn gh_range_large_reversed_and_count_boundary() {
-        let s = Value::Number(7.);
-        let e = Value::Number(-3.);
-        let n = Value::Number((MAX_ITEMS - 1) as f64);
-        let out = run_item(NodeKind::GhRange, &[&s, &e, &n], &|| false).unwrap();
-        assert_eq!(out.len(), MAX_ITEMS);
-        for (i, value) in out.iter().enumerate() {
-            assert_eq!(
-                *value,
-                Value::Number(lerp(7., -3., i as f64 / (MAX_ITEMS - 1) as f64))
-            );
-        }
-        let invalid = Value::Number(MAX_ITEMS as f64);
-        assert!(run_item(NodeKind::GhRange, &[&s, &e, &invalid], &|| false).is_err());
     }
 }

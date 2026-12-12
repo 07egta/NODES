@@ -45,8 +45,7 @@ struct Report {
     chord: f64,
     preview_vertices: usize,
     preview_triangles: usize,
-    cached_closed_flag: bool,
-    native_closed: Option<bool>,
+    preview_closed: bool,
     missing: Option<Result<Vec<usize>, String>>,
     elapsed_ms: f64,
 }
@@ -104,8 +103,7 @@ impl Report {
             chord,
             preview_vertices: preview.vertices.len(),
             preview_triangles: preview.triangles.len(),
-            cached_closed_flag: source.is_closed(),
-            native_closed: (!body.is_mesh()).then(|| source.native_is_closed()),
+            preview_closed: source.is_closed(),
             missing,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
         })
@@ -144,7 +142,7 @@ impl Report {
             "reference_chord_policy_mm": self.chord,
             "preview_vertices": self.preview_vertices,
             "preview_triangles": self.preview_triangles,
-            "cached_closed_flag": self.cached_closed_flag,
+            "cached_closed_flag": self.preview_closed,
             "elapsed_wall_ms": self.elapsed_ms,
             "shells": shells,
             "tessellation": tessellation,
@@ -220,23 +218,6 @@ impl Inspection {
     }
 }
 
-// The cached combined flag is the preview's watertightness for a mesh or
-// a native closed shell. For an open native shell the combined flag is
-// false regardless of the preview, so do not infer its separate status.
-fn cached_closure_labels(native_closed: Option<bool>, combined_closed: bool) -> [&'static str; 2] {
-    let native = match native_closed {
-        Some(true) => "B-repの位相: 閉殻",
-        Some(false) => "B-repの位相: 閉殻ではありません",
-        None => "B-repの位相: 対象外（メッシュ由来）",
-    };
-    let preview = match (native_closed, combined_closed) {
-        (Some(false), _) => "表示メッシュの水密性: 個別には未判定",
-        (_, true) => "表示メッシュの水密性: 水密",
-        (_, false) => "表示メッシュの水密性: 水密ではありません",
-    };
-    [native, preview]
-}
-
 fn show_report(ui: &mut egui::Ui, report: &Report) {
     ui.separator();
     ui.label("形状インスペクター（読み取り専用）");
@@ -256,9 +237,11 @@ fn show_report(ui: &mut egui::Ui, report: &Report) {
         "表示メッシュ: {} 頂点 / {} 三角形",
         report.preview_vertices, report.preview_triangles
     ));
-    for label in cached_closure_labels(report.native_closed, report.cached_closed_flag) {
-        ui.label(label);
-    }
+    ui.label(if report.preview_closed {
+        "計算時の閉じた形状フラグ: あり"
+    } else {
+        "計算時の閉じた形状フラグ: なし（開いた面も含む）"
+    });
     ui.label("構造検査済み。幾何学的な正しさを保証するものではありません。");
     let orphan = report.uses.iter().flatten().filter(|&&n| n == 0).count();
     let boundary = report.uses.iter().flatten().filter(|&&n| n == 1).count();
@@ -534,85 +517,6 @@ fn show_curve(ui: &mut egui::Ui, curve: &Curve) {
 mod tests {
     use super::*;
     use solidcraft_geom::brep::{Edge, EdgeUse, Face};
-
-    #[test]
-    fn cached_closure_labels_do_not_confuse_native_shells_with_preview() {
-        let [native, preview] = cached_closure_labels(Some(true), false);
-        assert_eq!(native, "B-repの位相: 閉殻");
-        assert_eq!(preview, "表示メッシュの水密性: 水密ではありません");
-        assert_eq!(
-            cached_closure_labels(Some(false), false)[1],
-            "表示メッシュの水密性: 個別には未判定"
-        );
-        assert_eq!(
-            cached_closure_labels(Some(true), true)[1],
-            "表示メッシュの水密性: 水密"
-        );
-        let [native, preview] = cached_closure_labels(None, true);
-        assert_eq!(native, "B-repの位相: 対象外（メッシュ由来）");
-        assert_eq!(preview, "表示メッシュの水密性: 水密");
-    }
-
-    #[test]
-    fn inspection_shows_closed_shell_even_when_preview_is_not_watertight() {
-        use solidcraft_geom::Vec3;
-        use solidcraft_kernel::{box_solid, join_apart};
-
-        let a = box_solid(Vec3::ZERO, Vec3::new(2., 2., 2.)).unwrap();
-        let gap = 2_f64.powi(-22);
-        let b = box_solid(
-            Vec3::new(2. + gap, 2. + gap, 0.),
-            Vec3::new(3. + gap, 3. + gap, 2.),
-        )
-        .unwrap();
-        let body = join_apart(&[a, b]).unwrap().unwrap();
-        let brep = BrepValue::new(body, &|| false).unwrap();
-        let report = Report::build(&brep).unwrap();
-        assert_eq!(report.native_closed, Some(true));
-        assert!(!report.cached_closed_flag);
-
-        let export: serde_json::Value = serde_json::from_str(&report.json().unwrap()).unwrap();
-        assert_eq!(export["schema"].as_str(), Some("nodes.brep_inspection.v1"));
-        assert_eq!(export["cached_closed_flag"].as_bool(), Some(false));
-
-        fn visible(shape: &egui::Shape, label: &str) -> bool {
-            match shape {
-                egui::Shape::Text(text) => text.galley.text() == label,
-                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| visible(shape, label)),
-                _ => false,
-            }
-        }
-        let ctx = egui::Context::default();
-        let frame = || {
-            ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(700., 500.),
-                    )),
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| show_report(ui, &report));
-                },
-            )
-        };
-        frame();
-        let output = frame();
-        let expected = [
-            "B-repの位相: 閉殻",
-            "表示メッシュの水密性: 水密ではありません",
-        ];
-        for label in expected {
-            assert!(
-                output
-                    .shapes
-                    .iter()
-                    .any(|shape| visible(&shape.shape, label)),
-                "{label}"
-            );
-        }
-    }
 
     #[test]
     fn missing_faces_validate_metadata() {

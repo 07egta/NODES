@@ -1,5 +1,4 @@
 //! Unified local MCP endpoint for modern and legacy clients.
-//! Local MCP 2026-07-28 transaction endpoint for an isolated CAD workspace.
 //! The operator, not the model, selects the project and launch permissions.
 use nodes::engine::Evaluation;
 use nodes::graph_api;
@@ -797,7 +796,6 @@ fn available(name: &str, permissions: Permissions) -> bool {
     match name {
         "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
         | "agent_errors" | "agent_geometry" | "agent_preview" => true,
-        | "agent_errors" | "agent_geometry" => true,
         "agent_edit" => permissions.edit,
         "agent_export_3mf" => permissions.export,
         _ => false,
@@ -924,25 +922,11 @@ fn dispatch_call(
     params: &Value,
     budget: &Budget,
 ) -> Value {
-    let meta = &params["_meta"];
-    let Some(version) = meta["io.modelcontextprotocol/protocolVersion"].as_str() else {
-        return rpc_error(id, -32602, "MCP 2026-07-28 per-request metadata required");
-    };
-    if version != VERSION {
-        return json!({"jsonrpc":"2.0","id":id,"error":{
-            "code":-32022,"message":"Unsupported protocol version",
-            "data":{"supported":[VERSION],"requested":version}
-        }});
-    }
-    if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
-        return rpc_error(id, -32602, "clientCapabilities object required");
-    }
     match method {
         "server/discover" => rpc_result(
             id,
             json!({
                 "supportedVersions":SUPPORTED_VERSIONS,"capabilities":{"tools":{}},
-                "supportedVersions":[VERSION],"capabilities":{"tools":{}},
                 "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
             }),
         ),
@@ -1034,12 +1018,6 @@ fn write_response(response: &Value) -> io::Result<()> {
             "response exceeds size limit",
         ))
         .map_err(io::Error::other)?;
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RESPONSE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response too large",
-        ));
     }
     let mut out = io::stdout().lock();
     out.write_all(&bytes)?;
@@ -1129,7 +1107,6 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
         if let Some(current) = slot.as_ref() {
             let reply = if current.id == id {
                 rpc_error(id, -32600, "Duplicate in-flight ID")
-                rpc_error(Value::Null, -32600, "Duplicate in-flight ID")
             } else {
                 // Application-defined code outside the reserved JSON-RPC range.
                 rpc_error(id, 1001, "Workspace busy; retry after the active request")
@@ -1335,7 +1312,6 @@ mod tests {
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
         assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
         let forbidden = rpc(
             "tools/call",
             json!({"name":"agent_edit","arguments":edit(0,box_edit())}),
