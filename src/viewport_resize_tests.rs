@@ -76,10 +76,10 @@ fn resize_updates_bounds_and_camera_aspect_without_rebuilding_geometry() {
         assert!(horizontal.x.is_finite() && horizontal.y.is_finite());
         let world_y = camera.project([0.0, 1.0, 0.0]);
         assert!(world_y.x.is_finite() && world_y.y.is_finite());
-        if let Some((old_rect, old_hash)) = previous {
-            if rect != old_rect {
-                assert_ne!(hash, old_hash, "changed layout reused stale projection");
-            }
+        if let Some((old_rect, old_hash)) = previous
+            && rect != old_rect
+        {
+            assert_ne!(hash, old_hash, "changed layout reused stale projection");
         }
         previous = Some((rect, hash));
     }
