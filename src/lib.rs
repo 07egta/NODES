@@ -93,6 +93,7 @@ pub mod project_catalog;
 pub mod project_diff;
 pub mod quad_remesh;
 pub mod raster;
+pub mod reconstruction;
 pub mod remote_nodes;
 pub mod robust_geometry;
 pub mod scientific;
