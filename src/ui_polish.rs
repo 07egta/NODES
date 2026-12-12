@@ -36,6 +36,46 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// Expand half-width Japanese kana only for node discovery. Keep the shared
+/// command-palette normalization unchanged and retain its existing ASCII,
+/// whitespace and katakana-to-hiragana rules for node search.
+fn normalize_node_search(text: &str) -> String {
+    if !text.chars().any(|c| ('\u{ff61}'..='\u{ff9d}').contains(&c)) {
+        return normalize(text);
+    }
+    // U+FF61 through U+FF9D, in code point order. Standalone marks are
+    // preserved; only valid adjacent voiced/semi-voiced pairs are composed.
+    const WIDE: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン";
+    let mut chars = text.chars().peekable();
+    let mut expanded = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        if !('\u{ff61}'..='\u{ff9d}').contains(&c) {
+            expanded.push(c);
+            continue;
+        }
+        let wide = WIDE.chars().nth((c as u32 - 0xff61) as usize).unwrap_or(c);
+        let voiced = match (wide, chars.peek().copied()) {
+            ('ウ', Some('ﾞ')) => Some('ヴ'),
+            ('ワ', Some('ﾞ')) => Some('ヷ'),
+            ('ヲ', Some('ﾞ')) => Some('ヺ'),
+            (kana, Some('ﾞ')) if "カキクケコサシスセソタチツテトハヒフヘホ".contains(kana) => {
+                char::from_u32(kana as u32 + 1)
+            }
+            (kana, Some('ﾟ')) if "ハヒフヘホ".contains(kana) => {
+                char::from_u32(kana as u32 + 2)
+            }
+            _ => None,
+        };
+        if let Some(voiced) = voiced {
+            let _ = chars.next();
+            expanded.push(voiced);
+        } else {
+            expanded.push(wide);
+        }
+    }
+    normalize(&expanded)
+}
+
 /// Short words people type for a node whose label is different.
 fn alias(token: &str) -> &str {
     match token {
@@ -284,12 +324,12 @@ impl SearchEntry {
             english.push(c.to_ascii_lowercase());
         }
         Self {
-            label: normalize(spec.label),
-            keywords: normalize(spec.keywords),
-            category: normalize(spec.category),
-            gh: normalize(gh_name(kind)),
+            label: normalize_node_search(spec.label),
+            keywords: normalize_node_search(spec.keywords),
+            category: normalize_node_search(spec.category),
+            gh: normalize_node_search(gh_name(kind)),
             english,
-            discovery: normalize(crate::node_shelf::LibraryPurpose::of(kind).label()),
+            discovery: normalize_node_search(crate::node_shelf::LibraryPurpose::of(kind).label()),
         }
     }
 
@@ -362,7 +402,7 @@ enum SearchQuery {
 
 impl SearchQuery {
     fn new(query: &str) -> Self {
-        let normalized = normalize(query);
+        let normalized = normalize_node_search(query);
         let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
         if let Some(kinds) = intent(&compact) {
             return Self::Intent(kinds);
@@ -781,34 +821,241 @@ impl PaletteCommand {
     }
 }
 
+/// Dense read-only index for the small, fixed command registries. Only the
+/// text is cached: availability and execution are still owned by the caller.
+pub(crate) struct CommandSearchIndex {
+    fields: Vec<CommandSearchFields>,
+}
+
+struct CommandSearchFields {
+    label: String,
+    keywords: String,
+}
+
+impl CommandSearchIndex {
+    pub(crate) fn new(fields: impl IntoIterator<Item = (&'static str, &'static str)>) -> Self {
+        Self {
+            fields: fields
+                .into_iter()
+                .map(|(label, keywords)| CommandSearchFields {
+                    label: normalize(label),
+                    keywords: normalize(keywords),
+                })
+                .collect(),
+        }
+    }
+
+    fn rank(
+        &self,
+        query: &str,
+        score: fn(&CommandSearchFields, &str) -> Option<i32>,
+    ) -> Vec<usize> {
+        let mut hits: Vec<_> = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, fields)| score(fields, query).map(|s| (s, index)))
+            .collect();
+        // The registry index is a unique tie-breaker; stable sorting is unnecessary.
+        hits.sort_unstable_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
+        hits.into_iter().map(|(_, index)| index).collect()
+    }
+
+    pub(crate) fn rank_desktop(&self, query: &str) -> Vec<usize> {
+        self.rank(query, CommandSearchFields::score_desktop)
+    }
+
+    fn rank_prefixed(&self, query: &str) -> Vec<usize> {
+        self.rank(query, CommandSearchFields::score_prefixed)
+    }
+}
+
+impl CommandSearchFields {
+    fn contains_token(&self, token: &str) -> bool {
+        self.label.contains(token) || self.keywords.contains(token)
+    }
+
+    fn score_desktop(&self, query: &str) -> Option<i32> {
+        if query.is_empty() {
+            Some(0)
+        } else if self.label == query {
+            Some(500)
+        } else if self.label.starts_with(query) {
+            Some(400)
+        } else if self.label.contains(query) {
+            Some(300)
+        } else if self.keywords.split_whitespace().any(|word| word == query) {
+            Some(250)
+        } else if self.keywords.contains(query) {
+            Some(150)
+        } else if query.split_whitespace().take(2).count() > 1
+            && query
+                .split_whitespace()
+                .all(|token| self.contains_token(token))
+        {
+            Some(100)
+        } else {
+            None
+        }
+    }
+
+    fn score_prefixed(&self, query: &str) -> Option<i32> {
+        if query.is_empty() {
+            Some(0)
+        } else if self.label == query {
+            Some(300)
+        } else if self.keywords.split_whitespace().any(|word| word == query) {
+            Some(200)
+        } else if query
+            .split_whitespace()
+            .all(|word| self.contains_token(word))
+        {
+            Some(100)
+        } else {
+            None
+        }
+    }
+}
+
 /// None means ordinary node search. No fuzzy matching for application actions:
 /// a typo must not silently select a different operation.
 pub fn rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+    static INDEX: OnceLock<CommandSearchIndex> = OnceLock::new();
     let normalized = normalize(query);
     let query = normalized.trim_start().strip_prefix('>')?.trim();
-    let mut scored = Vec::new();
-    for command in PaletteCommand::ALL {
-        let label = normalize(command.label());
-        let keywords = normalize(command.keywords());
-        let score = if query.is_empty() {
-            0
-        } else if label == query {
-            300
-        } else if keywords.split_whitespace().any(|word| word == query) {
-            200
-        } else if query
-            .split_whitespace()
-            .all(|word| label.contains(word) || keywords.contains(word))
-        {
-            100
-        } else {
-            continue;
-        };
-        scored.push((score, command));
+    if query.is_empty() {
+        return Some(PaletteCommand::ALL.to_vec());
     }
-    // Stable sort preserves the declared order on ties.
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    Some(scored.into_iter().map(|(_, command)| command).collect())
+    let index = INDEX.get_or_init(|| {
+        CommandSearchIndex::new(
+            PaletteCommand::ALL
+                .into_iter()
+                .map(|command| (command.label(), command.keywords())),
+        )
+    });
+    Some(
+        index
+            .rank_prefixed(query)
+            .into_iter()
+            .map(|row| PaletteCommand::ALL[row])
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn command_search_timing_summary(name: &str, samples: &mut [u128]) {
+    samples.sort_unstable();
+    let len = samples.len();
+    println!(
+        "{name}: samples={len}, p50={}ns, p95={}ns, max={}ns",
+        samples[(len - 1) / 2],
+        samples[(len * 95).div_ceil(100) - 1],
+        samples[len - 1],
+    );
+}
+
+#[cfg(test)]
+mod prefixed_command_search_tests {
+    use super::*;
+
+    /// None means ordinary node search. No fuzzy matching for application actions:
+    /// a typo must not silently select a different operation.
+    fn legacy_rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+        let normalized = normalize(query);
+        let query = normalized.trim_start().strip_prefix('>')?.trim();
+        let mut scored = Vec::new();
+        for command in PaletteCommand::ALL {
+            let label = normalize(command.label());
+            let keywords = normalize(command.keywords());
+            let score = if query.is_empty() {
+                0
+            } else if label == query {
+                300
+            } else if keywords.split_whitespace().any(|word| word == query) {
+                200
+            } else if query
+                .split_whitespace()
+                .all(|word| label.contains(word) || keywords.contains(word))
+            {
+                100
+            } else {
+                continue;
+            };
+            scored.push((score, command));
+        }
+        // Stable sort preserves the declared order on ties.
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        Some(scored.into_iter().map(|(_, command)| command).collect())
+    }
+
+    #[test]
+    fn prefixed_index_preserves_legacy_order() {
+        let mut queries = vec![
+            "".to_owned(),
+            "save".to_owned(),
+            " > ".to_owned(),
+            "　＞　ＳＡＶＥ　".to_owned(),
+            "> ほぞん".to_owned(),
+            "> help 辞典".to_owned(),
+            "> savve".to_owned(),
+            "> 書き出し stl".to_owned(),
+            "> zzzzz".to_owned(),
+        ];
+        for command in PaletteCommand::ALL {
+            for field in [command.label(), command.keywords()] {
+                let normalized = normalize(field);
+                for token in normalized.split_whitespace() {
+                    queries.push(format!(">{token}"));
+                    for (offset, _) in token.char_indices().skip(1) {
+                        queries.push(format!(">{}", &token[..offset]));
+                        queries.push(format!(">{}", &token[offset..]));
+                    }
+                }
+            }
+        }
+        for query in queries {
+            assert_eq!(
+                rank_commands(&query),
+                legacy_rank_commands(&query),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "informational timing; run with --release --ignored --nocapture"]
+    fn prefixed_command_search_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let queries = [
+            ">s",
+            ">sa",
+            ">save",
+            ">保存",
+            "＞ＳＴＬ",
+            "> help 辞典",
+            ">書き出し",
+            ">zzz",
+        ];
+        let init = Instant::now();
+        let _ = black_box(rank_commands(">save"));
+        println!("prefixed first lookup: {}ns", init.elapsed().as_nanos());
+        let mut old = Vec::new();
+        let mut indexed = Vec::new();
+        for _ in 0..200 {
+            for query in queries {
+                let start = Instant::now();
+                let expected = black_box(legacy_rank_commands(black_box(query)));
+                old.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let actual = black_box(rank_commands(black_box(query)));
+                indexed.push(start.elapsed().as_nanos());
+                assert_eq!(actual, expected);
+            }
+        }
+        command_search_timing_summary("prefixed full scan", &mut old);
+        command_search_timing_summary("prefixed index", &mut indexed);
+    }
 }
 
 /// Frequency-first browsing, with search relevance preserved as a filter.
@@ -857,8 +1104,12 @@ pub fn format_theme(mode: theme::Mode) -> String {
 /// Settings file beside the autosave file (same folder rules as `recovery.morph`).
 pub fn settings_path() -> Option<PathBuf> {
     if cfg!(target_os = "windows") {
+        // Missing, empty, drive-relative or root-relative values must not
+        // redirect implicit writes into the executable/working directory.
         std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("NODES").join("settings.txt"))
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("NODES").join("settings.txt"))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -1673,6 +1924,70 @@ mod tests {
         assert_eq!(normalize("マル"), normalize("まる"));
         assert!(query_score(NodeKind::Circle, "マル").is_some());
         assert!(query_score(NodeKind::Circle, "まる").is_some());
+    }
+
+    #[test]
+    fn node_search_halfwidth_kana_matches_registered_names() {
+        let base = NodeKind::library();
+        let recent = Recent::default();
+        for (kind, full, half) in [
+            (NodeKind::Loft, "ロフト", "ﾛﾌﾄ"),
+            (NodeKind::Torus, "ドーナツ", "ﾄﾞｰﾅﾂ"),
+            (NodeKind::Cylinder, "シリンダー", "ｼﾘﾝﾀﾞｰ"),
+            (NodeKind::Mirror, "ミラー", "ﾐﾗｰ"),
+            (NodeKind::Circle, "マル", "ﾏﾙ"),
+            (NodeKind::Vase, "プリント", "ﾌﾟﾘﾝﾄ"),
+            (NodeKind::Number, "数値スライダー", "数値ｽﾗｲﾀﾞｰ"),
+        ] {
+            let expected = rank(&base, full, &recent, None);
+            assert!(expected.contains(&kind), "{full}");
+            let padded = format!(" \u{3000}{half}\t ");
+            for query in [half, padded.as_str()] {
+                assert_eq!(query_score(kind, query), query_score(kind, full), "{query}");
+                assert_eq!(rank(&base, query, &recent, None), expected, "{query}");
+                for wire in [DataType::Number, DataType::Curve] {
+                    assert_eq!(
+                        rank(&base, query, &recent, Some(wire)),
+                        rank(&base, full, &recent, Some(wire)),
+                        "{query}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn node_search_halfwidth_kana_preserves_other_input_rules() {
+        assert_eq!(
+            normalize_node_search("ｳﾞ ｶﾞ ﾊﾟ ﾜﾞ ｦﾞ ｶﾀｶﾅ･ｰ"),
+            normalize("ヴ ガ パ ヷ ヺ カタカナ・ー")
+        );
+        assert_eq!(normalize_node_search("ﾅﾞ ﾞ ﾟ"), "なﾞ ﾞ ﾟ");
+        // Shared normalization is still used by the command palette.
+        assert_eq!(normalize("ﾏﾙ"), "ﾏﾙ");
+
+        let base = NodeKind::library();
+        let recent = Recent::default();
+        for (kind, canonical, variants) in [
+            (NodeKind::Circle, "circle", [" CiRcLe ", "　ＣＩＲＣＬＥ　"]),
+            (NodeKind::Circle, "円", [" 円 ", "　円　"]),
+            (NodeKind::Loft, "ロフト", ["ろふと", " ロﾌﾄ "]),
+        ] {
+            let expected = rank(&base, canonical, &recent, None);
+            assert!(expected.contains(&kind), "{canonical}");
+            for query in variants {
+                assert_eq!(rank(&base, query, &recent, None), expected, "{query}");
+            }
+        }
+        assert_eq!(
+            rank(&base, "　\t ", &recent, None),
+            rank(&base, "", &recent, None)
+        );
+        assert_eq!(
+            rank(&base, "ﾛﾌﾄ twist", &recent, None),
+            rank(&base, "ロフト twist", &recent, None)
+        );
+        assert!(query_score(NodeKind::Loft, "ﾛﾌﾄ twist").is_none());
     }
 
     #[test]

@@ -4,15 +4,17 @@ use eframe::egui;
 const OFFICIAL_RELEASES_URL: &str = "https://github.com/07egta/NODES/releases";
 const RELEASE_LINK: &str = "公式リリースページを開く";
 const MANUAL_ONLY: &str = "自動更新は行いません";
+const CHANNEL_UNKNOWN: &str = "バージョン番号だけでは正式リリースか判定できません。";
 
 fn installed_version_label() -> String {
-    format!("現在のバージョン: {}", env!("CARGO_PKG_VERSION"))
+    format!("ビルドのアプリバージョン: {}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Show the version compiled into this executable, not a remotely fetched version.
 /// The hyperlink only asks the native host to open the fixed official URL on click.
 pub(super) fn show(ui: &mut egui::Ui) {
     ui.label(installed_version_label());
+    ui.label(CHANNEL_UNKNOWN);
     ui.hyperlink_to(RELEASE_LINK, OFFICIAL_RELEASES_URL);
     ui.label(MANUAL_ONLY);
 }
@@ -69,8 +71,9 @@ mod tests {
     fn current_build_version_and_manual_release_guidance_are_visible_offline() {
         let ctx = egui::Context::default();
         let output = frame(&ctx, vec![]);
-        let expected = format!("現在のバージョン: {}", env!("CARGO_PKG_VERSION"));
+        let expected = format!("ビルドのアプリバージョン: {}", env!("CARGO_PKG_VERSION"));
         assert!(find_text(&output, &expected).is_some());
+        assert!(find_text(&output, CHANNEL_UNKNOWN).is_some());
         assert!(find_text(&output, "公式リリースページを開く").is_some());
         assert!(find_text(&output, "自動更新は行いません").is_some());
         assert!(opened_urls(&output).is_empty());

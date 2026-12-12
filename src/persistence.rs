@@ -287,6 +287,16 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// An unsuccessful staging write never rotates the backup. If the backup
 /// cannot be written, the manual save still fails before replacement.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
+    save_with_backup_before_publish(path, project, || Ok(()))
+}
+
+// Keep the real backup rotation in the fault-injection path. The callback
+// runs only after successful backup publication and before the final rename.
+fn save_with_backup_before_publish(
+    path: &Path,
+    project: &Project,
+    before_publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
@@ -295,7 +305,7 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
             })?;
             backup_project_bytes(path, &previous)?;
         }
-        Ok(())
+        before_publish()
     })
 }
 
@@ -608,7 +618,9 @@ pub struct ExportReport {
     pub duplicate_faces: usize,
     pub degenerate_triangles: usize,
     pub mesh_count: usize,
+    /// Algebraic volume of the source mesh; not a measurement of encoded STL.
     pub signed_volume_mm3: f64,
+    /// Binary STL bounds use emitted f32 vertices; other reports use model vertices.
     pub bounds: Option<[[f64; 3]; 2]>,
     pub skipped_values: usize,
 }
@@ -787,9 +799,8 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
             {
                 return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
             }
-            for axis in 0..3 {
-                minimum[axis] = minimum[axis].min(point[axis]);
-                maximum[axis] = maximum[axis].max(point[axis]);
+            if !binary_stl {
+                expand_bounds(point, &mut minimum, &mut maximum);
             }
             let key = weld_key(if binary_stl {
                 binary_stl_point(point)
@@ -830,6 +841,11 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
                     collapsed_stl_face = true;
                     continue;
                 }
+                // These f32 vertices are what the writer actually emits;
+                // unreferenced source vertices do not exist in the STL.
+                for point in [a, b, c] {
+                    expand_bounds(point, &mut minimum, &mut maximum);
+                }
             }
             if (!binary_stl && area_squared <= 1.0e-24) || collapsed_weld {
                 report.degenerate_triangles += 1;
@@ -864,6 +880,13 @@ fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
         report.bounds = Some([minimum, maximum]);
     }
     Ok(report)
+}
+
+fn expand_bounds(point: [f64; 3], minimum: &mut [f64; 3], maximum: &mut [f64; 3]) {
+    for axis in 0..3 {
+        minimum[axis] = minimum[axis].min(point[axis]);
+        maximum[axis] = maximum[axis].max(point[axis]);
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -976,28 +999,49 @@ fn export_obj_meshes(
             file,
             "# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry"
         )?;
+        use std::fmt::Write as _;
+
+        // Format into one reusable text chunk instead of forwarding each
+        // formatted fragment to the I/O writer. Keep the same f64 Display
+        // representation, record order, offsets and atomic staging.
+        let mut chunk = String::with_capacity(OBJ_TEXT_CHUNK_BYTES + 1024);
         let mut offset = 1usize;
         for (object, mesh) in all_meshes.iter().enumerate() {
-            writeln!(file, "o NODES_{}", object + 1)?;
+            writeln!(chunk, "o NODES_{}", object + 1).map_err(std::io::Error::other)?;
+            flush_obj_text_chunk(file, &mut chunk)?;
             for point in &mesh.vertices {
                 // Preserve the validated binary64 coordinates on text round-trip.
                 // Fixed decimals can flatten valid thin triangles after checking.
-                writeln!(file, "v {} {} {}", point[0], point[1], point[2])?;
+                writeln!(chunk, "v {} {} {}", point[0], point[1], point[2])
+                    .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             for t in &mesh.triangles {
                 writeln!(
-                    file,
+                    chunk,
                     "f {} {} {}",
                     t[0] as usize + offset,
                     t[1] as usize + offset,
                     t[2] as usize + offset
-                )?;
+                )
+                .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             offset += mesh.vertices.len();
         }
-        Ok(())
+        file.write_all(chunk.as_bytes())
     })?;
     Ok(report)
+}
+
+const OBJ_TEXT_CHUNK_BYTES: usize = 64 * 1024;
+
+fn flush_obj_text_chunk(file: &mut impl Write, chunk: &mut String) -> std::io::Result<()> {
+    if chunk.len() >= OBJ_TEXT_CHUNK_BYTES {
+        file.write_all(chunk.as_bytes())?;
+        chunk.clear();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1048,6 +1092,52 @@ mod mesh_stats_reference {
     }
 
     #[test]
+    fn binary_stl_report_bounds_match_emitted_vertices() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-stl-bounds-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let file = directory.join("bounds.stl");
+        let x = 65536. + 1. / 256.;
+        let body = Mesh {
+            vertices: vec![
+                [x, 0., 0.],
+                [x + 2., 0., 0.],
+                [x, 3., 0.],
+                [x, 0., 4.],
+                [x - 100., 30., 40.],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let tree = Tree::single(Value::Mesh(std::sync::Arc::new(body)));
+        let model = mesh_stats(std::slice::from_ref(&tree)).unwrap();
+        assert_eq!(model.bounds.unwrap()[0][0], x - 100.);
+        let report = export_stl(&file, &[tree]).unwrap();
+        let raw = fs::read(&file).unwrap();
+        assert_eq!(raw.len(), 84 + 4 * 50);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for facet in raw[84..].as_chunks::<50>().0 {
+            for vertex in facet[12..48].as_chunks::<12>().0 {
+                for (axis, bytes) in vertex.as_slice().as_chunks::<4>().0.iter().enumerate() {
+                    let value = f64::from(f32::from_le_bytes(*bytes));
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+        }
+        assert_eq!(report.bounds, Some([min, max]));
+        assert_eq!(min[0], 65536.);
+        assert_eq!(max[2], 4.);
+        assert_ne!(report.bounds, model.bounds);
+        assert_eq!(report.signed_volume_mm3, model.signed_volume_mm3);
+        assert!(report.is_closed());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
         let square = |x: f64| Mesh {
             vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
@@ -1061,6 +1151,151 @@ mod mesh_stats_reference {
         assert_same(&[&a, &b, &reversed]);
         let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
         assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
+}
+
+#[cfg(test)]
+mod manual_save_interruption_regression {
+    use super::*;
+
+    const CHILD_PATH: &str = "NODES_TEST_MANUAL_SAVE_AFTER_BACKUP_PATH";
+    const CHILD_EXIT: i32 = 74;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-manual-save-{}-{sequence}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(name: &str) -> Project {
+        let mut project = crate::templates::create(0);
+        project.name = name.to_owned();
+        project
+    }
+
+    fn staging_files(parent: &Path) -> Vec<PathBuf> {
+        fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(".morphlet-") && name.ends_with(".tmp")
+            })
+            .collect()
+    }
+
+    fn assert_saved(path: &Path, bytes: &[u8], expected: &Project) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(&load(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn failure_after_backup_publication_preserves_current_and_allows_retry() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let next = project("next");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let result = save_with_backup_before_publish(&path, &next, || {
+            assert_saved(&path, &current_bytes, &current);
+            assert_saved(&backup, &current_bytes, &current);
+            Err("injected failure after backup publication".into())
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            "injected failure after backup publication"
+        );
+        assert_saved(&path, &current_bytes, &current);
+        // Backup publication is a separate rename; it is not rolled back.
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        save_with_backup(&path, &next).unwrap();
+        assert_eq!(load(&path).unwrap(), next);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+    }
+
+    // Runs normally as a no-op. The parent invokes exactly this test in a
+    // child process and checks the dedicated exit code to prove the boundary.
+    #[test]
+    fn manual_save_exit_child() {
+        let Some(path) = std::env::var_os(CHILD_PATH) else {
+            return;
+        };
+        let abandoned = project("abandoned");
+        let result = save_with_backup_before_publish(Path::new(&path), &abandoned, || {
+            std::process::exit(CHILD_EXIT)
+        });
+        panic!("child did not reach post-backup boundary: {result:?}");
+    }
+
+    #[test]
+    fn exit_after_backup_publication_preserves_current_and_orphan_is_not_reused() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let retry = project("retry");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::manual_save_interruption_regression::manual_save_exit_child",
+            ])
+            .env(CHILD_PATH, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CHILD_EXIT));
+        assert_saved(&path, &current_bytes, &current);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        let staging = staging_files(&scratch.0);
+        assert_eq!(staging.len(), 1);
+        let abandoned = &staging[0];
+        let abandoned_bytes = fs::read(abandoned).unwrap();
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+
+        save_with_backup(&path, &retry).unwrap();
+        assert_eq!(load(&path).unwrap(), retry);
+        assert_saved(&backup, &current_bytes, &current);
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+        assert_eq!(staging_files(&scratch.0), staging);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
     }
 }
 
@@ -1133,6 +1368,53 @@ mod atomic_save_regression {
         assert_eq!(load(&destination).unwrap(), project);
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn storage_full_after_partial_staging_write_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-storage-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write(&destination, |file| {
+            file.write_all(b"partial replacement bytes")?;
+            file.flush()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected ENOSPC",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pre_publish_failure_removes_staging_and_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-pre-publish-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write_after_staging(
+            &destination,
+            |file| file.write_all(b"fully staged replacement"),
+            || Err("injected publication permission failure".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -564,8 +564,8 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::ExactContinuity => spec!(
             "連続性チェック",
-            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている,0=G0,1=G1,2=G2), すき間 mm, 角度°, 曲率差] を出します。",
-            "continuity gcon g0 g1 g2 連続性 解析",
+            "曲線 A の終点と B の始点のつながりを調べ、[レベル (-1=離れている, 0〜4=G0〜G4), すき間 mm, 角度°, 曲率差] を出します。高階は弧長微分で判定し、必要な微分が求まらない場合はエラーになります。",
+            "continuity gcon g0 g1 g2 g3 g4 連続性 解析",
             Number,
             [g("a", "曲線 A", D::Curve), g("b", "曲線 B", D::Curve)]
         ),

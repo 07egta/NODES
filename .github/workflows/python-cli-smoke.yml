@@ -1,0 +1,48 @@
+name: Python CLI smoke (Windows)
+
+on:
+  pull_request:
+    paths:
+      - examples/interop/python_cli_demo.py
+      - scripts/test_python_cli_demo.py
+      - examples/interop/PYTHON_CLI.md
+      - .github/workflows/python-cli-smoke.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-cli-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  windows-python-cli:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw "Wrong source SHA" }
+          Write-Host "Source: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Build existing CLI
+        shell: pwsh
+        run: cargo build --locked --bin nodes-cli
+      - name: Run real Python smoke test
+        shell: pwsh
+        run: |
+          python -c "import sys; print(sys.version); sys.exit(0 if sys.version_info >= (3,11) else 1)"
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.11+ required" }
+          $cli = (Resolve-Path '.\target\debug\nodes-cli.exe').Path
+          python -B scripts/test_python_cli_demo.py --cli "$cli"
+          if ($LASTEXITCODE -ne 0) { throw "Python CLI smoke failed" }

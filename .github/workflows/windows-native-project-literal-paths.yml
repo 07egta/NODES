@@ -1,0 +1,51 @@
+name: Windows native project literal paths
+on:
+  pull_request:
+    paths:
+      - 'tests/windows_native_project_literal_paths.rs'
+      - '.github/workflows/windows-native-project-literal-paths.yml'
+permissions:
+  contents: read
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  native-project-paths:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact source and runner filesystem
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          $drive = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot([System.IO.Path]::GetTempPath()))
+          if ($drive.DriveFormat -ne "NTFS") {
+            throw "Fixture requires NTFS; actual filesystem: $($drive.DriveFormat)"
+          }
+          Write-Host "Verified head $actual on $($drive.DriveFormat)"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Restore existing dependency cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.100.0-native-paths-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Check fixture formatting
+        run: rustfmt --edition 2024 --check tests/windows_native_project_literal_paths.rs
+      - name: Native save, reopen and backup fixture
+        run: cargo test --locked --test windows_native_project_literal_paths -- --nocapture
