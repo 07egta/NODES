@@ -514,11 +514,9 @@ impl HelpWindow {
         }
         let mut open = true;
         let mut add = None;
-        egui::Window::new("ヘルプ · ノード辞典")
+        crate::panel_layout::FloatingPanel::Help
+            .window(ctx)
             .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([760., 540.])
             .show(ctx, |ui| {
                 let search_changed = ui
                     .horizontal(|ui| {

@@ -138,13 +138,9 @@ impl ControlPanelWindow {
         let rows = control_rows(project);
         let mut open = self.open;
         let mut pending = None;
-        egui::Window::new("操作盤")
-            .id(egui::Id::new("operation_control_panel"))
+        crate::panel_layout::FloatingPanel::Control
+            .window(ctx)
             .open(&mut open)
-            .default_width(430.)
-            .default_height(360.)
-            .min_width(300.)
-            .resizable(true)
             .show(ctx, |ui| {
                 if rows.is_empty() {
                     ui.add_space(6.);
