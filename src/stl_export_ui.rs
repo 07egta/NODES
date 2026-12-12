@@ -833,6 +833,20 @@ impl StlExportUi {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("軸ごとの倍率");
+            for (label, value) in ["X", "Y", "Z"]
+                .iter()
+                .zip(self.options.axis_scale.iter_mut())
+            {
+                ui.label(*label);
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.001)
+                        .range(1.0e-6..=1.0e6),
+                );
+            }
+        });
         ui.label(theme::small(
             "STL には単位が書かれないため、スライサーは mm と見なします。cm のデータなら ×10、inch なら ×25.4 を押してください。",
         ));

@@ -70,6 +70,8 @@ impl OutputFormat {
 pub struct ExportOptions {
     pub format: OutputFormat,
     pub scale: f64,
+    /// Extra per-axis factor (X, Y, Z), applied on top of `scale`. Default 1 on every axis.
+    pub axis_scale: [f64; 3],
     pub place_on_bed: bool,
     pub center_xy: bool,
     pub split_bodies: bool,
@@ -86,6 +88,7 @@ impl Default for ExportOptions {
         Self {
             format: OutputFormat::StlBinary,
             scale: 1.0,
+            axis_scale: [1.0; 3],
             place_on_bed: true,
             center_xy: true,
             split_bodies: false,
@@ -100,6 +103,13 @@ impl ExportOptions {
     pub fn validate(&self) -> Result<(), String> {
         if !self.scale.is_finite() || !(1.0e-6..=1.0e6).contains(&self.scale) {
             return Err("倍率は 0.000001 から 1000000 の間で指定してください。".into());
+        }
+        if !self
+            .axis_scale
+            .iter()
+            .all(|f| f.is_finite() && (1.0e-6..=1.0e6).contains(f))
+        {
+            return Err("軸ごとの倍率は 0.000001 から 1000000 の間で指定してください。".into());
         }
         if !self.max_size_mm.is_finite() || self.max_size_mm <= 0.0 {
             return Err("印刷できる大きさは 0 より大きい値で指定してください。".into());
@@ -692,8 +702,8 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
     };
     for body in &mut bodies {
         for p in &mut body.vertices {
-            for v in p.iter_mut() {
-                *v *= options.scale;
+            for (v, axis) in p.iter_mut().zip(options.axis_scale) {
+                *v *= options.scale * axis;
             }
         }
     }
