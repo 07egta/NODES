@@ -1299,6 +1299,14 @@ pub(super) fn face_cap(faces: usize) -> usize {
 /// version recursed on it 100 levels deep, which never finishes). A piece within the chord
 /// tolerance is still halved while it turns more than the deflection's angle.
 pub(super) fn bounded_polyline<C: PolylineableCurve>(curve: &C, range: (f64, f64), d: Deflection) -> PolylineCurve {
+    // A nonuniform parameter clock can make even a straight curve fail the
+    // parameter-matched sag probes below. Only a control-hull certificate
+    // may bypass them; keep all angular, trimmed and unsupported paths.
+    if !d.angular() {
+        if let Some(ends) = curve.chord_hull_polyline(range, d.chord) {
+            return PolylineCurve(Vec::from(ends));
+        }
+    }
     let (tol, turn2) = (d.chord, d.turn2());
     // A sample that does not evaluate (an intersection curve whose projection fails): an interval
     // end falls back to the curve's approximation so the polyline stays finite; an interior probe

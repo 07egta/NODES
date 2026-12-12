@@ -1157,9 +1157,57 @@ pub fn loft_sheet(curves: &[&Curve], stop: Stop) -> R<BrepValue> {
     brep(body, stop)
 }
 
+/// Sample only the Sweep1 rail more densely when the existing smooth sweep can use the
+/// extra stations. Its rotation-minimising frame uses chord tangents, so coarse conic
+/// chords bias both end frames and section positions. Keep degree-one pieces and the
+/// legacy minimum density; do not change the sampler used by Sweep2 or other operations.
+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {
+    stopped(stop)?;
+    let (pieces, closed) = curve_pieces(rail, stop)?;
+    // Match the existing smooth-path station budget (120 intervals). For complex rails
+    // already above that budget, retain the former six samples per degree.
+    const SMOOTH_INTERVALS: usize = 120;
+    let lines = pieces.iter().filter(|p| p.degree() <= 1).count();
+    let degrees: usize = pieces.iter().map(Piece::degree).filter(|&d| d > 1).sum();
+    let density = SMOOTH_INTERVALS
+        .saturating_sub(lines)
+        .checked_div(degrees)
+        .unwrap_or(6)
+        .clamp(6, 60);
+    let mut out = Vec::new();
+    for piece in &pieces {
+        stopped(stop)?;
+        let degree = piece.degree();
+        let k = if degree <= 1 { 1 } else { density * degree };
+        for i in 0..k {
+            out.push(piece.point_at(i as f64 / k as f64));
+        }
+        if out.len() > limits::MAX_SAMPLES {
+            return Err("曲線の点が多すぎます。「曲線を再構築」で単純にしてください。".into());
+        }
+    }
+    let end = if closed {
+        out.first().copied()
+    } else {
+        pieces.last().map(Piece::end)
+    };
+    out.dedup_by(|a, b| dist(*a, *b) <= tol::ABS);
+    if let Some(end) = end {
+        // Preserve the exact rail endpoint even if its last sample is within tolerance.
+        if out.len() > 1 && out.last().is_some_and(|p| dist(*p, end) <= tol::ABS) {
+            if let Some(last) = out.last_mut() {
+                *last = end;
+            }
+        } else if out.last().is_none_or(|p| dist(*p, end) > tol::ABS) {
+            out.push(end);
+        }
+    }
+    Ok(out)
+}
+
 /// Sweep a closed planar profile along a rail (Sweep1).
 pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {
-    let path = sample_curve(rail, 6, stop)?;
+    let path = sample_sweep1_rail(rail, stop)?;
     let tangent = match path.as_slice() {
         [a, b, ..] => sub(*b, *a),
         _ => return Err("レール曲線が短すぎます。".into()),
@@ -1187,27 +1235,102 @@ pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {
     brep(body, stop)
 }
 
-/// Sweep a closed planar profile along a rail, shaped by a second rail (Sweep2).
+/// A rail has exactly one end at the supplied section endpoint.
+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {
+    let first = dist(*points.first()?, endpoint) <= tol::ABS;
+    let last = dist(*points.last()?, endpoint) <= tol::ABS;
+    match (first, last) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
+/// Keep the legacy closed-section convention, but correct an unambiguously
+/// backwards rail whose other end lies on the starting section plane.
+fn sweep2_orient_to_plane(points: &mut [P3], plane: &Plane) {
+    if let (Some(first), Some(last)) = (points.first(), points.last())
+        && plane.height(v3(*first)).abs() > tol::ABS
+        && plane.height(v3(*last)).abs() <= tol::ABS
+    {
+        points.reverse();
+    }
+}
+
+/// Sweep an open planar section between two rails, or a legacy closed profile
+/// along a path with a second guide. The existing kernel fits sampled rails.
 pub fn sweep2(profile_curve: &Curve, rail: &Curve, rail2: &Curve, stop: Stop) -> R<BrepValue> {
-    let path = sample_curve(rail, 6, stop)?;
-    let second = sample_curve(rail2, 6, stop)?;
-    let tangent = match path.as_slice() {
-        [a, b, ..] => sub(*b, *a),
-        _ => return Err("レール曲線が短すぎます。".into()),
-    };
-    let (plane, lp) = profile(profile_curve, Some(tangent), stop)?;
-    let region = Region2 {
-        outer: lp,
-        holes: Vec::new(),
-    };
-    let path3: Vec<Vec3> = path.iter().map(|p| v3(*p)).collect();
+    let mut path = sample_curve(rail, 6, stop)?;
+    let mut second = sample_curve(rail2, 6, stop)?;
+    if path.len() < 2 || second.len() < 2 {
+        return Err("レール曲線が短すぎます。".into());
+    }
+    let (pieces, closed) = curve_pieces(profile_curve, stop)?;
+    let mut samples = sample_curve(profile_curve, 4, stop)?;
+    if closed {
+        let plane = fit_plane(&samples, Some(sub(path[1], path[0])))?;
+        sweep2_orient_to_plane(&mut path, &plane);
+        sweep2_orient_to_plane(&mut second, &plane);
+    } else {
+        let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+            return Err("断面曲線が空です。".into());
+        };
+        let (a, b) = (first.start(), last.end());
+        let direct = sweep2_direction(&path, a).zip(sweep2_direction(&second, b));
+        let swapped = sweep2_direction(&path, b).zip(sweep2_direction(&second, a));
+        let (reverse_path, reverse_second) = match (direct, swapped) {
+            (Some(pair), None) | (None, Some(pair)) => pair,
+            _ => return Err("断面の両端を別々のレールの端点に一致させてください。".into()),
+        };
+        if reverse_path {
+            path.reverse();
+        }
+        if reverse_second {
+            second.reverse();
+        }
+
+        // The guide kernel intersects planes normal to the primary path.
+        // Refuse unmatched terminal stations instead of silently using an
+        // interior point of the guide or projecting away a section endpoint.
+        let n = path.len();
+        let m = second.len();
+        for (p, q, t) in [
+            (path[0], second[0], sub(path[1], path[0])),
+            (path[n - 1], second[m - 1], sub(path[n - 1], path[n - 2])),
+        ] {
+            if dot(sub(q, p), t).abs() > tol::PLANAR * norm(t) {
+                return Err("レールの端点が経路に直交する同じ断面上にありません。".into());
+            }
+        }
+        // A two-point line is a valid section; fit_plane needs three samples.
+        // Its straight-section fallback uses the initial path direction.
+        if let [a, b] = samples.as_slice() {
+            samples.insert(1, scale(add(*a, *b), 0.5));
+        }
+    }
+
+    let tangent = sub(path[1], path[0]);
+    let path3: Vec<Vec3> = path.into_iter().map(v3).collect();
     let ctl = sk::SweepControl {
-        rails: vec![second.iter().map(|p| v3(*p)).collect()],
+        rails: vec![second.into_iter().map(v3).collect()],
         ..Default::default()
     };
-    let body = kernel("2 レールスイープ", stop, || {
-        sk::sweep_path_with(&plane, &region, &path3, &ctl)
-    })?;
+    let body = if closed {
+        let (plane, lp) = profile(profile_curve, Some(tangent), stop)?;
+        let region = Region2 {
+            outer: lp,
+            holes: Vec::new(),
+        };
+        kernel("2 レールスイープ", stop, || {
+            sk::sweep_path_with(&plane, &region, &path3, &ctl)
+        })?
+    } else {
+        let plane = fit_plane(&samples, Some(tangent))?;
+        let segs = pieces_to_segs(&plane, &pieces, false)?;
+        kernel("2 レールスイープ（面）", stop, || {
+            sk::sweep_sheet_points_with(&plane, &[segs], &path3, &ctl)
+        })?
+    };
     brep(body, stop)
 }
 
@@ -2753,8 +2876,10 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
     let (pieces, samples) = dense(c, stop)?;
     let mesh = b.preview();
     let chord = tol::chord(b.body().size());
-    // (piece, parameter range of the sampled segment, approximate hit on the display mesh)
-    let mut hits: Vec<(usize, f64, f64, P3)> = Vec::new();
+    // (piece, exact-ish parameter on that piece, parameter range of the sampled
+    // segment, approximate hit on the display mesh). The parameter is kept
+    // because mesh-triangle order is unrelated to curve direction.
+    let mut hits: Vec<(usize, f64, f64, f64, P3)> = Vec::new();
     let mut pairs = 0usize;
     // A direct scan avoids building an index for tiny or one-segment queries.
     let index = if samples.len() >= 8 && mesh.triangles.len() >= 64 {
@@ -2808,8 +2933,9 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             }
             if let Some(s) = segment_triangle(x0.2, x1.2, tri) {
                 let p = add(x0.2, scale(sub(x1.2, x0.2), s));
-                if !hits.iter().any(|h| dist(h.3, p) <= chord) {
-                    hits.push((x0.0, x0.1, x1.1, p));
+                if !hits.iter().any(|h| dist(h.4, p) <= chord) {
+                    let parameter = x0.1 + (x1.1 - x0.1) * s;
+                    hits.push((x0.0, parameter, x0.1, x1.1, p));
                 }
             }
         }
@@ -2817,11 +2943,15 @@ pub fn curve_brep(c: &Curve, b: &BrepValue, stop: Stop) -> R<Vec<P3>> {
             return Err("交点が多すぎます。".into());
         }
     }
+    // Mesh triangles are visited in storage order, which is unrelated to where
+    // their hits lie along the curve. Sort by curve parameter so reversing the
+    // input curve reverses the output points.
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     // The display mesh only locates a hit to within `chord`. Where the hit lies on a plane,
     // cylinder, cone, sphere or torus, move it onto the exact curve/surface crossing.
     let surfaces = analytic_surfaces(b, stop)?;
     let mut out: Vec<P3> = Vec::with_capacity(hits.len());
-    for (piece, t0, t1, p) in hits {
+    for (piece, _, t0, t1, p) in hits {
         stopped(stop)?;
         let q = pieces
             .get(piece)
@@ -3113,52 +3243,27 @@ pub fn brep_brep(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>> {
     brep_brep_mesh(a, b, stop)
 }
 
+mod mesh_intersection_candidates;
+use mesh_intersection_candidates::{CellBounds, MeshIntersectionIndex};
+
 /// Curves where two B-reps' surfaces cross, as polylines chained from their display meshes
 /// (approximate, within [`tol::chord`]).
 pub fn brep_brep_mesh(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>> {
     let (ma, mb) = (a.preview(), b.preview());
     let size = a.body().size().max(b.body().size());
-    // Bin B's triangles in a grid to avoid testing every pair.
+    // Keep the old tolerance-dependent grid coverage, but index the occupied
+    // cell boxes instead of materializing every cell/triangle membership.
     let cell = (size / 32.).max(tol::ABS * 1000.);
-    let key = |p: P3| p.map(|v| (v / cell).floor() as i64);
-    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-    let cells = |lo: [i64; 3], hi: [i64; 3]| {
-        (0..3)
-            .map(|k| hi[k].saturating_sub(lo[k]).saturating_add(1))
-            .fold(1i64, i64::saturating_mul)
-    };
-    let mut entries = 0usize;
-    for (i, t) in mb.triangles.iter().enumerate() {
-        stopped(stop)?;
-        let Some(tri) = triangle(mb, t) else { continue };
-        let lo = key(tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min));
-        let hi = key(tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max));
-        let count = cells(lo, hi);
-        if count > 4096 {
-            return Err("交線の計算に必要な分割が大きすぎます。".into());
-        }
-        entries = entries.saturating_add(count as usize);
-        if entries > limits::MAX_INTERSECTION_GRID_ENTRIES {
-            return Err("交線の空間分割が大きすぎます。".into());
-        }
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    grid.entry([x, y, z]).or_default().push(i);
-                }
-            }
-        }
-    }
+    let index = MeshIntersectionIndex::build(mb, cell, stop)?;
     let mut segments: Vec<(P3, P3)> = Vec::new();
-    let mut tested = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
     let mut pairs = 0usize;
     let mut visited_cells = 0usize;
     for t in &ma.triangles {
         stopped(stop)?;
         let Some(tri) = triangle(ma, t) else { continue };
-        let lo = key(tri[0].map2(tri[1], f64::min).map2(tri[2], f64::min));
-        let hi = key(tri[0].map2(tri[1], f64::max).map2(tri[2], f64::max));
-        let count = cells(lo, hi);
+        let bounds = CellBounds::from_triangle(tri, cell);
+        let count = bounds.count();
         if count > 4096 {
             return Err("交線の計算に必要な分割が大きすぎます。".into());
         }
@@ -3166,23 +3271,16 @@ pub fn brep_brep_mesh(a: &BrepValue, b: &BrepValue, stop: Stop) -> R<Vec<Curve>>
         if visited_cells > limits::MAX_INTERSECTION_PAIRS {
             return Err("交線の空間検索が大きすぎます。".into());
         }
-        tested.clear();
-        for x in lo[0]..=hi[0] {
-            for y in lo[1]..=hi[1] {
-                for z in lo[2]..=hi[2] {
-                    for &j in grid.get(&[x, y, z]).map(Vec::as_slice).unwrap_or(&[]) {
-                        intersection_pair(&mut pairs, stop)?;
-                        if !tested.insert(j) {
-                            continue;
-                        }
-                        let Some(other) = mb.triangles.get(j).and_then(|u| triangle(mb, u)) else {
-                            continue;
-                        };
-                        if let Some(s) = triangle_triangle(tri, other) {
-                            segments.push(s);
-                        }
-                    }
-                }
+        index.candidates(bounds, &mut candidates, &mut pairs, stop)?;
+        for (i, &(_, j)) in candidates.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                stopped(stop)?;
+            }
+            let Some(other) = mb.triangles.get(j).and_then(|u| triangle(mb, u)) else {
+                continue;
+            };
+            if let Some(s) = triangle_triangle(tri, other) {
+                segments.push(s);
             }
         }
         if segments.len() > 200_000 {

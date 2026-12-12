@@ -7,6 +7,7 @@ use nodes::model::{Tree, Value};
 
 #[path = "brep_inspector_ui.rs"]
 mod brep_inspector_ui;
+mod inspection;
 
 /// At most this many value rows are listed; the rest are summarised as 「…ほか N 件」.
 pub const MAX_ROWS: usize = 500;
@@ -174,7 +175,12 @@ pub fn value_text(value: &Value) -> String {
 
 fn probe_value_text(value: &Value) -> String {
     let Value::Gcode(job) = value else {
-        return value_text(value);
+        return match value {
+            Value::Number(_) | Value::Point(_) => {
+                format!("{} · {}", value.kind().label(), value_text(value))
+            }
+            _ => value_text(value),
+        };
     };
     // Hover only needs counts. Keep multiline messages and the point/path
     // traversal in the full Values viewer.
@@ -198,7 +204,11 @@ fn probe_lines(tree: &Tree) -> Vec<String> {
         tree.item_count()
     )];
     for (path, items) in tree.branches.iter().take(BRANCH_LIMIT) {
-        lines.push(format!("{} · {} 個", path_text(path), items.len()));
+        lines.push(format!(
+            "{} · {} 個",
+            inspection::path_preview(path),
+            items.len()
+        ));
         for value in items.iter().take(ITEM_LIMIT) {
             // Keep the tooltip narrow even for a long textual geometry summary.
             let preview: String = probe_value_text(value).chars().take(96).collect();
@@ -354,15 +364,19 @@ pub fn show_tree(ui: &mut egui::Ui, tree: &Tree, salt: &str, max_height: f32) {
             .size(12.)
             .color(theme::teal()),
     );
+    let summary = inspection::Summary::from_tree(tree);
+    ui.label(theme::small(format!(
+        "{} 枝 · {} 要素",
+        summary.branches, summary.items
+    )));
+    ui.label(theme::small(summary.kind_text()));
+    if summary.empty_branches != 0 {
+        ui.label(theme::small(format!("空の枝: {}", summary.empty_branches)));
+    }
     if tree.branches.is_empty() {
         ui.label(theme::small("値はありません。"));
         return;
     }
-    ui.label(theme::small(format!(
-        "{} 枝 · {} 要素",
-        tree.branches.len(),
-        tree.item_count()
-    )));
     ui.label(theme::small("数値・座標：かざして詳細、右クリックでコピー"));
     let inspection_id = ui.make_persistent_id((salt, "brep_inspection"));
     let mut inspection =
@@ -1067,6 +1081,21 @@ mod tests {
         assert_eq!(lines.last().map(String::as_str), Some("… 残り 1 枝"));
         assert!(!lines.iter().any(|line| line.starts_with("{4}")));
         assert_eq!(probe_lines(&Tree::default()), vec!["0 枝 / 0 個"]);
+    }
+
+    #[test]
+    fn probe_labels_scalar_types_and_limits_deep_paths() {
+        let mut tree = Tree::default();
+        tree.branches.insert(
+            (0..10_000).collect(),
+            vec![Value::Number(1.0), Value::Point([1.0, 2.0, 3.0])],
+        );
+        let lines = probe_lines(&tree);
+        assert_eq!(lines[0], "1 枝 / 2 個");
+        assert_eq!(lines[1], "{0;1;2;3;…} (10000 段) · 2 個");
+        assert!(lines[2].contains("数値"));
+        assert!(lines[3].contains("点"));
+        assert!(lines.iter().all(|line| line.len() < 256));
     }
 
     #[test]

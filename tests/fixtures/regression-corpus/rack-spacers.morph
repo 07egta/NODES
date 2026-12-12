@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "name": "rack-spacers",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "box",
+        "name": "box",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "width": 5,
+          "depth": 4,
+          "height": 3
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "grid_array3d",
+        "name": "grid_array3d",
+        "position": [
+          260,
+          0
+        ],
+        "params": {
+          "nx": 8,
+          "ny": 8,
+          "nz": 4,
+          "dx": 9,
+          "dy": 8,
+          "dz": 7
+        },
+        "inputs": {
+          "geometry": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "merge",
+        "name": "merge",
+        "position": [
+          520,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "mesh_volume",
+        "name": "mesh_volume",
+        "position": [
+          780,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "mesh": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "output",
+        "name": "output",
+        "position": [
+          0,
+          250
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 2
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 5
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}

@@ -218,6 +218,212 @@ fn viewport_hover_does_not_probe_until_stationary_and_drops_stale_result() {
     ));
 }
 
+// Named views contain only the existing camera inputs, not a screen-size-dependent
+// Camera, a rendered image, or any geometry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NamedCamera {
+    yaw: f64,
+    pitch: f64,
+    target: V3,
+    span: f64,
+    orthographic: bool,
+}
+
+impl NamedCamera {
+    fn capture(viewport: &Viewport) -> Self {
+        Self {
+            yaw: viewport.yaw,
+            pitch: viewport.pitch,
+            target: viewport.target,
+            span: viewport.span,
+            orthographic: viewport.orthographic,
+        }
+    }
+
+    fn valid(self) -> bool {
+        self.yaw.is_finite()
+            && self.pitch.is_finite()
+            && self.target.iter().all(|v| v.is_finite())
+            && (MIN_CAMERA_SPAN..=MAX_CAMERA_SPAN).contains(&self.span)
+    }
+
+    fn projection_name(self) -> &'static str {
+        if self.orthographic {
+            "正投影"
+        } else {
+            "透視投影"
+        }
+    }
+}
+
+const MAX_NAMED_VIEWS: usize = 64;
+const MAX_VIEW_NAME_CHARS: usize = 80;
+
+#[derive(Default)]
+struct NamedViews {
+    entries: Vec<(String, NamedCamera)>,
+    selected: Option<usize>,
+    input: String,
+    notice: Option<&'static str>,
+}
+
+impl NamedViews {
+    fn checked_name(&self, except: Option<usize>) -> Result<String, &'static str> {
+        let name = self.input.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_VIEW_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err("名前は1〜80文字で入力してください。");
+        }
+        if self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(i, (existing, _))| Some(i) != except && existing == name)
+        {
+            return Err("同じ名前のビューがあります。");
+        }
+        Ok(name.to_owned())
+    }
+
+    fn selected_index(&self) -> Result<usize, &'static str> {
+        self.selected
+            .filter(|&i| i < self.entries.len())
+            .ok_or("ビューを選択してください。")
+    }
+
+    fn register(&mut self, camera: NamedCamera) -> Result<(), &'static str> {
+        let name = self.checked_name(None)?;
+        if self.entries.len() >= MAX_NAMED_VIEWS {
+            return Err("ビューは64件まで登録できます。");
+        }
+        if !camera.valid() {
+            return Err("現在のカメラ状態を登録できません。");
+        }
+        self.selected = Some(self.entries.len());
+        self.entries.push((name, camera));
+        self.input.clear();
+        Ok(())
+    }
+
+    fn recall(&self) -> Option<NamedCamera> {
+        let camera = self.entries.get(self.selected_index().ok()?)?.1;
+        camera.valid().then_some(camera)
+    }
+
+    fn update(&mut self, camera: NamedCamera) -> Result<(), &'static str> {
+        let index = self.selected_index()?;
+        if !camera.valid() {
+            return Err("現在のカメラ状態を登録できません。");
+        }
+        self.entries[index].1 = camera;
+        Ok(())
+    }
+
+    fn rename(&mut self) -> Result<(), &'static str> {
+        let index = self.selected_index()?;
+        let name = self.checked_name(Some(index))?;
+        self.entries[index].0 = name;
+        self.input.clear();
+        Ok(())
+    }
+
+    fn delete(&mut self) -> Result<(), &'static str> {
+        let index = self.selected_index()?;
+        self.entries.remove(index);
+        // Do not silently select the next view after deleting this one.
+        self.selected = None;
+        Ok(())
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, current: NamedCamera) -> Option<NamedCamera> {
+        ui.label("開いている作品の一時ビューです。作品ファイルには保存されません。");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.input)
+                    .hint_text("ビュー名")
+                    .desired_width(110.0),
+            );
+            if ui.small_button("登録").clicked() {
+                self.notice = Some(match self.register(current) {
+                    Ok(()) => "ビューを登録しました。",
+                    Err(message) => message,
+                });
+            }
+        });
+
+        let label = match self.selected.and_then(|i| self.entries.get(i)) {
+            Some((name, camera)) => format!("{name}（{}）", camera.projection_name()),
+            None => String::from("ビューを選択"),
+        };
+        let before = self.selected;
+        egui::ComboBox::from_id_salt("named-camera-views")
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                for (i, (name, camera)) in self.entries.iter().enumerate() {
+                    ui.selectable_value(
+                        &mut self.selected,
+                        Some(i),
+                        format!("{name}（{}）", camera.projection_name()),
+                    );
+                }
+            });
+        if self.selected != before {
+            self.notice = None;
+        }
+
+        let mut recall = None;
+        let enabled = self.selected_index().is_ok();
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(enabled, egui::Button::new("呼び出し").small())
+                .clicked()
+            {
+                recall = self.recall();
+                self.notice = Some(if recall.is_some() {
+                    "ビューを呼び出しました。"
+                } else {
+                    "ビューを呼び出せませんでした。"
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("更新").small())
+                .on_hover_text("選択ビューを現在のカメラ状態で置き換えます")
+                .clicked()
+            {
+                self.notice = Some(match self.update(current) {
+                    Ok(()) => "ビューを更新しました。",
+                    Err(message) => message,
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("名前変更").small())
+                .on_hover_text("選択ビューの名前を入力欄の名前に変更します")
+                .clicked()
+            {
+                self.notice = Some(match self.rename() {
+                    Ok(()) => "ビュー名を変更しました。",
+                    Err(message) => message,
+                });
+            }
+            if ui
+                .add_enabled(enabled, egui::Button::new("削除").small())
+                .clicked()
+            {
+                self.notice = Some(match self.delete() {
+                    Ok(()) => "ビューを削除しました。",
+                    Err(message) => message,
+                });
+            }
+        });
+        if let Some(notice) = self.notice {
+            ui.label(notice);
+        }
+        recall
+    }
+}
+
 pub struct Viewport {
     pub wireframe: bool,
     pub show_grid: bool,
@@ -241,6 +447,7 @@ pub struct Viewport {
     pitch: f64,
     target: V3,
     span: f64,
+    named_views: NamedViews,
     last_size: Vec2,
     geometry_hash: Option<u64>,
     selection_hash: Option<u64>,
@@ -292,6 +499,7 @@ impl Default for Viewport {
             pitch: 0.48,
             target: [0.0; 3],
             span: 140.0,
+            named_views: NamedViews::default(),
             last_size: Vec2::new(700.0, 600.0),
             geometry_hash: None,
             selection_hash: None,
@@ -567,9 +775,13 @@ struct Camera {
 }
 
 impl Camera {
+    fn min_eye_distance(self) -> f64 {
+        self.distance * MIN_EYE_DISTANCE_FRACTION
+    }
+
     /// Distance from the eye to `p`, clamped to stay positive.
     fn eye_distance(self, p: V3) -> f64 {
-        (self.distance - self.depth(p)).max(self.distance * MIN_EYE_DISTANCE_FRACTION)
+        (self.distance - self.depth(p)).max(self.min_eye_distance())
     }
 
     /// Screen scale for `p`: 1 in parallel projection, larger when closer.
@@ -594,11 +806,21 @@ impl Camera {
         dot(sub(p, self.target), self.eye)
     }
 
-    /// Larger is nearer. Linear in screen space for both projections, which
-    /// the z-buffer needs (see raster.rs).
+    /// Larger is nearer. Reciprocal depth is linear in screen space in the
+    /// ordinary perspective region; the clamped region has constant scale.
+    /// Continue the key affinely there, rather than giving every near face
+    /// the same key and hiding a closer face behind the first submitted one.
     fn key(self, p: V3) -> f64 {
         if self.perspective {
-            1.0 / self.eye_distance(p)
+            let distance = self.distance - self.depth(p);
+            let minimum = self.min_eye_distance();
+            if distance < minimum {
+                // Match both value and slope at the clamp boundary. This is
+                // still the existing clamped projection, not a new clip plane.
+                (2.0 - distance / minimum) / minimum
+            } else {
+                1.0 / distance
+            }
         } else {
             self.depth(p)
         }
@@ -1362,6 +1584,26 @@ impl Viewport {
         self.projected = None;
     }
 
+    fn restore_named_camera(&mut self, camera: NamedCamera) {
+        if !camera.valid() {
+            return;
+        }
+        self.yaw = camera.yaw;
+        self.pitch = camera.pitch;
+        self.target = camera.target;
+        self.span = camera.span;
+        self.orthographic = camera.orthographic;
+        // An explicit recall wins over deferred framing and continuous orbit.
+        self.auto_rotate = false;
+        self.first_fit = false;
+        self.fit_requested = false;
+        self.projected = None;
+        self.hover.0 = None;
+        self.empty_box_press = None;
+        self.box_drag = None;
+        self.pending_box_selection = None;
+    }
+
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
         self.snap.controls(ui);
@@ -1444,6 +1686,15 @@ impl Viewport {
                 );
             }
         });
+        egui::CollapsingHeader::new("名前付きビュー")
+            .default_open(false)
+            .show(ui, |ui| {
+                let current = NamedCamera::capture(self);
+                if let Some(camera) = self.named_views.show(ui, current) {
+                    self.restore_named_camera(camera);
+                    ui.ctx().request_repaint();
+                }
+            });
         ui.horizontal_wrapped(|ui| {
             ui.label("ズーム速度");
             ui.add(
@@ -2420,12 +2671,10 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
         scene.reduced = true;
         return;
     }
-    let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
-    for p in mesh.vertices.iter().step_by(bound_stride) {
-        scene.include(*p);
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.vertices.len(), MAX_BOUND_SAMPLES) {
+        scene.include(mesh.vertices[index]);
     }
-    let stride = mesh.triangles.len().div_ceil(remaining).max(1);
-    if stride > 1 {
+    if mesh.triangles.len() > remaining {
         scene.reduced = true;
     }
 
@@ -2436,7 +2685,8 @@ fn add_mesh(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bool) {
     // Face storage grows with the faces that survive validation; nothing is
     // reserved for the sampled budget, which may be mostly rejected.
     let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
-    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.triangles.len(), remaining) {
+        let indices = &mesh.triangles[index];
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
             continue;
@@ -2553,12 +2803,10 @@ fn add_mesh_reference(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bo
         scene.reduced = true;
         return;
     }
-    let bound_stride = mesh.vertices.len().div_ceil(MAX_BOUND_SAMPLES).max(1);
-    for p in mesh.vertices.iter().step_by(bound_stride) {
-        scene.include(*p);
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.vertices.len(), MAX_BOUND_SAMPLES) {
+        scene.include(mesh.vertices[index]);
     }
-    let stride = mesh.triangles.len().div_ceil(remaining).max(1);
-    if stride > 1 {
+    if mesh.triangles.len() > remaining {
         scene.reduced = true;
     }
 
@@ -2566,7 +2814,8 @@ fn add_mesh_reference(scene: &mut Scene, mesh: &Mesh, node_id: u64, selected: bo
     // creases. Normals are only built when the source Arc changes.
     let mut normals: Vec<(V3, [u32; 3], [V3; 3])> = Vec::new();
     let mut adjacency = std::collections::HashMap::<u32, Vec<usize>>::new();
-    for indices in mesh.triangles.iter().step_by(stride).take(remaining) {
+    for index in nodes::mesh_gpu::preview::sample_indices(mesh.triangles.len(), remaining) {
+        let indices = &mesh.triangles[index];
         let Some(&a) = mesh.vertices.get(indices[0] as usize) else {
             scene.invalid += 1;
             continue;
@@ -4303,6 +4552,154 @@ mod rendering_tests {
     }
 
     #[test]
+    fn named_views_round_trip_independent_cameras_and_projections() {
+        let mut view = Viewport::default();
+        view.set_view("front");
+        view.target = [2.0, 3.0, 4.0];
+        view.span = 12.0;
+        let front = NamedCamera::capture(&view);
+        view.named_views.input = "正面".into();
+        view.named_views.register(front).unwrap();
+
+        view.set_view("iso");
+        view.orthographic = false;
+        view.target = [-20.0, 8.0, 3.0];
+        view.span = 80.0;
+        let iso = NamedCamera::capture(&view);
+        view.named_views.input = "斜め".into();
+        view.named_views.register(iso).unwrap();
+
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 400.0));
+        let expected = view.camera(rect).project([7.0, 1.0, 4.0]);
+        for (index, saved) in [front, iso].into_iter().enumerate() {
+            view.named_views.selected = Some(index);
+            let recalled = view.named_views.recall().unwrap();
+            view.auto_rotate = true;
+            view.first_fit = true;
+            view.fit_requested = true;
+            view.restore_named_camera(recalled);
+            assert_eq!(NamedCamera::capture(&view), saved);
+            assert_eq!(view.camera(rect).perspective, !saved.orthographic);
+            assert!(!view.auto_rotate && !view.first_fit && !view.fit_requested);
+            assert!(view.projected.is_none());
+        }
+        assert_eq!(view.camera(rect).project([7.0, 1.0, 4.0]), expected);
+        assert_eq!(view.named_views.entries.len(), 2);
+    }
+
+    #[test]
+    fn named_views_validate_names_update_rename_delete_transactionally() {
+        let mut views = NamedViews::default();
+        let camera = NamedCamera::capture(&Viewport::default());
+        for invalid in ["", "  ", "bad\nname"] {
+            views.input = invalid.into();
+            assert!(views.register(camera).is_err());
+        }
+        views.input = "a".repeat(MAX_VIEW_NAME_CHARS + 1);
+        assert!(views.register(camera).is_err());
+        views.input = "  正面  ".into();
+        views.register(camera).unwrap();
+        views.input = "正面".into();
+        assert!(views.register(camera).is_err());
+
+        let other = NamedCamera {
+            orthographic: false,
+            span: 20.0,
+            ..camera
+        };
+        views.input = "斜め".into();
+        views.register(other).unwrap();
+        views.input = "正面".into();
+        assert!(views.rename().is_err());
+        views.input = "作業用".into();
+        views.rename().unwrap();
+        assert_eq!(views.entries[1], (String::from("作業用"), other));
+        let invalid = NamedCamera {
+            span: f64::NAN,
+            ..camera
+        };
+        assert!(views.update(invalid).is_err());
+        assert_eq!(views.recall(), Some(other));
+
+        views.update(camera).unwrap();
+        assert_eq!(views.entries[0], (String::from("正面"), camera));
+        assert_eq!(views.recall(), Some(camera));
+        views.delete().unwrap();
+        assert_eq!(views.entries.len(), 1);
+        assert!(views.recall().is_none());
+        assert!(views.delete().is_err());
+        assert!(views.update(other).is_err());
+        assert!(views.rename().is_err());
+    }
+
+    #[test]
+    fn named_views_are_bounded_and_not_part_of_project_persistence() {
+        let mut view = Viewport::default();
+        let project = persistence::Project::new("test", nodes::model::Graph::default());
+        let bytes = serde_json::to_vec(&project).unwrap();
+        let camera = NamedCamera::capture(&view);
+        for index in 0..MAX_NAMED_VIEWS {
+            view.named_views.input = format!("ビュー{index}");
+            view.named_views.register(camera).unwrap();
+        }
+        view.named_views.input = "上限超過".into();
+        assert!(view.named_views.register(camera).is_err());
+        assert_eq!(view.named_views.entries.len(), MAX_NAMED_VIEWS);
+        // Evaluation clearing is not document replacement.
+        view.clear();
+        assert_eq!(view.named_views.entries.len(), MAX_NAMED_VIEWS);
+        assert_eq!(serde_json::to_vec(&project).unwrap(), bytes);
+        // App::perform and recovery replace the viewport with its default.
+        view = Viewport::default();
+        assert!(view.named_views.entries.is_empty());
+        assert!(view.named_views.recall().is_none());
+    }
+
+    #[test]
+    fn named_views_toolbar_register_recall_update_and_delete() {
+        let mut test = BedGridFixture::new();
+        test.click("名前付きビュー");
+        // Allow the collapsible body to finish its opening animation.
+        for _ in 0..20 {
+            test.frame(vec![]);
+        }
+        test.click("ビュー名");
+        test.frame(vec![egui::Event::Text("正面".into())]);
+        assert_eq!(test.viewport.named_views.input, "正面");
+        let first = NamedCamera::capture(&test.viewport);
+        test.click("登録");
+        assert_eq!(test.viewport.named_views.recall(), Some(first));
+
+        test.viewport.orthographic = false;
+        test.viewport.span = 80.0;
+        let second = NamedCamera::capture(&test.viewport);
+        test.click("ビュー名");
+        test.frame(vec![egui::Event::Text("詳細".into())]);
+        assert_eq!(test.viewport.named_views.input, "詳細");
+        test.click("登録");
+        assert_eq!(test.viewport.named_views.entries.len(), 2);
+        test.viewport.span = 40.0;
+        let updated = NamedCamera::capture(&test.viewport);
+        test.click("更新");
+        assert_eq!(test.viewport.named_views.recall(), Some(updated));
+        test.viewport.orthographic = true;
+        test.viewport.span = 300.0;
+        test.click("呼び出し");
+        assert_eq!(NamedCamera::capture(&test.viewport), updated);
+        assert_ne!(first, second);
+        assert_eq!(test.viewport.named_views.entries[0].1, first);
+        test.click("削除");
+        assert_eq!(test.viewport.named_views.entries.len(), 1);
+        assert!(test.viewport.named_views.recall().is_none());
+        assert_eq!(NamedCamera::capture(&test.viewport), updated);
+
+        test.click("ビューを選択");
+        test.click("正面（正投影）");
+        test.click("呼び出し");
+        assert_eq!(NamedCamera::capture(&test.viewport), first);
+    }
+
+    #[test]
     fn fitting_a_single_point_retains_a_useful_scale() {
         let point = [2.0, -3.0, 4.0];
         for orthographic in [true, false] {
@@ -4814,5 +5211,12 @@ mod scene_normals_tests {
 }
 
 #[cfg(test)]
+mod near_depth_tests;
+
+#[cfg(test)]
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
 mod grid_spacing_baseline_tests;
+
+#[cfg(test)]
+#[path = "viewport/frame_scaling_bench_tests.rs"]
+mod frame_scaling_bench_tests;

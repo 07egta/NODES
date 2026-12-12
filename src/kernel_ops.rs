@@ -806,27 +806,130 @@ fn frame(g: &CurveGeometry, t: f64) -> R<(P3, P3, P3)> {
     Ok((p, tangent, k))
 }
 
-/// How two curves meet: the end of `a` against the start of `b`. Returns the continuity level
-/// reached (0 = G0, 1 = G1, 2 = G2, -1 = apart), the gap (mm), the tangent angle (degrees) and
-/// the curvature difference (1/mm).
+// Continuity diagnostics use their own stable length and one-sided jets.
+// The frame used for constructing blends and matching curves is unchanged.
+fn continuity_norm(v: P3) -> f64 {
+    v[0].hypot(v[1]).hypot(v[2])
+}
+
+/// Convert a regular one-sided parameter jet to derivatives in oriented arc length.
+/// The initial affine rescaling makes the local speed one. A, B and C below
+/// are the first three derivatives of speed in that rescaled parameter.
+fn continuity_arc_jet(
+    g: &CurveGeometry,
+    t: f64,
+    order: usize,
+    side: crate::curve_geometry::KnotSide,
+    line_direction: Option<P3>,
+) -> R<Vec<P3>> {
+    if let Some(direction) = line_direction {
+        // Evaluate the point on the same side but do not obtain tangent
+        // direction by subtracting nearly coincident rounded derivatives.
+        let mut jet = vec![[0.; 3]; order + 1];
+        jet[0] = g.derivative_jet(t, 0, side)?[0];
+        jet[1] = scale(direction, 1. / continuity_norm(direction));
+        return Ok(jet);
+    }
+    let mut jet = g.derivative_jet(t, order, side)?;
+    let speed = continuity_norm(jet[1]);
+    if !(speed > 0. && speed.is_finite()) {
+        return Err("連続性を判定できません（接線の速さが 0 または非有限）。".into());
+    }
+    for (k, d) in jet.iter_mut().enumerate().skip(1) {
+        for _ in 0..k {
+            *d = d.map(|x| x / speed);
+        }
+    }
+    let tangent = jet[1];
+    let a = jet[2];
+    let ds = dot(tangent, a);
+    jet[2] = sub(a, scale(tangent, ds));
+    if order >= 3 {
+        let b = jet[3];
+        let dds = dot(a, a) + dot(tangent, b) - ds * ds;
+        let inv3 = 3. * ds * ds - dds;
+        jet[3] = add(sub(b, scale(a, 3. * ds)), scale(tangent, inv3));
+        if order >= 4 {
+            let c = jet[4];
+            let ddds = 3. * dot(a, b) + dot(tangent, c) - 3. * ds * dds;
+            let inv4 = -15. * ds * ds * ds + 10. * ds * dds - ddds;
+            jet[4] = add(
+                add(
+                    sub(c, scale(b, 6. * ds)),
+                    scale(a, 15. * ds * ds - 4. * dds),
+                ),
+                scale(tangent, inv4),
+            );
+        }
+    }
+    if jet.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("連続性の弧長微分が有限ではありません。".into());
+    }
+    Ok(jet)
+}
+
+/// Absolute residual and a symmetric, analysis-local relative/absolute tolerance.
+/// The 1e-4 floor is in the units of the compared derivative (mm^(1-order)).
+fn continuity_residual(a: P3, b: P3) -> R<(f64, bool)> {
+    let delta = continuity_norm(sub(a, b));
+    let magnitude = continuity_norm(a).max(continuity_norm(b));
+    if !(delta.is_finite() && magnitude.is_finite()) {
+        return Err("連続性の微分差が有限ではありません。".into());
+    }
+    Ok((delta, delta <= 1e-4 * (1. + magnitude)))
+}
+
+/// How two regular curves meet: the end of `a` against the start of `b`.
+/// Returns [grade (-1 = apart, 0..=4 = G0..G4), gap (mm), tangent angle (degrees),
+/// curvature-vector difference (1/mm)]. Higher orders compare oriented arc-length
+/// derivatives, not raw parameter derivatives. Unavailable or nonfinite required
+/// jets are errors, not zero derivatives or a guessed lower grade.
 pub fn continuity(a: &Curve, b: &Curve) -> R<[f64; 4]> {
+    use crate::curve_geometry::KnotSide;
+
     let (ga, gb) = (geometry(a)?, geometry(b)?);
-    let (pa, ta, ka) = frame(&ga, 1.)?;
-    let (pb, tb, kb_) = frame(&gb, 0.)?;
-    let gap = norm(sub(pa, pb));
-    let angle = dot(ta, tb).clamp(-1., 1.).acos().to_degrees();
-    let dk = norm(sub(ka, kb_));
-    // A continuity grade is intrinsic to the join, not its distance from the origin.
-    // Use the exact-modelling coincidence tolerance in model units.
-    let level = if gap > tol::ABS {
+    let line_a = ga.certified_regular_linear_direction(1., KnotSide::Left)?;
+    let line_b = gb.certified_regular_linear_direction(0., KnotSide::Right)?;
+    let ja = continuity_arc_jet(&ga, 1., 2, KnotSide::Left, line_a)?;
+    let jb = continuity_arc_jet(&gb, 0., 2, KnotSide::Right, line_b)?;
+    let gap = if line_a.is_some() && line_b.is_some() && ga.same_continuous_nurbs_join(&gb) {
+        // One mathematical point, even when separately recentered
+        // one-sided jets round its position differently.
+        0.
+    } else {
+        continuity_norm(sub(ja[0], jb[0]))
+    };
+    let angle = continuity_norm(cross(ja[1], jb[1]))
+        .atan2(dot(ja[1], jb[1]))
+        .to_degrees();
+    let (dk, g2) = continuity_residual(ja[2], jb[2])?;
+    if !(gap.is_finite() && angle.is_finite()) {
+        return Err("連続性の位置差または角度が有限ではありません。".into());
+    }
+
+    let mut level = if gap > tol::ABS {
         -1.
     } else if angle > 0.01 {
         0.
-    } else if dk > 1e-4 * (1. + norm(ka)) {
+    } else if !g2 {
         1.
     } else {
         2.
     };
+    if level == 2. && line_a.is_some() && line_b.is_some() {
+        // Both inward regular lines have zero higher arc-length derivatives.
+        level = 4.;
+    } else if level == 2. {
+        // Do not require a fourth derivative merely to prove a third-order break.
+        for order in 3..=4 {
+            let ja = continuity_arc_jet(&ga, 1., order, KnotSide::Left, line_a)?;
+            let jb = continuity_arc_jet(&gb, 0., order, KnotSide::Right, line_b)?;
+            if !continuity_residual(ja[order], jb[order])?.1 {
+                break;
+            }
+            level = order as f64;
+        }
+    }
     Ok([level, gap, angle, dk])
 }
 
