@@ -315,6 +315,44 @@ fn stale_state(
     worker_failed || result_revision != revision || pending_compute
 }
 
+/// Describes the adopted preview snapshot, not an unevaluated graph edit.
+/// A retained older scene is never reported as a current successful result.
+fn preview_result_label(
+    stale: bool,
+    worker_failed: bool,
+    evaluation: Option<&Evaluation>,
+    visible_nodes: &[(NodeId, bool)],
+) -> &'static str {
+    if worker_failed {
+        return "計算停止（前回の結果）";
+    }
+    if stale {
+        return if evaluation.is_some() {
+            "更新中（前回の結果）"
+        } else {
+            "更新中（未計算）"
+        };
+    }
+    let Some(evaluation) = evaluation else {
+        return "未計算";
+    };
+    let mut has_result = false;
+    let mut has_error = false;
+    for &(id, _) in visible_nodes {
+        match evaluation.outputs.get(&id) {
+            Some(Ok(tree)) => has_result |= tree.item_count() > 0,
+            Some(Err(_)) => has_error = true,
+            None => {}
+        }
+    }
+    match (has_result, has_error) {
+        (true, true) => "一部失敗",
+        (false, true) => "計算失敗",
+        (true, false) => "評価完了",
+        (false, false) => "出力なし",
+    }
+}
+
 pub struct NodesApp {
     project: Project,
     history: History,
@@ -3465,13 +3503,7 @@ impl NodesApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("3D プレビュー").strong().size(13.));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(theme::small(if self.stale() {
-                                    "更新中"
-                                } else {
-                                    "更新済み"
-                                }));
-                            });
+                            // Status is computed below, after the preview mode controls.
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
@@ -3511,6 +3543,18 @@ impl NodesApp {
                 // Read the mode after its controls so a completed snapshot uses
                 // the current selection/filter immediately.
                 let items = self.previews();
+                let result_label = preview_result_label(
+                    self.stale(),
+                    self.worker_failed,
+                    self.evaluation.as_ref(),
+                    self.preview_cache
+                        .as_ref()
+                        .map(|cache| cache.key.as_slice())
+                        .unwrap_or(&[]),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(theme::small(result_label));
+                });
                 // Rendering follows the last adopted result even while a newer
                 // revision is pending; interaction and picking stay on the
                 // latest revision only.
