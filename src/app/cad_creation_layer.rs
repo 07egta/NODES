@@ -32,9 +32,7 @@ impl CreationLayer {
     }
 
     pub(super) fn set(&mut self, project: &Project, path: &str) -> Result<(), String> {
-        if path != DEFAULT_CREATION_LAYER
-            && project.cad_scene.cad_layer_style(path).is_none()
-        {
+        if path != DEFAULT_CREATION_LAYER && project.cad_scene.cad_layer_style(path).is_none() {
             return Err("作成先の CAD レイヤーが見つかりません。".into());
         }
         let effective = project.cad_scene.cad_effective_layer_style(path);
@@ -93,8 +91,10 @@ mod tests {
     #[test]
     fn switching_destination_only_affects_new_objects_and_survives_round_trip() {
         let mut p = document();
-        p.cad_set_layer_style("A", CadLayerStyle::default()).unwrap();
-        p.cad_set_layer_style("B/子", CadLayerStyle::default()).unwrap();
+        p.cad_set_layer_style("A", CadLayerStyle::default())
+            .unwrap();
+        p.cad_set_layer_style("B/子", CadLayerStyle::default())
+            .unwrap();
         let graph = p.graph.clone();
         let mut target = CreationLayer::default();
         let first = insert(&mut target, &mut p, 1.0);
@@ -106,15 +106,24 @@ mod tests {
         assert_eq!(p.cad_scene.get(second).unwrap().metadata().layer, "A");
         assert_eq!(p.cad_scene.get(third).unwrap().metadata().layer, "B/子");
         assert_eq!(p.graph, graph);
-        let copy = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
+        let copy =
+            persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
         assert_eq!(copy, p);
-        assert_eq!(copy.cad_scene.get(third).unwrap().local_value(&|| false).unwrap(), Value::Point([3.0, 0.0, 0.0]));
+        assert_eq!(
+            copy.cad_scene
+                .get(third)
+                .unwrap()
+                .local_value(&|| false)
+                .unwrap(),
+            Value::Point([3.0, 0.0, 0.0])
+        );
     }
 
     #[test]
     fn deleted_destination_falls_back_to_default_without_moving_old_objects() {
         let mut p = document();
-        p.cad_set_layer_style("消去", CadLayerStyle::default()).unwrap();
+        p.cad_set_layer_style("消去", CadLayerStyle::default())
+            .unwrap();
         let mut target = CreationLayer::default();
         target.set(&p, "消去").unwrap();
         let previous = insert(&mut target, &mut p, 1.0);
@@ -131,21 +140,36 @@ mod tests {
     #[test]
     fn lock_and_hidden_changes_are_checked_at_commit_boundary() {
         let mut p = document();
-        p.cad_set_layer_style("親/子", CadLayerStyle::default()).unwrap();
+        p.cad_set_layer_style("親/子", CadLayerStyle::default())
+            .unwrap();
         let mut target = CreationLayer::default();
         target.set(&p, "親/子").unwrap();
         let mut style = CadLayerStyle::default();
         style.locked = true;
         p.cad_set_layer_style("親", style.clone()).unwrap();
         let locked = p.clone();
-        let result = target.insert(&mut p, &Value::Point([7.0; 3]), CadMetadata::default(), &|| false);
+        let result = target.insert(
+            &mut p,
+            &Value::Point([7.0; 3]),
+            CadMetadata::default(),
+            &|| false,
+        );
         assert!(result.unwrap_err().contains("ロック"));
         assert_eq!(p, locked);
         style.locked = false;
         style.visible = false;
         p.cad_set_layer_style("親", style).unwrap();
         let hidden = p.clone();
-        assert!(target.insert(&mut p, &Value::Point([7.0; 3]), CadMetadata::default(), &|| false).is_err());
+        assert!(
+            target
+                .insert(
+                    &mut p,
+                    &Value::Point([7.0; 3]),
+                    CadMetadata::default(),
+                    &|| false
+                )
+                .is_err()
+        );
         assert_eq!(p, hidden);
         p.cad_clear_layer_style("親").unwrap();
         let id = insert(&mut target, &mut p, 7.0);
@@ -156,7 +180,8 @@ mod tests {
     #[test]
     fn stale_target_after_layer_rename_rejects_old_path_and_uses_default() {
         let mut p = document();
-        p.cad_set_layer_style("旧/子", CadLayerStyle::default()).unwrap();
+        p.cad_set_layer_style("旧/子", CadLayerStyle::default())
+            .unwrap();
         let mut target = CreationLayer::default();
         target.set(&p, "旧/子").unwrap();
         p.cad_move_layer("旧", "新").unwrap();
@@ -172,7 +197,8 @@ mod tests {
         let mut target = CreationLayer::default();
         assert!(target.set(&p, "missing").is_err());
         assert_eq!(target.current(&p), DEFAULT_CREATION_LAYER);
-        p.cad_set_layer_style("作業", CadLayerStyle::default()).unwrap();
+        p.cad_set_layer_style("作業", CadLayerStyle::default())
+            .unwrap();
         target.set(&p, "作業").unwrap();
         target.reset();
         let id = insert(&mut target, &mut p, 4.0);
