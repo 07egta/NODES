@@ -8507,6 +8507,7 @@ mod checked_canvas_delete_tests {
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
+#[cfg(test)]
 #[path = "evaluation_cancel_recovery_tests.rs"]
 mod evaluation_cancel_recovery_tests;
 #[cfg(test)]
