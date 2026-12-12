@@ -7,9 +7,12 @@ mod config;
 mod files;
 #[path = "nodes_ai_connect/probe.rs"]
 mod probe;
+#[path = "nodes_ai_connect/recovery.rs"]
+mod recovery;
 
 use config::{Action, Client, Launch};
 use eframe::egui;
+use recovery::{Recovery, Status};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -50,7 +53,7 @@ struct Setup {
     approved: bool,
     trust_probe: bool,
     checking: Option<Receiver<Result<String, String>>>,
-    status: String,
+    status: Status,
 }
 
 impl Default for Setup {
@@ -93,6 +96,7 @@ impl Setup {
         self.plan = None;
         self.approved = false;
         self.trust_probe = false;
+        self.status.clear_recovery();
     }
 
     fn launch(&self) -> Launch {
@@ -140,7 +144,7 @@ impl Setup {
         self.invalidate();
         let launch = self.launch();
         if action == Action::Register && !probe::can_run(Path::new(&launch.executable)) {
-            self.status = "MCP サーバーの実行ファイルがありません。サーバーを別途ビルドし、実行ファイルを指定してください。nodes-cli は MCP サーバーではありません。".into();
+            self.status = Status::Recovery(Recovery::ServerExecutable);
             return;
         }
         match self
@@ -155,7 +159,7 @@ impl Setup {
                 };
                 self.plan = Some(plan);
             }
-            Err(e) => self.status = e,
+            Err(e) => self.status = Status::Recovery(Recovery::from_config(&e)),
         }
     }
 
@@ -170,11 +174,11 @@ impl Setup {
         match self.target() {
             Ok(current) if current == plan.path() => {}
             Ok(_) => {
-                self.status = "設定先が変化しました。再確認してください。".into();
+                self.status = Status::Recovery(Recovery::StaleConfig);
                 return;
             }
             Err(e) => {
-                self.status = e;
+                self.status = Status::Recovery(Recovery::from_config(&e));
                 return;
             }
         }
@@ -183,11 +187,12 @@ impl Setup {
                 Some(path) => format!(
                     "設定を変更しました。元の設定のバックアップ: {}\n接続はまだ未確認です。バックアップを共有・コミットしないでください。",
                     path.display()
-                ),
+                )
+                .into(),
                 None => "設定を新規作成しました。接続はまだ未確認です。".into(),
             },
             Ok(_) => "変更なし。".into(),
-            Err(e) => e,
+            Err(e) => Status::Recovery(Recovery::from_config(&e)),
         };
     }
 
@@ -212,7 +217,7 @@ impl Setup {
                 self.checking = Some(receiver);
                 self.status = "クライアント確認中。最大約 50 秒。".into();
             }
-            Err(e) => self.status = format!("確認を開始できません: {e}"),
+            Err(_) => self.status = Status::Recovery(Recovery::ProbeStart),
         }
     }
 
@@ -220,11 +225,11 @@ impl Setup {
         match self.checking.as_ref().map(Receiver::try_recv) {
             Some(Ok(result)) => {
                 self.checking = None;
-                self.status = result.unwrap_or_else(|e| e);
+                self.status = Status::from_probe_result(result);
             }
             Some(Err(TryRecvError::Disconnected)) => {
                 self.checking = None;
-                self.status = "確認プロセスが終了しました。".into();
+                self.status = Status::Recovery(Recovery::ProbeDisconnected);
             }
             Some(Err(TryRecvError::Empty)) => {
                 ctx.request_repaint_after(Duration::from_millis(100));
@@ -268,9 +273,7 @@ impl Setup {
             Ok(path) => {
                 ui.monospace(path.display().to_string());
             }
-            Err(e) => {
-                ui.label(e);
-            }
+            Err(e) => Recovery::from_config(&e).show(ui),
         }
         ui.label("別の設定スコープ、親フォルダーの .opencode、管理者ポリシーが優先される場合があります。クライアントを閉じ、同名の nodes が別設定にないことを確認してください。");
 
@@ -298,9 +301,7 @@ impl Setup {
                         .interactive(false),
                 );
             }
-            Err(e) => {
-                ui.label(e);
-            }
+            Err(e) => Recovery::from_config(&e).show(ui),
         }
 
         if let Ok(Some(command)) = config::powershell_add(self.client, &self.launch(), self.global)
@@ -345,9 +346,7 @@ impl Setup {
         ui.heading("4. クライアントで確認");
         if ui.button("実行ファイルを再検出").clicked() {
             self.detect();
-        }
-        if self.detected.is_empty() {
-            ui.label("クライアントが見つかりません。公式配布元から導入するか、絶対パスを指定してください。");
+            self.status.clear_recovery();
         }
         for path in &self.detected {
             if let Some(text) = path.to_str()
@@ -355,14 +354,18 @@ impl Setup {
             {
                 self.client_exe = text.into();
                 self.trust_probe = false;
+                self.status.clear_recovery();
             }
         }
         if ui.text_edit_singleline(&mut self.client_exe).changed() {
             self.trust_probe = false;
+            self.status.clear_recovery();
         }
         let runnable = probe::can_run(Path::new(&self.client_exe));
-        if !runnable {
-            ui.label("Windows の .cmd/.bat ラッパーは検出のみ。ターミナルで手動確認してください。");
+        if self.client == Client::Cursor {
+            Recovery::ManualClient.show(ui);
+        } else if !runnable {
+            Recovery::ClientExecutable.show(ui);
         }
         ui.checkbox(
             &mut self.trust_probe,
@@ -404,9 +407,55 @@ impl eframe::App for Setup {
                 if self.checking.is_some() {
                     ui.spinner();
                 }
-                ui.label(&self.status);
+                self.status.show(ui);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod recovery_integration_tests {
+    use super::*;
+
+    #[test]
+    fn missing_server_is_reported_before_config_changes() {
+        let mut setup = Setup {
+            server: String::new(),
+            ..Setup::default()
+        };
+        setup.preview(Action::Register);
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ServerExecutable)
+        ));
+        assert!(setup.plan.is_none());
+        assert!(!setup.approved);
+    }
+
+    #[test]
+    fn failed_or_disconnected_probe_replaces_the_pending_state() {
+        let mut setup = Setup::default();
+        let (sender, receiver) = mpsc::channel();
+        sender
+            .send(Err("起動失敗: FAKE_SECRET_123".into()))
+            .unwrap();
+        setup.checking = Some(receiver);
+        setup.poll_check(&egui::Context::default());
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ProbeStart)
+        ));
+        assert!(setup.checking.is_none());
+
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        setup.checking = Some(receiver);
+        setup.poll_check(&egui::Context::default());
+        assert!(matches!(
+            setup.status,
+            Status::Recovery(Recovery::ProbeDisconnected)
+        ));
+        assert!(setup.checking.is_none());
     }
 }
 
