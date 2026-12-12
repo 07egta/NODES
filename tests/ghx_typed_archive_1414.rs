@@ -81,7 +81,7 @@ fn malformed_or_unrepresentable_types_are_refused_not_coerced() {
         let xml = with_default(attributes, value);
         let report = ghx::inspect(xml.as_bytes()).unwrap();
         assert_eq!(report.source_xml, xml);
-        let error = ghx::convert(xml.as_bytes()).err().expect("must refuse");
+        let error = ghx::convert(xml.as_bytes()).expect_err("must refuse");
         assert!(error.contains(expected), "{attributes}: {error}");
     }
 }
