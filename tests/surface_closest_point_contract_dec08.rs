@@ -68,18 +68,16 @@ fn outputs(kind: K, surface: &Tree, points: &Tree) -> Vec<(OutputPort, Tree)> {
     out
 }
 
-fn item(
-    out: &[(OutputPort, Tree)],
-    path: &[u32],
-    index: usize,
-) -> ([f64; 3], [f64; 3], f64) {
+fn item(out: &[(OutputPort, Tree)], path: &[u32], index: usize) -> ([f64; 3], [f64; 3], f64) {
     let Value::Point(p) = &out[0].1.branches.get(path).unwrap()[index] else {
         panic!("Point output must contain points");
     };
     let Value::Point(uv) = &out[1].1.branches.get(path).unwrap()[index] else {
         panic!("UV output must contain points");
     };
-    let d = out[2].1.branches.get(path).unwrap()[index].number().unwrap();
+    let d = out[2].1.branches.get(path).unwrap()[index]
+        .number()
+        .unwrap();
     assert!(p.iter().all(|x| x.is_finite()));
     assert!((0. ..=1.).contains(&uv[0]));
     assert!((0. ..=1.).contains(&uv[1]));
@@ -88,13 +86,7 @@ fn item(
     (*p, *uv, d)
 }
 
-fn check_locus(
-    surface: &Surface,
-    query: [f64; 3],
-    p: [f64; 3],
-    uv: [f64; 3],
-    distance: f64,
-) {
+fn check_locus(surface: &Surface, query: [f64; 3], p: [f64; 3], uv: [f64; 3], distance: f64) {
     // A consistency check only; the independent geometric oracles are below.
     point_close(surface.evaluate(uv[0], uv[1]).unwrap().point, p, 1e-10);
     close(
@@ -250,18 +242,9 @@ fn sparse_paths_empty_inputs_invalid_input_and_cancel() {
             assert!(tree.branches[&vec![9]].is_empty());
             assert_eq!(tree.branches[&vec![11]].len(), 1);
         }
-        assert_eq!(
-            item(&out, &[2, 7], 0),
-            ([2., 1., 0.], [0.75, 0.75, 0.], 3.)
-        );
-        assert_eq!(
-            item(&out, &[2, 7], 1),
-            ([0., 0., 0.], [0.5, 0.5, 0.], 5.)
-        );
-        assert_eq!(
-            item(&out, &[11], 0),
-            ([4., 0., 0.], [1., 0.5, 0.], 2.)
-        );
+        assert_eq!(item(&out, &[2, 7], 0), ([2., 1., 0.], [0.75, 0.75, 0.], 3.));
+        assert_eq!(item(&out, &[2, 7], 1), ([0., 0., 0.], [0.5, 0.5, 0.], 5.));
+        assert_eq!(item(&out, &[11], 0), ([4., 0., 0.], [1., 0.5, 0.], 2.));
 
         for empty_inputs in [
             [input.clone(), Tree::default()],
