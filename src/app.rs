@@ -422,6 +422,7 @@ impl NodesApp {
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
+        theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
@@ -4863,7 +4864,16 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match self.tutorial.show(ctx, &self.project.graph) {
+        let tutorial_evaluation =
+            if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+        match self
+            .tutorial
+            .show(ctx, &self.project.graph, tutorial_evaluation)
+        {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
