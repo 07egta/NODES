@@ -189,3 +189,39 @@ fn hostile_loops_and_specs_are_refused() {
         let _ = fill_general(1, &mut s, &spec(&[]));
     }
 }
+
+#[test]
+fn three_four_five_and_seven_sided_planes_keep_their_boundary_and_curvature() {
+    for sides in [3usize, 4, 5, 7] {
+        let vertices: Vec<_> = (0..sides).map(|k| radial(TAU * k as f64 / sides as f64) * 10.0).collect();
+        // Analytic oracle: every point lies on z=0, the normal is Z, and the curvature is zero.
+        let mut sample = |k: usize, ts: &[f64]| -> Result<Vec<Station>, String> {
+            let (Some(&a), Some(&b)) = (vertices.get(k), vertices.get((k + 1) % sides)) else { return Err("no side".into()) };
+            let tangent = (b - a).normalized().ok_or("no tangent")?;
+            let across = Across { leave: Vec3::Z.cross(tangent), normal: Vec3::Z, bend: Some(Vec3::ZERO) };
+            Ok(ts.iter().map(|&t| Station { p: a.lerp(b, t), up: Vec3::Z, across: Some(across), corner: t == 0.0, clash: false }).collect())
+        };
+        let f = fill_general(sides, &mut sample, &spec(&[Vec3::ZERO])).unwrap();
+        assert!(f.deviation <= TOL && f.point_deviation <= TOL, "{sides}: {f:?}");
+        assert!(f.normal_deviation <= ANGLE && f.curvature_mismatch < 1e-6, "{sides}: {f:?}");
+        for u in 0..=8 {
+            for v in 0..=8 {
+                assert!(at(&f.surface, u as f64 / 8.0, v as f64 / 8.0).z.abs() < 1e-8);
+            }
+        }
+    }
+}
+
+#[test]
+fn final_point_check_does_not_reuse_the_pre_deformation_gap() {
+    let plane = |z: f64| {
+        let points = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::X + Vec3::Y].map(|p| p + Vec3::Z * z);
+        NurbsSurface::new([1, 1], [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]], &points, &[1.0; 4]).unwrap()
+    };
+    let point = [Vec3::new(0.5, 0.5, 0.0)];
+    let spec = spec(&point);
+    let uv = [[0.5, 0.5]];
+    assert!(check_final_points(&plane(0.0), &uv, &spec).unwrap() < TOL);
+    assert!(check_final_points(&plane(0.25), &uv, &spec).is_err());
+    assert!(check_final_points(&plane(0.0), &[], &spec).is_err());
+}
