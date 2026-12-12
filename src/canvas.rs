@@ -668,13 +668,15 @@ impl GraphCanvas {
     }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
+        // The nearest grid point can lie outside the persisted coordinate
+        // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
+        let limit = (1e6 / GRID).floor() * GRID;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
-                m.position = [
-                    ui_polish::snap(m.position[0], GRID),
-                    ui_polish::snap(m.position[1], GRID),
-                ];
+                m.position = m
+                    .position
+                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
             }
         }
     }
@@ -855,23 +857,7 @@ impl GraphCanvas {
     }
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {
-        if axis > 1 || self.selected.len() < 2 {
-            return;
-        }
-        let target = p
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| n.position[axis])
-            .reduce(f32::min);
-        if let Some(target) = target {
-            for node in &mut p.graph.nodes {
-                if self.selected.contains(&node.id) {
-                    node.position[axis] = target;
-                }
-            }
-        }
+        self.align_selected_edge(p, axis, 0);
     }
 
     /// Align the selected cards by `edge` (0 = left/top, 1 = centre, 2 = right/bottom) on `axis`
@@ -880,78 +866,103 @@ impl GraphCanvas {
         if axis > 1 || edge > 2 || self.selected.len() < 2 {
             return;
         }
-        let size_of = |n: &Node| {
+        // Scan the actual nodes, not repeated linear Graph::node lookups.
+        // A stale selected ID has no influence on the target.
+        let shift = |n: &Node| {
             let size = node_size(n);
-            if axis == 0 { size.x } else { size.y }
+            let extent = if axis == 0 { size.x } else { size.y };
+            f64::from(extent) * f64::from(edge) / 2.
         };
-        let cards: Vec<(NodeId, f32)> = p
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| (n.id, size_of(n)))
-            .collect();
-        if cards.len() < 2 {
+        let mut count = 0;
+        let mut min_anchor = f64::INFINITY;
+        let mut max_anchor = f64::NEG_INFINITY;
+        let mut sum = 0.;
+        let mut min_shift = f64::INFINITY;
+        let mut max_shift = f64::NEG_INFINITY;
+        for node in &p.graph.nodes {
+            if !self.selected.contains(&node.id) {
+                continue;
+            }
+            let offset = shift(node);
+            let anchor = f64::from(node.position[axis]) + offset;
+            if !anchor.is_finite() {
+                return;
+            }
+            count += 1;
+            min_anchor = min_anchor.min(anchor);
+            max_anchor = max_anchor.max(anchor);
+            sum += anchor;
+            min_shift = min_shift.min(offset);
+            max_shift = max_shift.max(offset);
+        }
+        if count < 2 {
             return;
         }
-        let at = |p: &Project, id: NodeId| p.graph.node(id).map_or(0., |n| n.position[axis]);
         let target = match edge {
-            0 => cards
-                .iter()
-                .map(|c| at(p, c.0))
-                .fold(f32::INFINITY, f32::min),
-            2 => cards
-                .iter()
-                .map(|c| at(p, c.0) + c.1)
-                .fold(f32::NEG_INFINITY, f32::max),
-            _ => cards.iter().map(|c| at(p, c.0) + c.1 / 2.).sum::<f32>() / cards.len() as f32,
+            0 => min_anchor,
+            2 => max_anchor,
+            _ => sum / f64::from(count),
         };
-        if !target.is_finite() {
-            return;
-        }
-        for (id, size) in cards {
-            let shift = match edge {
-                0 => 0.,
-                2 => size,
-                _ => size / 2.,
-            };
-            if let Some(node) = p.graph.node_mut(id) {
-                node.position[axis] = (target - shift).clamp(-1e6, 1e6);
+        // Clamp the shared anchor once. Clamping each card independently can
+        // break alignment for different-sized cards near the coordinate limit.
+        let target = target.clamp(-1e6 + max_shift, 1e6 + min_shift);
+        for node in &mut p.graph.nodes {
+            if self.selected.contains(&node.id) {
+                node.position[axis] = (target - shift(node)) as f32;
             }
         }
     }
 
     /// Equalize the gaps between selected card bounds, rather than their centers.
     pub fn distribute_selected(&self, p: &mut Project, axis: usize) {
-        if axis > 1 {
+        if axis > 1 || self.selected.len() < 3 {
             return;
         }
+        // Indices remain valid throughout this position-only edit. Keep IDs
+        // for stable tie-breaking independent of the graph's storage order.
         let mut cards: Vec<_> = p
             .graph
             .nodes
             .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| {
+            .enumerate()
+            .filter(|(_, n)| self.selected.contains(&n.id))
+            .map(|(index, n)| {
+                let size = node_size(n);
                 (
+                    index,
                     n.id,
-                    n.position[axis],
-                    if axis == 0 { node_size(n).x } else { height(n) },
+                    f64::from(n.position[axis]),
+                    f64::from(if axis == 0 { size.x } else { size.y }),
                 )
             })
             .collect();
-        if cards.len() < 3 {
+        if cards.len() < 3 || cards.iter().any(|c| !c.2.is_finite()) {
             return;
         }
-        cards.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        let start = cards[0].1;
-        let last = cards[cards.len() - 1];
-        let extent: f32 = cards.iter().map(|c| c.2).sum();
-        let gap = ((last.1 + last.2 - start - extent) / (cards.len() - 1) as f32).max(0.);
-        let mut at = start;
-        for (id, _, size) in cards {
-            if let Some(node) = p.graph.node_mut(id) {
-                node.position[axis] = at.clamp(-1e6, 1e6);
-            }
+        cards.sort_unstable_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+        let start = cards[0].2;
+        // The last card by leading edge need not have the furthest trailing edge.
+        let end = cards
+            .iter()
+            .map(|c| c.2 + c.3)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let extent: f64 = cards.iter().map(|c| c.3).sum();
+        let last_size = cards[cards.len() - 1].3;
+        let min_span = extent - last_size;
+        // An impossible non-overlapping layout must not collapse cards onto
+        // the storage limit. Leave the entire selection untouched instead.
+        if min_span > 2e6 {
+            return;
+        }
+        let intervals = (cards.len() - 1) as f64;
+        let max_gap = (2e6 - min_span) / intervals;
+        let gap = ((end - start - extent) / intervals).clamp(0., max_gap);
+        // Shift the layout as a whole into the valid origin range, preserving
+        // its gaps. Use f64 for the cumulative arithmetic on large selections.
+        let span = min_span + gap * intervals;
+        let mut at = start.clamp(-1e6, (1e6 - span).max(-1e6));
+        for (index, _, _, size) in cards {
+            p.graph.nodes[index].position[axis] = at.clamp(-1e6, 1e6) as f32;
             at += size + gap;
         }
     }
@@ -3408,6 +3419,10 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 #[path = "canvas_perf.rs"]
 mod perf;
+
+#[cfg(test)]
+#[path = "canvas_layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
