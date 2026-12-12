@@ -129,7 +129,7 @@ impl FileTask {
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm / .3mf",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .ply",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -1359,7 +1359,13 @@ mod directory_listing_tests {
                 Some(NodeKind::ExactStepImport)
             );
         }
-        for name in ["model.STL", "model.OBJ", "model.3mf", "model.3dm"] {
+        for name in [
+            "model.STL",
+            "model.OBJ",
+            "model.3mf",
+            "model.3dm",
+            "model.PLY",
+        ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
             assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));
