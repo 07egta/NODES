@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod observation;
+
 const MAX_PORTS: usize = 65_536;
 const MAX_BINDINGS: usize = 262_144;
 const MAX_THREADS: usize = 8;
@@ -602,6 +604,12 @@ impl RunState {
                 .get(&result.endpoint)
                 .filter(|entry| result.key.cacheable && same_value(&entry.value, &result.value))
             {
+                // Preserve both the semantic revision and its immutable payload.
+                // Otherwise an unchanged lane allocates a second equal Tree
+                // while downstream cache entries may still retain the old Arc.
+                if let (Ok(previous), Ok(next)) = (&entry.value, &mut result.value) {
+                    *next = Arc::clone(previous);
+                }
                 entry.revision
             } else {
                 self.revision = self
