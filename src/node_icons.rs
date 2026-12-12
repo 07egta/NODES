@@ -3044,6 +3044,16 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::MeshMinThickness,
+        &[
+            Part::Line(&[[0.1, 0.3], [0.9, 0.3]]),
+            Part::Line(&[[0.1, 0.46], [0.9, 0.46]]),
+            Part::Line(&[[0.5, 0.3], [0.5, 0.46]]),
+            Part::Dot([0.5, 0.38]),
+            Part::Line(&[[0.1, 0.7], [0.9, 0.7]]),
+        ],
+    ),
+    (
         NodeKind::MeshTopologyStats,
         &[
             Part::Line(&[[0.12, 0.78], [0.5, 0.14], [0.88, 0.78], [0.12, 0.78]]),
