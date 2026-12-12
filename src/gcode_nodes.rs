@@ -1253,9 +1253,7 @@ pub fn write_job(
     path: &std::path::Path,
     job: &GcodeJob,
 ) -> Result<crate::gcode_job::Stats, String> {
-    use std::io::Write;
-    let (text, stats) = job.render(&|| false)?;
-    persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
+    let (stats, _) = crate::gcode_verify::write_verified(path, job, &|| false)?;
     Ok(stats)
 }
 
