@@ -2351,6 +2351,20 @@ pub(crate) fn off_plane(body: &Body, plane: &solidcraft_geom::Plane, positive: b
         if !taken.iter().all(|f| lies(f)) {
             return None;
         }
+        // Edges in the plane go along with the faces (seams across a curved side, #2077), and
+        // corners on them: whatever is near enough to be taken for in the plane must be in it.
+        let near = |p: mt::Point3| (n.dot(from_p3(p)) - d).abs() < tol * 10.0;
+        let off = |p: mt::Point3| near(p) && (n.dot(from_p3(p)) - d).abs() >= exact;
+        let skewed = |e: &mt::Edge| {
+            use mt::{BoundedCurve, ParametricCurve};
+            let c = e.curve();
+            let (t0, t1) = c.range_tuple();
+            let at: Vec<mt::Point3> = [0.25, 0.5, 0.75].iter().map(|k| c.subs(t0 + (t1 - t0) * k)).collect();
+            near(e.absolute_front().point()) && near(e.absolute_back().point()) && at.iter().all(|p| near(*p)) && at.iter().any(|p| off(*p))
+        };
+        if body.solid.vertex_iter().any(|v| off(v.point())) || body.solid.edge_iter().any(|e| skewed(&e)) {
+            return None;
+        }
         // Along -keep: inwards for a face facing the kept side, outwards for one facing away.
         let shift = if n.dot(keep) > 0.0 { -delta } else { delta };
         let cur = out.as_ref().unwrap_or(body);

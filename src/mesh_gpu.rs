@@ -6,6 +6,8 @@ use crate::engine::cancelled;
 use crate::mesh_tools::{Stop, raw_check, tick};
 use crate::model::Mesh;
 
+pub mod preview;
+
 const BLOCK: usize = 4096;
 const MISSING: u32 = u32::MAX;
 
