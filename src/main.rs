@@ -3,6 +3,8 @@ mod app;
 mod cad_multi_properties;
 mod cage_edit;
 mod canvas;
+#[cfg(test)]
+mod canvas_interaction_bench;
 mod command_palette;
 mod control_panel;
 mod data_view;
@@ -40,6 +42,22 @@ fn main() -> eframe::Result<()> {
     let process_entry = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let command = args.first().and_then(|arg| arg.to_str());
+    if command == Some("--version") {
+        use std::io::Write;
+
+        if args.len() != 1 {
+            eprintln!("Usage: NODES --version");
+            std::process::exit(2);
+        }
+        let report = serde_json::json!({
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "release_channel": null,
+        });
+        if writeln!(std::io::stdout().lock(), "{report}").is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if command == Some("--node-catalog") {
         match serde_json::to_string_pretty(&nodes::graph_api::catalog()) {
             Ok(json) => println!("{json}"),
