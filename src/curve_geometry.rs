@@ -1792,6 +1792,29 @@ impl CurveGeometry {
         }
         let mut ts = self.breaks();
         ts.extend((0..=128).map(|i| i as f64 / 128.));
+        let mut clustered = false;
+        if let Some(curve) = self.clamped_quadratic_basis() {
+            let [lo, hi] = curve.domain();
+            let [start, end] = self.interval;
+            if start.min(end) == lo && start.max(end) == hi {
+                // Small end weights can compress millimetres of geometry
+                // into a fraction of the first or last uniform sample.
+                let ends = if start < end {
+                    [curve.h[0][3], curve.h[2][3]]
+                } else {
+                    [curve.h[2][3], curve.h[0][3]]
+                };
+                for (side, weight) in ends.into_iter().enumerate() {
+                    if weight < 1. / 128. {
+                        clustered = true;
+                        ts.extend((8..=52).map(|power| {
+                            let offset = 2.0_f64.powi(-power);
+                            if side == 0 { offset } else { 1. - offset }
+                        }));
+                    }
+                }
+            }
+        }
         ts.sort_by(f64::total_cmp);
         ts.dedup();
         let dist = |t| -> R<f64> { Ok(norm(sub(self.point(t)?, p))) };
@@ -1816,10 +1839,14 @@ impl CurveGeometry {
             // lies just inside the first/last sample interval. Refine that
             // one-sided bracket while retaining the exact endpoint candidate.
             let (mut a, mut b) = (ts[left], ts[right]);
-            for _ in 0..36 {
+            let iterations = if clustered { 56 } else { 36 };
+            for _ in 0..iterations {
                 stopped(cancel)?;
                 let x = a + (b - a) / 3.;
                 let y = b - (b - a) / 3.;
+                if clustered && !(a < x && x < y && y < b) {
+                    break;
+                }
                 if dist(x)? < dist(y)? {
                     b = y;
                 } else {
@@ -1827,9 +1854,14 @@ impl CurveGeometry {
                 }
             }
             let t = (a + b) / 2.;
-            let d = dist(t)?;
-            if d < best.1 {
-                best = (t, d);
+            let candidates = [t, t.next_down(), t.next_up()];
+            for probe in candidates.into_iter().take(if clustered { 3 } else { 1 }) {
+                if (ts[left]..=ts[right]).contains(&probe) {
+                    let d = dist(probe)?;
+                    if d < best.1 {
+                        best = (probe, d);
+                    }
+                }
             }
         }
         Ok(best.0)
@@ -2110,6 +2142,39 @@ fn try_arc_inverse(
 }
 
 #[cfg(test)]
+mod closest_parameter_tests {
+    use super::*;
+
+    #[test]
+    fn closest_parameter_resolves_the_endpoint_layer_of_a_weighted_quadratic() {
+        for (weight, reverse_tolerance) in [(1.0, 1.0e-7), (1.0e-9, 1.0e-5), (1.0e-12, 1.0e-3)] {
+            let t = weight / 4.0_f64;
+            let a = weight * (1.0 - t).powi(2);
+            let b = 2.0 * (1.0 - t) * t;
+            let c = t * t;
+            let target = [
+                (12.0 * b + 24.0 * c) / (a + b + c),
+                5.0 * b / (a + b + c),
+                0.0,
+            ];
+            let basis = NurbsCurve::new(
+                2,
+                vec![[0.0, 0.0, 0.0], [12.0, 5.0, 0.0], [24.0, 0.0, 0.0]],
+                vec![weight, 1.0, 1.0],
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            )
+            .unwrap();
+            let forward = CurveGeometry::nurbs(basis);
+            let reversed = forward.reversed();
+            for (curve, tolerance) in [(forward, 1.0e-7), (reversed, reverse_tolerance)] {
+                let t = curve.closest_parameter(target, &|| false).unwrap();
+                let error = norm(sub(curve.point(t).unwrap(), target));
+                assert!(error < tolerance, "weight={weight}, t={t}, error={error}");
+            }
+        }
+    }
+}
+
 mod line_clock_point_tests {
     use super::*;
 
