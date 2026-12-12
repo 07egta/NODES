@@ -2,7 +2,12 @@
 //!
 //! Independent Gauss–Legendre implementation for the SMLib mass-integrator
 //! migration effort. No upstream source or Numerical Recipes code is copied.
-//! This is not a certified error bound, nor does it integrate trimmed faces or solids.
+//! The untrimmed integrator is not a certified error bound. The opt-in trimmed
+//! path integrates explicit polygonal UV domains and oriented face moments,
+//! but does not certify a B-rep shell.
+
+mod trimmed;
+pub use trimmed::{TrimmedSurfaceMass, trimmed_surface_mass};
 
 use crate::Vec3;
 use crate::bspline::{HPoint, MAX_SPLINE_DEGREE, NurbsSurface, Side, SplineError, SplineResult, find_span, local_basis_array};

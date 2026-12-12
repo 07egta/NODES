@@ -13,26 +13,61 @@ pub fn double_projection<S>(
 where
     S: ParametricSurface3D + SearchNearestParameter<D2, Point = Point3>,
 {
+    // Reject invalid seeds before asking a surface's parameter solver to handle them.
+    let finite_point = |p: Point3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
+    let finite_vector = |v: Vector3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+    let finite_uv = |uv: (f64, f64)| uv.0.is_finite() && uv.1.is_finite();
+    if !finite_point(point)
+        || !finite_vector(normal)
+        || hint0.is_some_and(|uv| !finite_uv(uv))
+        || hint1.is_some_and(|uv| !finite_uv(uv))
+    {
+        return None;
+    }
     #[cfg(all(test, debug_assertions))]
     let mut log = Vec::new();
     let mut uv0 = surface0.search_nearest_parameter(point, hint0, 10)?;
     let mut uv1 = surface1.search_nearest_parameter(point, hint1, 10)?;
+    if !finite_uv(uv0) || !finite_uv(uv1) {
+        return None;
+    }
     for _ in 0..trials {
         #[cfg(all(test, debug_assertions))]
         log.push((point, uv0, uv1));
         uv0 = surface0.search_nearest_parameter(point, Some(uv0), 10)?;
+        if !finite_uv(uv0) {
+            return None;
+        }
         let pt0 = surface0.subs(uv0.0, uv0.1);
         uv1 = surface1.search_nearest_parameter(point, Some(uv1), 10)?;
+        if !finite_uv(uv1) {
+            return None;
+        }
         let pt1 = surface1.subs(uv1.0, uv1.1);
+        if !finite_point(pt0) || !finite_point(pt1) {
+            return None;
+        }
         if point.near(&pt0) && point.near(&pt1) && pt0.near(&pt1) {
             return Some((point, Point2::from(uv0), Point2::from(uv1)));
         } else {
             let n0 = surface0.normal(uv0.0, uv0.1);
             let n1 = surface1.normal(uv1.0, uv1.1);
+            if !finite_vector(n0) || !finite_vector(n1) {
+                return None;
+            }
             let mat = Matrix3::from_cols(n0, n1, normal).transpose();
             let inv = mat.invert()?;
-            let pt = inv * Vector3::new(pt0.dot(n0), pt1.dot(n1), point.dot(normal));
-            point = Point3::from_vec(pt);
+            // Solve for a displacement in the current point's frame, not an absolute
+            // world-space position. The third equation preserves the cutting plane.
+            // This avoids multiplying and cancelling huge translated coordinates.
+            let delta = inv * Vector3::new((pt0 - point).dot(n0), (pt1 - point).dot(n1), 0.0);
+            if !finite_vector(delta) {
+                return None;
+            }
+            point = point + delta;
+            if !finite_point(point) {
+                return None;
+            }
         }
     }
     #[cfg(all(test, debug_assertions))]
@@ -303,9 +338,8 @@ where
     ) -> Option<f64> {
         let t = self
             .leader()
-            .search_nearest_parameter(point, hint, trials)
-            .unwrap();
-        let pt = self.subs(t);
+            .search_nearest_parameter(point, hint, trials)?;
+        let pt = self.search_triple(t)?.0;
         match pt.near(&point) {
             true => Some(t),
             false => None,

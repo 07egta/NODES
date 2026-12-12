@@ -34,6 +34,10 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod release_info;
+
+#[cfg(test)]
+mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
@@ -381,6 +385,8 @@ pub struct NodesApp {
     last_added_kind: Option<NodeKind>,
     /// Highlighted row of the search popup (↑ ↓ move it, Enter adds it).
     palette_cursor: usize,
+    /// Selected compatible input when a wire is dropped (Alt + ←/→ to switch).
+    palette_wire_port: usize,
     /// ショートカット一覧 window (?).
     shortcuts_open: bool,
     /// Selected theme (saved in the settings file).
@@ -551,6 +557,7 @@ impl NodesApp {
             recent,
             last_added_kind: None,
             palette_cursor: 0,
+            palette_wire_port: 0,
             shortcuts_open: false,
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
@@ -1197,6 +1204,9 @@ impl NodesApp {
     fn add_node(&mut self, kind: NodeKind, position: Option<[f32; 2]>) {
         // A wire dropped on the canvas takes precedence over the selection.
         let wire = self.wire_source.take();
+        // Avoid cloning a graph of thousands of nodes just to insert one wire.
+        // Graph::connect validates before mutation; a failed new node can be removed.
+        let wire_next_id = self.project.graph.next_id;
         let selected = self.canvas.selected.iter().next_back().copied();
         let at = position.unwrap_or_else(|| {
             selected
@@ -1208,11 +1218,17 @@ impl NodesApp {
             Ok(id) => {
                 if let Some(source) = wire {
                     let output = ui_polish::wire_output_type(&self.project.graph, source);
-                    match output.and_then(|t| ui_polish::first_compatible_input(kind, t)) {
+                    let chosen_port = output.and_then(|t| {
+                        ui_polish::compatible_inputs(kind, t)
+                            .get(self.palette_wire_port)
+                            .map(|input| input.key)
+                    });
+                    match chosen_port {
                         Some(key) => {
                             if let Err(e) = self.project.graph.connect(source, id, key) {
                                 // Keep a wire-drop operation transactional: never leave a half-added node.
                                 self.project.graph.remove(id);
+                                self.project.graph.next_id = wire_next_id;
                                 self.notify(e, true);
                                 self.palette_open = false;
                                 return;
@@ -1220,6 +1236,7 @@ impl NodesApp {
                         }
                         None => {
                             self.project.graph.remove(id);
+                            self.project.graph.next_id = wire_next_id;
                             self.notify(
                                 "接続できる入力がありません。別のノードを選んでください。",
                                 true,
@@ -1579,6 +1596,7 @@ impl NodesApp {
         self.palette_query.clear();
         self.palette_ime = false;
         self.palette_cursor = 0;
+        self.palette_wire_port = 0;
     }
     fn toggle_favorite(&mut self, kind: NodeKind) {
         if !self.favorites.remove(&kind) {
@@ -2297,6 +2315,8 @@ impl NodesApp {
                                 self.shortcuts_open = true;
                                 ui.close();
                             }
+                            ui.separator();
+                            release_info::show(ui);
                         });
                         ui.separator();
                         if melt::tool_button(
@@ -3346,6 +3366,28 @@ impl NodesApp {
                             {
                                 self.fit_preview();
                             }
+                            let current = interactions_are_current(self.stale());
+                            self.viewport.selected_camera_controls(
+                                ui,
+                                &self.canvas.selected,
+                                current,
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button("表示切替")
+                                .on_hover_text("シェーディングと従来のワイヤー表示を切り替えます")
+                                .clicked()
+                            {
+                                self.viewport.wireframe = !self.viewport.wireframe;
+                            }
+                            let current = if self.viewport.wireframe {
+                                "現在: ワイヤー（面＋辺）"
+                            } else {
+                                "現在: シェーディング"
+                            };
+                            ui.label(theme::small(current))
+                                .on_hover_text("ワイヤーは半透明面とメッシュ辺の表示です");
                         });
                     });
                 // Read the mode after its controls so a completed snapshot uses
@@ -3808,6 +3850,13 @@ impl NodesApp {
             !composing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // Keep plain left/right available for moving the search caret.
+        let port_next = wire_type.is_some()
+            && !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight));
+        let port_previous = wire_type.is_some()
+            && !composing
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft));
         let width = (ctx.content_rect().width() - 40.).clamp(180., 480.);
         let max_height = (ctx.content_rect().height() * 0.52).clamp(80., 390.);
         egui::Window::new("ノードを追加")
@@ -3827,7 +3876,10 @@ impl NodesApp {
                     .desired_width(f32::INFINITY));
                 let first = self.palette_focus;
                 if first { r.request_focus(); self.palette_focus = false; }
-                if r.changed() { self.palette_cursor = 0; }
+                if r.changed() {
+                    self.palette_cursor = 0;
+                    self.palette_wire_port = 0;
+                }
                 if let Some(name) = &wire_name {
                     ui.label(theme::small(format!("{} · {} と接続できる候補のみ", name, wire_type.map(DataType::label).unwrap_or("データ"))));
                 }
@@ -3867,9 +3919,38 @@ impl NodesApp {
                 }
                 let matches = ui_polish::rank(&ordered, &self.palette_query, &self.recent, wire_type);
                 let last = matches.len().saturating_sub(1);
-                if down && !r.changed() { self.palette_cursor = (self.palette_cursor + 1).min(last); }
-                if up && !r.changed() { self.palette_cursor = self.palette_cursor.saturating_sub(1); }
+                if down && !r.changed() {
+                    self.palette_cursor = (self.palette_cursor + 1).min(last);
+                    self.palette_wire_port = 0;
+                }
+                if up && !r.changed() {
+                    self.palette_cursor = self.palette_cursor.saturating_sub(1);
+                    self.palette_wire_port = 0;
+                }
                 self.palette_cursor = self.palette_cursor.min(last);
+                if let Some(source) = wire_type
+                    && let Some(kind) = matches.get(self.palette_cursor)
+                {
+                    let ports = ui_polish::compatible_inputs(*kind, source);
+                    if port_next {
+                        self.palette_wire_port =
+                            (self.palette_wire_port + 1).min(ports.len().saturating_sub(1));
+                    }
+                    if port_previous {
+                        self.palette_wire_port = self.palette_wire_port.saturating_sub(1);
+                    }
+                    self.palette_wire_port =
+                        self.palette_wire_port.min(ports.len().saturating_sub(1));
+                    if let Some(port) = ports.get(self.palette_wire_port) {
+                        ui.label(theme::small(format!(
+                            "接続先: {}（{}） · Alt + ←/→ で端子切替 {}/{}",
+                            port.label,
+                            port.kind.label(),
+                            self.palette_wire_port + 1,
+                            ports.len()
+                        )));
+                    }
+                }
                 if enter && !r.changed() { add = matches.get(self.palette_cursor).copied(); }
                 ui.label(theme::small(format!("{} 件 · ↑↓ / Enter", matches.len())));
                 let cursor = self.palette_cursor;
@@ -3895,7 +3976,13 @@ impl NodesApp {
                             }
                         });
                         if index == cursor && (first || up || down || r.changed()) { response.scroll_to_me(None); }
-                        if response.clicked() { add = Some(*kind); }
+                        if response.clicked() {
+                            if self.palette_cursor != index {
+                                self.palette_wire_port = 0;
+                            }
+                            self.palette_cursor = index;
+                            add = Some(*kind);
+                        }
                     }
                     if matches.is_empty() {
                         ui.label(if wire_type.is_some() { "接続できる候補がありません。検索語を変えるか Esc で中止してください。" }
@@ -3903,6 +3990,14 @@ impl NodesApp {
                     }
                 });
             });
+        // Cancel before applying same-frame keyboard or mouse actions, and
+        // do not leave a disconnected palette's wire for another Add action.
+        if !open || escape {
+            self.palette_open = false;
+            self.wire_source = None;
+            self.palette_wire_port = 0;
+            return;
+        }
         if let Some(kind) = star {
             self.toggle_favorite(kind);
         }
@@ -3912,8 +4007,6 @@ impl NodesApp {
             self.execute_palette_command(command, ctx);
         } else if let Some(kind) = add {
             self.add_node(kind, Some(self.palette_position));
-        } else {
-            self.palette_open = open && !escape;
         }
     }
 
@@ -4062,6 +4155,10 @@ impl NodesApp {
             ToggleViewportGrid => self.viewport.show_grid = !self.viewport.show_grid,
             ToggleWireframe => self.viewport.wireframe = !self.viewport.wireframe,
             ToggleSnap => self.toggle_snap(),
+            ViewTop => self.viewport.set_view("top"),
+            ViewFront => self.viewport.set_view("front"),
+            ViewRight => self.viewport.set_view("right"),
+            ViewIso => self.viewport.set_view("iso"),
             ToggleMinimap => self.canvas.hide_minimap = !self.canvas.hide_minimap,
             ToggleLibrary => {
                 if self.focus_mode {
@@ -6578,6 +6675,14 @@ mod live_preview_tests;
 mod numeric_editor_tests;
 
 #[cfg(test)]
+#[path = "number_slider_contract_tests.rs"]
+mod number_slider_contract_tests;
+
+#[cfg(test)]
+#[path = "recovery_lifecycle_tests.rs"]
+mod recovery_lifecycle_tests;
+
+#[cfg(test)]
 #[path = "viewport_cache_tests.rs"]
 mod viewport_cache_tests;
 
@@ -6677,6 +6782,84 @@ mod tests {
         assert_eq!(graph.node(a).unwrap().params["b"], 42.);
         assert_eq!(graph.node(b).unwrap().params["b"], 42.);
         assert_eq!(graph.node(b).unwrap().inputs["a"], source);
+    }
+
+    #[test]
+    fn batch_parameter_drag_is_one_undo_entry_and_one_recalc_per_changed_frame() {
+        let mut graph = Graph::default();
+        let mut selected = BTreeSet::new();
+        for i in 0..50 {
+            let id = graph.add(NodeKind::Number, [i as f32 * 10.0, 0.]).unwrap();
+            graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert("value".into(), i as f64);
+            selected.insert(id);
+        }
+        let mut project = Project::new("batch", graph.clone());
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+        let mut recalc_count = 0usize;
+
+        // Press: begin gesture.
+        edits.begin(&project, true);
+        // First changed frame: apply batch edit to all 50 nodes at once.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            -0.0,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate, "batch param change must trigger recalculation");
+        recalc_count += usize::from(recalculate);
+        assert!(
+            !history.can_undo(),
+            "drag in progress must not commit undo yet"
+        );
+
+        // Second changed frame: drag moves to a different value.
+        assert!(apply_batch_parameter(
+            &mut project.graph,
+            &selected,
+            NodeKind::Number,
+            "value",
+            12.5,
+        ));
+        let (edited, recalculate) = edits.finish(&project, true, false, &mut history);
+        assert!(edited);
+        assert!(recalculate);
+        recalc_count += usize::from(recalculate);
+        assert!(!history.can_undo(), "still dragging: no undo commit yet");
+
+        // Release frame: no value change, pointer up.
+        let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+        assert!(!edited);
+        assert!(!recalculate);
+        assert_eq!(
+            recalc_count, 2,
+            "one recalc per changed frame, not per node"
+        );
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+
+        // All 50 nodes got the final value.
+        for id in &selected {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], 12.5);
+        }
+
+        // Single undo restores the whole selection to original values.
+        assert!(history.undo(&mut project));
+        for (i, id) in selected.iter().enumerate() {
+            assert_eq!(project.graph.node(*id).unwrap().params["value"], i as f64);
+        }
+        assert!(
+            !history.can_undo(),
+            "only one undo entry for the whole batch drag"
+        );
     }
 
     #[test]
@@ -6941,6 +7124,70 @@ mod tests {
     }
 
     #[test]
+    fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
+        let mut project = Project::new("メモ編集", Graph::default());
+        let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = project.graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        project.graph.connect(id, target, "a").unwrap();
+        let initial_nodes = project.graph.nodes.clone();
+        let mut tracker = EditTracker::new(&project);
+        let mut history = History::default();
+
+        tracker.begin(&project, false);
+        let index = annotations::add_note(&mut project.graph, "", [20., 40.]).unwrap();
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+
+        for text in [
+            "日本語の説明\n次の行".to_owned(),
+            "長い説明\n".repeat(200),
+            String::new(),
+        ] {
+            tracker.begin(&project, false);
+            project.graph.notes[index].text = text;
+            assert_eq!(
+                tracker.finish(&project, false, false, &mut history),
+                (true, false)
+            );
+        }
+        tracker.begin(&project, true);
+        project.graph.notes[index].position = [100., -30.];
+        assert_eq!(
+            tracker.finish(&project, true, false, &mut history),
+            (true, false)
+        );
+        tracker.begin(&project, false);
+        project.graph.notes[index].position = [110., -35.];
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, false)
+        );
+        assert_eq!(project.graph.nodes, initial_nodes);
+        assert!(project.graph.validate().is_ok());
+
+        // An unchanged annotation is neither a document edit nor a calculation.
+        tracker.begin(&project, false);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (false, false)
+        );
+        // Positive control: a real input change still schedules evaluation.
+        tracker.begin(&project, false);
+        project
+            .graph
+            .node_mut(id)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        assert_eq!(
+            tracker.finish(&project, false, false, &mut history),
+            (true, true)
+        );
+    }
+
+    #[test]
     fn repaint_and_view_gestures_reuse_the_snapshot_and_drag_keeps_one_undo() {
         let mut project = Project::new("追跡", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
@@ -7136,3 +7383,7 @@ mod checked_canvas_delete_tests {
 #[cfg(test)]
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
+
+#[cfg(test)]
+#[path = "wire_palette_ui_tests.rs"]
+mod wire_palette_ui_tests;

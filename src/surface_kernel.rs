@@ -86,13 +86,36 @@ pub struct Sample {
 }
 impl Sample {
     pub fn normal(self) -> R<Point3> {
+        // The direction of a cross product is independent of positive
+        // rescaling of either tangent. Keep the raw product for the ordinary
+        // case so skew tangents retain the analytic normal accuracy, and fall
+        // back to per-tangent scaling only when that product overflows or
+        // vanishes even though the surface is regular.
+        if self.du.iter().chain(&self.dv).any(|x| !x.is_finite()) {
+            return fail("曲面の接線が特異なため法線を決定できません。");
+        }
         let n = cross(self.du, self.dv);
         let len = norm(n);
         let scale = norm(self.du) * norm(self.dv);
-        if !len.is_finite() || !scale.is_finite() || scale == 0. || len <= scale * 1e-12 {
+        if len.is_finite() && scale.is_finite() && scale > 0. && len > scale * 1e-12 {
+            return Ok(n.map(|x| x / len));
+        }
+        let u_scale = self.du.iter().map(|x| x.abs()).fold(0., f64::max);
+        let v_scale = self.dv.iter().map(|x| x.abs()).fold(0., f64::max);
+        if u_scale == 0. || v_scale == 0. {
             return fail("曲面の接線が特異なため法線を決定できません。");
         }
-        Ok(mul(n, 1. / len))
+        let u = self.du.map(|x| x / u_scale);
+        let v = self.dv.map(|x| x / v_scale);
+        let n = cross(u, v);
+        let len = norm(n);
+        let scale = norm(u) * norm(v);
+        // Preserve the angular degeneracy policy; do not fabricate normals
+        // for genuinely singular or numerically ill-conditioned tangents.
+        if !len.is_finite() || len <= scale * 1e-12 {
+            return fail("曲面の接線が特異なため法線を決定できません。");
+        }
+        Ok(n.map(|x| x / len))
     }
     fn checked(self) -> R<Self> {
         if finite(self.point) && self.du.iter().chain(&self.dv).all(|x| x.is_finite()) {
