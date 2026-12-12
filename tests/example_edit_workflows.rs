@@ -145,7 +145,8 @@ example_cases! {
     (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
-    (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),    (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
+    (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
+    (printable_cable_pass_through, "printable-cable-pass-through/cable-pass-through.morph", 0, "value", 64.0, 10, Mesh, true),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
