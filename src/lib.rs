@@ -11,6 +11,7 @@ pub mod cad_command;
 pub mod cam;
 pub mod cluster;
 pub mod cluster_reuse;
+pub mod collaboration;
 pub mod compatibility;
 pub mod compute;
 pub mod compute_policy;
