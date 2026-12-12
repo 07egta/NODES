@@ -215,14 +215,21 @@ fn signed_volume(body: &Mesh) -> f64 {
             .map(|(a, b, c)| dot(sub(a, origin), cross(sub(b, origin), sub(c, origin))) / 6.0),
     )
 }
-fn bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
+/// Bounds of the printable triangles, not storage vertices left by modelling operations.
+fn printable_bounds(bodies: &[Mesh]) -> Option<([f64; 3], [f64; 3])> {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for body in bodies {
-        for p in &body.vertices {
-            for (axis, value) in p.iter().enumerate() {
-                lo[axis] = lo[axis].min(*value);
-                hi[axis] = hi[axis].max(*value);
+        for (a, b, c) in body
+            .triangles
+            .iter()
+            .filter_map(|&tri| tri_points(body, tri))
+        {
+            for p in [a, b, c] {
+                for (axis, value) in p.into_iter().enumerate() {
+                    lo[axis] = lo[axis].min(value);
+                    hi[axis] = hi[axis].max(value);
+                }
             }
         }
     }
@@ -704,7 +711,7 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
         }
     }
     if options.place_on_bed
-        && let Some((lo, hi)) = bounds(&bodies)
+        && let Some((lo, hi)) = printable_bounds(&bodies)
     {
         let shift = [
             if options.center_xy {
@@ -869,7 +876,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
             ),
         )
     });
-    if let Some([lo, hi]) = report.bounds {
+    if let Some((lo, hi)) = printable_bounds(bodies) {
         stats.size_mm = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     }
     let [sx, sy, sz] = stats.size_mm;
