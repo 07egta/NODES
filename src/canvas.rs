@@ -319,6 +319,15 @@ fn node_size(node: &Node) -> Vec2 {
     }
 }
 
+/// A clipped text label cannot contribute pixels outside its existing clip.
+/// Leave widget registration and the card overscan unchanged.
+fn clipped_card_painter(painter: &egui::Painter, bounds: Rect) -> Option<egui::Painter> {
+    painter
+        .clip_rect()
+        .intersects(bounds)
+        .then(|| painter.with_clip_rect(bounds))
+}
+
 fn parameter_number(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1953,8 +1962,8 @@ impl GraphCanvas {
             }
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
-            if !overview {
-                painter.with_clip_rect(nr).text(
+            if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
+                text_painter.text(
                     pos + egui::vec2(31., 19.) * p.zoom,
                     Align2::LEFT_CENTER,
                     ui_polish::one_line(&n.name, 10),
@@ -2476,45 +2485,50 @@ impl GraphCanvas {
                     ui.label(theme::small("右クリックでプローブを固定"));
                 }
             });
-            let text = if stale {
-                "更新中".to_owned()
-            } else if n.off {
-                "無効 · 出力なし".into()
-            } else if blocked_by_failure {
-                "上流のエラー".into()
-            } else if let Some(message) = error {
-                format!("! {}", short(message, 15))
-            } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
-                format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
-            } else {
-                "入力待ち".into()
-            };
             let footer_split = nr.left() + 112. * p.zoom;
             let status_rect =
                 Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
-            painter.with_clip_rect(status_rect).text(
-                nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
-                Align2::LEFT_CENTER,
-                text,
-                FontId::proportional(10. * p.zoom),
-                if root_error {
-                    theme::error()
+            if let Some(text_painter) = clipped_card_painter(&painter, status_rect) {
+                // item_count traverses all branches. Do not format a status that
+                // is guaranteed to be clipped, even for large evaluated trees.
+                let text = if stale {
+                    "更新中".to_owned()
+                } else if n.off {
+                    "無効 · 出力なし".into()
+                } else if blocked_by_failure {
+                    "上流のエラー".into()
+                } else if let Some(message) = error {
+                    format!("! {}", short(message, 15))
+                } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
+                    format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
                 } else {
-                    theme::muted()
-                },
+                    "入力待ち".into()
+                };
+                text_painter.text(
+                    nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(10. * p.zoom),
+                    if root_error {
+                        theme::error()
+                    } else {
+                        theme::muted()
+                    },
+                );
+            }
+            let output_rect = Rect::from_min_max(
+                egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
+                nr.right_bottom(),
             );
-            painter
-                .with_clip_rect(Rect::from_min_max(
-                    egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
-                    nr.right_bottom(),
-                ))
-                .text(
+            if let Some(text_painter) = clipped_card_painter(&painter, output_rect) {
+                text_painter.text(
                     op - egui::vec2(14., 0.) * p.zoom,
                     Align2::RIGHT_CENTER,
                     n.kind.spec().output.label(),
                     FontId::proportional(10. * p.zoom),
                     out_col,
                 );
+            }
             if let Some(message) = error {
                 ui.interact(
                     Rect::from_min_max(
@@ -3635,6 +3649,39 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
             stroke,
         ),
     ));
+}
+
+#[cfg(test)]
+#[path = "canvas_clipped_text_tests.rs"]
+mod clipped_text_tests;
+
+#[cfg(test)]
+#[test]
+fn clipped_card_text_keeps_original_clip_for_partial_cards() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 300.))),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let clip = Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(200., 200.));
+                let painter = ui.painter().with_clip_rect(clip);
+                let partial = Rect::from_min_max(egui::pos2(180., 120.), egui::pos2(230., 150.));
+                let outside = partial.translate(egui::vec2(100., 0.));
+                assert!(clipped_card_painter(&painter, outside).is_none());
+                assert_eq!(
+                    clipped_card_painter(&painter, partial).unwrap().clip_rect(),
+                    painter.with_clip_rect(partial).clip_rect()
+                );
+                assert_eq!(
+                    clipped_card_painter(&painter, clip).unwrap().clip_rect(),
+                    clip
+                );
+            });
+        },
+    );
 }
 
 #[cfg(test)]
