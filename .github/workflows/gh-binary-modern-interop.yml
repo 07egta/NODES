@@ -1,0 +1,78 @@
+name: GH binary and modern GHX fixture checks
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+    paths:
+      - 'tests/fixtures/gh-binary-modern-interop/**'
+      - 'tests/gh_binary_modern_interop.rs'
+      - 'tests/ghx_modern_type_id_repro.rs'
+      - 'scripts/verify_gh_binary_modern_fixtures.py'
+      - '.github/workflows/gh-binary-modern-interop.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gh-binary-modern-interop-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TARGET_SHA: ${{ github.event.pull_request.head.sha }}
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  fixture-layout:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+      - name: Independent layout and upstream provenance checks
+        run: python3 scripts/verify_gh_binary_modern_fixtures.py
+
+  rust-contract:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        run: test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+      - name: Install Rust and quality tools
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Compile both integration tests
+        run: cargo check --locked --test gh_binary_modern_interop --test ghx_modern_type_id_repro
+      - name: Strict Clippy for both tests
+        run: cargo clippy --locked --test gh_binary_modern_interop --test ghx_modern_type_id_repro -- -D warnings
+      - name: Run ordinary contract tests (known-defect reproduction ignored)
+        run: cargo test --locked --test gh_binary_modern_interop --test ghx_modern_type_id_repro
+      - name: Known codec gap diagnostic (expected failure at audit base, not a parity pass)
+        continue-on-error: true
+        run: cargo test --locked --test ghx_modern_type_id_repro -- --ignored --nocapture

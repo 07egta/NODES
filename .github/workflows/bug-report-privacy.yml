@@ -1,0 +1,32 @@
+name: Bug report privacy fixtures
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/bug_report_summary.py'
+      - 'scripts/test_bug_report_summary.py'
+      - 'tests/fixtures/bug_report/**'
+      - 'docs/development/BUG_REPORT_PRIVACY.md'
+      - '.github/workflows/bug-report-privacy.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+      - name: Test synthetic privacy fixtures
+        run: python scripts/test_bug_report_summary.py -v

@@ -210,16 +210,21 @@ pub fn flatten_to(tree: &Tree, destination: &[u32]) -> Result<Tree, String> {
 pub fn graft(tree: &Tree) -> Result<Tree, String> {
     validate_topology(tree)?;
     let mut b = Builder::default();
+    // One extra slot allows Builder to reject over-depth children exactly
+    // as before, without allocating a temporary owned path for each item.
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (path, values) in &tree.branches {
         // NODES deliberately retains explicit empty branches.
         if values.is_empty() {
             b.append(path, &[])?;
+            continue;
         }
+        let p = &mut scratch[..=path.len()];
+        p[..path.len()].copy_from_slice(path);
         for (i, value) in values.iter().enumerate() {
-            let mut p = path.clone();
-            p.push(u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?);
+            p[path.len()] = u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?;
             // Mixed-depth paths can collide: append, never overwrite.
-            b.append(&p, std::slice::from_ref(value))?;
+            b.append(p, std::slice::from_ref(value))?;
         }
     }
     Ok(b.finish())
@@ -248,21 +253,23 @@ pub fn simplify(tree: &Tree) -> Result<Tree, String> {
     if tree.branches.len() == 1 {
         return remap_paths(tree, |_| Ok(vec![*first.last().unwrap_or(&0)]));
     }
-    // Equal-depth paths: remove all invariant columns. Mixed-depth paths:
-    // remove only a shared prefix, retaining at least one index per path.
+    // Only compare columns that exist in every path. A shared column
+    // need not be a prefix: it can follow a varying column at mixed depths.
     let min_depth = tree.branches.keys().map(Vec::len).min().unwrap_or(1);
-    let same_depth = tree.branches.keys().all(|p| p.len() == first.len());
-    if same_depth {
-        let keep: Vec<_> = (0..first.len())
-            .filter(|&i| tree.branches.keys().any(|p| p[i] != first[i]))
-            .collect();
-        remap_paths(tree, |p| Ok(keep.iter().map(|&i| p[i]).collect()))
-    } else {
-        let common = (0..min_depth.saturating_sub(1))
-            .take_while(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
-            .count();
-        remap_paths(tree, |p| Ok(p[common..].to_vec()))
+    let mut remove: Vec<_> = (0..min_depth)
+        .filter(|&i| tree.branches.keys().all(|p| p[i] == first[i]))
+        .collect();
+    // A path may never be empty. If the shortest path is a shared prefix,
+    // retain its last index, as in the previous mixed-depth policy.
+    if remove.len() == min_depth {
+        remove.truncate(min_depth.saturating_sub(1));
     }
+    remap_paths(tree, |p| {
+        Ok(p.iter()
+            .enumerate()
+            .filter_map(|(i, &index)| (!remove.contains(&i)).then_some(index))
+            .collect())
+    })
 }
 
 pub fn trim(tree: &Tree, levels: usize) -> Result<Tree, String> {
@@ -314,13 +321,15 @@ pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
 
 pub fn entwine(trees: &[Tree]) -> Result<Tree, String> {
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (i, t) in trees.iter().enumerate() {
         validate_topology(t)?;
         let prefix = u32::try_from(i).map_err(|_| "入力数が多すぎます。")?;
+        scratch[0] = prefix;
         for (p, v) in &t.branches {
-            let mut path = vec![prefix];
-            path.extend_from_slice(p);
-            b.append(&path, v)?;
+            let path = &mut scratch[..=p.len()];
+            path[1..].copy_from_slice(p);
+            b.append(path, v)?;
         }
     }
     Ok(b.finish())
@@ -615,10 +624,15 @@ fn branch_matches_with_topology<'a>(
 /// Cardinality is checked before any combination is emitted. No Cartesian matrix
 /// is materialised. For Cross, the last port varies fastest (NODES policy).
 pub struct ItemMatches<'a> {
-    lists: Vec<&'a [Value]>,
+    lists: Vec<ItemLane<'a>>,
     mode: MatchMode,
     next: usize,
     count: usize,
+}
+
+struct ItemLane<'a> {
+    values: &'a [Value],
+    index: usize,
 }
 impl<'a> ItemMatches<'a> {
     pub fn new(lists: &[&'a [Value]], mode: MatchMode, remaining: usize) -> Result<Self, String> {
@@ -641,7 +655,10 @@ impl<'a> ItemMatches<'a> {
             return Err("データ照合の件数が上限を超えました。".into());
         }
         Ok(Self {
-            lists: lists.to_vec(),
+            lists: lists
+                .iter()
+                .map(|&values| ItemLane { values, index: 0 })
+                .collect(),
             mode,
             next: 0,
             count,
@@ -661,15 +678,32 @@ impl<'a> ItemMatches<'a> {
         }
         let index = self.next;
         self.next += 1;
-        if self.mode == MatchMode::Cross {
-            let mut n = index;
-            for list in self.lists.iter().rev() {
-                args.push(&list[n % list.len()]);
-                n /= list.len();
+        match self.mode {
+            MatchMode::Cross => {
+                // The mixed-radix cursor has the same order as decoding the
+                // tuple number: the last input varies fastest. Reuse a
+                // caller's buffer even when it is different from last time.
+                args.extend(self.lists.iter().map(|lane| &lane.values[lane.index]));
+                if self.next < self.count {
+                    for lane in self.lists.iter_mut().rev() {
+                        lane.index += 1;
+                        if lane.index < lane.values.len() {
+                            break;
+                        }
+                        lane.index = 0;
+                    }
+                }
             }
-            args.reverse();
-        } else {
-            args.extend(self.lists.iter().map(|l| &l[index.min(l.len() - 1)]));
+            MatchMode::Shortest => {
+                args.extend(self.lists.iter().map(|lane| &lane.values[index]));
+            }
+            MatchMode::Longest => {
+                args.extend(
+                    self.lists
+                        .iter()
+                        .map(|lane| &lane.values[index.min(lane.values.len() - 1)]),
+                );
+            }
         }
         true
     }
@@ -932,6 +966,7 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         return Err("分割サイズは 1 以上です。".into());
     }
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (p, v) in &tree.branches {
         if v.is_empty() {
             b.append(p, &[])?;
@@ -940,15 +975,16 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         // At most MAX_ITEMS chunks and MAX_ITEMS existing branch keys
         // can advance this counter, well within the valid path-index range.
         let mut index = 0u32;
-        let mut path = p.clone();
-        path.push(0);
         let last = p.len();
+        let path = &mut scratch[..=last];
+        path[..last].copy_from_slice(p);
+        path[last] = 0;
         for chunk in v.chunks(size) {
-            while tree.branches.get(&path).is_some_and(Vec::is_empty) {
+            while tree.branches.get(&*path).is_some_and(Vec::is_empty) {
                 index += 1;
                 path[last] = index;
             }
-            b.append(&path, chunk)?;
+            b.append(path, chunk)?;
             index += 1;
             path[last] = index;
         }
@@ -967,15 +1003,23 @@ pub fn dispatch(list: &[Value], pattern: &[bool]) -> Result<(Vec<Value>, Vec<Val
     if list.len() > MAX_ITEMS {
         return Err("リストが長すぎます。".into());
     }
+    // Count both output sizes during the existing weight preflight.
+    // No additional pass over the values or unused pattern suffix is needed.
+    let mut yes_count = 0;
     let weight = list
         .iter()
-        .fold(0usize, |sum, value| sum.saturating_add(value.weight()));
+        .zip(pattern.iter().cycle())
+        .fold(0usize, |sum, (value, &selected)| {
+            yes_count += usize::from(selected);
+            sum.saturating_add(value.weight())
+        });
     if weight > MAX_TOTAL_WEIGHT / 2 {
         return Err("リストの容量が上限を超えました。".into());
     }
-    let (mut yes, mut no) = (Vec::new(), Vec::new());
-    for (i, v) in list.iter().enumerate() {
-        if pattern[i % pattern.len()] {
+    let mut yes = Vec::with_capacity(yes_count);
+    let mut no = Vec::with_capacity(list.len() - yes_count);
+    for (v, &selected) in list.iter().zip(pattern.iter().cycle()) {
+        if selected {
             yes.push(v.clone());
         } else {
             no.push(v.clone());
