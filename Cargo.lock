@@ -1918,6 +1918,7 @@ dependencies = [
  "manifold-rust",
  "miniz_oxide 0.9.1",
  "rapier3d-f64",
+ "raw-window-handle",
  "rayon",
  "rhai",
  "serde",
@@ -1929,6 +1930,7 @@ dependencies = [
  "spade",
  "ttf-parser",
  "wgpu",
+ "windows-sys 0.61.2",
  "xml-rs 1.0.0",
 ]
 

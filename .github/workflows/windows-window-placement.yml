@@ -1,0 +1,52 @@
+name: Windows window placement
+
+on:
+  pull_request:
+    paths:
+      - 'src/window_placement*.rs'
+      - 'src/startup.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/windows-window-placement.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  placement:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact tested SHA
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Tested head: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: Standalone virtual monitor fixtures
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          rustc --edition=2024 --test src/window_placement_policy.rs -o "$env:RUNNER_TEMP\window-placement-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Fixture compilation failed" }
+          & "$env:RUNNER_TEMP\window-placement-tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Fixture tests failed" }
+      - name: Compile native root-window adapter
+        shell: pwsh
+        run: cargo check --locked --bin NODES
