@@ -11,7 +11,7 @@ use crate::gh_nodes::list_ops;
 use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::Surface;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 mod polyline_join;
@@ -179,7 +179,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SetSymmetricDifference => node_spec!(
             "集合の対称差",
             "データ",
-            "A と B のどちらか一方だけにある値。重複は除き、A の分、B の分の順に並べます。数値と点のみ。",
+            "A と B のどちらか一方だけにある値。完全一致で重複を除き、A、B の初出順に並べます。",
             "symmetric difference set xor 対称差 集合",
             DataType::Any,
             [
@@ -190,7 +190,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SetIsSubset => node_spec!(
             "部分集合か",
             "データ",
-            "B のすべての値が A に含まれていれば 1、そうでなければ 0。B が空なら 1。数値と点のみ。",
+            "B のすべての値が A に含まれていれば 1、そうでなければ 0。B が空なら 1。完全一致。",
             "subset contains all included 部分集合 含む 集合",
             DataType::Number,
             [
@@ -511,18 +511,6 @@ fn points_of(list: &[Value]) -> Result<Vec<[f64; 3]>, String> {
             _ => Err("点のリストを接続してください。".to_string()),
         })
         .collect()
-}
-
-/// Exact-equality key for numbers and points (the only values sets compare).
-fn set_key(v: &Value) -> Result<[u64; 4], String> {
-    let bits = |x: f64| if x == 0. { 0 } else { x.to_bits() };
-    match v {
-        Value::Number(x) if x.is_finite() => Ok([0, bits(*x), 0, 0]),
-        Value::Point(p) if p.iter().all(|c| c.is_finite()) => {
-            Ok([1, bits(p[0]), bits(p[1]), bits(p[2])])
-        }
-        _ => Err("集合の比較は数値と点のみ対応します。".into()),
-    }
 }
 
 fn distance_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1138,48 +1126,8 @@ pub fn run_list(
             }
             Ok(out)
         }
-        K::SetSymmetricDifference => {
-            let mut in_a = BTreeSet::new();
-            for v in list {
-                cancelled(stop)?;
-                in_a.insert(set_key(v)?);
-            }
-            let mut in_b = BTreeSet::new();
-            for v in other {
-                cancelled(stop)?;
-                in_b.insert(set_key(v)?);
-            }
-            let mut seen = BTreeSet::new();
-            let mut out = Vec::new();
-            for v in list {
-                let key = set_key(v)?;
-                if !in_b.contains(&key) && seen.insert(key) {
-                    out.push(v.clone());
-                }
-            }
-            for v in other {
-                let key = set_key(v)?;
-                if !in_a.contains(&key) && seen.insert(key) {
-                    out.push(v.clone());
-                }
-            }
-            too_many(out.len())?;
-            Ok(out)
-        }
-        K::SetIsSubset => {
-            let mut in_a = BTreeSet::new();
-            for v in list {
-                cancelled(stop)?;
-                in_a.insert(set_key(v)?);
-            }
-            for v in other {
-                cancelled(stop)?;
-                if !in_a.contains(&set_key(v)?) {
-                    return flag(false);
-                }
-            }
-            flag(true)
-        }
+        K::SetSymmetricDifference => crate::set_ops::run(kind, list, other, MAX_ITEMS, stop),
+        K::SetIsSubset => crate::set_ops::run(kind, list, other, MAX_ITEMS, stop),
         K::PointCentroid => {
             let points = points_of(list)?;
             if points.is_empty() {
