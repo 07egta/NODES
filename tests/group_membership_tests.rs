@@ -15,8 +15,7 @@ fn edits_only_the_addressed_group_and_preserve_nodes_and_outputs() {
     annotations::add_group(&mut graph, &[a, b], "同名").unwrap();
     annotations::add_group(&mut graph, &[b, c], "同名").unwrap();
     graph.groups[0].color = GROUP_COLORS[4];
-    graph.groups[0].name =
-        annotations::truncate_bytes(&"名前\0".repeat(100), MAX_GROUP_NAME_BYTES);
+    graph.groups[0].name = annotations::truncate_bytes(&"名前\0".repeat(100), MAX_GROUP_NAME_BYTES);
     assert!(!graph.groups[0].name.contains('\0'));
     assert!(graph.groups[0].name.len() <= MAX_GROUP_NAME_BYTES);
 
