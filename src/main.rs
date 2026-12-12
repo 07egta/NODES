@@ -267,3 +267,6 @@ fn export_demos(dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod search_port_contract_tests;
