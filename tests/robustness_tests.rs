@@ -236,13 +236,35 @@ fn randomise(g: &mut Graph, id: NodeId, rng: &mut Rng) {
     }
 }
 
+// FNV-1a over the variant name, not its ordinal or RandomState's process seed.
+fn stable_mix_seed(kind: NodeKind) -> u64 {
+    let hash = format!("{kind:?}")
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    (hash ^ 0xD1B5_4A32_D192_ED03).max(1)
+}
+
+#[test]
+fn random_mix_seed_is_target_specific_and_reproducible() {
+    let a = stable_mix_seed(NodeKind::Number);
+    let b = stable_mix_seed(NodeKind::Circle);
+    assert_ne!(a, b);
+    assert_eq!(a, stable_mix_seed(NodeKind::Number));
+    let mut left = Rng(a);
+    let mut right = Rng(a);
+    for _ in 0..100 {
+        assert_eq!(left.next(), right.next());
+    }
+}
+
 /// Random in-range parameter mixes (range checks reject out-of-range values early, so the
 /// interesting failures are combinations of legal extremes), alone and behind a chain of
 /// two random upstream nodes feeding each input.
 #[test]
 fn random_in_range_mixes_never_panic() {
-    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
-    let kinds: Vec<NodeKind> = NodeKind::all()
+    let mut kinds: Vec<NodeKind> = NodeKind::all()
         .iter()
         .copied()
         .filter(|k| {
@@ -259,9 +281,12 @@ fn random_in_range_mixes_never_panic() {
             )
         })
         .collect();
+    kinds.sort_by_cached_key(|kind| format!("{kind:?}"));
     let mut ok = 0;
     let mut err = 0;
     for &kind in &kinds {
+        // Each target has its own stable stream, independent of target order.
+        let mut rng = Rng(stable_mix_seed(kind));
         for round in 0..60 {
             let mut g = Graph::default();
             let target = g.add(kind, [0., 0.]).unwrap();
