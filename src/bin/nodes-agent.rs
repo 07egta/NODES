@@ -873,7 +873,10 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
     let method = message["method"].as_str().unwrap_or_default();
     // These methods are notifications only. An ID-bearing variant must not
     // change the wire era, initialize a session, or cancel another request.
-    if matches!(method, "notifications/initialized" | "notifications/cancelled") {
+    if matches!(
+        method,
+        "notifications/initialized" | "notifications/cancelled"
+    ) {
         return rpc_error(id, -32600, "Notification must not have an ID");
     }
     let params = &message["params"];
