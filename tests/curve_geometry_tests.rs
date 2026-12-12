@@ -94,6 +94,22 @@ fn a_narrow_peak_between_display_samples_survives_reduction() {
 }
 
 #[test]
+fn loose_tolerance_never_collapses_a_closed_contour_into_a_point() {
+    let c = CurveGeometry::nurbs(
+        NurbsCurve::polyline(
+            vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            true,
+        )
+        .unwrap(),
+    );
+    let (out, bound) = c.reduce_knots(100., &|| false).unwrap();
+    assert!(out.closed().unwrap());
+    assert!(out.as_nurbs().unwrap().control_points().len() >= 4);
+    assert!(out.length_value(&|| false).unwrap() > 1.);
+    assert!(bound <= 100.);
+}
+
+#[test]
 fn adaptive_curve_node_round_trips_and_drives_control_extraction() {
     let mut graph = Graph::default();
     let center = graph.add(NodeKind::Point, [0.; 2]).unwrap();

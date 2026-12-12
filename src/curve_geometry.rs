@@ -622,8 +622,30 @@ impl CurveGeometry {
             h: points.into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect(),
             periodic: false,
         };
+        let closed = self.closed()?;
+        if closed {
+            // Endpoint coincidence alone also accepts a collapsed point or
+            // a segment traced twice. With a loose tolerance keep the input
+            // if the active control hull has lost its second dimension.
+            let [a, b] = self.interval;
+            let active = reduced.h.iter().enumerate().filter(|(i, _)| {
+                reduced.knots[*i] < a.max(b) && reduced.knots[*i + reduced.degree + 1] > a.min(b)
+            });
+            let origin = reduced.point(a)?;
+            let mut axis = None;
+            let has_width = active
+                .filter_map(|(_, h)| {
+                    let d = sub(xyz(*h).map(|x| x / h[3]), origin);
+                    let scale = d.into_iter().map(f64::abs).fold(0., f64::max);
+                    (scale > 0. && scale.is_finite()).then(|| d.map(|x| x / scale))
+                })
+                .any(|d| norm(cross(*axis.get_or_insert(d), d)) > 64. * f64::EPSILON);
+            if reduced.h.len() < 4 || !has_width {
+                return Ok((self.clone(), 0.));
+            }
+        }
         let result = Self::nurbs_on_interval(reduced, self.interval)?;
-        if self.closed()? != result.closed()? {
+        if closed != result.closed()? {
             return Ok((self.clone(), 0.));
         }
         Ok((result, reduction.position_error_bound))
