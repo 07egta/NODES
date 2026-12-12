@@ -14,7 +14,7 @@ use crate::{
     node_shelf::{self, LibraryPurpose, ShelfAction},
     theme,
     ui_polish::{self, Recent},
-    viewport::{PreviewItem, Viewport},
+    viewport::{PreviewItem, Viewport, ViewportContextAction},
 };
 use eframe::egui::{self, Align, FontId, Layout, RichText, Sense, Stroke};
 use nodes::{
@@ -3541,6 +3541,8 @@ impl NodesApp {
                         self.viewport.show_previous(ui)
                     };
                     let box_selection = self.viewport.take_box_selection();
+                    let context_selection = self.viewport.take_context_selection();
+                    let context_action = self.viewport.take_context_action();
                     if current && let Some(selection) = box_selection {
                         self.apply_box_selection(selection);
                     }
@@ -3559,6 +3561,47 @@ impl NodesApp {
                         && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
                     {
                         self.canvas.select_only(id);
+                    }
+                    // Right-click selects the rendered source without conflating its
+                    // node ID with an independent CAD object ID. Preserve an existing
+                    // multi-selection when the clicked source already belongs to it.
+                    let context_live = |id: u64| {
+                        current
+                            && self.project.graph.node(id).is_some()
+                            && items.as_ref().is_some_and(|items| {
+                                items.iter().any(|item| item.node_id == id)
+                            })
+                    };
+                    if let Some(id) = context_selection.filter(|id| context_live(*id))
+                        && !self.canvas.selected.contains(&id)
+                    {
+                        self.canvas.select_only(id);
+                    }
+                    if let Some((_id, action)) = context_action.filter(|(id, _)| {
+                        context_live(*id) && self.canvas.selected.contains(id)
+                    }) {
+                        match action {
+                            ViewportContextAction::LocateSourceNode => {
+                                self.canvas.fit_selection_requested = true;
+                                self.notify(
+                                    "元ノードをキャンバスに表示します。ノードの移動は形状の移動ではありません。",
+                                    false,
+                                );
+                            }
+                            ViewportContextAction::DuplicateSourceNode => {
+                                self.duplicate_selected();
+                            }
+                            ViewportContextAction::DeleteSourceNode => {
+                                self.delete_selected();
+                            }
+                            ViewportContextAction::ToggleSourcePreview => {
+                                self.toggle_preview_selected();
+                            }
+                            ViewportContextAction::OpenSourceProperties => {
+                                self.show_inspector = true;
+                                self.show_workspace = true;
+                            }
+                        }
                     }
                     if items.is_none() {
                         ui.painter().text(

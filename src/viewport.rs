@@ -25,6 +25,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod context_menu;
+pub(crate) use context_menu::ViewportContextAction;
 mod camera_navigation;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
@@ -472,6 +474,10 @@ pub struct Viewport {
     box_drag: Option<BoxDrag>,
     /// Finished box selection waiting for the app to take it.
     pending_box_selection: Option<BoxSelection>,
+    /// Captured source-node ID for an open right-click popup. Never a CAD object ID.
+    context_target: Option<u64>,
+    pending_context_selection: Option<u64>,
+    pending_context_action: Option<(u64, ViewportContextAction)>,
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
@@ -517,6 +523,9 @@ impl Default for Viewport {
             empty_box_press: None,
             box_drag: None,
             pending_box_selection: None,
+            context_target: None,
+            pending_context_selection: None,
+            pending_context_action: None,
             box_select_enabled: true,
             keyboard_orbit_enabled: true,
             #[cfg(test)]
@@ -945,6 +954,14 @@ impl Viewport {
         self.pending_box_selection.take()
     }
 
+    pub fn take_context_selection(&mut self) -> Option<u64> {
+        self.pending_context_selection.take()
+    }
+
+    pub fn take_context_action(&mut self) -> Option<(u64, ViewportContextAction)> {
+        self.pending_context_action.take()
+    }
+
     /// Fill the remaining UI area and return the picked geometry's source node.
     /// Plain-slice entry point; the app uses `show_shared`.
     #[cfg(test)]
@@ -1058,6 +1075,9 @@ impl Viewport {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
+            self.context_target = None;
+            self.pending_context_selection = None;
+            self.pending_context_action = None;
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1519,6 +1539,33 @@ impl Viewport {
             );
         }
 
+        // Capture a single right-click source from the *current rendered pick*.
+        // No geometry or persistent CAD object is changed by opening this menu.
+        let menu_enabled = self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !box_drag_active
+            && focused;
+        if !menu_enabled {
+            self.context_target = None;
+        } else if response.secondary_clicked() {
+            self.context_target = response.interact_pointer_pos().and_then(|at| self.pick(at));
+            self.pending_context_selection = self.context_target;
+        }
+        let target = self.context_target;
+        response.context_menu(|ui| {
+            if let Some(id) = target.filter(|id| {
+                menu_enabled
+                    && items.is_some_and(|items| items.iter().any(|item| item.node_id == *id))
+            }) {
+                if let Some(action) = context_menu::show(ui, id) {
+                    self.pending_context_action = Some((id, action));
+                }
+            } else {
+                ui.label("操作できる表示形状がありません");
+            }
+        });
+
         if cage_used {
             return None;
         }
@@ -1544,6 +1591,9 @@ impl Viewport {
     /// Invalidate a result superseded while the viewport was not being shown.
     pub fn clear(&mut self) {
         self.empty_box_press = None;
+        self.context_target = None;
+        self.pending_context_selection = None;
+        self.pending_context_action = None;
         self.ensure_scene(&[]);
     }
 
