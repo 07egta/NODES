@@ -31,6 +31,19 @@ pub struct DiagnosticsWindow {
 }
 
 impl DiagnosticsWindow {
+    /// A hidden diagnostics window otherwise keeps the previous node index.
+    pub(crate) fn project_changed(&mut self) {
+        self.node_index = BTreeMap::new();
+        self.index_revision = None;
+        self.pages = [0; 5];
+        self.inspect_target = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn document_index_entries(&self) -> usize {
+        self.node_index.len()
+    }
+
     /// Return a node to select and frame on the canvas, without editing the graph.
     pub fn show(
         &mut self,

@@ -19,6 +19,13 @@ impl GcodeDialog {
         self.estimate = None;
     }
 
+    /// Discard an estimate belonging to the outgoing document, but retain
+    /// the user's machine and print settings.
+    pub(crate) fn project_changed(&mut self) {
+        self.open = false;
+        self.estimate = None;
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }

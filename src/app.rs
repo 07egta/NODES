@@ -41,6 +41,7 @@ mod save_filesystem_boundary_tests;
 
 struct ComputeRequest {
     revision: u64,
+    document_epoch: u64,
     graph: Graph,
 }
 struct ComputeResult {
@@ -65,9 +66,17 @@ impl Worker {
             .name("nodes-evaluator".into())
             .spawn(move || {
                 let mut evaluator = Evaluator::default();
+                let mut document_epoch = 0;
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
                         continue;
+                    }
+                    // Node IDs are local to a document. Retire the entire previous
+                    // evaluator session before evaluating the replacement, even
+                    // when both documents have identical nodes and cache keys.
+                    if document_epoch != request.document_epoch {
+                        evaluator = Evaluator::default();
+                        document_epoch = request.document_epoch;
                     }
                     let result = evaluator.evaluate(&request.graph, &|| {
                         revision.load(Ordering::Relaxed) != request.revision
@@ -303,6 +312,7 @@ pub struct NodesApp {
     diagnostics: Option<DiagnosticReport>,
     diagnostics_window: DiagnosticsWindow,
     control_panel: ControlPanelWindow,
+    document_epoch: u64,
     revision: u64,
     result_revision: u64,
     in_flight: Option<u64>,
@@ -490,6 +500,7 @@ impl NodesApp {
             diagnostics: None,
             diagnostics_window: DiagnosticsWindow::default(),
             control_panel: ControlPanelWindow::default(),
+            document_epoch: 0,
             revision: 0,
             result_revision: u64::MAX,
             in_flight: None,
@@ -650,6 +661,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
+                    document_epoch: self.document_epoch,
                     graph: self.project.graph.clone(),
                 })
                 .is_ok()
@@ -856,55 +868,72 @@ impl NodesApp {
             }
         };
         if let Some((project, path)) = new {
-            crate::gcode_ui::script_project_changed(ctx);
-            self.replaced_document_this_frame = true;
-            self.close_unaccepted_3dm_picker();
-            self.project = project;
-            self.stl_export.project_changed();
-            self.tutorial.project_changed();
-            self.clipboard.clear();
-            self.clipboard_marker = None;
-            self.wire_source = None;
-            self.palette_open = false;
-            self.file_path = path;
-            self.dirty = false;
-            // Preserve the previous document's unsaved snapshot, if any. Do
-            // not reuse its path for the next document.
-            self.recovery_slot = None;
-            self.last_autosave = Instant::now() - Duration::from_secs(20);
-            self.history = History::default();
-            self.suppress_history = true;
-            self.canvas.selected.clear();
-            self.canvas.restore_graph(&self.project.graph);
-            self.cage_edit = Default::default();
-            self.canvas.fit_requested = self.file_path.is_none();
-            self.viewport = Viewport::default();
-            self.preview_revision = None;
-            self.evaluation = None;
-            // The next queue_compute must publish the new revision even though
-            // the old document may still have a snapshot in flight.
-            self.in_flight = None;
-            self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
-            self.preview_cache = None;
-            self.diagnostics = None;
-            self.queue_compute();
+            self.install_document(project, path, false, ctx);
+        }
+    }
+
+    /// Only called after a successful document replacement, not on undo/redo,
+    /// failed opens, or ordinary evaluation revisions.
+    fn install_document(
+        &mut self,
+        project: Project,
+        path: Option<PathBuf>,
+        recovered: bool,
+        ctx: &egui::Context,
+    ) {
+        crate::gcode_ui::script_project_changed(ctx);
+        self.replaced_document_this_frame = true;
+        // An unaccepted picker still references the outgoing document.
+        // An accepted 3DM export owns its snapshot and may finish independently.
+        self.file_picker = None;
+        self.after_save = None;
+        self.confirm_action = None;
+        self.gcode_node = None;
+        self.step_export = None;
+        self.part_target = None;
+        self.import_target = None;
+        self.gcode.project_changed();
+        self.project = project;
+        self.file_path = path;
+        self.dirty = recovered;
+        self.stl_export.project_changed();
+        self.tutorial.project_changed();
+        self.clipboard = Vec::new();
+        self.clipboard_marker = None;
+        self.wire_source = None;
+        self.palette_open = false;
+        self.command_palette.close();
+        // Preserve the departing document's recovery file, but not its slot.
+        self.recovery_slot = None;
+        self.last_autosave = Instant::now() - Duration::from_secs(20);
+        self.history = History::default();
+        self.edits = EditTracker::new(&self.project);
+        self.suppress_history = true;
+        self.canvas.project_changed(&self.project.graph, ctx);
+        self.cage_edit = Default::default();
+        self.canvas.fit_requested = !recovered && self.file_path.is_none();
+        self.viewport = Viewport::default();
+        self.preview_revision = None;
+        self.evaluation = None;
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.preview_cache = None;
+        self.diagnostics = None;
+        self.diagnostics_window.project_changed();
+        // Cancel any old in-flight revision. The single existing worker drops
+        // its old evaluator on the first valid request for the new epoch.
+        self.in_flight = None;
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.queue_compute();
+        if recovered {
+            self.recovery.clear();
+        } else {
             self.preview_mode = 0;
             if let Some(n) = self.project.graph.nodes.first() {
                 self.canvas.select_only(n.id);
             }
         }
     }
-    /// The suggested destination belongs to the previously visible document.
-    /// Only close an unaccepted picker; an accepted export owns its geometry snapshot.
-    fn close_unaccepted_3dm_picker(&mut self) {
-        if self
-            .file_picker
-            .as_ref()
-            .is_some_and(|picker| picker.task == FileTask::Export3dm)
-        {
-            self.file_picker = None;
-        }
-    }
+
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(
             FileTask::Open,
@@ -4383,37 +4412,7 @@ impl NodesApp {
             self.recovery.clear();
         } else if let Some(path) = selected {
             match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.project = recovery;
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    self.clipboard.clear();
-                    self.clipboard_marker = None;
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport = Viewport::default();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
+                Ok(recovery) => self.install_document(recovery, None, true, ctx),
                 Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
             }
         }
@@ -6578,6 +6577,10 @@ mod inspector_name_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "document_lifecycle_tests.rs"]
+mod document_lifecycle_tests;
 
 #[cfg(test)]
 #[path = "live_preview_tests.rs"]

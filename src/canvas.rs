@@ -651,6 +651,29 @@ impl GraphCanvas {
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
+    /// Retire document-owned caches even if the canvas/minimap is hidden.
+    /// Display preferences and the wire-menu epoch remain session-owned.
+    pub(crate) fn project_changed(&mut self, graph: &Graph, ctx: &egui::Context) {
+        self.close_coordinate_keyboard_popup(ctx);
+        if let Some(id) = self.wire_menu.take() {
+            egui::Popup::close_id(ctx, id);
+        }
+        self.selected.clear();
+        self.restore_graph(graph);
+        self.node_indices = NodeIndices::default();
+        self.minimap = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn document_cache_entries(&self) -> (usize, usize) {
+        (
+            self.node_indices.order.len(),
+            self.minimap
+                .as_ref()
+                .map_or(0, |drawing| drawing.nodes.len()),
+        )
+    }
+
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
         self.last_rect
             .map(|r| to_world(r.center(), r, p.pan, p.zoom))
