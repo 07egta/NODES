@@ -6,7 +6,11 @@ fn test_app() -> NodesApp {
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx);
     // A screenshot context bypasses persisted user preferences.
-    NodesApp::new(&cc, None, Some(PathBuf::from("mode-transition-fixture.png")))
+    NodesApp::new(
+        &cc,
+        None,
+        Some(PathBuf::from("mode-transition-fixture.png")),
+    )
 }
 
 #[test]
