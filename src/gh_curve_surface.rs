@@ -463,7 +463,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::SurfaceClosestUv => node_spec!(
             "曲面上の最近点の UV",
             "精密曲面",
-            "点に最も近い曲面上の位置を [U, V]（0〜1）で返します。解析平面は直接計算し、NURBS はノット区間ごと、その他の解析曲面は格子から探索する近似です。",
+            "点に最も近い曲面上の位置を [U, V]（0〜1）で返します。解析曲面は既存の厳密投影からUVを復元し、NURBSはノット区間の数値探索（大域最適保証なし）。周期シームと球の極は代表UVを返します。",
             "surface closest point uv parameter 最近点 UV パラメータ",
             Number,
             [SURFACE, g("point", "点", DataType::Point)]
@@ -1476,51 +1476,36 @@ fn closest_uv(s: &Surface, target: P, stop: &dyn Fn() -> bool) -> R<(f64, f64)> 
     if let Some([u, v]) = s.closest_nurbs_uv_cancellable(target, stop)? {
         return Ok((u, v));
     }
-    const COARSE: usize = 24;
-    let cost = |u: f64, v: f64| -> R<f64> { Ok(dist(s.evaluate(u, v)?.point, target)) };
-    let (mut bu, mut bv, mut best) = (0., 0., f64::INFINITY);
-    for a in 0..=COARSE {
-        cancelled(stop)?;
-        for b in 0..=COARSE {
-            let (u, v) = (a as f64 / COARSE as f64, b as f64 / COARSE as f64);
-            let d = cost(u, v)?;
-            if d < best {
-                (bu, bv, best) = (u, v, d);
-            }
+    // Invert the existing analytic closest point instead of running a second
+    // approximate minimizer. Its deterministic tie policy is retained.
+    let q = crate::surface_nodes::checked_closest_point(s, target, stop)?;
+    let rho = q[0].hypot(q[1]);
+    let angle = |y: f64, x: f64| {
+        if x == 0. && y == 0. {
+            return 0.;
         }
+        let t = y.atan2(x).rem_euclid(TAU) / TAU;
+        // rem_euclid can round a tiny negative angle to the upper seam.
+        if t == 1. { 0. } else { t }
+    };
+    let u = angle(q[1], q[0]);
+    let v = match s.exact_form()? {
+        crate::surface_kernel::ExactSurface::Frustum { h, .. } => (q[2] / h).clamp(0., 1.),
+        crate::surface_kernel::ExactSurface::Sphere { .. } => {
+            (q[2].atan2(rho) / PI + 0.5).clamp(0., 1.)
+        }
+        crate::surface_kernel::ExactSurface::Torus { major, .. } => angle(q[2], rho - major),
+        _ => return Err("この曲面の最近点UVを復元できません。".into()),
+    };
+    // Catch a nonrepresentable kernel projection or inverse rather than
+    // silently returning an unrelated UV. Use a relative geometric residual.
+    let p = s.evaluate(u, v)?.point;
+    let error = crate::curve_geometry::norm(std::array::from_fn(|i| p[i] - q[i]));
+    let scale = p.into_iter().chain(q).map(f64::abs).fold(0., f64::max);
+    if !error.is_finite() || error > scale * 1e-10 {
+        return Err("最近点と復元したUVが一致しません。座標や寸法を確認してください。".into());
     }
-    let mut step = 1. / COARSE as f64;
-    for _ in 0..200 {
-        cancelled(stop)?;
-        if step < 1e-10 {
-            break;
-        }
-        let mut improved = false;
-        for (du, dv) in [
-            (1., 0.),
-            (-1., 0.),
-            (0., 1.),
-            (0., -1.),
-            (1., 1.),
-            (1., -1.),
-            (-1., 1.),
-            (-1., -1.),
-        ] {
-            let (u, v) = (
-                (bu + du * step).clamp(0., 1.),
-                (bv + dv * step).clamp(0., 1.),
-            );
-            let d = cost(u, v)?;
-            if d < best - 1e-15 {
-                (bu, bv, best) = (u, v, d);
-                improved = true;
-            }
-        }
-        if !improved {
-            step *= 0.5;
-        }
-    }
-    Ok((bu, bv))
+    Ok((u, v))
 }
 
 // ---------------------------------------------------------------- item nodes

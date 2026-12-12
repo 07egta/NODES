@@ -1811,7 +1811,11 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         | SurfaceNormalCurvature
         | SurfaceUvCondition
         | SurfaceInsertKnot
-        | SurfaceTranspose => crate::surface_nodes::run(kind, a, cancel),
+        | SurfaceTranspose
+        | SurfaceFrameAt
+        | SurfaceClosestDistance
+        | SurfaceDomainBounds
+        | SurfacePrincipalDirection => crate::surface_nodes::run(kind, a, cancel),
         MeshArea
         | MeshVolume
         | MeshCenter
