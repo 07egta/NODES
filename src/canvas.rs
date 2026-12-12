@@ -1402,7 +1402,7 @@ impl GraphCanvas {
                     // the original midpoint. The menu also survives leaving it.
                     let near = self.connecting.is_none()
                         && !over_map
-                        && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
+                        && pointer.is_some_and(|pos| pos.distance(mid) < WIRE_INSERT_RADIUS);
                     if near || self.wire_menu.is_some() {
                         let id =
                             Id::new(("wire_dot", self.wire_menu_epoch, *from, n.id, key.as_str()));
@@ -3037,16 +3037,39 @@ fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
 }
 
+/// Pointer reach (screen px) for the wire hover probe.
+const WIRE_PROBE_RADIUS: f32 = 8.;
+/// Pointer reach (screen px) for the midpoint reroute/insertion handle.
+const WIRE_INSERT_RADIUS: f32 = 14.;
+
+/// Control points of the wire's cubic Bezier. The middle points pull
+/// horizontally by half the span, clamped to a readable handle length.
+fn wire_control_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
+    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
+    [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b]
+}
+
 // A cubic Bezier lies inside the bounding box of its four control points.
+// The margin covers the widest wire stroke and the probe/insertion hit radii,
+// so culling never drops a wire the pointer can still reach. Reverse and
+// short wires naturally extend further because their real handles do.
 fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
-    Rect::from_two_pos(a, b).expand2(egui::vec2(165., 8.))
+    let [p0, p1, p2, p3] = wire_control_points(a, b);
+    let min = egui::pos2(
+        p0.x.min(p1.x).min(p2.x).min(p3.x),
+        p0.y.min(p1.y).min(p2.y).min(p3.y),
+    );
+    let max = egui::pos2(
+        p0.x.max(p1.x).max(p2.x).max(p3.x),
+        p0.y.max(p1.y).max(p2.y).max(p3.y),
+    );
+    Rect::from_min_max(min, max).expand(WIRE_INSERT_RADIUS)
 }
 
 // The renderer uses 41 fixed samples. Keep them on the stack rather than
 // allocating a Vec for every visible dashed or empty wire on every frame.
 fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
-    let (p0, p1, p2, p3) = (a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b);
+    let [p0, p1, p2, p3] = wire_control_points(a, b);
     std::array::from_fn(|i| {
         let t = i as f32 / N.saturating_sub(1).max(1) as f32;
         let u = 1. - t;
@@ -3080,8 +3103,7 @@ impl WireProbe<'_> {
 }
 
 fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
-    const RADIUS: f32 = 8.;
-    if !bounds.expand(RADIUS).contains(pointer) {
+    if !bounds.expand(WIRE_PROBE_RADIUS).contains(pointer) {
         return None;
     }
     let points = cubic::<41>(a, b);
@@ -3095,7 +3117,7 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
         };
         best.min(pointer.distance_sq(segment[0] + delta * t))
     });
-    (distance <= RADIUS * RADIUS).then_some(distance)
+    (distance <= WIRE_PROBE_RADIUS * WIRE_PROBE_RADIUS).then_some(distance)
 }
 
 /// Parametric interval of a line segment inside the clip rectangle.
@@ -3373,10 +3395,9 @@ fn wire(
 }
 
 fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
     painter.add(Shape::CubicBezier(
         egui::epaint::CubicBezierShape::from_points_stroke(
-            [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b],
+            wire_control_points(a, b),
             false,
             Color32::TRANSPARENT,
             stroke,
@@ -4257,6 +4278,29 @@ mod premium_tests {
             let bounds = wire_bounds(a, b);
             assert!(cubic::<81>(a, b).iter().all(|p| bounds.contains(*p)));
         }
+    }
+
+    #[test]
+    fn wire_culling_drops_offscreen_forward_wires_but_keeps_drawable_curves() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.));
+        // Both ends and the whole curve are just beyond the right edge. The
+        // old fixed 165 px horizontal pad still reached into the viewport.
+        let a = egui::pos2(viewport.max.x + 20., 120.);
+        let b = egui::pos2(viewport.max.x + 280., 180.);
+        assert!(cubic::<81>(a, b).iter().all(|p| !viewport.contains(*p)));
+        assert!(!wire_bounds(a, b).intersects(viewport));
+
+        // A curve that does reach the viewport must stay, and the culling
+        // bound must still contain every drawable sample.
+        let visible_a = egui::pos2(viewport.max.x - 40., 120.);
+        let visible_b = egui::pos2(viewport.max.x + 140., 200.);
+        let visible = wire_bounds(visible_a, visible_b);
+        assert!(visible.intersects(viewport));
+        assert!(
+            cubic::<81>(visible_a, visible_b)
+                .iter()
+                .all(|p| visible.contains(*p))
+        );
     }
 
     #[test]
