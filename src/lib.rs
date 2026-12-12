@@ -48,6 +48,7 @@ mod implicit_fields;
 pub mod import;
 pub mod kernel_bridge;
 pub mod kernel_ops;
+pub mod laser_nesting;
 pub mod latest_channel;
 pub mod mass_outputs;
 mod mathematical_surfaces;
