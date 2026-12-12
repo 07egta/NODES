@@ -121,7 +121,17 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -170,6 +180,13 @@ pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
 /// Read into a separate value. The caller only replaces its open project on success.
 pub fn load(path: &Path) -> Result<Project, String> {
     decode_project(&read_project_bytes(path)?)
+}
+
+/// Open and retain the exact bounded bytes that produced this document.
+pub fn load_with_bytes(path: &Path) -> Result<(Project, Vec<u8>), String> {
+    let bytes = read_project_bytes(path)?;
+    let project = decode_project(&bytes)?;
+    Ok((project, bytes))
 }
 
 /// Decode a bounded v1 project without silently discarding unknown fields.
@@ -279,26 +296,99 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
-            decode_project(&previous).map_err(|e| {
-                format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
-            })?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let backup_root = parent.join(".nodes-backups");
-            ensure_backup_directory(&backup_root)?;
-            let directory = backup_root.join(name);
-            ensure_backup_directory(&directory)?;
-            let backup = directory.join("previous.morph");
-            atomic_write(&backup, |file| file.write_all(&previous))
-                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+            backup_previous(path, &previous)?;
         }
         Ok(())
     })
+}
+
+fn backup_directory(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let root = parent.join(".nodes-backups");
+    ensure_backup_directory(&root)?;
+    let directory = root.join(name);
+    ensure_backup_directory(&directory)?;
+    Ok(directory)
+}
+
+fn backup_previous(path: &Path, previous: &[u8]) -> Result<(), String> {
+    decode_project(previous).map_err(|e| {
+        format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
+    })?;
+    let backup = backup_directory(path)?.join("previous.morph");
+    atomic_write(&backup, |file| file.write_all(previous))
+        .map_err(|e| format!("バックアップに失敗しました: {e}"))
+}
+
+/// One cooperating GUI writer per destination. Never remove another writer's
+/// lease, including a stale lease left after an unclean process exit.
+struct SaveLease(PathBuf);
+
+impl SaveLease {
+    fn acquire(path: &Path) -> Result<Self, String> {
+        let lock = backup_directory(path)?.join("save.lock");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock)
+            .map_err(|e| format!("保存ロックを取得できません。別名で保存してください: {e}"))?;
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for SaveLease {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn require_source(path: &Path, expected: Option<&[u8]>) -> Result<(), String> {
+    let matches = match (writable_target(path)?, expected) {
+        (false, None) => true,
+        (true, Some(bytes)) => read_project_bytes(path)?.as_slice() == bytes,
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(
+            "保存競合: 作品が別のプロセスで変更されました。再読込または別名保存してください。"
+                .into(),
+        )
+    }
+}
+
+/// Manual GUI save with exact source comparison and a cooperating writer lease.
+/// None means the destination must not exist. Returns the actual written bytes.
+/// Uncooperative writers can still race the final OS rename; this is not a
+/// filesystem-wide compare-and-swap and makes no such guarantee.
+pub fn save_with_backup_checked(
+    path: &Path,
+    project: &Project,
+    expected: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
+    require_source(path, expected)?;
+    let _lease = SaveLease::acquire(path)?;
+    require_source(path, expected)?;
+    let bytes = encode_normal_copy(project)?;
+    atomic_write_after_staging(
+        path,
+        |file| file.write_all(&bytes),
+        || {
+            require_source(path, expected)?;
+            if let Some(previous) = expected {
+                backup_previous(path, previous)?;
+            }
+            require_source(path, expected)
+        },
+    )?;
+    Ok(bytes)
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
@@ -786,6 +876,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -793,7 +904,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -877,7 +988,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -983,6 +1094,70 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 #[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
+}
+
+#[cfg(test)]
 mod atomic_save_regression {
     use super::*;
 
@@ -1052,5 +1227,75 @@ mod atomic_save_regression {
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod checked_save_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nodes-save-conflict-{}-{}",
+                std::process::id(),
+                TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stale_external_save_preserves_file_and_previous_backup() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("日本語 作品.morph");
+        let project = Project::new("first", Graph::default());
+        let first = save_with_backup_checked(&path, &project, None).unwrap();
+        let (mut left, source) = load_with_bytes(&path).unwrap();
+        let (mut right, same_source) = load_with_bytes(&path).unwrap();
+        assert_eq!(source, first);
+        assert_eq!(same_source, first);
+        left.name = "left".into();
+        let saved = save_with_backup_checked(&path, &left, Some(&source)).unwrap();
+        let backup = backup_directory(&path).unwrap().join("previous.morph");
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        right.name = "right".into();
+        assert!(
+            save_with_backup_checked(&path, &right, Some(&same_source))
+                .unwrap_err()
+                .contains("保存競合")
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(fs::read(&backup).unwrap(), first);
+        let (reopened, source) = load_with_bytes(&path).unwrap();
+        assert_eq!(reopened.name, "left");
+        assert_eq!(source, saved);
+        assert!(save_with_backup_checked(&path, &right, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn cooperating_writer_lease_cannot_be_stolen() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("shared.morph");
+        let project = Project::new("first", Graph::default());
+        let source = save_with_backup_checked(&path, &project, None).unwrap();
+        let lease = SaveLease::acquire(&path).unwrap();
+        let lock = lease.0.clone();
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_err());
+        assert!(lock.is_file());
+        assert_eq!(fs::read(&path).unwrap(), source);
+        drop(lease);
+        assert!(!lock.exists());
+        assert!(save_with_backup_checked(&path, &project, Some(&source)).is_ok());
     }
 }

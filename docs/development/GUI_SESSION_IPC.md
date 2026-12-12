@@ -78,3 +78,13 @@ Refs #1032 / #1036. #1111 の head `33a3cfa17b1f9900c56d2c36a4c63641739ba4a0` �
 従来の同一期限では、GUI が停止して配送が時間切れになるとエラー送信も期限切れになり、クライアントは応答フレームを受け取れない。既存5秒予算内で応答時間を予約し、claim 済みと未 claim の取消を区別する。claim の直前と直後で期限を確認する。並行する実 IPC クライアント、GUI 停止中の commit、配送直後の切断、claim 後の取消結果について4件の回帰テストを追加。旧 Check 47842205806 の windows.rs 整形差分も適用。
 
 ローカル Rust toolchain 不在・GitHub DNS 解決不可。新規テスト未実行。CI と実機検証、#1111 の最新 main との統合、#1129 との単一 document owner 統合は未完。応答喪失後は inspect で確認し、自動再試行しない。
+
+## 選択・評価状態・保存競合の追加契約
+
+#1223 の正確な head `a00e526992ac0f4183fa03ea6153263076aca641` に積む追加差分。親 Check 47938229925 は Linux/Windows 成功（親のみ）。本差分の CI は新しい SHA で確認する。
+
+- inspect の v1 既存フィールドを維持し、selected_nodes（昇順の既存ノード ID）と document（name、dirty、evaluation_revision、result_revision、in_flight_revision、queued、worker_failed）を追加。null は評価結果/実行中要求が存在しないことを表す。計算進捗は evaluator の観測状態であり百分率は捏造しない。絶対ファイルパスや token は返さない。
+- select: {"op":"select","expected_revision":0,"nodes":[1,2]}。空配列で解除、重複/存在しない ID は invalid_selection、古い revision は revision_conflict。人間・AI の選択変更も同一セッション revision を進める。選択のみは作品を dirty にせず、履歴・評価を変更しない。変更なしの選択は revision 不変。既存の安全性・busy・ticket 制約を維持する。
+- GUI の通常 open/save はロードした正確なバイトを保存元とする。手動保存は保存先の内容を比較してから協調ロック（.nodes-backups/ファイル名/save.lock）を create_new で取得し、ステージング後、バックアップ前後でも再比較。競合は上書きせず再読込/別名保存へ誘導する。クラッシュ後に残ったロックは自動削除しない。実行中の保存がないことを確認できない場合は別名保存する。通常 v1 codec は変更しない。
+- このロックは新 API を使う GUI 同士の協調方式。旧バージョン、直接 CLI、他社エディター等が最後の比較と rename の間に書く場合の完全な filesystem CAS は保証しない。Save As の既存別ファイルは確定した保存呼出し時点の内容を比較対象にする。共有ドライブ上の原子性、クラッシュ復旧、別 OS ユーザーの隔離、実 MCP 権限統合、配布物同梱は追加検証が必要。
+- 実 OS IPC の選択/不正 ID/重複/人間の選択競合/状態観測、headless GUI の選択、取消済み ticket、通常ファイルの二つの読み手による古い保存元の拒否・ロック非奪取・日本語パスの fixture を追加。ローカル Rust toolchain は不在。新しい対象 SHA の CI と Windows 実機結果は別途記録する。
