@@ -1,9 +1,9 @@
 use nodes::model::{Mesh, Tree, Value};
 use nodes::persistence;
 use nodes::stl_export::{
-    ExportOptions, OutputFormat, check_bodies, crc32, encode_3mf, encode_3mf_colored, encode_ply,
-    gather_meshes, launch_slicer, numbered_path, prepare_bodies, repair_meshes, slicer_command,
-    split_bodies, timestamp_jst, write_bodies,
+    ExportOptions, OutputFormat, check_bodies, check_report_json, check_report_text, crc32,
+    encode_3mf, encode_3mf_colored, encode_ply, gather_meshes, launch_slicer, numbered_path,
+    prepare_bodies, repair_meshes, slicer_command, split_bodies, timestamp_jst, write_bodies,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -703,4 +703,21 @@ mod threemf_split_palette {
             assert_eq!(fs::read(path).unwrap(), expected);
         }
     }
+}
+
+#[test]
+fn print_report_text_and_json_carry_the_same_checks() {
+    let (checks, stats) = check_bodies(&[cube()], 256.0).unwrap();
+    let text = check_report_text(&checks, &stats);
+    let json = check_report_json(&checks, &stats);
+    assert!(text.starts_with("造形前チェックレポート\n"));
+    assert!(text.contains(&format!("部品数: {}", stats.bodies)));
+    let items = json["checks"].as_array().unwrap();
+    assert_eq!(items.len(), checks.len());
+    for (item, row) in checks.iter().zip(items) {
+        assert_eq!(row["title"], item.title);
+        assert_eq!(row["detail"], item.detail.as_str());
+        assert!(text.contains(&format!("{}: {}", item.title, item.detail)));
+    }
+    assert_eq!(json["stats"]["triangles"], stats.triangles);
 }
