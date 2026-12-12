@@ -95,6 +95,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
                 FirstItem
             }
         }
+        PartitionList if index == 1 => List,
         TreeBranch | TreeItem if index == 0 => Tree,
         TreeBranch | TreeItem if index == 1 => List,
         TreeItem => FirstItem,

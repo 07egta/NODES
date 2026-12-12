@@ -1,0 +1,71 @@
+name: Sort List scale baseline
+
+on:
+  pull_request:
+    paths:
+      - 'tests/sort_list_scale_baseline.rs'
+      - '.github/workflows/sort-list-scale-baseline.yml'
+      - 'src/gh_nodes.rs'
+      - 'src/gh_gaps2.rs'
+      - 'src/gh_nodes/list_ops.rs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sort-list-scale-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Restore existing quality cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-quality-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Record environment
+        run: |
+          rustc --version --verbose
+          cargo --version
+          lscpu
+          git rev-parse HEAD
+      - name: Run correctness and collect informational dev-profile timings
+        run: cargo test --locked --test sort_list_scale_baseline -- --nocapture --test-threads=1
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check focused Clippy warnings
+        run: cargo clippy --locked --test sort_list_scale_baseline -- -D warnings
