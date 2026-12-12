@@ -2305,7 +2305,7 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
         check_certified_box_half_space_presence(body, plane, positive, part.is_some())?;
         Ok(part)
     };
-    let part = part.and_then(&check);
+    let part = part.and_then(check);
     // Faces of the body lying in the plane coincide with the box's cap, which the boolean may
     // only take by nudging the box, by a share of its own size: the cut face then moves off the
     // plane, a different way for each part, and the parts lose the slab between (#1510). Moved
@@ -2317,7 +2317,7 @@ pub fn half_space(body: &Body, plane: &solidcraft_geom::Plane, positive: bool) -
         && let Some(moved) = off_plane(body, plane, positive)
     {
         let (exact, moved_report) = capture_boolean_diagnostics(|| boolean(&moved, &tool, BoolOp::Intersect));
-        if let Ok(exact) = exact.and_then(&check) {
+        if let Ok(exact) = exact.and_then(check) {
             merge(moved_report);
             // The part's history over [body, box], through the moved body (its faces are the body's).
             let hb = recorded::placed(recorded::through(&moved, 0, recorded::kept(body, 0, 1).as_ref()), 0, 2);
