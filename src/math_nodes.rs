@@ -1,5 +1,7 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
+pub(crate) mod batch;
+
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::cmp::Ordering;
@@ -825,11 +827,12 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "2点間ベクトル",
                 category: "数値",
-                description: "点 A から点 B への差分 B − A。",
-                keywords: "vector between points",
+                description: "点 A から点 B への差分 B − A。単位化を 1 にすると長さ 1 にします（同じ点はエラー）。0 は従来の差分です。長さが必要な場合はベクトル長ノードを使用してください。",
+                keywords: "vector between points vector 2pt unitize 2点間 単位化",
                 inputs: &[
                     g("a", "点 A", DataType::Point),
                     g("b", "点 B", DataType::Point),
+                    i("unitize", "単位化 (0/1)", 0., 0., 1.),
                 ],
                 output: DataType::Point,
             };
@@ -1519,7 +1522,7 @@ fn stable_sum(a: &[f64]) -> f64 {
 
 /// A positive finite nonzero float as mantissa in [1, 2) times 2^exponent.
 /// Normalizing subnormals with an exact power of two avoids reciprocal overflow.
-fn binary_parts(value: f64) -> (f64, i64) {
+pub(crate) fn binary_parts(value: f64) -> (f64, i64) {
     let (value, correction) = if value < f64::MIN_POSITIVE {
         (value * 4_503_599_627_370_496.0, -52)
     } else {
@@ -1785,6 +1788,15 @@ pub fn run_list(
         }
         DomainEndpoint | DomainLength | EvaluateDomain | DivideDomain | DomainIntersection
         | DomainUnion => {
+            if kind == DomainIntersection && (a.is_empty() || b.is_empty()) {
+                // Explicitly empty interval data has no intersection, but a
+                // nonempty operand must still describe a valid interval.
+                let other = if a.is_empty() { b } else { a };
+                if !other.is_empty() {
+                    domain(other)?;
+                }
+                return Ok(vec![]);
+            }
             if a.is_empty() {
                 return Ok(vec![]);
             }
@@ -2161,16 +2173,22 @@ pub fn run_item(
         }
         GhRange => {
             let (s, e) = (x()?, y()?);
-            let steps = num(a, 2)? as usize;
-            if !(1..=512).contains(&steps) {
-                return Err("分割数は 1〜512。".into());
+            let steps = crate::engine::generation_count(num(a, 2)?, MAX_ITEMS - 1)?;
+            if steps == 0 {
+                return Err("分割数は 1 以上です。".into());
             }
-            let mut out = Vec::with_capacity(steps + 1);
+            let mut out = crate::engine::generation_buffer(steps + 1)?;
             for j in 0..=steps {
-                cancelled(stop)?;
-                out.push(lerp(s, e, j as f64 / steps as f64));
+                if j % 256 == 0 {
+                    cancelled(stop)?;
+                }
+                let value = lerp(s, e, j as f64 / steps as f64);
+                if !value.is_finite() {
+                    return Err("生成した数値が有限でないか、個数が上限を超えています。".into());
+                }
+                out.push(Value::Number(value));
             }
-            return values(out);
+            return Ok(out);
         }
         ConstructDomain => return values(vec![x()?, y()?]),
         GraphMapper => mapper(
@@ -2219,7 +2237,15 @@ pub fn run_item(
         }
         VectorAddition => return point(plus(v()?, w()?)),
         VectorSubtraction => return point(sub(v()?, w()?)),
-        VectorBetweenPoints => return point(sub(w()?, v()?)),
+        VectorBetweenPoints => {
+            let direction = sub(w()?, v()?);
+            let normalize = a.get(2).map_or(Ok(false), |v| bool_value(v.number()?))?;
+            return point(if normalize {
+                unit(direction)?
+            } else {
+                direction
+            });
+        }
         VectorProjection => {
             let u = unit(w()?)?;
             return point(scale(u, dot(v()?, u)));
@@ -2379,6 +2405,53 @@ mod tests {
         assert!((a - b).abs() < 1e-10, "{a} != {b}");
     }
     #[test]
+    fn vector_between_points_optional_unitize() {
+        let a = Value::Point([1., 2., 3.]);
+        let b = Value::Point([4., 6., 3.]);
+        let input = [a.clone(), b.clone()];
+        assert_eq!(
+            run(VectorBetweenPoints, &input),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        assert_eq!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), b.clone(), Value::Number(0.)],
+            ),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        let normalized = run(
+            VectorBetweenPoints,
+            &[a.clone(), b.clone(), Value::Number(1.)],
+        )
+        .unwrap();
+        match normalized.as_slice() {
+            [Value::Point(p)] => {
+                close(p[0], 0.6);
+                close(p[1], 0.8);
+                close(p[2], 0.);
+                close(norm(*p), 1.);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            run(VectorBetweenPoints, &[a.clone(), a.clone()]),
+            Ok(vec![Value::Point([0.; 3])])
+        );
+        assert!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), a.clone(), Value::Number(1.)]
+            )
+            .is_err()
+        );
+        assert!(run(VectorBetweenPoints, &[a, b, Value::Number(0.5)]).is_err());
+        let input = &spec(VectorBetweenPoints).unwrap().inputs[2];
+        assert_eq!(input.key, "unitize");
+        assert_eq!(input.default, Some(0.));
+    }
+
+    #[test]
     fn scalar_domains_and_errors() {
         assert_eq!(
             run(Factorial, &[Value::Number(0.0)]).unwrap(),
@@ -2520,5 +2593,27 @@ mod tests {
             run(RandomNormal, &a).unwrap(),
             run(RandomNormal, &a).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn gh_range_large_reversed_and_count_boundary() {
+        let s = Value::Number(7.);
+        let e = Value::Number(-3.);
+        let n = Value::Number((MAX_ITEMS - 1) as f64);
+        let out = run_item(NodeKind::GhRange, &[&s, &e, &n], &|| false).unwrap();
+        assert_eq!(out.len(), MAX_ITEMS);
+        for (i, value) in out.iter().enumerate() {
+            assert_eq!(
+                *value,
+                Value::Number(lerp(7., -3., i as f64 / (MAX_ITEMS - 1) as f64))
+            );
+        }
+        let invalid = Value::Number(MAX_ITEMS as f64);
+        assert!(run_item(NodeKind::GhRange, &[&s, &e, &invalid], &|| false).is_err());
     }
 }
