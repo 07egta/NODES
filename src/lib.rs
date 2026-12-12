@@ -37,6 +37,7 @@ pub mod gh_vector;
 pub mod ghx;
 pub mod ghx_migration;
 pub mod graph_api;
+pub mod hybrid_voxel;
 pub mod implicit;
 mod implicit_fields;
 pub mod import;
