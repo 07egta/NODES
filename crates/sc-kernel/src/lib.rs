@@ -38,6 +38,7 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
+mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]
@@ -103,6 +104,7 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 mod par;
+mod tensor_match;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
 #[cfg(test)]
@@ -194,7 +196,7 @@ pub use matchsurf::{match_surface, seam_continuity};
 pub use measure::{BodyMeasure, MassMeasure, measure, measure_mass, measure_volume};
 pub use mesh_convert::convert_prismatic_mesh;
 pub use meshbody::{MAX_TRIANGLES, mesh_body};
-pub use native::{decode_native_body, encode_native_body, native_preview_mesh};
+pub use native::{decode_native_body, encode_native_body, from_portable_brep, native_preview_mesh};
 pub use offset::{offset_solid_faces, with_same_surface};
 pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
@@ -204,6 +206,8 @@ pub use planar_body::{
     MAX_PLANAR_EDGES, MAX_PLANAR_FACES, MAX_PLANAR_LOOP, MAX_PLANAR_LOOPS, MAX_PLANAR_VERTICES, PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace,
     PlanarBodyInput, planar_body,
 };
+#[cfg(test)]
+mod portable_brep_tests;
 pub use polybool::{faceted_boolean, planar_boolean};
 pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};
 pub use prism::{PLANAR_FIT_TOL, extrude_planar_regions, planar_regions_boolean};
@@ -229,6 +233,7 @@ pub use surfaces::{
     stitch, sweep_sheet, sweep_sheet_points, sweep_sheet_points_with, sweep_sheet_with, thicken, unstitch,
 };
 pub use sweep_path::{RailFit, SweepControl, SweepOrientation, sweep_path, sweep_path_with};
+pub use tensor_match::{TensorMatchOptions, TensorMatchReport, TensorMatchSide, match_tensor_surface};
 pub use topo::{CylinderFace, cylinder_end_at, cylinder_face, cylinder_face_at};
 pub use topo::{TopoCounts, merged_topology, seam_flags};
 pub use tspline::tspline_sheet;

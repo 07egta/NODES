@@ -2,6 +2,7 @@
 //! Multiple-output operations remain in the public API until graph wiring has port IDs.
 use crate::data_tree as dt;
 use crate::engine::cancelled;
+use crate::gh_nodes::list_ops;
 use crate::model::*;
 use std::borrow::Cow;
 
@@ -229,12 +230,13 @@ node!(
 node!(
     INSERT,
     "要素を挿入",
-    "元リストの位置にデータを挿入します。同じ位置は入力順です。",
+    "元リストの位置にデータを挿入します。同じ位置は入力順です。折り返す場合は末尾の挿入位置も含めて循環します。",
     "insert items list 挿入",
     &[
         LIST,
-        i("index", "番号", 0., 0., LIMIT),
-        g("value", "挿入するデータ", DataType::Any)
+        i("index", "番号", 0., -LIMIT, LIMIT),
+        g("value", "挿入するデータ", DataType::Any),
+        i("wrap", "折り返す", 0., 0., 1.)
     ],
     DataType::Any
 );
@@ -487,22 +489,6 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .ok_or("設定がありません。")?
         .number()
 }
-fn index_of(n: f64, len: usize, wrap: bool) -> Result<usize, String> {
-    if len == 0 {
-        return Err("空のリストに番号はありません。".into());
-    }
-    if !n.is_finite() || n.fract() != 0. || n < -(MAX_ITEMS as f64) || n > MAX_ITEMS as f64 {
-        return Err("番号は範囲内の整数にしてください。".into());
-    }
-    let n = n as i64;
-    if wrap {
-        Ok(n.rem_euclid(len as i64) as usize)
-    } else if n >= 0 && n < len as i64 {
-        Ok(n as usize)
-    } else {
-        Err(format!("番号 {n} は範囲外です。"))
-    }
-}
 fn check_count(n: usize) -> Result<(), String> {
     if n > MAX_ITEMS {
         Err("リストの件数が上限を超えました。".into())
@@ -546,9 +532,10 @@ pub fn run_list(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     use NodeKind::*;
-    use std::collections::{BTreeMap, BTreeSet};
     cancelled(cancel)?;
-    if lists.len() != kind.spec().inputs.len() {
+    // The original public adapter accepted three inputs for Insert Items.
+    let legacy_insert = kind == InsertItems && lists.len() == 3;
+    if lists.len() != kind.spec().inputs.len() && !legacy_insert {
         return Err("入力数が一致しません。".into());
     }
     for (spec, values) in kind.spec().inputs.iter().zip(lists) {
@@ -590,16 +577,10 @@ pub fn run_list(
         }
         CullIndex => {
             let wrap = setting(lists, 2)? != 0.;
-            let indices: BTreeSet<_> = lists[1]
-                .iter()
-                .map(|v| index_of(v.number()?, len, wrap))
-                .collect::<Result<_, String>>()?;
-            Ok(list
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !indices.contains(i))
-                .map(|(_, v)| v.clone())
-                .collect())
+            if lists[1].is_empty() {
+                return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
+            }
+            list_ops::cull_indices(list, lists[1], wrap, cancel)
         }
         DuplicateData => repeat(
             list,
@@ -611,27 +592,16 @@ pub fn run_list(
         RepeatData => repeat(list, setting(lists, 1)? as usize, remaining, weight),
         ReplaceItems => {
             let wrap = setting(lists, 3)? != 0.;
-            // An empty index branch requests no edits and needs no payload.
             if lists[1].is_empty() {
                 return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
             }
-            let mut out = list.to_vec();
-            let vals = lists[2];
-            if vals.is_empty() {
-                return Err("置換データがありません。".into());
-            }
-            for (i, v) in lists[1].iter().enumerate() {
-                let index = index_of(v.number()?, len, wrap)?;
-                out[index] = vals[i.min(vals.len() - 1)].clone();
-            }
-            Ok(out)
+            list_ops::replace_items(list, lists[1], lists[2], wrap, cancel)
         }
         InsertItems => {
             if lists[1].is_empty() {
                 return checked_list(Cow::Borrowed(list), remaining, weight, cancel);
             }
-            let vals = lists[2];
-            if vals.is_empty() {
+            if lists[2].is_empty() {
                 return Err("挿入データがありません。".into());
             }
             let count = len
@@ -641,27 +611,8 @@ pub fn run_list(
             if count > remaining {
                 return Err("挿入件数が上限を超えました。".into());
             }
-            let mut insert: BTreeMap<usize, Vec<&Value>> = BTreeMap::new();
-            for (i, v) in lists[1].iter().enumerate() {
-                let idx = v.number()? as usize;
-                if idx > len {
-                    return Err("挿入番号が範囲外です。".into());
-                }
-                insert
-                    .entry(idx)
-                    .or_default()
-                    .push(&vals[i.min(vals.len() - 1)]);
-            }
-            let mut out = Vec::with_capacity(count);
-            for i in 0..=len {
-                if let Some(v) = insert.get(&i) {
-                    out.extend(v.iter().map(|&v| v.clone()));
-                }
-                if let Some(v) = list.get(i) {
-                    out.push(v.clone());
-                }
-            }
-            Ok(out)
+            let wrap = !legacy_insert && setting(lists, 3)? != 0.;
+            list_ops::insert_items(list, lists[1], lists[2], wrap, cancel)
         }
         MemberIndex => {
             // Structural equality of distinct curves/meshes can traverse their

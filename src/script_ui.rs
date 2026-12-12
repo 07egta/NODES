@@ -122,7 +122,9 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             egui::TextEdit::singleline(&mut buffer)
                 .code_editor()
                 .desired_width(220.)
-                .char_limit(nodes::expr::MAX_EXPR_LEN)
+                // Keep one over-limit character so a long paste cannot become
+                // a different, silently applied, syntactically valid formula.
+                .char_limit(nodes::expr::MAX_EXPR_LEN + 1)
                 .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
                     nodes::implicit::DEFAULT_FORMULA
                 } else {
@@ -134,10 +136,11 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             apply = true;
         }
     });
+    let oversized = buffer.chars().count() > nodes::expr::MAX_EXPR_LEN;
     if let Err(e) = nodes::expr::parse(&buffer) {
         ui.label(RichText::new(e).size(11.).color(theme::ERROR));
     }
-    if apply && buffer != node.script {
+    if apply && !oversized && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -336,5 +339,162 @@ mod tests {
     #[test]
     fn library_add_still_works_for_short_part_names() {
         part_library_click(140., "曲面", "＋ 曲面");
+    }
+}
+
+#[cfg(test)]
+mod formula_overflow_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use nodes::{expr, model::NodeKind};
+
+    const OLD: &str = "x*2";
+
+    fn limit_formula() -> String {
+        let mut formula = format!("x{}", " + sin(y)".repeat(28));
+        formula.push_str(&" ".repeat(expr::MAX_EXPR_LEN - formula.len()));
+        assert_eq!(formula.chars().count(), expr::MAX_EXPR_LEN);
+        assert!(
+            expr::parse(&formula).is_ok(),
+            "the stock truncated prefix is valid"
+        );
+        formula
+    }
+
+    struct Formula {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+    }
+
+    impl Formula {
+        fn new(kind: NodeKind) -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(kind, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = OLD.into();
+            Self {
+                ctx: egui::Context::default(),
+                graph,
+                id,
+            }
+        }
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| expression_editor(ui, &mut self.graph, self.id));
+                },
+            )
+        }
+        fn locate(&mut self, caption: &str) -> Pos2 {
+            self.frame(vec![]);
+            let frame = self.frame(vec![]);
+            painted(&frame, caption).unwrap_or_else(|| panic!("{caption:?} not painted"))
+        }
+        fn click(&mut self, caption: &str) {
+            let pos = self.locate(caption);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        fn paste_into_focused(&mut self, text: &str) -> FullOutput {
+            self.frame(vec![
+                key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                Event::Paste(text.into()),
+            ])
+        }
+        fn applied(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    fn painted(frame: &FullOutput, caption: &str) -> Option<Pos2> {
+        fn visit(shape: &egui::Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(caption) => {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|s| visit(s, clip, caption)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| visit(&s.shape, s.clip_rect, caption))
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn oversized_expression_does_not_apply_a_valid_but_different_prefix() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let text = format!("{}+ 30", limit_formula());
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.click("適用");
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "oversized paste must not silently apply a different formula"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn oversized_full_width_formula_enter_keeps_the_previous_formula() {
+        let mut edit = Formula::new(NodeKind::ImplicitFormula);
+        let prefix: String = limit_formula()
+            .chars()
+            .map(|c| {
+                if c == ' ' {
+                    '　'
+                } else {
+                    char::from_u32(c as u32 + 0xfee0).unwrap()
+                }
+            })
+            .collect();
+        assert!(expr::parse(&prefix).is_ok());
+        let text = format!("{prefix}＋３０");
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "Enter must not accept an overlong Japanese-IME-style draft"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn correcting_a_draft_to_the_exact_limit_still_applies() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let prefix = limit_formula();
+        edit.click(OLD);
+        edit.paste_into_focused(&format!("{prefix}+ 10"));
+        edit.paste_into_focused(&prefix);
+        edit.click("適用");
+        assert_eq!(edit.applied(), prefix);
     }
 }
