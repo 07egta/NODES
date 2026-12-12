@@ -443,7 +443,8 @@ mod tests {
                     let mut growth_requests = 0;
                     for cycle in 0..21 {
                         for pixels in sizes {
-                            let capacity = DEPTH_SCRATCH.with(|scratch| scratch.borrow().capacity());
+                            let capacity =
+                                DEPTH_SCRATCH.with(|scratch| scratch.borrow().capacity());
                             let start = Instant::now();
                             let key = if new {
                                 take_depth(pixels)
@@ -457,7 +458,9 @@ mod tests {
                             if cycle != 0 {
                                 samples.push(elapsed);
                                 max_capacity = max_capacity.max(used_capacity);
-                                growth_requests += usize::from(capacity < pixels);
+                                if capacity < pixels {
+                                    growth_requests += 1;
+                                }
                             }
                         }
                     }
