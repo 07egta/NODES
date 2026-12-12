@@ -819,16 +819,29 @@ pub fn run_list(
             stop,
         )?),
         K::MathRelativeDifferences => {
-            let v = numbers(list)?;
-            many(v.windows(2).map(|w| w[1] - w[0]).collect())
+            let Some((first, rest)) = list.split_first() else {
+                return Ok(Vec::new());
+            };
+            let mut previous = first.number()?;
+            let mut out = Vec::with_capacity(rest.len());
+            for value in rest {
+                let current = value.number()?;
+                out.push(current - previous);
+                previous = current;
+            }
+            many(out)
         }
         K::MathBounds => {
-            let v = numbers(list)?;
-            if v.is_empty() {
+            if list.is_empty() {
                 return Ok(Vec::new());
             }
-            let lo = v.iter().copied().fold(f64::INFINITY, f64::min);
-            let hi = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for value in list {
+                let v = value.number()?;
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
             many(vec![lo, hi])
         }
         K::MathTruncate => {
@@ -896,39 +909,45 @@ pub fn run_list(
                 return many(v);
             }
             let count = v.len();
+            // One scratch buffer, swapped each round, instead of cloning per round.
+            // Every slot is rewritten, so the buffer never carries stale values.
+            let mut next = v.clone();
             for _ in 0..rounds {
                 cancelled(stop)?;
-                let old = v.clone();
-                for (k, slot) in v.iter_mut().enumerate() {
+                for k in 0..count {
                     if lock && (k == 0 || k + 1 == count) {
+                        next[k] = v[k];
                         continue;
                     }
                     let mut sum = 0.;
                     let mut neighbours = 0.;
                     if k > 0 {
-                        sum += old[k - 1];
+                        sum += v[k - 1];
                         neighbours += 1.;
                     }
                     if k + 1 < count {
-                        sum += old[k + 1];
+                        sum += v[k + 1];
                         neighbours += 1.;
                     }
-                    if neighbours > 0. {
-                        let blended = old[k] * (1. - strength) + strength * sum / neighbours;
-                        *slot = if blended.is_finite() {
+                    next[k] = if neighbours > 0. {
+                        let blended = v[k] * (1. - strength) + strength * sum / neighbours;
+                        if blended.is_finite() {
                             blended
                         } else {
                             // The mean and its convex blend are finite even if
                             // the legacy intermediate sum or blend overflowed.
                             let mean = if neighbours == 2. {
-                                old[k - 1].midpoint(old[k + 1])
+                                v[k - 1].midpoint(v[k + 1])
                             } else {
                                 sum
                             };
-                            lerp(old[k], mean, strength)
-                        };
-                    }
+                            lerp(v[k], mean, strength)
+                        }
+                    } else {
+                        v[k]
+                    };
                 }
+                std::mem::swap(&mut v, &mut next);
             }
             many(v)
         }
