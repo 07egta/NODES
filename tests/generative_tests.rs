@@ -493,8 +493,8 @@ mod spatial_noise_contracts {
         assert_eq!(curve.points[0], p);
         let angle = PI * scalar;
         let expected_end = [p[0] + 6.0 * angle.cos(), p[1] + 6.0 * angle.sin(), p[2]];
-        for axis in 0..3 {
-            close(curve.points[1][axis], expected_end[axis], 1e-10);
+        for (actual, want) in curve.points[1].iter().zip(expected_end) {
+            close(*actual, want, 1e-10);
         }
 
         let amplitude = 2.5;
