@@ -1020,7 +1020,9 @@ fn locate_in_xy(path: &[P], p: P) -> u8 {
         let (a, b) = (w[0], w[1]);
         let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
         let len2 = abx * abx + aby * aby;
-        let t = if len2 > EPS {
+        // A short but nonzero projected edge still has a closest point.
+        // EPS is a length-scale cutoff, not a squared-length degeneracy test.
+        let t = if len2 > 0. {
             (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0., 1.)
         } else {
             0.
