@@ -80,7 +80,7 @@ fn real(x: f64) -> String {
     }
 }
 
-/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` UTF-16 runs).
+/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` or `\X4\` scalars).
 fn string(s: &str) -> String {
     let mut o = String::from("'");
     for c in s.chars() {
@@ -90,12 +90,13 @@ fn string(s: &str) -> String {
             c if c.is_ascii() && !c.is_ascii_control() => o.push(c),
             c if c.is_ascii_control() => {}
             c => {
-                o.push_str("\\X2\\");
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    let _ = write!(o, "{u:04X}");
+                let scalar = u32::from(c);
+                if scalar <= 0xffff {
+                    let _ = write!(o, "\\X2\\{scalar:04X}\\X0\\");
+                } else {
+                    // Part 21 X2 is one UCS code point per group, not UTF-16.
+                    let _ = write!(o, "\\X4\\{scalar:08X}\\X0\\");
                 }
-                o.push_str("\\X0\\");
             }
         }
     }
@@ -2130,7 +2131,8 @@ fn spline_endpoints_match(a: Vec3, b: Vec3, start: Vec3, end: Vec3, tol: f64) ->
 /// A spline with positive weights stays in the convex hull of its Euclidean poles.
 /// Certify the entire control hull instead of sampling a few points that can miss a short span.
 fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
-    let mut previous = None;
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
     let mut increasing = true;
     let mut decreasing = true;
     for point in points {
@@ -2140,13 +2142,14 @@ fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3
         if !(along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol) {
             return false;
         }
-        if let Some(before) = previous {
-            increasing &= before <= along + tol;
-            decreasing &= along <= before + tol;
-        }
-        previous = Some(along);
+        // A series of individually small steps can still retrace more than the
+        // tolerance. Compare against the full prefix, in both orientations.
+        increasing &= max_along <= along + tol;
+        decreasing &= along <= min_along + tol;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
     }
-    previous.is_some() && (increasing || decreasing)
+    min_along.is_finite() && (increasing || decreasing)
 }
 
 fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {
