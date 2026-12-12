@@ -1,6 +1,8 @@
 //! Typed tool boundary for the existing experimental PortProject API.
 use super::*;
-use nodes::multi_port::{PRIMARY_PORT, PortEvaluator, PortId, PortProject, PortRef, declared_outputs};
+use nodes::multi_port::{
+    PRIMARY_PORT, PortEvaluator, PortId, PortProject, PortRef, declared_outputs,
+};
 
 const PATH_LIMIT: usize = 256;
 
@@ -118,7 +120,11 @@ pub(super) fn call(
                 return Ok(json!({"revision":ws.revision,"changed":false}));
             }
             let revision = ws.revision.checked_add(1).ok_or("revision exhausted")?;
-            let legacy = if candidate.wires.iter().all(|wire| wire.from.port == PRIMARY_PORT) {
+            let legacy = if candidate
+                .wires
+                .iter()
+                .all(|wire| wire.from.port == PRIMARY_PORT)
+            {
                 let project = candidate.to_legacy()?;
                 validate_workspace(&project.graph)?;
                 Some(project.graph)
@@ -150,8 +156,8 @@ pub(super) fn call(
                 .into_iter()
                 .find(|port| port.id == source.port)
                 .ok_or("unknown output port")?;
-            let evaluation = PortEvaluator::default()
-                .evaluate_safe(&doc, &[source], &|| budget.stopped())?;
+            let evaluation =
+                PortEvaluator::default().evaluate_safe(&doc, &[source], &|| budget.stopped())?;
             budget.check()?;
             if evaluation.cancelled {
                 return Err("evaluation cancelled".into());
@@ -217,9 +223,7 @@ fn item_json(item: &CadValue, budget: &Budget) -> Result<Value, String> {
         }
         CadValue::Number(_) | CadValue::Point(_) => Err("non-finite output value".into()),
         // Do not serialize arbitrary kernel internals or silently substitute a mesh.
-        _ => Ok(
-            json!({"kind":item.kind(),"representation":"summary","weight":item.weight()}),
-        ),
+        _ => Ok(json!({"kind":item.kind(),"representation":"summary","weight":item.weight()})),
     }
 }
 
@@ -389,10 +393,25 @@ mod tests {
         let source = graph.add(NodeKind::Point, [0.; 2]).unwrap();
         let target = graph.add(NodeKind::Add, [0.; 2]).unwrap();
         for (key, value) in [("x", 2.), ("y", 7.), ("z", 19.)] {
-            graph.node_mut(source).unwrap().params.insert(key.into(), value);
+            graph
+                .node_mut(source)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
         }
-        graph.node_mut(target).unwrap().params.insert("b".into(), 100.);
-        let mut ws = Workspace::new(graph, Permissions { edit, export: false }).unwrap();
+        graph
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert("b".into(), 100.);
+        let mut ws = Workspace::new(
+            graph,
+            Permissions {
+                edit,
+                export: false,
+            },
+        )
+        .unwrap();
         ws.project = "test".into();
         (ws, source.to_string(), target.to_string())
     }
@@ -409,9 +428,7 @@ mod tests {
     #[test]
     fn exact_port_wiring_and_legacy_transition() {
         let (mut ws, source, target) = fixture(true);
-        let output = |node: &str, port: u32, revision: u64| {
-            json!({"project":"test","revision":revision,"node":node,"port":port})
-        };
+        let output = |node: &str, port: u32, revision: u64| json!({"project":"test","revision":revision,"node":node,"port":port});
         for (port, value) in [(1, 2.), (2, 7.), (3, 19.)] {
             let result = invoke(&mut ws, "agent_port_output", output(&source, port, 0)).unwrap();
             assert_eq!(result["output"]["id"], port);
@@ -431,14 +448,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(graph["nodes"][1]["inputs"][0]["from"]["port"], 3);
-        assert!(invoke(&mut ws, "agent_evaluate", json!({"project":"test","revision":1})).is_err());
+        assert!(
+            invoke(
+                &mut ws,
+                "agent_evaluate",
+                json!({"project":"test","revision":1})
+            )
+            .is_err()
+        );
         assert!(invoke(&mut ws, "agent_port_connect", connect(&source, &target, 2)).is_err());
         let remove = json!({"project":"test","revision":1,"to":target,"input":"a",
             "expected":{"node":source,"port":3},"from":null});
         invoke(&mut ws, "agent_port_connect", remove).unwrap();
         assert!(ws.tagged.is_none());
         assert_eq!(ws.revision, 2);
-        assert!(invoke(&mut ws, "agent_evaluate", json!({"project":"test","revision":2})).is_ok());
+        assert!(
+            invoke(
+                &mut ws,
+                "agent_evaluate",
+                json!({"project":"test","revision":2})
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -472,10 +503,14 @@ mod tests {
             json!({"project":"test","revision":0}),
         )
         .unwrap();
-        let schema = &all[0]["outputSchema"]["properties"]["nodes"]["items"]["properties"]
-            ["outputs"]["items"];
+        let schema = &all[0]["outputSchema"]["properties"]["nodes"]["items"]["properties"]["outputs"]
+            ["items"];
         for key in schema["required"].as_array().unwrap() {
-            assert!(graph["nodes"][0]["outputs"][0].get(key.as_str().unwrap()).is_some());
+            assert!(
+                graph["nodes"][0]["outputs"][0]
+                    .get(key.as_str().unwrap())
+                    .is_some()
+            );
         }
         assert_eq!(graph["nodes"][0]["outputs"][3]["label"], "Z");
     }
