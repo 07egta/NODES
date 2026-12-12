@@ -490,6 +490,8 @@ fn min_thickness_refuses_open_mesh_and_bad_limit() {
             .iter()
             .any(|n| n.kind == NodeKind::MeshMinThickness)
     );
+}
+
 /// Regression tests moved from live_fabrication_bounds.rs.
 mod live_fabrication_bounds {
     use nodes::engine::Evaluator;
