@@ -186,6 +186,9 @@ pub struct FilePicker {
     truncated: bool,
     overwrite: Option<PathBuf>,
     focus_filename: bool,
+    focus_overwrite_back: bool,
+    capture_return_focus: bool,
+    return_focus: Option<egui::Id>,
     ime_composing: bool,
 }
 
@@ -209,6 +212,9 @@ impl FilePicker {
             truncated: false,
             overwrite: None,
             focus_filename: true,
+            focus_overwrite_back: false,
+            capture_return_focus: true,
+            return_focus: None,
             ime_composing: false,
         };
         picker.refresh();
@@ -216,6 +222,10 @@ impl FilePicker {
     }
 
     pub fn show(&mut self, ctx: &egui::Context) -> Option<PickerEvent> {
+        // Capture once, before the modal gives focus to its filename field.
+        if std::mem::take(&mut self.capture_return_focus) {
+            self.return_focus = ctx.memory(|memory| memory.focused());
+        }
         let was_composing = self.ime_composing;
         let mut composing_this_frame = false;
         ctx.input(|input| {
@@ -285,7 +295,11 @@ impl FilePicker {
                     ui.label("このファイルの内容を置き換えますか？");
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if ui.button("名前を変える・戻る").clicked() {
+                        let back = ui.button("名前を変える・戻る");
+                        if std::mem::take(&mut self.focus_overwrite_back) {
+                            back.request_focus();
+                        }
+                        if back.clicked() {
                             self.overwrite = None;
                             self.focus_filename = true;
                         }
@@ -374,13 +388,34 @@ impl FilePicker {
                                     } else {
                                         RichText::new(format!("    {}", entry.name))
                                     };
-                                    let row = ui.add_sized(
-                                        [ui.available_width(), 27.0],
-                                        egui::Button::new(label)
-                                            .selected(selected)
-                                            .frame(false)
-                                            .truncate(),
-                                    );
+                                    // A refresh must not transfer keyboard focus to
+                                    // another path merely occupying the same row index.
+                                    let row_id = ui.make_persistent_id(("file-row", &entry.path));
+                                    let row = ui
+                                        .scope_builder(egui::UiBuilder::new().id(row_id), |ui| {
+                                            ui.add_sized(
+                                                [ui.available_width(), 27.0],
+                                                egui::Button::new(label)
+                                                    .selected(selected)
+                                                    .frame(false)
+                                                    .truncate(),
+                                            )
+                                        })
+                                        .inner;
+                                    if row.has_focus() {
+                                        if !ui.clip_rect().contains_rect(row.rect) {
+                                            row.scroll_to_me(None);
+                                        }
+                                        ui.painter().rect_stroke(
+                                            row.rect.shrink(1.0),
+                                            4,
+                                            egui::Stroke::new(
+                                                2.0_f32,
+                                                ui.visuals().selection.stroke.color,
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    }
                                     let clicked = row.clicked();
                                     let double_clicked = row.double_clicked();
                                     let row = row.on_hover_text(if entry.is_dir {
@@ -495,6 +530,7 @@ impl FilePicker {
             });
 
         if event.is_some() {
+            self.restore_return_focus(ctx, response.is_top_modal);
             return event;
         }
         // Escape first belongs to Japanese IME candidate cancellation. It must
@@ -506,6 +542,7 @@ impl FilePicker {
             response.should_close()
         };
         if should_close {
+            self.restore_return_focus(ctx, response.is_top_modal);
             return Some(PickerEvent::Cancelled);
         }
         if go_to_location {
@@ -523,9 +560,21 @@ impl FilePicker {
             if enter && submit && chosen.is_none() && self.overwrite.is_none() {
                 self.focus_filename = true;
             }
+            if chosen.is_some() {
+                self.restore_return_focus(ctx, response.is_top_modal);
+            }
             return chosen;
         }
         None
+    }
+
+    fn restore_return_focus(&self, ctx: &egui::Context, is_top_modal: bool) {
+        // Do not steal focus from another modal. If the launcher disappeared,
+        // egui will drop its stale ID rather than focusing an arbitrary widget.
+        if is_top_modal && let Some(id) = self.return_focus {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            ctx.request_repaint();
+        }
     }
 
     fn select(&mut self, path: PathBuf) {
@@ -698,6 +747,7 @@ impl FilePicker {
             }
             Ok(true) => {
                 self.overwrite = Some(path);
+                self.focus_overwrite_back = true;
                 self.error = None;
                 None
             }
@@ -1804,6 +1854,133 @@ mod directory_listing_tests {
         assert_eq!(picker.selected_file.as_ref(), Some(&path));
         assert!(picker.overwrite.is_none());
         assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn keyboard_picker_restores_launcher_after_cancel_and_accept() {
+        let directory = temp_directory("picker-return-focus");
+        let path = directory.0.join("test.morph");
+        fs::write(&path, b"fixture").unwrap();
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            let ctx = egui::Context::default();
+            let mut picker = None;
+            let frame = |picker: &mut Option<FilePicker>, events, focus_launcher| {
+                let mut launcher = None;
+                let mut event = None;
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1100., 720.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let button = ui.button("Open");
+                            launcher = Some(button.id);
+                            if focus_launcher {
+                                button.request_focus();
+                            }
+                        });
+                        if let Some(picker) = picker.as_mut() {
+                            event = event.take().or_else(|| picker.show(ctx));
+                        }
+                    },
+                );
+                (launcher.unwrap(), event)
+            };
+            let (launcher, _) = frame(&mut picker, vec![], true);
+            picker = Some(FilePicker::new(
+                FileTask::Open,
+                directory.0.clone(),
+                "test.morph".into(),
+            ));
+            assert!(frame(&mut picker, vec![], false).1.is_none());
+            assert!(frame(&mut picker, vec![], false).1.is_none());
+            assert_ne!(ctx.memory(|memory| memory.focused()), Some(launcher));
+
+            let (_, event) = frame(
+                &mut picker,
+                vec![picker_key_event(key, egui::Modifiers::NONE)],
+                false,
+            );
+            if key == egui::Key::Escape {
+                assert!(matches!(event, Some(PickerEvent::Cancelled)));
+            } else {
+                assert!(matches!(event, Some(PickerEvent::Chosen(chosen)) if chosen == path));
+            }
+            picker = None;
+            frame(&mut picker, vec![], false);
+            assert_eq!(ctx.memory(|memory| memory.focused()), Some(launcher));
+        }
+    }
+
+    #[test]
+    fn keyboard_overwrite_starts_on_back_and_returns_to_filename() {
+        let directory = temp_directory("overwrite-keyboard-back");
+        let path = directory.0.join("test.morph");
+        fs::write(&path, b"original").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Save, directory.0.clone(), "test.morph".into());
+        let frame = |picker: &mut FilePicker, events| {
+            keyboard_picker_frame(&ctx, picker, egui::Modifiers::NONE, events)
+        };
+        let enter = || picker_key_event(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(frame(&mut picker, vec![]).is_none());
+        let filename = ctx.memory(|memory| memory.focused()).unwrap();
+        assert!(frame(&mut picker, vec![enter()]).is_none());
+        assert_eq!(picker.overwrite.as_ref(), Some(&path));
+        let mut release = enter();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        assert!(frame(&mut picker, vec![release.clone()]).is_none());
+        let back = ctx.memory(|memory| memory.focused()).unwrap();
+        assert_ne!(back, filename);
+        // Enter activates Back, not the destructive overwrite action.
+        assert!(frame(&mut picker, vec![enter()]).is_none());
+        assert!(picker.overwrite.is_none());
+        assert!(frame(&mut picker, vec![release]).is_none());
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(filename));
+        assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn keyboard_file_row_focus_survives_insertion_and_draws_a_ring() {
+        let directory = temp_directory("picker-focus-stable-row");
+        let path = directory.0.join("z.morph");
+        fs::write(&path, b"fixture").unwrap();
+        let ctx = egui::Context::default();
+        let mut picker = FilePicker::new(FileTask::Open, directory.0.clone(), String::new());
+        focus_previous_file_row(&ctx, &mut picker);
+        let focused = ctx.memory(|memory| memory.focused()).unwrap();
+        fs::write(directory.0.join("a.morph"), b"other").unwrap();
+        picker.refresh();
+
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 720.),
+                )),
+                ..Default::default()
+            },
+            |ctx| assert!(picker.show(ctx).is_none()),
+        );
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(focused));
+        let stroke = egui::Stroke::new(2.0_f32, ctx.style().visuals.selection.stroke.color);
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect)
+                if rect.stroke == stroke && rect.fill == egui::Color32::TRANSPARENT)
+        }));
+        assert!(matches!(keyboard_picker_frame(
+            &ctx,
+            &mut picker,
+            egui::Modifiers::NONE,
+            vec![picker_key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+        ), Some(PickerEvent::Chosen(chosen)) if chosen == path));
     }
 
     #[test]
