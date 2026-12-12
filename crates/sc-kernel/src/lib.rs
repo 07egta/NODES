@@ -54,6 +54,7 @@ pub mod fuzz;
 mod heal;
 mod helix;
 pub mod history;
+pub mod ifc;
 mod iges_in;
 mod iges_out;
 #[cfg(test)]
