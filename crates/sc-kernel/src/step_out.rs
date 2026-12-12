@@ -2103,10 +2103,23 @@ fn planar_face(face: &mt::Face, size: f64) -> Option<(Vec3, Vec3)> {
         return Some((normal, from_p3(plane.origin())));
     }
     let tol = (size * 1e-7).max(1e-9);
-    match crate::offset::surf_of(face, tol)? {
-        crate::offset::Surf::Plane { n, d } => Some((n, n * d)),
-        _ => None,
-    }
+    let crate::offset::Surf::Plane { n, d } = crate::offset::surf_of(face, tol)? else { return None };
+    let origin = n * d;
+    // The sampled plane determines orientation, not the global flattening bound.
+    // Positive-weight spline faces stay in the convex hull of their Euclidean poles.
+    let on_plane = |p: Vec3| p.is_finite() && ((p - origin).dot(n)).abs() <= tol;
+    let verified = match face.oriented_surface() {
+        mt::Surface::BSplineSurface(surface) => surface.control_points().iter().flatten().all(|p| on_plane(from_p3(*p))),
+        mt::Surface::NurbsSurface(surface) => surface
+            .non_rationalized()
+            .control_points()
+            .iter()
+            .flatten()
+            .all(|p| p.w.is_finite() && p.w > 0.0 && on_plane(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
+        // Other analytic carriers retain their existing classification.
+        _ => true,
+    };
+    verified.then_some((n, origin))
 }
 
 fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &mut HashMap<mt::VertexID, usize>) -> Result<usize> {

@@ -1017,6 +1017,20 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Quaternion and coordinate adapters, appended.
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
     // Curve torsion and surface U/V transpose, appended.
@@ -1897,6 +1911,19 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
@@ -2623,6 +2650,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))

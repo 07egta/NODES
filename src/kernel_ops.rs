@@ -607,43 +607,24 @@ fn workers() -> usize {
         .clamp(1, 8)
 }
 
-/// Transformed copies of a body, meshed in parallel: one batch per core, the cancel flag
-/// checked between batches (a kernel call itself cannot be interrupted).
+mod preview_batch;
+
+/// Transformed copies of a body, meshed with a bounded, ordered shape dispatcher.
+/// The caller's cancellation predicate stays on the evaluation thread. Workers
+/// see its mirrored flag between existing kernel calls; native triangulation
+/// already in progress is not forcibly interrupted.
 pub fn transformed_copies(
     b: &BrepValue,
     mats: &[[[f64; 4]; 4]],
     what: &str,
     stop: Stop,
 ) -> R<Vec<BrepValue>> {
-    let never = || false;
-    let mut out = Vec::with_capacity(mats.len());
-    for batch in mats.chunks(workers()) {
-        stopped(stop)?;
-        let results: Vec<R<BrepValue>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|m| {
-                    let never = &never;
-                    scope.spawn(move || {
-                        let body = kernel(what, never, || sk::transform_matrix(b.body(), *m))?;
-                        brep(body, never)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(format!("{what}: 計算中に内部エラーが起きました。"))
-                    })
-                })
-                .collect()
-        });
-        for r in results {
-            out.push(r?);
-        }
-    }
-    Ok(out)
+    preview_batch::run(mats.len(), workers(), what, stop, |index, cancelled| {
+        let body = kernel(what, cancelled, || {
+            sk::transform_matrix(b.body(), mats[index])
+        })?;
+        brep(body, cancelled)
+    })
 }
 
 /// A round pipe of `radius` along a rail: an exact circle at the rail's start, swept.
@@ -914,34 +895,12 @@ pub fn curvature_comb(c: &Curve, count: usize, scale_mm: f64, stop: Stop) -> R<V
     Ok(out)
 }
 
-/// Offset a planar curve in its plane by `distance` (positive: outward for a closed
-/// counter-clockwise curve), through the kernel's exact planar offset of the profile.
+mod curve_offset;
+
+/// Offset a planar curve: analytic lines and verified circular conics retain their
+/// rational representation. Other smooth curves use a bounded, sampled NURBS fit.
 pub fn offset_curve(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
-    if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
-        return Err("オフセット距離が無効です。".into());
-    }
-    let g = geometry(c)?;
-    let samples = kb::sample_curve(c, 8, stop)?;
-    let plane = kb::fit_plane(&samples, Some([0., 0., 1.]))?;
-    let normal = p3(plane.normal());
-    let count = (samples.len() * 2).clamp(64, 2048);
-    let closed = g.closed()?;
-    let mut pts = Vec::with_capacity(count);
-    for i in 0..count {
-        stopped(stop)?;
-        let t = if closed {
-            i as f64 / count as f64
-        } else {
-            i as f64 / (count - 1) as f64
-        };
-        let (p, tangent, _) = frame(&g, t)?;
-        let side = unit(cross(tangent, normal)).ok_or("曲線が平面上にありません。")?;
-        pts.push(add(p, scale(side, distance)));
-    }
-    if closed && let Some(&first) = pts.first() {
-        pts.push(first);
-    }
-    fit_points(&pts, stop)
+    curve_offset::run(c, distance, stop)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1288,12 +1247,14 @@ pub struct MassProperties {
 
 /// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
 /// and circular arcs under a machine-scale bound derived from the body size and face plane
-/// origin are summed analytically; any other body keeps the existing tessellated measurement.
+/// origin are summed analytically, as are cylinder patches whose control net proves a straight
+/// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
+/// keeps the existing tessellated measurement.
 /// Centroid and volume continue to use [`mass_properties`] unchanged.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()
-        && let Some(area) = b.body().certified_planar_area(stop)
+        && let Some(area) = b.body().certified_area(stop)
     {
         stopped(stop)?;
         if area.is_finite() && area >= 0.0 {

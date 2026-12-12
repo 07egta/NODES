@@ -1,5 +1,7 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
+pub(crate) mod batch;
+
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::collections::BTreeSet;
@@ -799,11 +801,12 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "2点間ベクトル",
                 category: "数値",
-                description: "点 A から点 B への差分 B − A。",
-                keywords: "vector between points",
+                description: "点 A から点 B への差分 B − A。単位化を 1 にすると長さ 1 にします（同じ点はエラー）。0 は従来の差分です。長さが必要な場合はベクトル長ノードを使用してください。",
+                keywords: "vector between points vector 2pt unitize 2点間 単位化",
                 inputs: &[
                     g("a", "点 A", DataType::Point),
                     g("b", "点 B", DataType::Point),
+                    i("unitize", "単位化 (0/1)", 0., 0., 1.),
                 ],
                 output: DataType::Point,
             };
@@ -2088,7 +2091,15 @@ pub fn run_item(
         }
         VectorAddition => return point(plus(v()?, w()?)),
         VectorSubtraction => return point(sub(v()?, w()?)),
-        VectorBetweenPoints => return point(sub(w()?, v()?)),
+        VectorBetweenPoints => {
+            let direction = sub(w()?, v()?);
+            let normalize = a.get(2).map_or(Ok(false), |v| bool_value(v.number()?))?;
+            return point(if normalize {
+                unit(direction)?
+            } else {
+                direction
+            });
+        }
         VectorProjection => {
             let u = unit(w()?)?;
             return point(scale(u, dot(v()?, u)));
@@ -2247,6 +2258,53 @@ mod tests {
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-10, "{a} != {b}");
     }
+    #[test]
+    fn vector_between_points_optional_unitize() {
+        let a = Value::Point([1., 2., 3.]);
+        let b = Value::Point([4., 6., 3.]);
+        let input = [a.clone(), b.clone()];
+        assert_eq!(
+            run(VectorBetweenPoints, &input),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        assert_eq!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), b.clone(), Value::Number(0.)],
+            ),
+            Ok(vec![Value::Point([3., 4., 0.])])
+        );
+        let normalized = run(
+            VectorBetweenPoints,
+            &[a.clone(), b.clone(), Value::Number(1.)],
+        )
+        .unwrap();
+        match normalized.as_slice() {
+            [Value::Point(p)] => {
+                close(p[0], 0.6);
+                close(p[1], 0.8);
+                close(p[2], 0.);
+                close(norm(*p), 1.);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            run(VectorBetweenPoints, &[a.clone(), a.clone()]),
+            Ok(vec![Value::Point([0.; 3])])
+        );
+        assert!(
+            run(
+                VectorBetweenPoints,
+                &[a.clone(), a.clone(), Value::Number(1.)]
+            )
+            .is_err()
+        );
+        assert!(run(VectorBetweenPoints, &[a, b, Value::Number(0.5)]).is_err());
+        let input = &spec(VectorBetweenPoints).unwrap().inputs[2];
+        assert_eq!(input.key, "unitize");
+        assert_eq!(input.default, Some(0.));
+    }
+
     #[test]
     fn scalar_domains_and_errors() {
         assert_eq!(
