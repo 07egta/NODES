@@ -1157,9 +1157,57 @@ pub fn loft_sheet(curves: &[&Curve], stop: Stop) -> R<BrepValue> {
     brep(body, stop)
 }
 
+/// Sample only the Sweep1 rail more densely when the existing smooth sweep can use the
+/// extra stations. Its rotation-minimising frame uses chord tangents, so coarse conic
+/// chords bias both end frames and section positions. Keep degree-one pieces and the
+/// legacy minimum density; do not change the sampler used by Sweep2 or other operations.
+fn sample_sweep1_rail(rail: &Curve, stop: Stop) -> R<Vec<P3>> {
+    stopped(stop)?;
+    let (pieces, closed) = curve_pieces(rail, stop)?;
+    // Match the existing smooth-path station budget (120 intervals). For complex rails
+    // already above that budget, retain the former six samples per degree.
+    const SMOOTH_INTERVALS: usize = 120;
+    let lines = pieces.iter().filter(|p| p.degree() <= 1).count();
+    let degrees: usize = pieces.iter().map(Piece::degree).filter(|&d| d > 1).sum();
+    let density = SMOOTH_INTERVALS
+        .saturating_sub(lines)
+        .checked_div(degrees)
+        .unwrap_or(6)
+        .clamp(6, 60);
+    let mut out = Vec::new();
+    for piece in &pieces {
+        stopped(stop)?;
+        let degree = piece.degree();
+        let k = if degree <= 1 { 1 } else { density * degree };
+        for i in 0..k {
+            out.push(piece.point_at(i as f64 / k as f64));
+        }
+        if out.len() > limits::MAX_SAMPLES {
+            return Err("曲線の点が多すぎます。「曲線を再構築」で単純にしてください。".into());
+        }
+    }
+    let end = if closed {
+        out.first().copied()
+    } else {
+        pieces.last().map(Piece::end)
+    };
+    out.dedup_by(|a, b| dist(*a, *b) <= tol::ABS);
+    if let Some(end) = end {
+        // Preserve the exact rail endpoint even if its last sample is within tolerance.
+        if out.len() > 1 && out.last().is_some_and(|p| dist(*p, end) <= tol::ABS) {
+            if let Some(last) = out.last_mut() {
+                *last = end;
+            }
+        } else if out.last().is_none_or(|p| dist(*p, end) > tol::ABS) {
+            out.push(end);
+        }
+    }
+    Ok(out)
+}
+
 /// Sweep a closed planar profile along a rail (Sweep1).
 pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {
-    let path = sample_curve(rail, 6, stop)?;
+    let path = sample_sweep1_rail(rail, stop)?;
     let tangent = match path.as_slice() {
         [a, b, ..] => sub(*b, *a),
         _ => return Err("レール曲線が短すぎます。".into()),
