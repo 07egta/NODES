@@ -664,6 +664,64 @@ fn residuals(s: &State, k: &ConstraintKind, out: &mut Vec<f64>) {
     }
 }
 
+/// Final acceptance check for directional constraints. The numerical rows use denominator
+/// floors and length-scaled angles to stay finite during iteration. Those rows alone cannot
+/// certify a direction at a collapsed line, or an angle between very short lines. Check the
+/// actual candidate geometry, including constant-only constraints, without changing the LM
+/// rows or their Jacobians. A value of 1 denotes an undefined direction/contact.
+fn direction_acceptance(s: &State, k: &ConstraintKind) -> f64 {
+    use ConstraintKind::*;
+    let unit = |l: usize| {
+        let CurveKind::Line { a, b } = s.sk.curves.get(l)?.kind else { return None };
+        let d = s.p(b) - s.p(a);
+        let len = d.len();
+        let original = s.sk.point(a)?.dist(s.sk.point(b)?);
+        (len.is_finite() && len > 1e-12 && len >= ACCEPT * original).then(|| d * (1.0 / len))
+    };
+    let error = match *k {
+        Parallel { a, b } | Perpendicular { a, b } | Angle { a, b, .. } => {
+            let (Some(u), Some(v)) = (unit(a), unit(b)) else { return 1.0 };
+            match *k {
+                Parallel { .. } => u.cross(v).abs(),
+                Perpendicular { .. } => u.dot(v).abs(),
+                Angle { value, flip, .. } => {
+                    let target = if flip { value + std::f64::consts::PI } else { value };
+                    wrap_angle(u.cross(v).atan2(u.dot(v)) - target).abs()
+                }
+                _ => 0.0,
+            }
+        }
+        LineAngle { l, value } => {
+            let Some(u) = unit(l) else { return 1.0 };
+            wrap_angle(u.angle() - value).abs()
+        }
+        Tangent { a, b } => {
+            for c in [a, b] {
+                if s.is_line(c) {
+                    if unit(c).is_none() {
+                        return 1.0;
+                    }
+                } else if !s.is_freeform(c) && !(s.radius_of(c) >= ACCEPT) {
+                    return 1.0;
+                }
+            }
+            // Coincident full circles have infinitely many common points, not an isolated
+            // tangency. Do not apply this rule to arcs: their spans can meet at a single end.
+            let circle = |c: usize| matches!(s.sk.curves.get(c).map(|c| &c.kind), Some(CurveKind::Circle { .. }));
+            if circle(a) && circle(b) {
+                let (ca, ra) = s.round(a);
+                let (cb, rb) = s.round(b);
+                if ca == cb && (ra - rb).abs() < ACCEPT {
+                    return 1.0;
+                }
+            }
+            0.0
+        }
+        _ => 0.0,
+    };
+    if error.is_finite() { error } else { 1.0 }
+}
+
 /// Measured value of a dimension (for driven dimensions).
 fn measure(s: &State, k: &ConstraintKind) -> Option<f64> {
     use ConstraintKind::*;
@@ -3035,32 +3093,6 @@ fn solve_inner(
         let now = State { sk, lay: &lay, x: &x };
         for (b, _) in &sub {
             let (Block::User(ci, k) | Block::TangentAt(ci, k, _)) = b else { continue };
-            // An angle requires two directions. A nearly collapsed line can satisfy its
-            // horizontal/vertical residual within tolerance while pointing anywhere, so
-            // the angle alone must not turn that degenerate pose into a solved sketch.
-            // Compare against the input length, so an already short reference still solves.
-            let angular_lines = match **k {
-                ConstraintKind::Angle { a, b, .. } => Some([a, b]),
-                ConstraintKind::LineAngle { l, .. } => Some([l, l]),
-                _ => None,
-            };
-            if angular_lines.is_some_and(|lines| {
-                lines.iter().any(|&l| {
-                    let (a, b) = now.line(l);
-                    let original = match sk.curves.get(l).map(|c| &c.kind) {
-                        Some(CurveKind::Line { a, b }) => sk.point(*a).zip(sk.point(*b)).map_or(1.0, |(a, b)| a.dist(b)),
-                        _ => 1.0,
-                    };
-                    a.dist(b) < ACCEPT * original
-                })
-            }) {
-                if let Some(c) = sk.constraints.get(*ci)
-                    && !failing.contains(&c.id)
-                {
-                    failing.push(c.id.clone());
-                }
-                degenerate = true;
-            }
             let ConstraintKind::Tangent { a: ta, b: tb } = **k else { continue };
             let Some(c) = sk.constraints.get(*ci) else { continue };
             let mut touch_free = Vec::new();
@@ -3123,6 +3155,18 @@ fn solve_inner(
     if !consts.is_empty() {
         let (r, _, owner) = system(sk, &lay, &consts, &mut x, false);
         check(&r, &owner, &consts, &mut failing);
+    }
+    // Unlike component-local checks, this also covers constraints with no variables
+    // (fixed, linked or held geometry). Ignore reference dimensions, which do not drive.
+    let now = State { sk, lay: &lay, x: &x };
+    for constraint in sk.constraints.iter().filter(|c| !c.driven) {
+        let error = direction_acceptance(&now, &constraint.kind);
+        if error >= ACCEPT {
+            max_residual = max_residual.max(error);
+            if !failing.contains(&constraint.id) {
+                failing.push(constraint.id.clone());
+            }
+        }
     }
     if degenerate {
         max_residual = max_residual.max(1.0);

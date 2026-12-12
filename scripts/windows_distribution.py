@@ -170,7 +170,7 @@ def prepare(binaries, output, build_id, source, metadata, channel="development",
         require(not external, f"{name}: external MSVC runtime imports: {external}")
         add(name, raw)
     for name in ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
-                 "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
+                 "docs/USER_GUIDE_JA.md", "docs/OFFLINE_MANUAL_JA.md", "docs/DEPENDENCIES.md",
                  "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
                  "scripts/windows-portable-update.ps1",
                  "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md"):
@@ -287,7 +287,7 @@ def packaging_fixture():
             root = Path(tmp)
             ROOT = root / "source"
             files = ("README.md", "LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock",
-                     "docs/USER_GUIDE_JA.md", "docs/DEPENDENCIES.md",
+                     "docs/USER_GUIDE_JA.md", "docs/OFFLINE_MANUAL_JA.md", "docs/DEPENDENCIES.md",
                      "docs/WINDOWS_RUNTIME.md", "examples/interop/ai-vase.json",
                      "scripts/windows-portable-update.ps1",
                      "docs/development/DISTRIBUTION_CHANNELS_1039_1057_1058.md",
@@ -322,6 +322,9 @@ def packaging_fixture():
                 for entry in records:
                     assert hashlib.sha256(z.read(entry["path"])).hexdigest() == entry["sha256"]
             include = (a / "payload.nsh").read_text(encoding="utf-8-sig")
+            assert "docs/OFFLINE_MANUAL_JA.md" in {x["path"] for x in records}
+            with zipfile.ZipFile(a / archive) as z:
+                assert z.read("docs/OFFLINE_MANUAL_JA.md") == b"docs/OFFLINE_MANUAL_JA.md"
             assert 'File "${PAYLOAD}\\examples\\日本語.morph"' in include
             assert 'Push "$INSTDIR\\examples\\日本語.morph"' in include
             assert 'Call un.RemoveUnchangedExample' in include

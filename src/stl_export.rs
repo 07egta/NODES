@@ -1152,15 +1152,65 @@ fn export_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+// Match the single-file persistence writer's refusal of read-only, non-regular
+// and symbolic-link targets. Remember the observed state across staging so
+// that a newly created or visibly changed destination is not silently replaced.
+#[derive(Debug, PartialEq, Eq)]
+enum DestinationState {
+    Missing,
+    Existing {
+        len: u64,
+        modified: SystemTime,
+        created: Option<SystemTime>,
+        #[cfg(unix)]
+        device: u64,
+        #[cfg(unix)]
+        inode: u64,
+    },
+}
+
+fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
+    if path.file_name().is_none() {
+        return Err("保存先のファイル名を指定してください。".into());
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err("保存先には通常のファイル名を指定してください。".into());
+            }
+            if metadata.permissions().readonly() {
+                return Err("保存先は読み取り専用です。別名で保存してください。".into());
+            }
+            let modified = metadata
+                .modified()
+                .map_err(|error| format!("保存先の更新日時を確認できませんでした: {error}"))?;
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            Ok(DestinationState::Existing {
+                len: metadata.len(),
+                modified,
+                created: metadata.created().ok(),
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DestinationState::Missing),
+        Err(error) => Err(format!("保存先を確認できませんでした: {error}")),
+    }
+}
+
 struct PreparedOutput {
     destination: PathBuf,
+    original: DestinationState,
     stage: PathBuf,
     triangles: usize,
     committed: bool,
 }
 
 impl PreparedOutput {
-    fn reserve(destination: PathBuf) -> Result<Self, String> {
+    fn reserve(destination: PathBuf, original: DestinationState) -> Result<Self, String> {
         let parent = export_parent(&destination);
         for _ in 0..32 {
             let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1181,6 +1231,7 @@ impl PreparedOutput {
                     drop(file);
                     return Ok(Self {
                         destination,
+                        original,
                         stage,
                         triangles: 0,
                         committed: false,
@@ -1216,24 +1267,24 @@ fn prepare_split(
         .map(|index| numbered_path(path, index + 1, bodies.len()))
         .collect();
     // Reject predictable destination failures before preparing or replacing any file.
+    let mut originals = Vec::with_capacity(targets.len());
     for target in &targets {
-        if target.file_name().is_none() || target.is_dir() {
-            return Err(WriteFailure::at(
-                target,
-                "保存先にはフォルダーではなくファイル名を指定してください。",
-            ));
-        }
         if !export_parent(target).is_dir() {
             return Err(WriteFailure::at(
                 target,
                 "保存先のフォルダーが見つかりません。",
             ));
         }
+        originals.push(
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
+        );
     }
     let mut prepared = Vec::with_capacity(bodies.len());
     let mut triangles = 0usize;
-    for (index, (target, body)) in targets.into_iter().zip(bodies).enumerate() {
-        let mut output = PreparedOutput::reserve(target.clone())
+    for (index, ((target, original), body)) in
+        targets.into_iter().zip(originals).zip(bodies).enumerate()
+    {
+        let mut output = PreparedOutput::reserve(target.clone(), original)
             .map_err(|message| WriteFailure::at(&target, message))?;
         // Reuse the exact writer/validator for each format. It finishes its
         // atomic write to our owned stage, leaving all destinations untouched.
@@ -1256,19 +1307,45 @@ fn prepare_split(
 fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteFailure> {
     let mut completed = WriteSummary::default();
     for mut output in prepared {
-        // Same-directory std::fs::rename replaces existing regular files on
-        // Windows and Unix, as in persistence::atomic_write. Never delete the
-        // destination first; locked files must remain intact on failure.
-        if let Err(error) = fs::rename(&output.stage, &output.destination) {
+        // Recheck immediately before publication. This is not a filesystem
+        // compare-and-swap for existing files: a non-cooperating writer can
+        // still change an existing target between the check and rename.
+        let current = inspect_destination(&output.destination);
+        let publication = match current {
+            Ok(state) if state == output.original => match state {
+                DestinationState::Missing => {
+                    // Publish completed bytes without clobbering a file that
+                    // appeared after the check. No unsafe rename fallback on
+                    // filesystems that do not support hard links.
+                    fs::hard_link(&output.stage, &output.destination).map_err(|error| {
+                        format!(
+                            "新しい保存先を安全に確定できませんでした。既存ファイルとの競合、権限、またはファイルシステムを確認してください: {error}"
+                        )
+                    })
+                    // Drop removes only our staging link; the destination
+                    // retains the already flushed bytes.
+                }
+                DestinationState::Existing { .. } => {
+                    // Never unlink the destination before attempting rename.
+                    fs::rename(&output.stage, &output.destination)
+                        .map(|()| output.committed = true)
+                        .map_err(|error| {
+                            format!(
+                                "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
+                            )
+                        })
+                }
+            },
+            Ok(_) => Err("書き出し準備中に保存先が変更されました。再度確認してください。".into()),
+            Err(message) => Err(message),
+        };
+        if let Err(message) = publication {
             return Err(WriteFailure {
                 completed,
                 failed_path: Some(output.destination.clone()),
-                message: format!(
-                    "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
-                ),
+                message,
             });
         }
-        output.committed = true;
         #[cfg(unix)]
         if let Ok(directory) = fs::File::open(export_parent(&output.destination)) {
             let _ = directory.sync_all();
@@ -1753,5 +1830,229 @@ mod batch_commit_tests {
         assert!(targets[1].is_dir());
         assert_eq!(fs::read(&targets[2]).unwrap(), b"EXISTING");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 3);
+    }
+
+    // Every fault is deterministic: no timing sleeps or administrator rights.
+    struct FaultFixture {
+        root: PathBuf,
+        base: PathBuf,
+        source: PathBuf,
+        targets: Vec<PathBuf>,
+        bodies: Vec<Mesh>,
+    }
+
+    impl FaultFixture {
+        fn new() -> Self {
+            let root = loop {
+                let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-export-fault-{}-{sequence}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => break path,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("fixture directory: {error}"),
+                }
+            };
+            let base = root.join("parts.stl");
+            let source = root.join("original.morph");
+            fs::write(&source, b"SOURCE PROJECT SENTINEL").unwrap();
+            let targets = (1..=3)
+                .map(|index| numbered_path(&base, index, 3))
+                .collect();
+            let mesh = Mesh {
+                vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            };
+            Self {
+                root,
+                base,
+                source,
+                targets,
+                bodies: vec![mesh; 3],
+            }
+        }
+
+        fn prepare(&self) -> Result<Vec<PreparedOutput>, WriteFailure> {
+            prepare_split(OutputFormat::StlBinary, &self.base, &self.bodies, false)
+        }
+
+        fn assert_source_and_no_stages(&self) {
+            assert_eq!(fs::read(&self.source).unwrap(), b"SOURCE PROJECT SENTINEL");
+            for entry in fs::read_dir(&self.root).unwrap() {
+                let path = entry.unwrap().path();
+                assert!(
+                    path == self.source || self.targets.contains(&path) || path == self.base,
+                    "unexpected staging file: {}",
+                    path.display()
+                );
+            }
+            for body in &self.bodies {
+                assert_eq!(
+                    body.vertices,
+                    vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                );
+                assert_eq!(
+                    body.triangles,
+                    vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+                );
+            }
+        }
+    }
+
+    impl Drop for FaultFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn split_read_only_target_refuses_entire_preparation() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = fixture.prepare();
+        fs::set_permissions(target, original).unwrap();
+        let Err(error) = result else {
+            panic!("read-only destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        for target in &fixture.targets {
+            assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        }
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_new_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CONCURRENT OUTPUT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.completed.triangles, 4);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap().len(), 84 + 4 * 50);
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CONCURRENT OUTPUT");
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_changed_existing_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"OLD").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CHANGED CONTENT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CHANGED CONTENT");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"OLD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_read_only_target_preserves_remaining_files() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = commit_prepared(prepared);
+        fs::set_permissions(target, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn split_locked_windows_destination_preserves_remaining_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let result = commit_prepared(prepared);
+        drop(lock);
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_missing_parent_does_not_create_files_or_touch_source() {
+        let fixture = FaultFixture::new();
+        let missing = fixture.root.join("missing").join("parts.stl");
+        let error = write_bodies_detailed(OutputFormat::StlBinary, &missing, &fixture.bodies, true)
+            .unwrap_err();
+        assert!(error.completed.files.is_empty());
+        assert!(!missing.parent().unwrap().exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_abandoning_prepared_batch_preserves_all_destinations() {
+        let fixture = FaultFixture::new();
+        fs::write(&fixture.targets[0], b"KEEP FIRST").unwrap();
+        fs::write(&fixture.targets[2], b"KEEP THIRD").unwrap();
+        // Models abandoning a prepared operation before its commit boundary,
+        // not a new interactive cancellation mechanism.
+        drop(fixture.prepare().unwrap());
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap(), b"KEEP FIRST");
+        assert!(!fixture.targets[1].exists());
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"KEEP THIRD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_rejects_symlink_without_touching_its_referent() {
+        let fixture = FaultFixture::new();
+        std::os::unix::fs::symlink(&fixture.source, &fixture.targets[1]).unwrap();
+        let Err(error) = fixture.prepare() else {
+            panic!("symbolic-link destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert!(
+            fs::symlink_metadata(&fixture.targets[1])
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!fixture.targets[0].exists());
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
     }
 }
