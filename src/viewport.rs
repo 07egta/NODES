@@ -25,6 +25,9 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod camera_navigation;
+use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
+
 type V3 = [f64; 3];
 
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
@@ -46,6 +49,8 @@ const LOD_KEEP_EVERY: usize = 4; // must stay a power of two
 const BED_GRID_MM: f64 = 10.0;
 const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
 const MIN_EYE_DISTANCE_FRACTION: f64 = 0.05;
+const MIN_CAMERA_SPAN: f64 = 1.0e-7;
+const ZERO_EXTENT_FIT_SPAN: f64 = 1.0;
 
 pub struct PreviewItem {
     pub node_id: u64,
@@ -246,6 +251,8 @@ pub struct Viewport {
     projected: Option<Projection>,
     first_fit: bool,
     fit_requested: bool,
+    selected_camera_request: Option<(BTreeSet<u64>, SelectedCameraAction)>,
+    zoom_speed: f64,
     texture: Option<egui::TextureHandle>,
     /// Name of the point, curve/path or surface under a still pointer (#675).
     hover: DelayedViewportLabel,
@@ -289,6 +296,8 @@ impl Default for Viewport {
             projected: None,
             first_fit: true,
             fit_requested: false,
+            selected_camera_request: None,
+            zoom_speed: 1.0,
             texture: None,
             hover: DelayedViewportLabel::default(),
             empty_box_press: None,
@@ -317,6 +326,70 @@ pub(crate) struct CacheState {
     pub selected_triangles: usize,
     pub has_bounds: bool,
     pub camera: [f64; 6],
+}
+
+/// CPU timings for the opt-in stock frame benchmark. Parts nested inside
+/// `project` are subtracted from its wall time to keep the phases disjoint.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(crate) struct PreviewPhases {
+    pub scene_ms: f64,
+    stats_ms: f64,
+    pub projection_ms: f64,
+    pub raster_ms: f64,
+    pub upload_ms: f64,
+    conversion_ms: f64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREVIEW_PHASES: std::cell::Cell<Option<PreviewPhases>> = const { std::cell::Cell::new(None) };
+    /// Opt-in digest of the last raster image, pick owners and owner nodes.
+    static PREVIEW_DIGEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opt-in digest of each completed CPU raster frame, so two builds can prove
+/// identical pixels and pick buffers on the same stock scenes.
+#[cfg(test)]
+pub(crate) fn start_preview_digest() {
+    PREVIEW_DIGEST.set(Some(0));
+}
+
+#[cfg(test)]
+pub(crate) fn finish_preview_digest() -> u64 {
+    PREVIEW_DIGEST.take().expect("preview digest started")
+}
+
+#[cfg(test)]
+impl PreviewPhases {
+    pub(crate) fn start() {
+        PREVIEW_PHASES.set(Some(Self::default()));
+    }
+
+    pub(crate) fn finish() -> Self {
+        let mut phases = PREVIEW_PHASES.take().expect("preview phase timer started");
+        phases.projection_ms -= phases.raster_ms + phases.conversion_ms;
+        phases.upload_ms += phases.conversion_ms;
+        phases
+    }
+
+    fn mark() -> Option<std::time::Instant> {
+        PREVIEW_PHASES.get().map(|_| std::time::Instant::now())
+    }
+
+    fn record(start: Option<std::time::Instant>, field: impl FnOnce(&mut Self) -> &mut f64) {
+        if let Some(start) = start {
+            Self::add(start.elapsed(), field);
+        }
+    }
+
+    fn add(elapsed: std::time::Duration, field: impl FnOnce(&mut Self) -> &mut f64) {
+        PREVIEW_PHASES.with(|slot| {
+            let mut phases = slot.get().expect("preview phase timer started");
+            *field(&mut phases) += elapsed.as_secs_f64() * 1e3;
+            slot.set(Some(phases));
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -544,6 +617,12 @@ impl Viewport {
         }
     }
 
+    /// The print-check report shown in the viewport overlay.
+    #[cfg(test)]
+    pub(crate) fn test_report(&self) -> Option<&ExportReport> {
+        self.scene.report.as_ref()
+    }
+
     #[cfg(test)]
     pub(crate) fn test_pick_point(&self) -> Option<Pos2> {
         let projection = self.projected.as_ref()?;
@@ -658,7 +737,11 @@ impl Viewport {
         if let Some(items) = items
             && !unchanged
         {
+            #[cfg(test)]
+            let start = PreviewPhases::mark();
             self.ensure_scene(items);
+            #[cfg(test)]
+            PreviewPhases::record(start, |phase| &mut phase.scene_ms);
         }
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
@@ -677,6 +760,8 @@ impl Viewport {
             self.fit_cached();
             self.fit_requested = false;
         }
+
+        self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
@@ -825,15 +910,14 @@ impl Viewport {
                 self.pan_by_screen(rect, delta)
             }
             Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
-                self.yaw -= f64::from(delta.x) * 0.008;
-                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+                self.orbit_by_screen(delta);
             }
             _ => {}
         }
 
         if self.auto_rotate && !response.dragged() && !box_drag_active {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
-            self.yaw += f64::from(dt) * 0.24;
+            self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
         }
 
@@ -845,9 +929,17 @@ impl Viewport {
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
         if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+            #[cfg(test)]
+            let start = PreviewPhases::mark();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
+            #[cfg(test)]
+            PreviewPhases::record(start, |phase| &mut phase.projection_ms);
             if let Some(image) = projection.image.take() {
+                #[cfg(test)]
+                let start = PreviewPhases::mark();
                 self.upload(ui.ctx(), image);
+                #[cfg(test)]
+                PreviewPhases::record(start, |phase| &mut phase.upload_ms);
             }
             self.projected = Some(projection);
         }
@@ -1093,6 +1185,7 @@ impl Viewport {
     }
 
     pub fn set_view(&mut self, view: &str) {
+        let framed = self.framed_bounds();
         self.auto_rotate = false;
         match view {
             "front" => {
@@ -1107,11 +1200,24 @@ impl Viewport {
                 self.yaw = 0.0;
                 self.pitch = 0.0;
             }
+            "back" => {
+                self.yaw = FRAC_PI_2;
+                self.pitch = 0.0;
+            }
+            "left" => {
+                self.yaw = PI;
+                self.pitch = 0.0;
+            }
+            "bottom" => {
+                self.yaw = -FRAC_PI_2;
+                self.pitch = -FRAC_PI_2;
+            }
             _ => {
                 self.yaw = -FRAC_PI_4;
                 self.pitch = 0.615_479_7;
             }
         }
+        self.preserve_framing(framed);
         self.projected = None;
     }
 
@@ -1153,8 +1259,14 @@ impl Viewport {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
             ui.checkbox(&mut self.show_grid, "グリッド");
-            ui.checkbox(&mut self.orthographic, "正投影")
-                .on_hover_text("外すと透視投影になります");
+            let mut orthographic = self.orthographic;
+            if ui
+                .checkbox(&mut orthographic, "正投影")
+                .on_hover_text("外すと透視投影になります")
+                .changed()
+            {
+                self.set_projection(orthographic);
+            }
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
@@ -1163,6 +1275,9 @@ impl Viewport {
                 ("上", "top"),
                 ("前", "front"),
                 ("横", "right"),
+                ("下", "bottom"),
+                ("後", "back"),
+                ("左", "left"),
                 ("斜め", "iso"),
             ] {
                 if ui.small_button(label).clicked() {
@@ -1185,6 +1300,18 @@ impl Viewport {
                         .speed(0.5)
                         .suffix("°"),
                 );
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("ズーム速度");
+            ui.add(
+                egui::Slider::new(&mut self.zoom_speed, 0.25..=4.0)
+                    .logarithmic(true)
+                    .suffix("×"),
+            )
+            .on_hover_text("ホイールとピンチの倍率（このセッションのみ）");
+            if ui.small_button("1×").clicked() {
+                self.zoom_speed = 1.0;
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -1361,7 +1488,7 @@ impl Viewport {
 
     fn camera(&self, rect: Rect) -> Camera {
         let (right, up, eye) = self.basis();
-        let span = self.span.max(1.0e-7);
+        let span = self.span.max(MIN_CAMERA_SPAN);
         Camera {
             right,
             up,
@@ -1416,66 +1543,66 @@ impl Viewport {
     }
 
     fn zoom_by(&mut self, rect: Rect, factor: f64, anchor: Option<Pos2>) {
-        let camera = anchor.map(|p| (self.camera(rect), p));
-        self.span = (self.span / factor).clamp(1.0e-7, 1.0e12);
-        if let Some((before, p)) = camera {
-            let after = self.camera(rect);
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let factor = if self.zoom_speed == 1.0 {
+            factor
+        } else {
+            (factor.ln() * self.zoom_speed).clamp(-700.0, 700.0).exp()
+        };
+        let span = (self.span / factor).clamp(MIN_CAMERA_SPAN, MAX_NAV_SPAN);
+        if span == self.span {
+            return;
+        }
+        let mut target = self.target;
+        if let Some(p) = anchor {
+            let before = self.camera(rect);
             let x = f64::from(p.x - before.center.x);
             let y = -f64::from(p.y - before.center.y);
-            self.target = add(
-                self.target,
+            let units_per_point_change =
+                (self.span - span) / f64::from(rect.width().min(rect.height()).max(1.0));
+            target = add(
+                target,
                 add(
-                    mul(before.right, x / before.scale - x / after.scale),
-                    mul(before.up, y / before.scale - y / after.scale),
+                    mul(before.right, x * units_per_point_change),
+                    mul(before.up, y * units_per_point_change),
                 ),
             );
+        }
+        // Commit scale and pivot together; an invalid cursor cannot corrupt either.
+        if camera_navigation::valid_target(target) {
+            self.span = span;
+            self.target = target;
         }
     }
 
     /// Moves the target so the model follows a drag of `delta` screen points.
     fn pan_by_screen(&mut self, rect: Rect, delta: Vec2) {
         let camera = self.camera(rect);
-        self.target = add(
+        let target = add(
             self.target,
             add(
                 mul(camera.right, -f64::from(delta.x) / camera.scale),
                 mul(camera.up, f64::from(delta.y) / camera.scale),
             ),
         );
+        if camera_navigation::valid_target(target) {
+            self.target = target;
+        }
     }
 
     fn fit_cached(&mut self) {
         if let Some(bounds) = self.scene.bounds {
             self.target = bounds.center();
-            let (right, up, eye) = self.basis();
-            let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
-            let width_scale = f64::from(min_size / self.last_size.x.max(1.0));
-            let height_scale = f64::from(min_size / self.last_size.y.max(1.0));
-            let mut width: f64 = 0.0;
-            let mut height: f64 = 0.0;
-            let mut perspective_span: f64 = 0.0;
-            for corner in bounds.corners() {
-                let p = sub(corner, self.target);
-                let w = dot(p, right).abs() * 2.0;
-                let h = dot(p, up).abs() * 2.0;
-                width = width.max(w);
-                height = height.max(h);
-                if !self.orthographic {
-                    // Perspective scale is proportional to 1/(distance - depth).
-                    // Apply the same framing margin at each corner's own depth.
-                    let extent = (w * width_scale).max(h * height_scale);
-                    let depth = dot(p, eye) / PERSPECTIVE_DISTANCE_SPANS;
-                    perspective_span = perspective_span
-                        .max(extent * 1.52 + depth)
-                        .max(depth / (1.0 - MIN_EYE_DISTANCE_FRACTION));
-                }
-            }
-            let span = if self.orthographic {
-                (width * width_scale).max(height * height_scale) * 1.52
+            let span = self.required_span(bounds);
+            // Keep a readable fallback for a lone point or an end-on view,
+            // but let a model with visible extent use the normal zoom range.
+            self.span = if span > 0.0 {
+                span.clamp(MIN_CAMERA_SPAN, MAX_NAV_SPAN)
             } else {
-                perspective_span
+                ZERO_EXTENT_FIT_SPAN
             };
-            self.span = span.clamp(1.0, 1.0e12);
         } else {
             self.target = [0.0; 3];
             self.span = 140.0;
@@ -1639,7 +1766,11 @@ impl Viewport {
             scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
             scene.reduced = true;
         }
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
+        #[cfg(test)]
+        PreviewPhases::record(start, |phase| &mut phase.stats_ms);
         #[cfg(test)]
         {
             self.cache_work.diagnostic_attempts += 1;
@@ -1737,10 +1868,14 @@ impl Viewport {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
 
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         let mut frame = raster_on.then(|| {
             let [width, height] = raster_dimensions(rect, scale);
             Frame::with_picking(width, height)
         });
+        #[cfg(test)]
+        let mut raster_time = start.map(|start| start.elapsed());
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
         if !raster_on {
@@ -1797,7 +1932,13 @@ impl Viewport {
                     });
                     raster_nodes.push(triangle.node_id);
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
+                    #[cfg(test)]
+                    let start = raster_time.map(|_| std::time::Instant::now());
                     frame.triangle_with_owner(vertices, raster_nodes.len() as u32);
+                    #[cfg(test)]
+                    if let (Some(start), Some(elapsed)) = (start, &mut raster_time) {
+                        *elapsed += start.elapsed();
+                    }
                 }
                 None => {
                     let base = surface.vertices.len() as u32;
@@ -1833,12 +1974,33 @@ impl Viewport {
             }
         }
         let mut raster_owners = Vec::new();
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         let image = frame.map(|frame| {
             let [width, height] = frame.size();
             let (rgba, owners) = frame.into_rgba_and_owners();
             raster_owners = owners.unwrap_or_default();
             egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
         });
+        #[cfg(test)]
+        {
+            PreviewPhases::record(start, |phase| &mut phase.conversion_ms);
+            if let Some(raster_time) = raster_time {
+                PreviewPhases::add(raster_time, |phase| &mut phase.raster_ms);
+            }
+            if PREVIEW_DIGEST.get().is_some() {
+                let mut h = DefaultHasher::new();
+                if let Some(image) = &image {
+                    image.size.hash(&mut h);
+                    for pixel in &image.pixels {
+                        pixel.to_array().hash(&mut h);
+                    }
+                }
+                raster_owners.hash(&mut h);
+                raster_nodes.hash(&mut h);
+                PREVIEW_DIGEST.set(Some(h.finish()));
+            }
+        }
         if !raster_on && !surface.vertices.is_empty() {
             under.push(Shape::mesh(surface));
         }
@@ -3910,6 +4072,45 @@ mod rendering_tests {
     }
 
     #[test]
+    fn submillimeter_model_fills_view_on_first_fit_and_fit_button() {
+        for orthographic in [true, false] {
+            let points = vec![[-0.0005, -0.0009, -0.0002], [0.0005, 0.0009, 0.0002]];
+            let mut test = PerspectiveFitTest::new(points);
+            test.view.orthographic = orthographic;
+            test.frame(vec![]);
+
+            let assert_framed = |test: &PerspectiveFitTest| {
+                test.assert_visible();
+                let a = test.view.test_project(test.points[0]).unwrap();
+                let b = test.view.test_project(test.points[1]).unwrap();
+                assert!(
+                    a.distance(b) > 100.0,
+                    "submillimeter geometry remained too small: {a:?}, {b:?}"
+                );
+            };
+            assert_framed(&test);
+
+            let rect = test.view.test_viewport_rect().unwrap();
+            test.view.zoom_by(rect, 0.1, None);
+            test.click("全体");
+            assert_framed(&test);
+        }
+    }
+
+    #[test]
+    fn fitting_a_single_point_retains_a_useful_scale() {
+        let point = [2.0, -3.0, 4.0];
+        for orthographic in [true, false] {
+            let mut test = PerspectiveFitTest::new(vec![point]);
+            test.view.orthographic = orthographic;
+            test.frame(vec![]);
+            test.assert_visible();
+            assert_eq!(test.view.target, point);
+            assert_eq!(test.view.span, ZERO_EXTENT_FIT_SPAN);
+        }
+    }
+
+    #[test]
     fn perspective_fit_toolbar_frames_a_deep_model() {
         let points = Bounds {
             min: [-45., -1200., -35.],
@@ -4406,3 +4607,7 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "viewport/grid_spacing_baseline_tests.rs"]
+mod grid_spacing_baseline_tests;
