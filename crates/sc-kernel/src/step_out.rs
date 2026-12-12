@@ -16,6 +16,7 @@ use truck_modeling as mt;
 
 use crate::body::{Body, from_p3};
 use crate::step_in::p21::{self, Param};
+use crate::step_metadata::{StepExportProductMetadata, validate_export_metadata};
 use crate::{KernelError, Result};
 
 /// A named, optionally coloured body to export (coordinates in its part's frame, mm).
@@ -80,7 +81,7 @@ fn real(x: f64) -> String {
     }
 }
 
-/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` UTF-16 runs).
+/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` or `\X4\` scalars).
 fn string(s: &str) -> String {
     let mut o = String::from("'");
     for c in s.chars() {
@@ -90,17 +91,22 @@ fn string(s: &str) -> String {
             c if c.is_ascii() && !c.is_ascii_control() => o.push(c),
             c if c.is_ascii_control() => {}
             c => {
-                o.push_str("\\X2\\");
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    let _ = write!(o, "{u:04X}");
+                let scalar = u32::from(c);
+                if scalar <= 0xffff {
+                    let _ = write!(o, "\\X2\\{scalar:04X}\\X0\\");
+                } else {
+                    // Part 21 X2 is one UCS code point per group, not UTF-16.
+                    let _ = write!(o, "\\X4\\{scalar:08X}\\X0\\");
                 }
-                o.push_str("\\X0\\");
             }
         }
     }
     o.push('\'');
     o
+}
+
+fn optional_string(s: Option<&str>) -> String {
+    s.map_or_else(|| "$".into(), string)
 }
 
 fn param(p: &Param, map: &HashMap<u64, u64>, o: &mut String) -> std::result::Result<(), String> {
@@ -1604,7 +1610,17 @@ fn rigid_frame(m: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3], [f64; 3])> {
     let z = [m[2][0], m[2][1], m[2][2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-    let ok = (dot(x, x) - 1.0).abs() < 1e-6 && (dot(y, y) - 1.0).abs() < 1e-6 && dot(x, y).abs() < 1e-6 && dot(cross, z) > 0.999_999;
+    let ok = (dot(x, x) - 1.0).abs() < 1e-6
+        && (dot(y, y) - 1.0).abs() < 1e-6
+        && (dot(z, z) - 1.0).abs() < 1e-6
+        && dot(x, y).abs() < 1e-6
+        && dot(x, z).abs() < 1e-6
+        && dot(y, z).abs() < 1e-6
+        && dot(cross, z) > 0.999_999
+        && m[0][3] == 0.0
+        && m[1][3] == 0.0
+        && m[2][3] == 0.0
+        && m[3][3] == 1.0;
     if !ok || m.iter().flatten().any(|v| !v.is_finite()) {
         return Err(KernelError::Invalid("component placements must be rigid (rotation and translation) to export as STEP".into()));
     }
@@ -1613,8 +1629,30 @@ fn rigid_frame(m: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3], [f64; 3])> {
 
 /// STEP text (AP242) for products with bodies and assembly placements; `root` is the top product.
 pub fn step_export_products(products: &[ExportProduct], root: usize, header: &StepHeader) -> Result<String> {
+    step_export_products_impl(products, root, header, None)
+}
+
+/// AP242 export retaining explicitly supplied product and occurrence fields.
+/// The caller supplies one metadata row for every product, with child rows aligned
+/// with its children. The same geometry writer and mm placement convention are used.
+pub fn step_export_products_with_metadata(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    metadata: &[StepExportProductMetadata],
+) -> Result<String> {
+    validate_export_metadata(products, root, metadata)?;
+    step_export_products_impl(products, root, header, Some(metadata))
+}
+
+fn step_export_products_impl(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    metadata: Option<&[StepExportProductMetadata]>,
+) -> Result<String> {
     MERGES.with(|m| m.set(0));
-    let text = products_text(products, root, header, true)?;
+    let text = products_text(products, root, header, true, metadata)?;
     // Faces merged per surface, and sheets rewritten as cylinders and cones, must read back as
     // cleanly as truck's pieces (a merge can leave a loop the reader cannot lay out); otherwise
     // the pieces are written as truck made them. Without a change there is nothing to check.
@@ -1623,7 +1661,7 @@ pub fn step_export_products(products: &[ExportProduct], root: usize, header: &St
     // strict reader cannot accept, even with mixed closed-solid siblings.
     let contains_open_sheet = products.iter().flat_map(|p| &p.bodies).any(|b| crate::step::is_step_open_sheet(b.body));
     if (contains_open_sheet || MERGES.with(|m| m.get()) > 0) && !clean(&text) {
-        let plain = products_text(products, root, header, false)?;
+        let plain = products_text(products, root, header, false, metadata)?;
         if clean(&plain) {
             return Ok(plain);
         }
@@ -1639,7 +1677,13 @@ thread_local! {
     static MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, merge: bool) -> Result<String> {
+fn products_text(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    merge: bool,
+    metadata: Option<&[StepExportProductMetadata]>,
+) -> Result<String> {
     if products.is_empty() || root >= products.len() {
         return Err(KernelError::Invalid("nothing to export".into()));
     }
@@ -1723,11 +1767,23 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
         if !reach.get(pi).copied().unwrap_or(false) {
             continue;
         }
-        let name = if p.name.trim().is_empty() { "Part".to_string() } else { p.name.clone() };
-        let prod = o.add(format!("PRODUCT({},{},'',(#{pctx}))", string(&name), string(&name)));
+        let fields = metadata.and_then(|m| m.get(pi)).map(|m| &m.fields);
+        let name = if fields.is_none() && p.name.trim().is_empty() { "Part".to_string() } else { p.name.clone() };
+        let (id, description, formation_id, formation_description, definition_id, definition_description) = match fields {
+            Some(f) => (
+                string(&f.product_id),
+                optional_string(f.description.as_deref()),
+                string(&f.formation_id),
+                optional_string(f.formation_description.as_deref()),
+                string(&f.definition_id),
+                optional_string(f.definition_description.as_deref()),
+            ),
+            None => (string(&name), "''".into(), "''".into(), "''".into(), "'design'".into(), "''".into()),
+        };
+        let prod = o.add(format!("PRODUCT({id},{},{description},(#{pctx}))", string(&name)));
         product_ids.push(prod);
-        let pdf = o.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
-        let d = o.add(format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdctx})"));
+        let pdf = o.add(format!("PRODUCT_DEFINITION_FORMATION({formation_id},{formation_description},#{prod})"));
+        let d = o.add(format!("PRODUCT_DEFINITION({definition_id},{definition_description},#{pdf},#{pdctx})"));
         let pds = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{d})"));
         let mut items = vec![origin];
         items.extend(child_items.get(pi).cloned().unwrap_or_default());
@@ -1801,12 +1857,17 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
             else {
                 continue;
             };
-            let nm = if oname.trim().is_empty() {
+            let fields = metadata.and_then(|m| m.get(pi)).and_then(|m| m.occurrences.get(k));
+            let nm = if fields.is_none() && oname.trim().is_empty() {
                 format!("{}:{}", products.get(*ci).map(|c| c.name.as_str()).unwrap_or(""), k + 1)
             } else {
                 oname.clone()
             };
-            let nauo = o.add(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE({},{},'',#{parent_pd},#{child_pd},$)", string(&nm), string(&nm)));
+            let (id, description, designator) = match fields {
+                Some(f) => (string(&f.id), optional_string(f.description.as_deref()), optional_string(f.reference_designator.as_deref())),
+                None => (string(&nm), "''".into(), "$".into()),
+            };
+            let nauo = o.add(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE({id},{},{description},#{parent_pd},#{child_pd},{designator})", string(&nm)));
             let pds = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
             let idt = o.add(format!("ITEM_DEFINED_TRANSFORMATION('','',#{origin},#{target})"));
             let rr = o.add(format!(
@@ -2102,10 +2163,23 @@ fn planar_face(face: &mt::Face, size: f64) -> Option<(Vec3, Vec3)> {
         return Some((normal, from_p3(plane.origin())));
     }
     let tol = (size * 1e-7).max(1e-9);
-    match crate::offset::surf_of(face, tol)? {
-        crate::offset::Surf::Plane { n, d } => Some((n, n * d)),
-        _ => None,
-    }
+    let crate::offset::Surf::Plane { n, d } = crate::offset::surf_of(face, tol)? else { return None };
+    let origin = n * d;
+    // The sampled plane determines orientation, not the global flattening bound.
+    // Positive-weight spline faces stay in the convex hull of their Euclidean poles.
+    let on_plane = |p: Vec3| p.is_finite() && ((p - origin).dot(n)).abs() <= tol;
+    let verified = match face.oriented_surface() {
+        mt::Surface::BSplineSurface(surface) => surface.control_points().iter().flatten().all(|p| on_plane(from_p3(*p))),
+        mt::Surface::NurbsSurface(surface) => surface
+            .non_rationalized()
+            .control_points()
+            .iter()
+            .flatten()
+            .all(|p| p.w.is_finite() && p.w > 0.0 && on_plane(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
+        // Other analytic carriers retain their existing classification.
+        _ => true,
+    };
+    verified.then_some((n, origin))
 }
 
 fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &mut HashMap<mt::VertexID, usize>) -> Result<usize> {
@@ -2130,7 +2204,8 @@ fn spline_endpoints_match(a: Vec3, b: Vec3, start: Vec3, end: Vec3, tol: f64) ->
 /// A spline with positive weights stays in the convex hull of its Euclidean poles.
 /// Certify the entire control hull instead of sampling a few points that can miss a short span.
 fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
-    let mut previous = None;
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
     let mut increasing = true;
     let mut decreasing = true;
     for point in points {
@@ -2140,13 +2215,14 @@ fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3
         if !(along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol) {
             return false;
         }
-        if let Some(before) = previous {
-            increasing &= before <= along + tol;
-            decreasing &= along <= before + tol;
-        }
-        previous = Some(along);
+        // A series of individually small steps can still retrace more than the
+        // tolerance. Compare against the full prefix, in both orientations.
+        increasing &= max_along <= along + tol;
+        decreasing &= along <= min_along + tol;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
     }
-    previous.is_some() && (increasing || decreasing)
+    min_along.is_finite() && (increasing || decreasing)
 }
 
 fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {
