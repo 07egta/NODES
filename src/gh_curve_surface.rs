@@ -17,6 +17,7 @@ use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 mod planar_containment;
+pub mod pcx_output;
 
 type P = [f64; 3];
 type R<T> = Result<T, String>;
