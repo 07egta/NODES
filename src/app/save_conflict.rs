@@ -452,4 +452,34 @@ mod tests {
         assert!(f.app.save_conflict.is_some());
         assert_eq!(fs::read(&f.path).unwrap(), external);
     }
+
+    #[test]
+    fn deleted_source_alias_requires_explicit_recreation_even_via_save_as() {
+        let mut f = Fixture::new();
+        let subdirectory = f.root.0.join("sub");
+        fs::create_dir(&subdirectory).unwrap();
+        let alias = subdirectory.join("..").join(f.path.file_name().unwrap());
+        assert_ne!(alias, f.path);
+        assert_eq!(fs::read(&alias).unwrap(), f.source);
+
+        fs::remove_file(&f.path).unwrap();
+        assert!(!alias.exists());
+        assert!(!f.app.save_to(alias.clone()));
+        assert!(matches!(
+            f.app.save_conflict.as_ref().map(|c| &c.observed),
+            Some(Destination::Missing)
+        ));
+        f.choose(Choice::Cancel);
+        assert!(!f.path.exists());
+        assert!(f.app.dirty);
+        assert_eq!(f.app.file_path.as_ref(), Some(&f.path));
+        assert_eq!(fs::read(&f.backup).unwrap(), f.previous);
+
+        assert!(!f.app.save_to(alias));
+        f.choose(Choice::Overwrite);
+        assert!(f.app.save_conflict.is_none());
+        assert!(!f.app.dirty);
+        assert_eq!(persistence::load(&f.path).unwrap().name, "edited");
+        assert_eq!(fs::read(&f.backup).unwrap(), f.previous);
+    }
 }
