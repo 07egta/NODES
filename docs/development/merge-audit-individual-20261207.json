@@ -1,0 +1,5240 @@
+{
+  "schema": "individual-pr-observations-v1",
+  "date": "2026-12-07 JST",
+  "main_before": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+  "main_after": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+  "open_count_recheck": 376,
+  "pagination_complete": true,
+  "metadata_snapshot_source": "merge-audit-20261207-late.json",
+  "new_open_pr_numbers": [],
+  "missing_from_recheck": [],
+  "changed_heads": [
+    667,
+    859,
+    942,
+    1103,
+    1111,
+    1114,
+    1115,
+    1117,
+    1119,
+    1121,
+    1123,
+    1129,
+    1130,
+    1131,
+    1138,
+    1153,
+    1159,
+    1162
+  ],
+  "open_issues": [
+    32,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    171,
+    172,
+    202,
+    208,
+    209,
+    210,
+    259,
+    260,
+    261,
+    262,
+    263,
+    264,
+    265,
+    266,
+    267,
+    268,
+    269,
+    270,
+    271,
+    272,
+    273,
+    274,
+    275,
+    276,
+    277,
+    400,
+    401,
+    402,
+    403,
+    404,
+    405,
+    406,
+    407,
+    408,
+    409,
+    424,
+    624,
+    626,
+    628,
+    629,
+    630,
+    631,
+    632,
+    633,
+    635,
+    636,
+    640,
+    641,
+    642,
+    643,
+    644,
+    645,
+    646,
+    647,
+    648,
+    649,
+    650,
+    651,
+    652,
+    653,
+    655,
+    656,
+    657,
+    658,
+    659,
+    660,
+    661,
+    662,
+    663,
+    664,
+    665,
+    666,
+    670,
+    671,
+    673,
+    674,
+    675,
+    676,
+    677,
+    678,
+    679,
+    680,
+    681,
+    682,
+    683,
+    684,
+    685,
+    690,
+    691,
+    692,
+    693,
+    694,
+    695,
+    696,
+    724,
+    1029,
+    1030,
+    1031,
+    1032,
+    1033,
+    1034,
+    1035,
+    1036,
+    1037,
+    1038,
+    1039,
+    1040,
+    1041,
+    1042,
+    1043,
+    1044,
+    1045,
+    1046,
+    1047,
+    1048,
+    1049,
+    1050,
+    1051,
+    1052,
+    1053,
+    1054,
+    1055,
+    1056,
+    1057,
+    1058,
+    1059,
+    1060,
+    1061,
+    1062,
+    1063,
+    1064,
+    1065,
+    1066,
+    1067,
+    1068
+  ],
+  "individual_count": 63,
+  "complete_files": 63,
+  "matched_metadata_recheck": 60,
+  "observed_mergeability": {
+    "clean": 3,
+    "dirty": 47,
+    "unknown": 2,
+    "unstable": 11
+  },
+  "latest_non_draft_count": 55,
+  "latest_non_draft_not_individually_observed": [],
+  "actual_shared_paths": {
+    "src/gh_maths.rs": [
+      480,
+      505,
+      525,
+      584,
+      594,
+      600,
+      609
+    ],
+    "src/app.rs": [
+      700,
+      908,
+      1017,
+      1128,
+      1169
+    ],
+    "src/gh_curve_surface.rs": [
+      535,
+      558,
+      560,
+      608,
+      612
+    ],
+    "src/gh_params_mesh.rs": [
+      564,
+      572,
+      585,
+      593,
+      599
+    ],
+    "src/import.rs": [
+      471,
+      541,
+      588,
+      595
+    ],
+    "tests/import_tests.rs": [
+      471,
+      541,
+      588,
+      595
+    ],
+    "tests/math_nodes_tests.rs": [
+      451,
+      480,
+      525,
+      534
+    ],
+    "tests/math_precision_regressions.rs": [
+      532,
+      584,
+      600,
+      609
+    ],
+    "tests/mesh_repair_regressions.rs": [
+      585,
+      593,
+      599,
+      619
+    ],
+    "crates/sc-kernel/src/step_in/geom.rs": [
+      555,
+      556,
+      575
+    ],
+    "crates/sc-kernel/src/step_in/tests.rs": [
+      555,
+      556,
+      575
+    ],
+    "src/engine.rs": [
+      534,
+      562,
+      713
+    ],
+    "src/viewport.rs": [
+      700,
+      898,
+      1017
+    ],
+    "tests/curve_geometry_tests.rs": [
+      535,
+      608,
+      612
+    ],
+    "Cargo.lock": [
+      777,
+      778
+    ],
+    "Cargo.toml": [
+      777,
+      778
+    ],
+    "src/bin/nodes-cli.rs": [
+      1100,
+      1169
+    ],
+    "src/gh_gaps2.rs": [
+      486,
+      532
+    ],
+    "src/lib.rs": [
+      713,
+      1100
+    ],
+    "src/math_nodes.rs": [
+      451,
+      594
+    ],
+    "src/mesh_fabrication.rs": [
+      619,
+      898
+    ],
+    "src/persistence.rs": [
+      898,
+      1118
+    ],
+    "tests/aggregate_numeric_regressions.rs": [
+      505,
+      594
+    ],
+    "tests/gh_curve_surface_tests.rs": [
+      558,
+      560
+    ],
+    "tests/gh_extra_tests.rs": [
+      486,
+      566
+    ],
+    "tests/nurbs_exactness_regressions.rs": [
+      577,
+      592
+    ],
+    "tests/nurbs_kernel.rs": [
+      523,
+      611
+    ],
+    "tests/omega15_mesh_topology.rs": [
+      564,
+      572
+    ],
+    "tests/step_io.rs": [
+      459,
+      529
+    ]
+  },
+  "possible_duplicate_post_images": [],
+  "declared_dependency_order_for_review_only": [
+    825,
+    827,
+    1083,
+    1110,
+    1112,
+    1118,
+    1120,
+    1122,
+    1124,
+    1128,
+    1133,
+    1134,
+    1155,
+    1163,
+    1165,
+    1169,
+    1174,
+    621,
+    686,
+    697,
+    700,
+    702,
+    719,
+    723,
+    733,
+    805,
+    809,
+    820,
+    826,
+    839,
+    840,
+    848,
+    858,
+    865,
+    870,
+    871,
+    872,
+    884,
+    885,
+    889,
+    890,
+    893,
+    916,
+    918,
+    932,
+    933,
+    934,
+    935,
+    938,
+    939,
+    941,
+    943,
+    945,
+    947,
+    949,
+    973,
+    976,
+    982,
+    983,
+    995,
+    1004,
+    1008,
+    1015,
+    1018,
+    1023,
+    1025,
+    1069,
+    1070,
+    1071,
+    1072,
+    1074,
+    1075,
+    1076,
+    1077,
+    1079,
+    1080,
+    1081,
+    1082,
+    1086,
+    1087,
+    1088,
+    1089,
+    1091,
+    1092,
+    1093,
+    1094,
+    1095,
+    1097,
+    1099,
+    1101,
+    1105,
+    1113,
+    1126,
+    1127,
+    1139,
+    1145,
+    1154,
+    1166,
+    1170,
+    1171,
+    713,
+    722,
+    725,
+    803,
+    804,
+    806,
+    879,
+    886,
+    891,
+    895,
+    898,
+    931,
+    936,
+    937,
+    940,
+    944,
+    954,
+    972,
+    978,
+    980,
+    981,
+    985,
+    989,
+    997,
+    998,
+    1000,
+    1001,
+    1003,
+    1007,
+    1013,
+    1014,
+    1016,
+    1020,
+    1073,
+    1085,
+    1090,
+    1102,
+    1148,
+    1151,
+    1157,
+    1158,
+    1161,
+    1164,
+    1168,
+    1173
+  ],
+  "cyclic_or_blocked_by_cycle": [],
+  "unresolved_dependency_ids": [
+    {
+      "pr": 621,
+      "dependency": 544,
+      "kind": "not_in_open_pr_set_requires_merged_ancestor_check"
+    },
+    {
+      "pr": 879,
+      "dependency": 853,
+      "kind": "not_in_open_pr_set_requires_merged_ancestor_check"
+    },
+    {
+      "pr": 1118,
+      "dependency": 1042,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1128,
+      "dependency": 1062,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1128,
+      "dependency": 1063,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1128,
+      "dependency": 1064,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1128,
+      "dependency": 1065,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1133,
+      "dependency": 1062,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1133,
+      "dependency": 1063,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1133,
+      "dependency": 1066,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1061,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1062,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1063,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1064,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1065,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1066,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1067,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1049,
+      "kind": "open_issue_not_pr"
+    },
+    {
+      "pr": 1174,
+      "dependency": 1041,
+      "kind": "open_issue_not_pr"
+    }
+  ],
+  "authorized_merges": [],
+  "notes": [
+    "Detail and files were observed through separate GET requests and matched against a later listing; not an atomic snapshot.",
+    "Actual patch hunks are ranges, not semantic duplicate or acceptance proof.",
+    "The ordering is advisory and does not authorize merging; all rows held. Current exact candidate and issue acceptance not verified."
+  ],
+  "prs": [
+    {
+      "number": 451,
+      "head": "0591791e0c47b9dc638f5bece5e62b73d6c7250e",
+      "listed_base_sha": "3bb7e293647e298724041726ae5e49d35111dfc4",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-05T08:59:25Z",
+      "mergeable": true,
+      "mergeable_state": "clean",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/math_nodes.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6d454ed039d746f543ceb64619447e33f8cbe402",
+          "additions": 9,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1759,6 +1759,15 @@"
+          ]
+        },
+        {
+          "path": "tests/math_nodes_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "7a3df287feadff9f6afcf80a1c19ebcb2e15dfa6",
+          "additions": 108,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -194,6 +194,114 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/math_nodes_tests.rs",
+        "src/math_nodes.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 459,
+      "head": "d784d073ce6044b14071004833c5306d89688691",
+      "listed_base_sha": "05f7d69e7e6847aa1ca47577c53b43900d3e8cc7",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:53:19Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/step_in/brep.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ecf7ea176d887817ad700b9d1043dc1949ca42ef",
+          "additions": 23,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -163,6 +163,21 @@",
+            "@@ -243,6 +258,12 @@",
+            "@@ -338,6 +359,7 @@",
+            "@@ -362,7 +384,7 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/step/faceted-polygon-box.step",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "8bf12751004008aca0519273db2b170cbc3569b3",
+          "additions": 42,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,42 @@"
+          ]
+        },
+        {
+          "path": "tests/step_io.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f3722d5d2da94bf4a575b69323fb28ace707c3c0",
+          "additions": 44,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -104,3 +104,47 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/step_io.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 471,
+      "head": "fae57d49634147fff14f673b09cf66bca4bce535",
+      "listed_base_sha": "5befd726a58d1d5e3c62ca153de24856e1c26477",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:53:30Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/import.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b1090ddc4aa08fa9e6f5025152b305bfbb71bc0d",
+          "additions": 58,
+          "deletions": 17,
+          "patch_available": true,
+          "hunks": [
+            "@@ -4,8 +4,9 @@",
+            "@@ -270,7 +271,7 @@",
+            "@@ -291,6 +292,8 @@",
+            "@@ -316,9 +319,16 @@",
+            "@@ -337,12 +347,12 @@",
+            "@@ -356,9 +366,11 @@",
+            "@@ -457,10 +469,14 @@",
+            "@@ -474,20 +490,45 @@"
+          ]
+        },
+        {
+          "path": "tests/import_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b207c5171f58cd4531aab0a25237cf4e8fa819a6",
+          "additions": 98,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -426,3 +426,101 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/import.rs",
+        "tests/import_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 480,
+      "head": "875a1aebe46a4c5f31492d407dd93961ee6c19e8",
+      "listed_base_sha": "aa310115c9530fecd015b703d3c5f42fe1e397c2",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:53:40Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ef89eae9093e38b26df6cb278118f2d1306aaaf9",
+          "additions": 13,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -828,7 +828,19 @@"
+          ]
+        },
+        {
+          "path": "tests/math_nodes_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "477e699cd8070ffbac1df3cf9fbddf698ce1be59",
+          "additions": 88,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -193,3 +193,91 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/math_nodes_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 486,
+      "head": "584f92d033a91dc03bd3a8c4acc2a7867693fd9b",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:53:45Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_gaps2.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ecb59728a4214524a27154e0314d2e74a5b5dbdf",
+          "additions": 11,
+          "deletions": 9,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1120,18 +1120,20 @@"
+          ]
+        },
+        {
+          "path": "tests/gh_extra_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f85410bf3ac997aac26e79cfffc3b2e4ab6597a1",
+          "additions": 85,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -51,3 +51,88 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_gaps2.rs",
+        "tests/gh_extra_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 503,
+      "head": "bfaa05609efe93770b8365e2dd8dead121450e15",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:54:17Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/stl_export.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "82f399a49e2c8434a17784911719896eab71a86b",
+          "additions": 13,
+          "deletions": 10,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1166,11 +1166,7 @@",
+            "@@ -1212,7 +1208,7 @@",
+            "@@ -1233,10 +1229,14 @@",
+            "@@ -1248,8 +1248,11 @@"
+          ]
+        },
+        {
+          "path": "tests/stl_export_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "27749f67f6ab8ef973e099a454de90af6bf486f4",
+          "additions": 173,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -346,3 +346,176 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 505,
+      "head": "8a6d0129ea3b298b76bb972a48f52bc45fb5d3b4",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:54:23Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "410837af7d7286400965ebe35247de872a43b09e",
+          "additions": 7,
+          "deletions": 7,
+          "patch_available": true,
+          "hunks": [
+            "@@ -740,15 +740,15 @@"
+          ]
+        },
+        {
+          "path": "src/number_aggregates.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "944dcf2a61710c0c5c5adee3dc34e5b6f09e995f",
+          "additions": 73,
+          "deletions": 35,
+          "patch_available": true,
+          "hunks": [
+            "@@ -108,6 +108,56 @@",
+            "@@ -123,47 +173,35 @@"
+          ]
+        },
+        {
+          "path": "tests/aggregate_numeric_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "22c99c65ccb795e1c53ae43f5e4bac57dc33cfa6",
+          "additions": 96,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -119,3 +119,99 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/aggregate_numeric_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 515,
+      "head": "d363fe580d4f91f0e651ca23f0a199fed09be354",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:54:46Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/iges_in/assembly.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "1eb85c55dcdace05bc990c2d59a9ac1a016e18f2",
+          "additions": 16,
+          "deletions": 21,
+          "patch_available": true,
+          "hunks": [
+            "@@ -42,6 +42,22 @@",
+            "@@ -86,27 +102,6 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/iges_in/tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "06387a3ea2b17fb24b95a7ae5b98a66d016df82a",
+          "additions": 90,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -559,3 +559,93 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 523,
+      "head": "c0c646b606bbc4644afbfc0f6a2989971d23a931",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:12Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/sew.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c21f047f2e81bda239b811d73791d739eba8f4f9",
+          "additions": 63,
+          "deletions": 28,
+          "patch_available": true,
+          "hunks": [
+            "@@ -6,6 +6,7 @@",
+            "@@ -78,23 +79,14 @@",
+            "@@ -144,6 +136,51 @@",
+            "@@ -223,7 +260,7 @@",
+            "@@ -233,12 +270,12 @@",
+            "@@ -250,7 +287,7 @@",
+            "@@ -529,12 +566,12 @@",
+            "@@ -973,10 +1010,8 @@",
+            "@@ -987,7 +1022,7 @@"
+          ]
+        },
+        {
+          "path": "tests/nurbs_kernel.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "31a4ff243796278dde741c90c719c385f9ffb708",
+          "additions": 64,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -821,3 +821,67 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/nurbs_kernel.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 524,
+      "head": "c325d251df91a0f3ddae0ac8381ed17da88ffaf8",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:17Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 1,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/melt.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "8d3e924b7800487883e8c83c0fdfca538ea529b7",
+          "additions": 79,
+          "deletions": 4,
+          "patch_available": true,
+          "hunks": [
+            "@@ -8,6 +8,7 @@",
+            "@@ -105,19 +106,42 @@",
+            "@@ -437,6 +461,57 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 525,
+      "head": "0281dd8a466d66bbe7020fbb20b107ff0e390107",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:23Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "bed51f9457f5357ebf6c70b1414a614827076483",
+          "additions": 3,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -773,7 +773,9 @@"
+          ]
+        },
+        {
+          "path": "tests/math_nodes_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "23b0b49bf5b23d6ebb72952e6804f2953c82506d",
+          "additions": 74,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -193,3 +193,77 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/math_nodes_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 528,
+      "head": "7902a0f0899cb888fc8f634abad8f0e3459fa5ae",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:27Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-geom/src/tess.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "939a3b25c0d6e28b0b5332203b7b32d9b0b43d91",
+          "additions": 31,
+          "deletions": 11,
+          "patch_available": true,
+          "hunks": [
+            "@@ -322,20 +322,40 @@"
+          ]
+        },
+        {
+          "path": "tests/surface_kernel_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5911c808bbe2bc43e02c3aa20343a64398651f13",
+          "additions": 82,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -578,3 +578,85 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 529,
+      "head": "9f51369717d58255bfb6595efad4a0218afbc974",
+      "listed_base_sha": "c22b091df6d1b7a22f5482b28af93f3db9f6426e",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:32Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/step_out.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "95aadcd1b30670db1affe4b8e8d3891d295b1832",
+          "additions": 7,
+          "deletions": 6,
+          "patch_available": true,
+          "hunks": [
+            "@@ -78,7 +78,7 @@",
+            "@@ -88,12 +88,13 @@"
+          ]
+        },
+        {
+          "path": "tests/step_io.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "3726dd9ece305367a8a9f5978ae37ffd3d138627",
+          "additions": 68,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -105,6 +105,74 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/step_io.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 532,
+      "head": "33f6cb8e89e4c00f772ca1d2118b2e3f95969c91",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:37Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_gaps2.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "966a4a8f04ef10d47941490c028bb667563aa4db",
+          "additions": 16,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -792,7 +792,22 @@"
+          ]
+        },
+        {
+          "path": "tests/math_precision_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "2a8c06f2b53fc7eb7098f90176a9853871b5a16b",
+          "additions": 79,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -171,3 +171,82 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/math_precision_regressions.rs",
+        "src/gh_gaps2.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 534,
+      "head": "85c06193a96820c0f3a1306e7e1a7211746bf953",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:49Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/engine.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "be692185e215b5d88e98170e85ac8bc115d8404a",
+          "additions": 9,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1115,7 +1115,15 @@"
+          ]
+        },
+        {
+          "path": "tests/math_nodes_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "89fdcc72a74bab61652ee9caf6d09b61154e4339",
+          "additions": 54,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -193,3 +193,57 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/math_nodes_tests.rs",
+        "src/engine.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 535,
+      "head": "f543a8bef25f2163fd7d80b176062792d4cc3ef3",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:55:54Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_curve_surface.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b0b1e58d00cf83a4e31f180b5a5e46646df8476d",
+          "additions": 42,
+          "deletions": 4,
+          "patch_available": true,
+          "hunks": [
+            "@@ -233,7 +233,7 @@",
+            "@@ -930,6 +930,43 @@",
+            "@@ -1455,10 +1492,11 @@"
+          ]
+        },
+        {
+          "path": "tests/curve_geometry_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "15ad2e908d2873b5652646dea3c19ccea044b98a",
+          "additions": 93,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -354,3 +354,96 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/curve_geometry_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 541,
+      "head": "c32a407e9842b431e8c429ab33b37eaa96d78b66",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:56:20Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/import.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4f47be03eb32196110b590ae11117b9b78bb4d63",
+          "additions": 8,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -220,7 +220,14 @@"
+          ]
+        },
+        {
+          "path": "tests/import_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4a00c6e2cf5709956ad7c0da8339e18440cf5a3c",
+          "additions": 88,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -426,3 +426,91 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/import.rs",
+        "tests/import_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 555,
+      "head": "d31f7fb30cb8a4833f501ef9087a65e0c5cb6f25",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:56:58Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/step_in/geom.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "282106bf47cc9991c20ea1c338b4872a5834b549",
+          "additions": 12,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -119,6 +119,17 @@",
+            "@@ -141,7 +152,7 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/step_in/tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "e58ec2186d92073239f32f775d6925b0f92ea75e",
+          "additions": 50,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -2,6 +2,7 @@",
+            "@@ -2330,3 +2331,52 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "crates/sc-kernel/src/step_in/geom.rs",
+        "crates/sc-kernel/src/step_in/tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 556,
+      "head": "c71e8fc0d9cacdec9b55c8ecefbf5e47c5c45844",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:03Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/step_in/geom.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "20ff30b5b9bd80cb4f4dfb80537372665615e6b0",
+          "additions": 18,
+          "deletions": 4,
+          "patch_available": true,
+          "hunks": [
+            "@@ -107,10 +107,24 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/step_in/tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "782bddefd866216e959d6c5a2d811111e95f08f2",
+          "additions": 40,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -2330,3 +2330,43 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "crates/sc-kernel/src/step_in/geom.rs",
+        "crates/sc-kernel/src/step_in/tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 558,
+      "head": "42373e0d9b9457260a7ef2ea8f6bc9cbbcf1605e",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:08Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_curve_surface.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6a877af410701f54e89c7e4e497eae4de7158377",
+          "additions": 47,
+          "deletions": 12,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1163,6 +1163,27 @@",
+            "@@ -1178,19 +1199,33 @@"
+          ]
+        },
+        {
+          "path": "tests/gh_curve_surface_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "bb765eb0a9a35c02bb46ae07cdbf7dcbcc65b189",
+          "additions": 96,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1,5 +1,8 @@",
+            "@@ -410,3 +413,96 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/gh_curve_surface_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 560,
+      "head": "d480800226c2ec4d29dab31a7cf88131e330973d",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:13Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_curve_surface.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ab0d5d60391ba6aeace088f5e2712d56571cf183",
+          "additions": 3,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1388,7 +1388,9 @@"
+          ]
+        },
+        {
+          "path": "tests/gh_curve_surface_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "86aaa49d59965254c26bf541044525d6fe3139ea",
+          "additions": 85,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1,5 +1,8 @@",
+            "@@ -410,3 +413,85 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/gh_curve_surface_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 562,
+      "head": "38dd896bca550e92889c43feea3f263124b9c1d9",
+      "listed_base_sha": "0daa5ca7f6d2b50374174928c18faee625b2bf1d",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:20Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/engine.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "9f619d856e9f93295f932f3ccdda803c1c50ab3f",
+          "additions": 11,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -508,8 +508,17 @@"
+          ]
+        },
+        {
+          "path": "src/gh_sets.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ddd17cfebdb077715034520e7a108390214c83cf",
+          "additions": 9,
+          "deletions": 8,
+          "patch_available": true,
+          "hunks": [
+            "@@ -176,7 +176,7 @@",
+            "@@ -591,6 +591,10 @@",
+            "@@ -611,13 +615,10 @@"
+          ]
+        },
+        {
+          "path": "tests/data_tree_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "18b6e51bb78d7b40748ca69d2b4588e5cd778bff",
+          "additions": 40,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -639,3 +639,43 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/stream-filter-selected.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "99ee28c45449a115de13f155b6923bce4bc228c9",
+          "additions": 105,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,105 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/engine.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 564,
+      "head": "bcf31d45077b4214ce19f678e027af0df4db2c9f",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:25Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_params_mesh.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ee66911cf965874da0a852bb6d5fd265abb37f42",
+          "additions": 22,
+          "deletions": 3,
+          "patch_available": true,
+          "hunks": [
+            "@@ -960,19 +960,32 @@",
+            "@@ -985,8 +998,13 @@",
+            "@@ -995,6 +1013,7 @@"
+          ]
+        },
+        {
+          "path": "tests/omega15_mesh_topology.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "bdd5eba871fba7282eb491095212ae5902e8898a",
+          "additions": 76,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1,11 +1,13 @@",
+            "@@ -181,3 +183,75 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_params_mesh.rs",
+        "tests/omega15_mesh_topology.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 566,
+      "head": "917def27f4f27affefdcad77162f23837f29794e",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:30Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_extra.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5079fbf2b05a496ee1d8fdbbc61ea57b639ac24a",
+          "additions": 12,
+          "deletions": 3,
+          "patch_available": true,
+          "hunks": [
+            "@@ -739,13 +739,22 @@"
+          ]
+        },
+        {
+          "path": "tests/gh_extra_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "9de10e92507809485a48b09fb4bfd05cb4a9950f",
+          "additions": 95,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1,6 +1,9 @@",
+            "@@ -51,3 +54,94 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/gh_extra_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 567,
+      "head": "075c0bfc3ffafe79017c559eca02b1402b91d4fd",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:35Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_vector.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c046bb09447e35fd799fc0385f852442a6f86f34",
+          "additions": 12,
+          "deletions": 4,
+          "patch_available": true,
+          "hunks": [
+            "@@ -689,19 +689,27 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/closest-n-tiny-branches.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "fc70cab6e3393bb0652057784946130a94944b89",
+          "additions": 126,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,126 @@"
+          ]
+        },
+        {
+          "path": "tests/vector_precision_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4c62f31e842bea6cb98764a48bbc0139188f59cf",
+          "additions": 53,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -2,7 +2,8 @@",
+            "@@ -196,3 +197,54 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 572,
+      "head": "143fe7de42d74d95e54bee3ee4a04d6a71142092",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:41Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_params_mesh.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "349dcdf2d0023e4a7ee0b804cd0a54395f5bc688",
+          "additions": 20,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1056,6 +1056,23 @@",
+            "@@ -1437,9 +1454,10 @@"
+          ]
+        },
+        {
+          "path": "tests/omega15_mesh_topology.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f1cff87cc48bf7cf12af9e261ce8288cf1119ce3",
+          "additions": 65,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1,10 +1,11 @@",
+            "@@ -181,3 +182,65 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_params_mesh.rs",
+        "tests/omega15_mesh_topology.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 575,
+      "head": "56d186752e9762285e78c8185d41708212c85fc8",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:47Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/step_in/geom.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "a1cdb9000db8a6e1d940823f27bad421bea91c0c",
+          "additions": 9,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -138,8 +138,15 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/step_in/tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "1a48de9dc407d3ec90a0ae9f11866ba9f22c3aec",
+          "additions": 47,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -2,6 +2,7 @@",
+            "@@ -2330,3 +2331,49 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "crates/sc-kernel/src/step_in/geom.rs",
+        "crates/sc-kernel/src/step_in/tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 577,
+      "head": "64d302c0a9edbb2267baf6cd1975a6d552abba09",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:57:52Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/face_params.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "20d5acb8583d3f6a9a07ac6f78d0522950bd696e",
+          "additions": 15,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -39,9 +39,22 @@"
+          ]
+        },
+        {
+          "path": "tests/nurbs_exactness_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b332fe8df3affde5fc15fccf014aa5da8094b09f",
+          "additions": 82,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -245,3 +245,85 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/nurbs_exactness_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 584,
+      "head": "d403a043b850604367f774d0504e51d54c9cf789",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:14Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "2e4c6c6dc5c05302ea19ac2316ce157a750646ee",
+          "additions": 16,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -809,6 +809,9 @@",
+            "@@ -828,7 +831,19 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/math-blur-finite.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "f6091059b1ac45fd66cf2e1897ad1e5fa5050b9b",
+          "additions": 121,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,121 @@"
+          ]
+        },
+        {
+          "path": "tests/math_precision_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "55cb1c300bbb111468717ed60650dcbc2a81a4bf",
+          "additions": 31,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -171,3 +171,34 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/math_precision_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 585,
+      "head": "c9539c979f4e39a7c7bd7f286ea7699dabb2e95d",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:18Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_params_mesh.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "2a37695576e0f381b00b1f8a83d008fe19defae1",
+          "additions": 9,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1561,7 +1561,15 @@"
+          ]
+        },
+        {
+          "path": "tests/mesh_repair_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c4876e4cd1fc9abd2c723dc0b9fb00c7cb980a0f",
+          "additions": 67,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -445,3 +445,70 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_params_mesh.rs",
+        "tests/mesh_repair_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 586,
+      "head": "09b97af3d4723417d608a268215b2c1896166239",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:23Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 1,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/script_ui.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "7c7647630a53e7e23a9f254c2e9543dbdb6db220",
+          "additions": 162,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -120,7 +120,9 @@",
+            "@@ -132,10 +134,11 @@",
+            "@@ -211,3 +214,160 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 587,
+      "head": "e4822d536484002567c6c6242de59ef6aea82625",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:28Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/surface_offset.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4d15f007ae8d980a09c2d0f0ec3d9ddf66eca4df",
+          "additions": 46,
+          "deletions": 8,
+          "patch_available": true,
+          "hunks": [
+            "@@ -305,16 +305,28 @@",
+            "@@ -339,6 +351,32 @@"
+          ]
+        },
+        {
+          "path": "tests/surface_numeric_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "3ed90fb90770a3b6db55de98fd73d46e2de801cb",
+          "additions": 52,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -262,3 +262,55 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 588,
+      "head": "8b6278c944c960d9e20ad9b0c76764515222881c",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:33Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/import.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "cb736b9682041039ad4fcecb90971bbc797f68a3",
+          "additions": 6,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -173,6 +173,12 @@"
+          ]
+        },
+        {
+          "path": "tests/import_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c6d097b0827c25e4053369202cc97cc186d94eb0",
+          "additions": 43,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -426,3 +426,46 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/import.rs",
+        "tests/import_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 592,
+      "head": "a325e20a210d0d1e31290b863c2836aa2ea43752",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:44Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/offset.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f6ce2ffe6b55b88e8199b8354be1da5112ba92af",
+          "additions": 17,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -944,8 +944,23 @@"
+          ]
+        },
+        {
+          "path": "tests/nurbs_exactness_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "18d10a4e8149c34bcedb77b1688356a7d30aebd9",
+          "additions": 50,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -245,3 +245,53 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/nurbs_exactness_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 593,
+      "head": "cc61faa6bdb6568c91ca5f24292052606fbfb99a",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:49Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_params_mesh.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4f4969bc64ac03a8da66222fa3dca464548dcfbb",
+          "additions": 15,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -360,7 +360,7 @@",
+            "@@ -1358,6 +1358,20 @@"
+          ]
+        },
+        {
+          "path": "tests/mesh_repair_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "3f0f3420ccc07e878a5fc6ec00b2976762228160",
+          "additions": 83,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -445,3 +445,86 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_params_mesh.rs",
+        "tests/mesh_repair_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 594,
+      "head": "2a670858ed860092f691c98862b9578952a68e91",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:54Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "de905cd333316cee693db923b56b2d15ab3dac7d",
+          "additions": 47,
+          "deletions": 7,
+          "patch_available": true,
+          "hunks": [
+            "@@ -732,6 +732,49 @@",
+            "@@ -740,15 +783,12 @@"
+          ]
+        },
+        {
+          "path": "src/math_nodes.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "9528cc4afe483f87aeff6833efcb07603eba213d",
+          "additions": 1,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1493,7 +1493,7 @@"
+          ]
+        },
+        {
+          "path": "tests/aggregate_numeric_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f0f5a14ee12fa5e21240a55aa155938467c74fe9",
+          "additions": 22,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -119,3 +119,25 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/prefix-product-recovery.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "3bb28de7faff59fd31fa6610f9cf7b16f12d2591",
+          "additions": 131,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,131 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "src/math_nodes.rs",
+        "tests/aggregate_numeric_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 595,
+      "head": "94c378188ec256ed572c62957ec2c0a5b1f7d6f4",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:58:59Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/import.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "d616cc7039a14ca30afd45e451e715fbe42bac9e",
+          "additions": 7,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -206,7 +206,13 @@"
+          ]
+        },
+        {
+          "path": "tests/import_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ca431ae37a71e0207e1d62739f3649e555714879",
+          "additions": 52,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -426,3 +426,55 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/import.rs",
+        "tests/import_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 599,
+      "head": "ef2efbdbec07706bd466aebb00944ede56036998",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:59:11Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_params_mesh.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "1bdff0d0d15b8c62026f7ea20ccf09648e269a97",
+          "additions": 7,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -368,7 +368,7 @@",
+            "@@ -1406,6 +1406,12 @@"
+          ]
+        },
+        {
+          "path": "tests/mesh_repair_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "bb9c3aedce6e094e7f2207a9addaddf601628dbc",
+          "additions": 71,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -445,3 +445,74 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_params_mesh.rs",
+        "tests/mesh_repair_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 600,
+      "head": "e51fff2914a65c0d746e5e7267cb631e3377819c",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:59:17Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "dee396a035c9fcbd715193f7fb37ee4dfe3dabf6",
+          "additions": 15,
+          "deletions": 6,
+          "patch_available": true,
+          "hunks": [
+            "@@ -470,6 +470,17 @@",
+            "@@ -673,14 +684,12 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/trig-near-origin.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "a4f3d4c0df7fae154d48ddc00fad0dcb2ff57ca7",
+          "additions": 72,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,72 @@"
+          ]
+        },
+        {
+          "path": "tests/math_precision_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "1645839b22006efef89857b3305bec212840321f",
+          "additions": 37,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -171,3 +171,40 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/math_precision_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 608,
+      "head": "d303539ad76aaea0cde87005257315e3b669b7be",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:59:44Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_curve_surface.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "47622d453473ffd88e51b849d03b08fb20234f8f",
+          "additions": 15,
+          "deletions": 3,
+          "patch_available": true,
+          "hunks": [
+            "@@ -261,7 +261,7 @@",
+            "@@ -1519,14 +1519,26 @@"
+          ]
+        },
+        {
+          "path": "tests/curve_geometry_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b1e33ff4af1b022d56d3f14a5e34c7d1591248ba",
+          "additions": 98,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -354,3 +354,101 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/curve_geometry_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 609,
+      "head": "2e6097c78a0ddab3c5798de4f03131ff4f3df9dc",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:59:49Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_maths.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "37259214379a9e3de24a55acda21286506ee3402",
+          "additions": 2,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -683,7 +683,8 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/golden-ratio-subnormal.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "269f68406712e8649d51490f37158f5458d1551a",
+          "additions": 87,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,87 @@"
+          ]
+        },
+        {
+          "path": "tests/math_precision_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "7bf0c8bff1063cf37986ea27aa7396b0f3c15f16",
+          "additions": 50,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -171,3 +171,53 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_maths.rs",
+        "tests/math_precision_regressions.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 611,
+      "head": "ef5b50edeabb6d68ff19ed27b0a580866d925bda",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T08:59:57Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/build.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f23fdd4163ff5bcd0f3772c3e7953d129ffd7108",
+          "additions": 102,
+          "deletions": 34,
+          "patch_available": true,
+          "hunks": [
+            "@@ -68,7 +68,9 @@",
+            "@@ -486,8 +488,12 @@",
+            "@@ -961,7 +967,9 @@",
+            "@@ -997,7 +1005,9 @@",
+            "@@ -1016,7 +1026,9 @@",
+            "@@ -1232,7 +1244,9 @@",
+            "@@ -1409,16 +1423,22 @@",
+            "@@ -1509,7 +1529,9 @@",
+            "@@ -1542,7 +1564,9 @@",
+            "@@ -1552,18 +1576,24 @@",
+            "@@ -1643,7 +1673,9 @@",
+            "@@ -1722,7 +1754,9 @@",
+            "@@ -1831,7 +1865,9 @@",
+            "@@ -1951,7 +1987,9 @@",
+            "@@ -2009,7 +2047,9 @@",
+            "@@ -2112,7 +2152,9 @@",
+            "@@ -2151,15 +2193,19 @@",
+            "@@ -2189,18 +2235,24 @@",
+            "@@ -2262,7 +2314,9 @@",
+            "@@ -2272,7 +2326,9 @@",
+            "@@ -2294,7 +2350,9 @@",
+            "@@ -2404,12 +2462,16 @@",
+            "@@ -2426,7 +2488,9 @@",
+            "@@ -2492,7 +2556,9 @@",
+            "@@ -2562,7 +2628,9 @@"
+          ]
+        },
+        {
+          "path": "tests/nurbs_kernel.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6349b495a30f5717c82352aa89461bc1bd7269eb",
+          "additions": 74,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -821,3 +821,77 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/nurbs_kernel.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 612,
+      "head": "04c3d97e6b4f766efe44b265988a30f8231eb678",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T09:00:03Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/gh_curve_surface.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "88d99d49f497b049310fdb241d793259226aa55c",
+          "additions": 5,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -329,7 +329,7 @@",
+            "@@ -1646,6 +1646,10 @@"
+          ]
+        },
+        {
+          "path": "tests/curve_geometry_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "742767c15b25d503f06476059e40e315f771a088",
+          "additions": 94,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -354,3 +354,97 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/gh_curve_surface.rs",
+        "tests/curve_geometry_tests.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 619,
+      "head": "92834d6d24726074614befb598ee653b31e0d03b",
+      "listed_base_sha": "98841d37cf2dfa6874e552c7d07de56d8ad4efbe",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T09:00:18Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/mesh_fabrication.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "0105d3f8bb6d644393700190a00d83da5b76518b",
+          "additions": 7,
+          "deletions": 7,
+          "patch_available": true,
+          "hunks": [
+            "@@ -589,7 +589,7 @@",
+            "@@ -599,10 +599,11 @@",
+            "@@ -613,8 +614,7 @@"
+          ]
+        },
+        {
+          "path": "src/robust_geometry.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "3391d347e7ef7f597cf80e91790fd4f815f03273",
+          "additions": 109,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -73,7 +73,7 @@",
+            "@@ -137,6 +137,53 @@",
+            "@@ -371,6 +418,67 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/mesh_closest_normal_offset.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "a43aa27bc6e4bc133a1fcaa757db4a45290b8a7f",
+          "additions": 22,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,22 @@"
+          ]
+        },
+        {
+          "path": "tests/mesh_repair_regressions.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "cbb8f59ad2d69fa324fac768eb73beab278f41d6",
+          "additions": 28,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -445,3 +445,31 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "tests/mesh_repair_regressions.rs",
+        "src/mesh_fabrication.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 621,
+      "head": "830c0b859043c0c0807c9118090771c235170390",
+      "listed_base_sha": "16b6221f5d4fe70912318077887802ddcb6ec5ef",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T09:00:23Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 9,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/threemf_import.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b33c3bf89702e5af2795965a8003dfdc1e7a7239",
+          "additions": 88,
+          "deletions": 17,
+          "patch_available": true,
+          "hunks": [
+            "@@ -7,6 +7,7 @@",
+            "@@ -321,12 +322,56 @@",
+            "@@ -352,9 +397,25 @@",
+            "@@ -364,7 +425,6 @@",
+            "@@ -384,10 +444,12 @@",
+            "@@ -399,14 +461,15 @@",
+            "@@ -418,7 +481,7 @@",
+            "@@ -435,7 +498,13 @@",
+            "@@ -444,11 +513,11 @@",
+            "@@ -469,7 +538,9 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/built-other.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "dc048b0844286dc08c8eb4566863d8d5bf5d1b12",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/built-support.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "103aa8995db289b9d0e84f03ac1119f6d1caa62b",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/control.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "145eed51cd5452d2addd0cd1e9323127bbca86c1",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/malformed-unused.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0ae9e64dfd88f104c54f22f7b602d180e4f6d48a",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/missing-item.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "67712a9b98f584358e66b4893cd40ef8cc141db0",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/unknown-kind.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0e41d0a43bcc628164d204278019357320f4cdc3",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/fixtures/threemf_unused_resources/unused-auxiliaries.3mf",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "9455b4c5c4226dbdb3e13afcd432618753e4ae43",
+          "additions": 0,
+          "deletions": 0,
+          "patch_available": false,
+          "hunks": []
+        },
+        {
+          "path": "tests/threemf_import_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6c5e00e7ef002c26508cb465f4d679ce26d8c536",
+          "additions": 150,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -375,3 +375,153 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": [],
+      "declared_dependencies": [
+        544
+      ],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 700,
+      "head": "5f01bba73684e480962b5aba86fa95aab05e0fbd",
+      "listed_base_sha": "126317512a0c24fe1224f54b1b764575fbb365dd",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T09:01:27Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/USER_GUIDE_JA.md",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "0726daf7c2358433f5e2bb352b800844d9b944bf",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -174,6 +174,7 @@"
+          ]
+        },
+        {
+          "path": "src/app.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "4ed1a939faacdf9818b667bbd11bf0aca502e88b",
+          "additions": 65,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1297,6 +1297,11 @@",
+            "@@ -1624,6 +1629,14 @@",
+            "@@ -3187,6 +3200,10 @@",
+            "@@ -3246,12 +3263,32 @@",
+            "@@ -3341,6 +3378,32 @@"
+          ]
+        },
+        {
+          "path": "src/ui_polish.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "d5c6c0a6b7e50f3ee2754c485b2c5e3fdc3c7ed2",
+          "additions": 103,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -505,10 +505,25 @@",
+            "@@ -520,8 +535,41 @@",
+            "@@ -535,6 +583,14 @@",
+            "@@ -551,6 +607,14 @@",
+            "@@ -825,6 +889,10 @@",
+            "@@ -1143,6 +1211,40 @@"
+          ]
+        },
+        {
+          "path": "src/viewport.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "78ea942c9a2b7958e47a2108e165a5f274d056c0",
+          "additions": 5,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -637,6 +637,11 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": [],
+      "declared_dependencies": [],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/app.rs",
+        "src/viewport.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 713,
+      "head": "01a865efbf1ebf07977065159ec252ddd767e255",
+      "listed_base_sha": "7c45d69a3f63a4badf0b57c79b0d18d5109a23dd",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-02T09:01:54Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 8,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "examples/interop/quaternion-slerp.json",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "4f8a3aa98970eca394f7f6d94c8b85386bdbc370",
+          "additions": 101,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,101 @@"
+          ]
+        },
+        {
+          "path": "src/engine.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6bc979adc54b418a69ae995c6f1b91245f50863f",
+          "additions": 5,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -809,6 +809,8 @@",
+            "@@ -1075,6 +1077,9 @@"
+          ]
+        },
+        {
+          "path": "src/gh_coordinates.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "20eeb3bc3932473b58a9c413ea8cf870f893342a",
+          "additions": 554,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,554 @@"
+          ]
+        },
+        {
+          "path": "src/graph_api.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "791907ed5a5cd6530522357e4b92eae2bb259e6c",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -137,6 +137,7 @@"
+          ]
+        },
+        {
+          "path": "src/lib.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "0c2470559778cc60cf7774626bfcfe5fbb7525c8",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -21,6 +21,7 @@"
+          ]
+        },
+        {
+          "path": "src/model.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f2f58903e258e693b83ef38aaa7300c2d39502fc",
+          "additions": 28,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1017,6 +1017,20 @@",
+            "@@ -1839,6 +1853,19 @@",
+            "@@ -2530,6 +2557,7 @@"
+          ]
+        },
+        {
+          "path": "src/node_access.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "bf439f7f01e6d890af9b24852d2a97e580a27879",
+          "additions": 8,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -63,6 +63,7 @@",
+            "@@ -165,6 +166,13 @@"
+          ]
+        },
+        {
+          "path": "tests/graph_api_tree_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "a1b457ddc542b9fe9567b511a2fd7e3c47d6e41c",
+          "additions": 55,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -206,3 +206,58 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": [],
+      "declared_dependencies": [],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/engine.rs",
+        "src/lib.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 777,
+      "head": "549890aecc99f73522dcd554c2b1908eeb8b1cf0",
+      "listed_base_sha": "5f29ac42449d513bb6115b853a27e75da6c2c811",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-04T08:34:45Z",
+      "mergeable": null,
+      "mergeable_state": "unknown",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "Cargo.lock",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c31a9943eb79e0ade458a87ecf77045e89374d84",
+          "additions": 257,
+          "deletions": 92,
+          "patch_available": true,
+          "hunks": [
+            "@@ -159,7 +159,16 @@",
+            "@@ -168,6 +177,12 @@",
+            "@@ -444,6 +459,15 @@",
+            "@@ -762,7 +786,7 @@",
+            "@@ -817,7 +841,7 @@",
+            "@@ -850,7 +874,7 @@",
+            "@@ -1217,6 +1241,18 @@",
+            "@@ -1319,6 +1355,9 @@",
+            "@@ -1363,7 +1402,7 @@",
+            "@@ -1700,15 +1739,6 @@",
+            "@@ -1802,11 +1832,11 @@",
+            "@@ -1820,6 +1850,43 @@",
+            "@@ -1927,7 +1994,7 @@",
+            "@@ -2025,15 +2092,6 @@",
+            "@@ -2647,7 +2705,7 @@",
+            "@@ -3822,9 +3880,37 @@",
+            "@@ -3834,16 +3920,47 @@",
+            "@@ -3853,18 +3970,19 @@",
+            "@@ -3873,41 +3991,85 @@",
+            "@@ -3924,6 +4086,22 @@",
+            "@@ -3945,25 +4123,23 @@",
+            "@@ -3972,22 +4148,22 @@",
+            "@@ -4001,17 +4177,6 @@",
+            "@@ -4030,12 +4195,13 @@",
+            "@@ -4047,16 +4213,6 @@",
+            "@@ -4109,6 +4265,15 @@"
+          ]
+        },
+        {
+          "path": "Cargo.toml",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "2ad99d25f35a1c90b46729544a48861bcef7c4b6",
+          "additions": 1,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -10,7 +10,7 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 778,
+      "head": "aef0145a68e298381794d6c8baecbd0b6e4313e5",
+      "listed_base_sha": "5f29ac42449d513bb6115b853a27e75da6c2c811",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-04T08:34:51Z",
+      "mergeable": null,
+      "mergeable_state": "unknown",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "Cargo.lock",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5a12e428034ae5d397051122c563586f2e8c1c4c",
+          "additions": 34,
+          "deletions": 147,
+          "patch_available": true,
+          "hunks": [
+            "@@ -1082,124 +1082,40 @@",
+            "@@ -1319,6 +1235,9 @@",
+            "@@ -1822,29 +1741,15 @@",
+            "@@ -1958,13 +1863,13 @@",
+            "@@ -2376,9 +2281,9 @@",
+            "@@ -2388,7 +2293,7 @@",
+            "@@ -2402,12 +2307,6 @@",
+            "@@ -2641,28 +2540,23 @@",
+            "@@ -2785,9 +2679,9 @@",
+            "@@ -2858,9 +2752,9 @@",
+            "@@ -2975,15 +2869,14 @@",
+            "@@ -3557,12 +3450,6 @@",
+            "@@ -3926,9 +3813,9 @@"
+          ]
+        },
+        {
+          "path": "Cargo.toml",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "e90faa859e851639f6a6c7a673b776f5f0dc2d10",
+          "additions": 1,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -14,7 +14,7 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "Cargo.lock",
+        "Cargo.toml"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 819,
+      "head": "cc16807702f18f8f655e149550810d13af12be6c",
+      "listed_base_sha": "3bb7e293647e298724041726ae5e49d35111dfc4",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-05T09:00:51Z",
+      "mergeable": true,
+      "mergeable_state": "clean",
+      "changed_files": 2,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/project_diff.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5493ca0fc54d774657dd1cf0fb39bdb85ebc1af2",
+          "additions": 29,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -83,7 +83,7 @@",
+            "@@ -141,6 +141,22 @@",
+            "@@ -168,6 +184,7 @@",
+            "@@ -231,6 +248,16 @@",
+            "@@ -281,7 +308,7 @@"
+          ]
+        },
+        {
+          "path": "tests/project_diff_saved_state.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "fc4e8efd43dcb44bd5c7dcf0c69bc464fe99a3d3",
+          "additions": 104,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,104 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 898,
+      "head": "207bb7b91ba810685e20e67eb03bf66afd0577fa",
+      "listed_base_sha": "7f5e06aa54a2c07e54e9cdf70fd38dc8cc92bc4b",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-06T21:04:49Z",
+      "mergeable": true,
+      "mergeable_state": "clean",
+      "changed_files": 5,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "examples/mesh_stats_benchmark.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "e30f3d45e0eb67dc80fc85600e7666b95a658ce1",
+          "additions": 54,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,54 @@"
+          ]
+        },
+        {
+          "path": "src/mesh_fabrication.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "59e584507c6c9bafa880c0a6ba7837e59d1d50e0",
+          "additions": 344,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -122,6 +122,7 @@",
+            "@@ -134,8 +135,10 @@",
+            "@@ -146,10 +149,217 @@",
+            "@@ -161,8 +371,10 @@",
+            "@@ -1071,6 +1283,136 @@"
+          ]
+        },
+        {
+          "path": "src/persistence.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "66fe3715766dada2e2106cdca882c0a7d0f2569a",
+          "additions": 87,
+          "deletions": 2,
+          "patch_available": true,
+          "hunks": [
+            "@@ -774,6 +774,27 @@",
+            "@@ -782,7 +803,7 @@",
+            "@@ -866,7 +887,7 @@",
+            "@@ -971,6 +992,70 @@"
+          ]
+        },
+        {
+          "path": "src/stock_preview_bench_tests.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "7c4abf5f64fa1fbc038a1e7fd5042e4f65d8e0f6",
+          "additions": 41,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -11,6 +11,13 @@",
+            "@@ -357,6 +364,8 @@",
+            "@@ -384,14 +393,42 @@",
+            "@@ -417,6 +454,10 @@"
+          ]
+        },
+        {
+          "path": "src/viewport.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "b5eccea5fbdcae57db6efe1293644451f9d5620f",
+          "additions": 117,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -319,6 +319,70 @@",
+            "@@ -544,6 +608,12 @@",
+            "@@ -658,7 +728,11 @@",
+            "@@ -845,9 +919,17 @@",
+            "@@ -1639,8 +1721,12 @@",
+            "@@ -1737,10 +1823,14 @@",
+            "@@ -1797,7 +1887,13 @@",
+            "@@ -1833,12 +1929,33 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": [],
+      "declared_dependencies": [],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/viewport.rs",
+        "src/mesh_fabrication.rs",
+        "src/persistence.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 908,
+      "head": "6cf6a378be0aa46a526e8829c65805ca7fba4323",
+      "listed_base_sha": "5280c08a045e634d4b18cae62af78ad781427cba",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-06T18:28:29Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 1,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/app.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ced7321653e0a2f70e6bae9bc242576299a694d7",
+          "additions": 78,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -6203,6 +6203,84 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/app.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 916,
+      "head": "8e8bc120f889c86e9fb218401fde10c6762e909e",
+      "listed_base_sha": "7f5e06aa54a2c07e54e9cdf70fd38dc8cc92bc4b",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-06T21:32:10Z",
+      "mergeable": false,
+      "mergeable_state": "dirty",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "crates/sc-kernel/src/lib.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "dbb4b5b6c885c82a9f117a44e4a0d58a4fa0b690",
+          "additions": 3,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -193,7 +193,7 @@",
+            "@@ -203,6 +203,8 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/native.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "04263f2e2b9a12e640ab25b801e002459e3a4b4d",
+          "additions": 41,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -172,6 +172,47 @@"
+          ]
+        },
+        {
+          "path": "crates/sc-kernel/src/portable_brep_tests.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "ca87032360cca32abcb200cf3154778dafed90dc",
+          "additions": 139,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,139 @@"
+          ]
+        },
+        {
+          "path": "docs/SOLIDCRAFT_CHANGES.md",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "084effe01bf509a28aa67bec19941dc6c7a78d72",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -36,6 +36,7 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": [],
+      "declared_dependencies": [],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 1017,
+      "head": "0b5e17fbb95fe49288d11ad718962c912876f6b9",
+      "listed_base_sha": "7873f09f3c090fc8085627d0319a31f32060191e",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-07T11:18:31Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "src/app.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "2c138d1497ff355c5afb91957476aa7e2686f625",
+          "additions": 6,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -3260,6 +3260,12 @@"
+          ]
+        },
+        {
+          "path": "src/viewport.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "f875c2e652a17608f7e5b96fe38d94cb39a9ce48",
+          "additions": 80,
+          "deletions": 43,
+          "patch_available": true,
+          "hunks": [
+            "@@ -25,6 +25,9 @@",
+            "@@ -246,6 +249,8 @@",
+            "@@ -289,6 +294,8 @@",
+            "@@ -678,6 +685,8 @@",
+            "@@ -825,15 +834,14 @@",
+            "@@ -1093,6 +1101,7 @@",
+            "@@ -1107,11 +1116,24 @@",
+            "@@ -1153,8 +1175,14 @@",
+            "@@ -1163,6 +1191,9 @@",
+            "@@ -1187,6 +1218,18 @@",
+            "@@ -1416,66 +1459,60 @@"
+          ]
+        },
+        {
+          "path": "src/viewport/camera_navigation.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "3368a9ba48b9b33eb2ba68d2523591bebd1d25ba",
+          "additions": 447,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,447 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47808790170,
+        "attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": "0b5e17fbb95fe49288d11ad718962c912876f6b9",
+        "associated_base_sha": "7873f09f3c090fc8085627d0319a31f32060191e",
+        "url": "https://github.com/07egta/NODES/actions/runs/47808790170"
+      },
+      "ci_class": "reported_non_success",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_reported_non_success",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/app.rs",
+        "src/viewport.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 1100,
+      "head": "a4357b7cead5feca7729f1478e960a6f6f75f125",
+      "listed_base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+      "base_ref": "main",
+      "draft": false,
+      "state": "open",
+      "updated_at": "2026-12-07T12:43:50Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/GHX_MIGRATION_REPORT.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "8f9129b9e66c596aebc358a9a4fc4598469f28ac",
+          "additions": 56,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,56 @@"
+          ]
+        },
+        {
+          "path": "src/bin/nodes-cli.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "79e346ba050d65806f78d6422df17c40998501d0",
+          "additions": 13,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -38,6 +38,7 @@",
+            "@@ -57,6 +58,7 @@",
+            "@@ -511,7 +513,7 @@",
+            "@@ -603,6 +605,16 @@"
+          ]
+        },
+        {
+          "path": "src/ghx_migration.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "1e70826b78e5e465b88745f2a8e0d6e3340e4a1a",
+          "additions": 543,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,543 @@"
+          ]
+        },
+        {
+          "path": "src/lib.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "caf0fa08633a29dc62ee37866fe7835357a92cf7",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -34,6 +34,7 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47823080207,
+        "attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": "a4357b7cead5feca7729f1478e960a6f6f75f125",
+        "associated_base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "url": "https://github.com/07egta/NODES/actions/runs/47823080207"
+      },
+      "ci_class": "reported_non_success",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_reported_non_success",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/bin/nodes-cli.rs",
+        "src/lib.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 1118,
+      "head": "1ca334e782c2097d737eb1b0979b2d628b9528a6",
+      "listed_base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T12:47:21Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 6,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/PORT_FILE_PERSISTENCE_1045.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "90c76974db77eb4f28f38ecfd5adea7767c7c144",
+          "additions": 29,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,29 @@"
+          ]
+        },
+        {
+          "path": "src/persistence.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "1617372f4bb5409d604df9ec3804de46f4048f3e",
+          "additions": 21,
+          "deletions": 14,
+          "patch_available": true,
+          "hunks": [
+            "@@ -13,6 +13,8 @@",
+            "@@ -282,25 +284,30 @@"
+          ]
+        },
+        {
+          "path": "src/persistence/ports.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0c7aab1cbeb29ad6e24b7a07a641086503842a9a",
+          "additions": 232,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,232 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/morph_1045_v1.morph",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "bedbd8a92801293b48def739aebfdbc66c7222fe",
+          "additions": 64,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,64 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/morph_1045_v2.json",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "c8ce87ab9096398c5e922067ad3a1cc0126057ff",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1 @@"
+          ]
+        },
+        {
+          "path": "tests/port_file_persistence.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "f2b08b4fa4a416661f6d9a5a7930b5a73309858c",
+          "additions": 261,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,261 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47823696288,
+        "attempt": 1,
+        "status": "completed",
+        "conclusion": "failure",
+        "head_sha": "1ca334e782c2097d737eb1b0979b2d628b9528a6",
+        "associated_base_sha": "b6adb9e7688104acc1971ac87c617ca8b9fc0699",
+        "url": "https://github.com/07egta/NODES/actions/runs/47823696288"
+      },
+      "ci_class": "reported_non_success",
+      "scope_mismatch": [],
+      "declared_dependencies": [
+        1042
+      ],
+      "depends_on_open_issue": [
+        1042
+      ],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_reported_non_success",
+        "dependency_issue_id_not_pr",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/persistence.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 1119,
+      "head": "4ebd23035b0adb941c06446e226729c4087438ca",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:24:28Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 6,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/STANDARD_MULTI_OUTPUTS_1046.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "3a1f540457f81f026464497258d569d7a952df5e",
+          "additions": 57,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,57 @@"
+          ]
+        },
+        {
+          "path": "src/gh_tree_mask.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "9d902c97a0af0b6562fb426fb6087e958b889eea",
+          "additions": 24,
+          "deletions": 3,
+          "patch_available": true,
+          "hunks": [
+            "@@ -136,6 +136,25 @@",
+            "@@ -146,7 +165,7 @@",
+            "@@ -155,8 +174,10 @@"
+          ]
+        },
+        {
+          "path": "src/gh_vector.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "09ad81b1a849344a97587afcfd36112eeb4637cb",
+          "additions": 10,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -346,6 +346,16 @@"
+          ]
+        },
+        {
+          "path": "src/lib.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6d68740af0c503475dccbe3de356b5d4e5f09a58",
+          "additions": 1,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -76,6 +76,7 @@"
+          ]
+        },
+        {
+          "path": "src/standard_outputs.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "b7f13fd30307cdd1825a1c662f818aa2d4213643",
+          "additions": 428,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,428 @@"
+          ]
+        },
+        {
+          "path": "tests/standard_outputs_1046.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "c524d1e4f504c53d2de7be64c8432e4ce6c1c300",
+          "additions": 602,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,602 @@"
+          ]
+        }
+      ],
+      "head_recheck": false,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": [
+        1042,
+        1043
+      ],
+      "depends_on_open_issue": [
+        1042,
+        1043
+      ],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "head_or_metadata_recheck_mismatch",
+        "ci_unknown",
+        "dependency_issue_id_not_pr"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 1128,
+      "head": "8cbd501ae02a86eeb8954966691fb36cb8aa5beb",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:08:04Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/CAD_WORKSPACE_1061.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "c76a2f867874b15fd3af283612216fb2416b4102",
+          "additions": 18,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,18 @@"
+          ]
+        },
+        {
+          "path": "src/app.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "47548e1f04d8b285fd257cea1367f9d2c53ff528",
+          "additions": 209,
+          "deletions": 85,
+          "patch_available": true,
+          "hunks": [
+            "@@ -33,6 +33,7 @@",
+            "@@ -120,6 +121,9 @@",
+            "@@ -135,7 +139,10 @@",
+            "@@ -152,6 +159,9 @@",
+            "@@ -169,6 +179,9 @@",
+            "@@ -194,7 +207,7 @@",
+            "@@ -212,9 +225,14 @@",
+            "@@ -319,6 +337,7 @@",
+            "@@ -431,7 +450,18 @@",
+            "@@ -465,12 +495,7 @@",
+            "@@ -507,6 +532,7 @@",
+            "@@ -702,7 +728,14 @@",
+            "@@ -730,12 +763,7 @@",
+            "@@ -779,6 +807,9 @@",
+            "@@ -875,6 +906,7 @@",
+            "@@ -1540,6 +1572,9 @@",
+            "@@ -1792,7 +1827,9 @@",
+            "@@ -1810,6 +1847,25 @@",
+            "@@ -1990,8 +2046,19 @@",
+            "@@ -2093,7 +2160,8 @@",
+            "@@ -2103,7 +2171,7 @@",
+            "@@ -2145,7 +2213,10 @@",
+            "@@ -2159,8 +2230,10 @@",
+            "@@ -2255,7 +2328,8 @@",
+            "@@ -2337,6 +2411,9 @@",
+            "@@ -3277,53 +3354,7 @@",
+            "@@ -3342,8 +3373,60 @@",
+            "@@ -3950,6 +4033,27 @@",
+            "@@ -4303,6 +4407,7 @@",
+            "@@ -4430,7 +4535,11 @@",
+            "@@ -4440,13 +4549,18 @@",
+            "@@ -4473,7 +4587,11 @@",
+            "@@ -4486,7 +4604,9 @@",
+            "@@ -4530,6 +4650,10 @@",
+            "@@ -6394,7 +6518,7 @@",
+            "@@ -6447,7 +6571,7 @@"
+          ]
+        },
+        {
+          "path": "src/app/cad_workspace.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0d9718bfeab15e4e1c9c1af2d3bea74d3d017ecd",
+          "additions": 398,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,398 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47838186713,
+        "attempt": 1,
+        "status": "pending",
+        "conclusion": null,
+        "head_sha": "8cbd501ae02a86eeb8954966691fb36cb8aa5beb",
+        "associated_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://github.com/07egta/NODES/actions/runs/47838186713"
+      },
+      "ci_class": "pending",
+      "scope_mismatch": [],
+      "declared_dependencies": [
+        1062,
+        1063,
+        1064,
+        1065
+      ],
+      "depends_on_open_issue": [
+        1062,
+        1063,
+        1064,
+        1065
+      ],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "ci_pending",
+        "dependency_issue_id_not_pr",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/app.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 1131,
+      "head": "02d1790640a297b11f6cf23a528f23621189bde0",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:26:37Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 5,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/TYPED_CAPABILITY_API.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "e73e0ded2eeeb1a05339b9ef985b4a5cce821ce6",
+          "additions": 155,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,155 @@"
+          ]
+        },
+        {
+          "path": "src/bin/nodes-cli.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "ee1ce8b8220f934cc27798d85459e80a17f682d3",
+          "additions": 74,
+          "deletions": 5,
+          "patch_available": true,
+          "hunks": [
+            "@@ -5,7 +5,7 @@",
+            "@@ -28,6 +28,10 @@",
+            "@@ -45,7 +49,7 @@",
+            "@@ -508,16 +512,23 @@",
+            "@@ -548,6 +559,64 @@"
+          ]
+        },
+        {
+          "path": "src/graph_api.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "14f71563d08298f9e5b377e14bfb7468ba387fda",
+          "additions": 2,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -10,6 +10,8 @@"
+          ]
+        },
+        {
+          "path": "src/graph_api/capabilities.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "a7527196636609603c2bbd02da92688732e91540",
+          "additions": 762,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,762 @@"
+          ]
+        },
+        {
+          "path": "tests/capability_schema_check.py",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0724310d0a71d750c3f7bc0c7d3b58d1a9eb5be1",
+          "additions": 196,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,196 @@"
+          ]
+        }
+      ],
+      "head_recheck": false,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": [
+        1042,
+        1063
+      ],
+      "depends_on_open_issue": [
+        1042,
+        1063
+      ],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "head_or_metadata_recheck_mismatch",
+        "ci_unknown",
+        "dependency_issue_id_not_pr"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 1159,
+      "head": "14050d84074a0b45948b111e0e7c4929f668ca45",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:25:46Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 4,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/ISSUE_1049_E2E.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "135a4be7636b185b52a72147b31b10520c853dbb",
+          "additions": 56,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,56 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/multi-port-e2e/oracle.json",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "37b06ee42d78592fe7820c003fe45df78eeb7f4c",
+          "additions": 81,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,81 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/multi-port-e2e/ordered-xyz.ghx",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "5670a4b013ee2994951fbbcc944a928732eafdef",
+          "additions": 2,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,2 @@"
+          ]
+        },
+        {
+          "path": "tests/issue_1049_multi_port_e2e.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "8a2b211e18f02a5f9b56e9967777ff767875379e",
+          "additions": 404,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,404 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": null,
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 1162,
+      "head": "4b942447dce692004ff4a3fc255d9a3eb56aaa6d",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:27:54Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 3,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/AI_MCP_UNIFIED.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "6e0404e71b9aa0ecb1b2fb3b3e7f136e8ea8ab79",
+          "additions": 52,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,52 @@"
+          ]
+        },
+        {
+          "path": "src/bin/nodes-agent.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "8b5094bc7766489e95575681af665f47da94d77a",
+          "additions": 1444,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,1444 @@"
+          ]
+        },
+        {
+          "path": "tests/agent_mcp_protocol.rs",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "b624cc0f97910cbc5f42a2d12cad2bbe230c3a8d",
+          "additions": 532,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,532 @@"
+          ]
+        }
+      ],
+      "head_recheck": false,
+      "acceptance": "unverified",
+      "ci": null,
+      "ci_class": "unknown",
+      "scope_mismatch": null,
+      "declared_dependencies": [],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "head_or_metadata_recheck_mismatch",
+        "ci_unknown"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    },
+    {
+      "number": 1169,
+      "head": "bd6a394860770ea8a99d6acde9efb7baeebcbc91",
+      "listed_base_sha": "118aed62ac8c8646213b10c6fd6c945ed313d77e",
+      "base_ref": "feat/cad-command-entry-cli-parity-1063-dec07",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:09:23Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 6,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": "docs/development/CAD_COMMAND_HOST_PARITY.md",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "6df343ff0be338d045e6f97f72fa4c96d3948439",
+          "additions": 7,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -26,3 +26,10 @@"
+          ]
+        },
+        {
+          "path": "src/app.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5259f5ef2d41e377d34f7dfb6244d7ad3a1eaff8",
+          "additions": 10,
+          "deletions": 1,
+          "patch_available": true,
+          "hunks": [
+            "@@ -2076,7 +2076,7 @@",
+            "@@ -2311,6 +2311,15 @@"
+          ]
+        },
+        {
+          "path": "src/app/cad_command_ui.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "af92c2603f6d686cbfc55b3ce92f19cf6859c4f2",
+          "additions": 181,
+          "deletions": 24,
+          "patch_available": true,
+          "hunks": [
+            "@@ -34,6 +34,7 @@",
+            "@@ -49,6 +50,20 @@",
+            "@@ -86,6 +101,7 @@",
+            "@@ -107,7 +123,11 @@",
+            "@@ -135,6 +155,7 @@",
+            "@@ -147,6 +168,19 @@",
+            "@@ -163,7 +197,9 @@",
+            "@@ -183,6 +219,18 @@",
+            "@@ -200,19 +248,31 @@",
+            "@@ -234,9 +294,7 @@",
+            "@@ -251,21 +309,36 @@",
+            "@@ -283,9 +356,7 @@",
+            "@@ -302,7 +373,9 @@",
+            "@@ -326,9 +399,31 @@",
+            "@@ -362,15 +457,17 @@",
+            "@@ -384,7 +481,8 @@",
+            "@@ -432,14 +530,64 @@",
+            "@@ -462,7 +610,10 @@",
+            "@@ -484,10 +635,16 @@"
+          ]
+        },
+        {
+          "path": "src/bin/nodes-cli.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "5d37844e1fc3f1f8752221cd02238ccbce1f6375",
+          "additions": 19,
+          "deletions": 5,
+          "patch_available": true,
+          "hunks": [
+            "@@ -518,7 +518,11 @@",
+            "@@ -541,9 +545,13 @@",
+            "@@ -575,8 +583,14 @@"
+          ]
+        },
+        {
+          "path": "src/cad_command.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "c8828ad26757746b9baa39f4e026bbe17ce955de",
+          "additions": 167,
+          "deletions": 22,
+          "patch_available": true,
+          "hunks": [
+            "@@ -24,12 +24,47 @@",
+            "@@ -62,7 +97,10 @@",
+            "@@ -104,7 +142,10 @@",
+            "@@ -130,7 +171,9 @@",
+            "@@ -222,7 +265,9 @@",
+            "@@ -263,13 +308,16 @@",
+            "@@ -306,7 +354,10 @@",
+            "@@ -324,15 +375,23 @@",
+            "@@ -371,7 +430,10 @@",
+            "@@ -485,7 +547,10 @@",
+            "@@ -510,7 +575,10 @@",
+            "@@ -532,13 +600,27 @@",
+            "@@ -575,7 +657,45 @@",
+            "@@ -589,7 +709,8 @@",
+            "@@ -717,10 +838,24 @@",
+            "@@ -745,14 +880,24 @@"
+          ]
+        },
+        {
+          "path": "tests/cad_command_host_parity.rs",
+          "previous_path": null,
+          "status": "modified",
+          "post_image_sha": "86bb4109e36da851993024a579c918e7cfd4e708",
+          "additions": 69,
+          "deletions": 14,
+          "patch_available": true,
+          "hunks": [
+            "@@ -12,7 +12,10 @@",
+            "@@ -37,12 +40,25 @@",
+            "@@ -65,16 +81,36 @@",
+            "@@ -94,7 +130,12 @@",
+            "@@ -168,7 +209,11 @@",
+            "@@ -184,18 +229,28 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47838518271,
+        "attempt": 1,
+        "status": "queued",
+        "conclusion": null,
+        "head_sha": "bd6a394860770ea8a99d6acde9efb7baeebcbc91",
+        "associated_base_sha": "118aed62ac8c8646213b10c6fd6c945ed313d77e",
+        "url": "https://github.com/07egta/NODES/actions/runs/47838518271"
+      },
+      "ci_class": "pending",
+      "scope_mismatch": [
+        "src/app.rs",
+        "src/bin/nodes-cli.rs",
+        "tests/cad_command_host_parity.rs"
+      ],
+      "declared_dependencies": [
+        1106,
+        1124
+      ],
+      "depends_on_open_issue": [],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "listed_base_not_current",
+        "ci_pending",
+        "scope_mismatch",
+        "shared_path_review_required"
+      ],
+      "shared_paths": [
+        "src/app.rs",
+        "src/bin/nodes-cli.rs"
+      ],
+      "disposition": "hold"
+    },
+    {
+      "number": 1174,
+      "head": "2aedb6a7317a24ecbc2f640c79de5fe024a06752",
+      "listed_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+      "base_ref": "main",
+      "draft": true,
+      "state": "open",
+      "updated_at": "2026-12-07T14:12:51Z",
+      "mergeable": true,
+      "mergeable_state": "unstable",
+      "changed_files": 5,
+      "file_list_complete": true,
+      "files": [
+        {
+          "path": ".github/workflows/cad-native-e2e-evidence.yml",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "0615a1e64dded5c237fa621e72e44a8aa3b9dc95",
+          "additions": 37,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,37 @@"
+          ]
+        },
+        {
+          "path": "docs/development/ISSUE_1068_CAD_E2E.md",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "4e1ee2d142d9d5fda1d63db16cdc0bdc82a41920",
+          "additions": 120,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,120 @@"
+          ]
+        },
+        {
+          "path": "scripts/cad_native_e2e.py",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "f3933c24a3f828331f0ea474d8c940846f27b007",
+          "additions": 377,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,377 @@"
+          ]
+        },
+        {
+          "path": "scripts/test_cad_native_e2e.py",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "ef487ec2ec9525c85f319f596a609131560710e8",
+          "additions": 174,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,174 @@"
+          ]
+        },
+        {
+          "path": "tests/fixtures/cad-native-e2e/scenarios.json",
+          "previous_path": null,
+          "status": "added",
+          "post_image_sha": "3c5487c3f5213bc06a4c38b1b7ee2927862873c3",
+          "additions": 819,
+          "deletions": 0,
+          "patch_available": true,
+          "hunks": [
+            "@@ -0,0 +1,819 @@"
+          ]
+        }
+      ],
+      "head_recheck": true,
+      "acceptance": "unverified",
+      "ci": {
+        "id": 47839199646,
+        "attempt": 1,
+        "status": "queued",
+        "conclusion": null,
+        "head_sha": "2aedb6a7317a24ecbc2f640c79de5fe024a06752",
+        "associated_base_sha": "db4e2d07ffa13e790e50d19e52a29ba082d2fdcd",
+        "url": "https://github.com/07egta/NODES/actions/runs/47839199646"
+      },
+      "ci_class": "pending",
+      "scope_mismatch": [],
+      "declared_dependencies": [
+        1061,
+        1062,
+        1063,
+        1064,
+        1065,
+        1066,
+        1067,
+        1049,
+        1041
+      ],
+      "depends_on_open_issue": [
+        1061,
+        1062,
+        1063,
+        1064,
+        1065,
+        1066,
+        1067,
+        1049,
+        1041
+      ],
+      "holds": [
+        "no_current_main_candidate_proof",
+        "feature_acceptance_unverified",
+        "draft",
+        "mergeability_not_clean",
+        "ci_pending",
+        "dependency_issue_id_not_pr"
+      ],
+      "shared_paths": [],
+      "disposition": "hold"
+    }
+  ]
+}
