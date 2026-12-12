@@ -1,5 +1,6 @@
 //! Single-output graph adapters for the data-tree API.
 //! Multiple-output operations remain in the public API until graph wiring has port IDs.
+mod tree_extract;
 use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::gh_nodes::list_ops;
@@ -72,7 +73,7 @@ node!(
 node!(
     PRUNE,
     "枝の件数で選別",
-    "指定件数未満または最大件数を超える枝を取り除きます。最大件数が 0 の場合は上限なしです。",
+    "枝ごとの要素数が最小〜最大（両端を含む）に入る枝だけを残します。最大件数 0 は上限なし、最小件数 0 は明示的な空枝も残します。存在しないパスは作らず、残す枝のパスと要素順を保ちます。",
     "prune tree empty 空枝 短い枝 長い枝 件数 フィルター",
     &[
         TREE,
@@ -124,7 +125,7 @@ node!(
 node!(
     PARTITION,
     "リスト分割",
-    "各枝のリストを指定サイズに分割して子枝に入れます。",
+    "各枝のリストを指定サイズで分割します。サイズ列は循環し、余りは最後の子枝に入ります。",
     "partition list chunks 分割",
     &[TREE, i("size", "サイズ", 2., 1., LIMIT)],
     DataType::Any
@@ -132,20 +133,21 @@ node!(
 node!(
     BRANCH,
     "指定した枝",
-    "パスの整数リストで指定した枝を取得します。",
-    "tree branch path 枝 取得",
+    "パス入力の各枝を1つのパスとして扱い、指定された枝を抽出します。元のパスを保持します。",
+    "tree branch path multiple sparse 枝 取得",
     &[TREE, g("path", "パスの整数リスト", DataType::Number)],
     DataType::Any
 );
 node!(
     ITEM,
     "ツリー項目",
-    "パスと番号で要素を取得します。",
-    "tree item path index 要素",
+    "複数のパスと番号から要素を取得します。折り返しを有効にすると、範囲外の番号を枝の長さで循環させます。",
+    "tree item path index wrap multiple 要素",
     &[
         TREE,
         g("path", "パスの整数リスト", DataType::Number),
-        i("index", "番号", 0., 0., LIMIT)
+        i("index", "番号", 0., -LIMIT, LIMIT),
+        i("wrap", "折り返す", 0., 0., 1.)
     ],
     DataType::Any
 );
@@ -196,8 +198,8 @@ node!(
 node!(
     SUM,
     "合計",
-    "各枝の数値を足し合わせます。",
-    "mass addition sum 合計",
+    "各枝に総和を1個返します。空枝は0。GrasshopperのResult (R) に相当し、途中経過は「累積和」を使用します。",
+    "mass addition result sum total 合計 総和",
     &[NUMBERS],
     DataType::Number
 );
@@ -238,7 +240,7 @@ node!(
 node!(
     MEMBER,
     "要素の出現位置",
-    "完全一致する全番号を返します。",
+    "値が完全一致する全番号を検索します。見つからない場合は番号を返しません。Grasshopper の Item Index のような参照同一性の検索ではなく、出現数の出力もありません。",
     "member index item index 検索",
     &[LIST, g("member", "探すデータ", DataType::Any)],
     DataType::Number
@@ -404,7 +406,98 @@ fn input_path(inputs: &[Tree]) -> Result<dt::Path, String> {
     Ok(path)
 }
 
+// Partition List uses a cyclic list of positive sizes, not a scalar setting.
+// Keep the existing constant-size path (including its empty-child reservations).
+fn partition_list(data: &Tree, sizes: &Tree, cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    let first_pattern = sizes
+        .branches
+        .values()
+        .next()
+        .ok_or("分割サイズがありません。")?;
+    if sizes.branches.values().any(Vec::is_empty) {
+        return Err("分割サイズの枝が空です。".into());
+    }
+    if sizes.branches.len() == 1 && first_pattern.len() == 1 {
+        return dt::partition(data, first_pattern[0].number()? as usize);
+    }
+    if data.branches.is_empty() {
+        return Ok(Tree::default());
+    }
+
+    // A single size branch broadcasts without changing the source paths.
+    // Multiple size branches use the existing ordinal matching policy.
+    let matched: Vec<_> = if sizes.branches.len() == 1 {
+        data.branches
+            .iter()
+            .map(|(path, values)| dt::BranchMatch {
+                path: path.clone(),
+                lists: vec![values.as_slice(), first_pattern.as_slice()],
+            })
+            .collect()
+    } else {
+        dt::branch_matches(&[data, sizes])?.collect()
+    };
+
+    // Reserve explicit empty paths before planning chunks. Distinct nonempty
+    // parent paths produce distinct child paths, so the only collisions here
+    // are with those reservations. Preflight all output before cloning values.
+    let mut plan = std::collections::BTreeMap::new();
+    let mut count = 0usize;
+    let mut weight = 0usize;
+    for branch in &matched {
+        cancelled(cancel)?;
+        if branch.lists[0].is_empty() {
+            weight += branch.path.len() + 1;
+            plan.insert(branch.path.clone(), branch.lists[0]);
+        }
+    }
+    for branch in matched {
+        cancelled(cancel)?;
+        let values = branch.lists[0];
+        if values.is_empty() {
+            continue;
+        }
+        let mut path = branch.path;
+        let last = path.len();
+        path.push(0);
+        dt::validate_path(&path)?;
+        let mut start = 0;
+        // All sizes were validated by run_tree before this function is called.
+        for size in branch.lists[1].iter().cycle() {
+            if start == values.len() {
+                break;
+            }
+            cancelled(cancel)?;
+            while plan.contains_key(&path) {
+                path[last] += 1;
+            }
+            let end = (start + size.number()? as usize).min(values.len());
+            let chunk = &values[start..end];
+            count += chunk.len();
+            weight = weight.saturating_add(path.len() + 1);
+            for value in chunk {
+                weight = weight.saturating_add(value.weight());
+            }
+            if plan.len() >= MAX_ITEMS || count > MAX_ITEMS || weight > MAX_TOTAL_WEIGHT / 2 {
+                return Err("データツリーが容量の上限を超えました。".into());
+            }
+            plan.insert(path.clone(), chunk);
+            path[last] += 1;
+            start = end;
+        }
+    }
+    let mut out = Tree::default();
+    for (path, chunk) in plan {
+        cancelled(cancel)?;
+        out.branches.insert(path, chunk.to_vec());
+    }
+    Ok(out)
+}
+
 pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    if matches!(node.kind, NodeKind::TreeBranch | NodeKind::TreeItem) {
+        return tree_extract::run(node, inputs, cancel);
+    }
     use NodeKind::*;
     cancelled(cancel)?;
     // Keep the former two-input public adapter contract for PruneTree.
@@ -447,7 +540,7 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         FlipMatrix => dt::flip_matrix(t),
         UnflattenTree => dt::unflatten(t, &inputs[1]),
         PathMapper => dt::path_mapper(t, &node.script),
-        PartitionList => dt::partition(t, first(inputs, 1)? as usize),
+        PartitionList => partition_list(t, &inputs[1], cancel),
         TreeBranch | TreeItem => {
             let p = input_path(inputs)?;
             let v = dt::branch(t, &p).ok_or("指定した枝がありません。")?;

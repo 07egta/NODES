@@ -1,0 +1,47 @@
+name: SDK Point Report process boundary
+
+on:
+  pull_request:
+    branches:
+      - main
+      - test/sdk-multi-output-report-dec08
+    paths:
+      - 'sdk/rust/**'
+      - 'scripts/test_sdk_point_report_process.py'
+      - '.github/workflows/sdk-point-report-process-boundary.yml'
+  push:
+    branches:
+      - test/sdk-point-report-process-boundary-dec08
+
+permissions:
+  contents: read
+
+jobs:
+  process:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Build real standalone sample
+        run: cargo build --manifest-path sdk/rust/Cargo.toml --target-dir sdk/rust/target --example multi_output_report
+      - name: Process boundary fixtures (Linux)
+        if: runner.os == 'Linux'
+        run: python3 scripts/test_sdk_point_report_process.py sdk/rust/target/debug/examples/multi_output_report
+      - name: Process boundary fixtures (Windows)
+        if: runner.os == 'Windows'
+        run: python scripts/test_sdk_point_report_process.py sdk/rust/target/debug/examples/multi_output_report.exe

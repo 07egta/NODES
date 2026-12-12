@@ -1,0 +1,34 @@
+name: A/A performance noise contract
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/audit_perf_noise.py'
+      - 'scripts/test_audit_perf_noise.py'
+      - 'scripts/compare_engine_perf.py'
+      - '.github/workflows/perf-aa-noise-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and run synthetic contract tests
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python scripts/compare_engine_perf.py --self-test
+          python scripts/test_audit_perf_noise.py -v

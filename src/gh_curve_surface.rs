@@ -280,7 +280,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PolylineFillet => node_spec!(
             "折れ線の角を丸める",
             "曲線",
-            "折れ線の角（頂点）を円弧で丸めます。隣の辺が短いときは、辺の半分までに半径を自動で小さくします。",
+            "折れ線の角を精密な円弧で丸めます。隣の辺が短い場合は半径を縮めます。分割数は表示用です。",
             "fillet polyline round corners 丸め フィレット 角",
             Curve,
             [
@@ -631,6 +631,25 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
+/// The point intersection node must not simplify a nonzero polyline edge:
+/// even an edge shorter than the sampling cleanup distance may cross the plane.
+/// Keep the legacy near-zero whole-path rejection and smooth-curve sampling.
+fn curve_plane_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    if c.geometry
+        .as_ref()
+        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
+    {
+        return dense_path(c, stop);
+    }
+    let mut path = open_path(c)?;
+    path.dedup();
+    let path = check_path(path)?;
+    if !path[1..].iter().any(|p| dist(path[0], *p) > 1e-9) {
+        return Err("曲線の長さがほぼ 0 です。".into());
+    }
+    Ok(path)
+}
+
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());
@@ -967,6 +986,22 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// Reconstruct an already classified crossing from the nearer endpoint.
+/// Avoid subtracting a parameter rounded to one, and keep the normal
+/// coordinate exactly on the input plane. This does not classify contacts.
+fn curve_plane_crossing_point(a: P, b: P, axis: usize, position: f64) -> P {
+    let da = (a[axis] - position).abs();
+    let db = (b[axis] - position).abs();
+    let span = da + db;
+    let mut p = if da <= db {
+        lerp(a, b, da / span)
+    } else {
+        lerp(b, a, db / span)
+    };
+    p[axis] = position;
+    p
+}
+
 /// Discrete contacts along a sampled path. Crossing a segment interior or visiting
 /// an on-plane vertex are distinct cases; the latter must not depend on which
 /// half-space the neighboring segments occupy.
@@ -995,10 +1030,7 @@ fn plane_contact_points(path: &[P], closed: bool, axis: usize, position: f64) ->
             && ((p[axis] < position && q[axis] > position)
                 || (p[axis] > position && q[axis] < position))
         {
-            let t = (position - p[axis]) / (q[axis] - p[axis]);
-            let mut hit = lerp(p, q, t.clamp(0., 1.));
-            hit[axis] = position;
-            out.push(hit);
+            out.push(curve_plane_crossing_point(p, q, axis, position));
         }
     }
     out
@@ -1020,7 +1052,9 @@ fn locate_in_xy(path: &[P], p: P) -> u8 {
         let (a, b) = (w[0], w[1]);
         let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
         let len2 = abx * abx + aby * aby;
-        let t = if len2 > EPS {
+        // A short but nonzero projected edge still has a closest point.
+        // EPS is a length-scale cutoff, not a squared-length degeneracy test.
+        let t = if len2 > 0. {
             (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len2).clamp(0., 1.)
         } else {
             0.
@@ -1059,37 +1093,7 @@ fn map_corners(v: &[P], closed: bool, corner: impl Fn(P, P, P) -> Vec<P>) -> Vec
     out
 }
 
-fn fillet_corner(a: P, b: P, c: P, radius: f64, steps: usize) -> Vec<P> {
-    let (u, w) = (sub(a, b), sub(c, b));
-    let (lu, lw) = (length(u), length(w));
-    if lu <= EPS || lw <= EPS {
-        return vec![b];
-    }
-    let (uu, ww) = (scale(u, 1. / lu), scale(w, 1. / lw));
-    let theta = dot(uu, ww).clamp(-1., 1.).acos();
-    if !(1e-6..=PI - 1e-6).contains(&theta) {
-        return vec![b];
-    }
-    let half = theta / 2.;
-    let tangent = (radius / half.tan()).min(0.5 * lu.min(lw));
-    let r = tangent * half.tan();
-    let Some(bis) = unit(add(uu, ww)) else {
-        return vec![b];
-    };
-    let center = add(b, scale(bis, r / half.sin()));
-    let t1 = add(b, scale(uu, tangent));
-    let t2 = add(b, scale(ww, tangent));
-    let (v1, v2) = (sub(t1, center), sub(t2, center));
-    let phi = PI - theta;
-    let sin_phi = phi.sin();
-    (0..=steps)
-        .map(|k| {
-            let s = k as f64 / steps as f64;
-            let (w1, w2) = (((1. - s) * phi).sin() / sin_phi, (s * phi).sin() / sin_phi);
-            add(center, add(scale(v1, w1), scale(v2, w2)))
-        })
-        .collect()
-}
+mod fillet;
 
 fn chamfer_corner(a: P, b: P, c: P, distance: f64) -> Vec<P> {
     let (u, w) = (sub(a, b), sub(c, b));
@@ -1805,7 +1809,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
             let c = curve_at(a, 0)?;
-            let path = dense_path(c, stop)?;
+            let path = curve_plane_path(c, stop)?;
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
                 .map(point_value)
@@ -1912,16 +1916,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             }
             Ok(vec![poly_value(out, false)?])
         }
-        K::PolylineFillet => {
-            let c = curve_at(a, 0)?;
-            let radius = num(a, 1)?;
-            let steps = num(a, 2)? as usize;
-            let v = vertices(c)?;
-            let out = map_corners(&v, c.closed, |p, q, r| {
-                fillet_corner(p, q, r, radius, steps)
-            });
-            Ok(vec![poly_value(out, c.closed)?])
-        }
+        K::PolylineFillet => fillet::run(a, stop),
         K::PolylineChamfer => {
             let c = curve_at(a, 0)?;
             let distance = num(a, 1)?;
