@@ -802,6 +802,10 @@ impl StlExportUi {
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
         );
+        ui.checkbox(
+            &mut self.options.refuse_contacts,
+            "接触・重なりがあれば書き出さない（既定は警告のみ。近似判定）",
+        );
         if matches!(
             self.options.format,
             OutputFormat::ThreeMf | OutputFormat::Ply
