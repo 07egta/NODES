@@ -158,14 +158,21 @@ impl Builder {
 }
 
 pub fn flatten(tree: &Tree) -> Result<Tree, String> {
+    flatten_to(tree, &[0])
+}
+
+/// Flatten in sorted path order into an explicitly selected, validated path.
+/// The default wrapper keeps the existing {0} output.
+pub fn flatten_to(tree: &Tree, destination: &[u32]) -> Result<Tree, String> {
+    validate_path(destination)?;
     let weight = validated_weight(tree)?;
-    check_repack_weight(tree, weight, 2)?;
+    check_repack_weight(tree, weight, destination.len() + 1)?;
     let mut values = Vec::with_capacity(tree.item_count());
     for branch in tree.branches.values() {
         values.extend_from_slice(branch);
     }
     Ok(Tree {
-        branches: BTreeMap::from([(vec![0], values)]),
+        branches: BTreeMap::from([(destination.to_vec(), values)]),
     })
 }
 
@@ -377,31 +384,75 @@ pub fn apply_transform(tree: &Tree, mode: PortTransform) -> Result<Tree, String>
         PortTransform::Reverse => reverse(tree),
         PortTransform::Reparameterize => {
             validate_topology(tree)?;
-            Ok(reparameterize_curves(tree))
+            reparameterize_curves(tree)
         }
     }
 }
 
 /// Reparameterize: each curve with exact geometry gets the parameter range [0, 1].
 /// Curves without exact geometry (legacy polylines) and other values are kept.
-fn reparameterize_curves(tree: &Tree) -> Tree {
+fn reparameterize_curves(tree: &Tree) -> Result<Tree, String> {
     let mut out = tree.clone();
-    for values in out.branches.values_mut() {
-        for value in values.iter_mut() {
-            let replaced = match value {
-                Value::Curve(curve) => curve.geometry.as_ref().map(|geometry| {
-                    let mut next = (**curve).clone();
-                    next.geometry = Some(geometry.unit_domain());
-                    Value::Curve(std::sync::Arc::new(next))
-                }),
-                _ => None,
-            };
-            if let Some(next) = replaced {
-                *value = next;
+    let mut preview_budget = 16_384usize;
+    // The input keeps its Arc values alive, so a pointer key remains valid for
+    // this pass. Repeated values need only one rebuilt knot basis.
+    let mut normalized_curves = std::collections::HashMap::new();
+    for (path, values) in &mut out.branches {
+        for (index, value) in values.iter_mut().enumerate() {
+            if let Value::Curve(curve) = value
+                && let Some(geometry) = &curve.geometry
+            {
+                let key = std::sync::Arc::as_ptr(curve);
+                let normalized = match normalized_curves.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let at_item = |error: String| {
+                            format!("枝 {} 項目 {}: {error}", path_text(path), index + 1)
+                        };
+                        let normalized = geometry.unit_domain().map_err(at_item)?;
+                        let curve = if normalized == *geometry {
+                            curve.clone()
+                        } else {
+                            let mut next = (**curve).clone();
+                            let [a, b] = geometry.domain();
+                            let (lo, hi) = (a.min(b), a.max(b));
+                            let span = hi - lo;
+                            // A coarse native clock can give many identical
+                            // display samples even when exact geometry bends.
+                            // Keep existing approximation on well-conditioned
+                            // clocks; rebuild once per shared Arc in this pass.
+                            let spacing = (lo.next_up() - lo).max(hi - hi.next_down());
+                            if spacing >= span * 1e-6 {
+                                let segments = next
+                                    .points
+                                    .len()
+                                    .saturating_sub(1)
+                                    .clamp(4, crate::curve_geometry::MAX_PREVIEW);
+                                let knots = normalized.as_nurbs().map_or(0, |n| n.knots().len());
+                                let work = knots.saturating_add(segments).saturating_add(48);
+                                preview_budget = preview_budget.checked_sub(work).ok_or_else(|| {
+                                    at_item("再パラメータ化後の表示を安全に更新できる上限を超えました。".into())
+                                })?;
+                                next.closed = normalized.closed().map_err(at_item)?;
+                                next.points =
+                                    normalized.preview(segments, &|| false).map_err(at_item)?;
+                                if next.points.len() < 2 {
+                                    return Err(at_item(
+                                        "再パラメータ化後の表示点が不足しています。".into(),
+                                    ));
+                                }
+                            }
+                            next.geometry = Some(normalized);
+                            std::sync::Arc::new(next)
+                        };
+                        entry.insert(curve)
+                    }
+                };
+                *value = Value::Curve(normalized.clone());
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Paths and borrowed input lists for one branch invocation. No geometry is cloned.
@@ -420,9 +471,17 @@ pub fn match_branches(inputs: &[Tree]) -> Result<Vec<BranchMatch<'_>>, String> {
     Ok(branch_matches(&inputs.iter().collect::<Vec<_>>())?.collect())
 }
 
+/// Opt-in topology for GH1's documented all-item-input master-path example.
+/// It does not change existing projects or claim list/tree-access or GH2 parity.
+pub fn match_branches_gh1_items(inputs: &[Tree]) -> Result<Vec<BranchMatch<'_>>, String> {
+    Ok(branch_matches_with_topology(&inputs.iter().collect::<Vec<_>>(), true)?.collect())
+}
+
 pub(crate) struct BranchMatches<'a> {
     paths: Option<btree_map::Keys<'a, Path, Vec<Value>>>,
     lanes: Vec<BranchLane<'a>>,
+    remaining: usize,
+    extension: Option<Path>,
 }
 
 struct BranchLane<'a> {
@@ -434,7 +493,18 @@ impl<'a> Iterator for BranchMatches<'a> {
     type Item = BranchMatch<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let path = self.paths.as_mut()?.next()?.clone();
+        if self.remaining == 0 {
+            return None;
+        }
+        let path = if let Some(path) = self.paths.as_mut()?.next() {
+            path.clone()
+        } else {
+            // The last-index extension was range-checked before iteration.
+            let path = self.extension.as_mut()?;
+            *path.last_mut()? += 1;
+            path.clone()
+        };
+        self.remaining -= 1;
         let lists = self
             .lanes
             .iter_mut()
@@ -449,31 +519,58 @@ impl<'a> Iterator for BranchMatches<'a> {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let count = self.paths.as_ref().map_or(0, ExactSizeIterator::len);
-        (count, Some(count))
+        (self.remaining, Some(self.remaining))
     }
 }
 
 /// Lazily match borrowed input trees without cloning their branch maps or values.
 pub(crate) fn branch_matches<'a>(inputs: &[&'a Tree]) -> Result<BranchMatches<'a>, String> {
+    branch_matches_with_topology(inputs, false)
+}
+
+fn branch_matches_with_topology<'a>(
+    inputs: &[&'a Tree],
+    gh1_item_topology: bool,
+) -> Result<BranchMatches<'a>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
     let mut master = None;
     let mut best = (0, 0);
+    let mut count = 0;
     for &tree in inputs {
         validate_topology(tree)?;
-        let score = (
-            tree.branches.len(),
-            tree.branches.keys().map(Vec::len).max().unwrap_or(0),
-        );
+        count = count.max(tree.branches.len());
+        let depth = tree.branches.keys().map(Vec::len).max().unwrap_or(0);
+        let score = if gh1_item_topology {
+            (depth, 0)
+        } else {
+            (tree.branches.len(), depth)
+        };
         if score > best {
             best = score;
             master = Some(tree);
         }
     }
+    let mut extension = None;
+    if let Some(tree) = master {
+        let extra = count - tree.branches.len();
+        if extra > 0 {
+            let (last, _) = tree
+                .branches
+                .last_key_value()
+                .ok_or("出力パスがありません。")?;
+            let last_index = u64::from(*last.last().ok_or("出力パスがありません。")?);
+            if last_index + extra as u64 > i32::MAX as u64 {
+                return Err("出力パスの番号が範囲外です。".into());
+            }
+            extension = Some(last.clone());
+        }
+    }
     Ok(BranchMatches {
         paths: master.map(|tree| tree.branches.keys()),
+        remaining: count,
+        extension,
         lanes: inputs
             .iter()
             .map(|tree| BranchLane {
@@ -556,7 +653,14 @@ impl<'a> Iterator for ItemMatches<'a> {
         let mut args = Vec::with_capacity(self.lists.len());
         self.next_into(&mut args).then_some(args)
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.count - self.next;
+        (remaining, Some(remaining))
+    }
 }
+impl ExactSizeIterator for ItemMatches<'_> {}
+impl std::iter::FusedIterator for ItemMatches<'_> {}
 
 /// Return one tree per input, preserving the same matched paths and item indices.
 /// The existing Cross Reference API retains its original behavior.
@@ -574,6 +678,25 @@ pub fn match_reference(
     mode: MatchMode,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Tree>, String> {
+    match_reference_with_topology(inputs, mode, cancel, false)
+}
+
+/// Explicit opt-in to the documented GH1 all-item master-path policy. The
+/// existing ordinal NODES policy remains the default for backward compatibility.
+pub fn match_reference_gh1_items(
+    inputs: &[Tree],
+    mode: MatchMode,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Tree>, String> {
+    match_reference_with_topology(inputs, mode, cancel, true)
+}
+
+fn match_reference_with_topology(
+    inputs: &[Tree],
+    mode: MatchMode,
+    cancel: &dyn Fn() -> bool,
+    gh1_item_topology: bool,
+) -> Result<Vec<Tree>, String> {
     if inputs.len() > 64 {
         return Err("入力数の上限を超えました。".into());
     }
@@ -584,21 +707,21 @@ pub fn match_reference(
     // Consume one alignment at a time so cancellation or a rejected first
     // branch never builds the full matrix of borrowed branch references.
     let inputs: Vec<_> = inputs.iter().collect();
-    for m in branch_matches(&inputs)? {
+    for m in branch_matches_with_topology(&inputs, gh1_item_topology)? {
         check_reference_cancel(cancel)?;
         let mut matches = ItemMatches::new(&m.lists, mode, remaining)?;
-        remaining -= matches.cardinality();
+        let cardinality = matches.cardinality();
+        remaining -= cardinality;
         // Reject this branch before expanding repeated geometry or tuples.
         // Every stream has the same paths and cardinality, but different weights.
-        for (builder, list) in builders.iter().zip(&m.lists) {
-            let weight = (m.path.len() + 1).saturating_add(reference_weight(
-                list,
-                mode,
-                matches.cardinality(),
-            ));
+        for (builder, list) in builders.iter_mut().zip(&m.lists) {
+            let weight =
+                (m.path.len() + 1).saturating_add(reference_weight(list, mode, cardinality));
             if builder.weight.saturating_add(weight) > MAX_TOTAL_WEIGHT / 2 {
                 return Err("データツリーが容量の上限を超えました。".into());
             }
+            builder.weight = builder.weight.saturating_add(weight);
+            builder.items += cardinality;
             total_weight = total_weight.saturating_add(weight);
             if total_weight > MAX_TOTAL_WEIGHT {
                 return Err(match mode {
@@ -607,15 +730,23 @@ pub fn match_reference(
                 });
             }
         }
-        for b in &mut builders {
-            b.append(&m.path, &[])?;
-        }
+        // Each matched output path is unique and already validated. The item
+        // and weight budgets above cover the complete branch in every stream.
+        // Allocate each destination list once, and do not repeat path lookups
+        // or geometry-weight accounting for every cloned value.
+        let mut branches: Vec<Vec<Value>> = builders
+            .iter()
+            .map(|_| Vec::with_capacity(cardinality))
+            .collect();
         let mut args = Vec::with_capacity(m.lists.len());
         while matches.next_into(&mut args) {
             check_reference_cancel(cancel)?;
-            for (b, v) in builders.iter_mut().zip(args.iter().copied()) {
-                b.append(&m.path, std::slice::from_ref(v))?;
+            for (branch, v) in branches.iter_mut().zip(args.iter().copied()) {
+                branch.push(v.clone());
             }
+        }
+        for (builder, branch) in builders.iter_mut().zip(branches) {
+            builder.tree.branches.insert(m.path.clone(), branch);
         }
     }
     check_reference_cancel(cancel)?;
@@ -762,6 +893,8 @@ pub fn path_mapper(tree: &Tree, rule: &str) -> Result<Tree, String> {
 }
 
 /// Partition every branch into consecutive chunks, retaining empty branches.
+/// Child indices advance in chunk order, skipping existing empty child paths
+/// in mixed-depth trees so that a chunk cannot fill a preserved empty branch.
 pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
     validate_topology(tree)?;
     if size == 0 {
@@ -771,11 +904,22 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
     for (p, v) in &tree.branches {
         if v.is_empty() {
             b.append(p, &[])?;
+            continue;
         }
-        for (i, chunk) in v.chunks(size).enumerate() {
-            let mut path = p.clone();
-            path.push(i as u32);
+        // At most MAX_ITEMS chunks and MAX_ITEMS existing branch keys
+        // can advance this counter, well within the valid path-index range.
+        let mut index = 0u32;
+        let mut path = p.clone();
+        path.push(0);
+        let last = p.len();
+        for chunk in v.chunks(size) {
+            while tree.branches.get(&path).is_some_and(Vec::is_empty) {
+                index += 1;
+                path[last] = index;
+            }
             b.append(&path, chunk)?;
+            index += 1;
+            path[last] = index;
         }
     }
     Ok(b.finish())
@@ -850,6 +994,178 @@ mod reference_stream_tests {
 }
 
 #[cfg(test)]
+mod tree_compatibility_tests {
+    use super::*;
+
+    fn values(items: &[f64]) -> Vec<Value> {
+        items.iter().copied().map(Value::Number).collect()
+    }
+
+    #[test]
+    fn gh1_documented_deepest_master_extension_is_opt_in() {
+        let a = Tree {
+            branches: [
+                (vec![0, 0], values(&[1.])),
+                (vec![0, 1], values(&[2.])),
+                (vec![0, 2], values(&[3.])),
+            ]
+            .into(),
+        };
+        let b = Tree {
+            branches: [(vec![0, 1, 0], values(&[10.]))].into(),
+        };
+        let inputs = [a, b];
+        let legacy = match_reference(&inputs, MatchMode::Longest, &|| false).unwrap();
+        assert_eq!(
+            legacy[0].branches.keys().cloned().collect::<Vec<_>>(),
+            vec![vec![0, 0], vec![0, 1], vec![0, 2]]
+        );
+        let aligned = match_reference_gh1_items(&inputs, MatchMode::Longest, &|| false).unwrap();
+        assert_eq!(
+            aligned[0].branches,
+            BTreeMap::from([
+                (vec![0, 1, 0], values(&[1.])),
+                (vec![0, 1, 1], values(&[2.])),
+                (vec![0, 1, 2], values(&[3.])),
+            ])
+        );
+        assert!(aligned[1].branches.values().all(|v| v == &values(&[10.])));
+    }
+
+    #[test]
+    fn gh1_extension_rejects_path_overflow_before_expansion() {
+        let a = Tree {
+            branches: [(vec![0], vec![]), (vec![1], vec![])].into(),
+        };
+        let b = Tree {
+            branches: [(vec![2, i32::MAX as u32], vec![])].into(),
+        };
+        assert!(match_branches_gh1_items(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn flatten_to_preserves_sorted_items_and_validates_destination() {
+        let tree = Tree {
+            branches: [
+                (vec![0, 2], values(&[1., 2.])),
+                (vec![7], vec![]),
+                (vec![9, 8], values(&[3.])),
+            ]
+            .into(),
+        };
+        assert_eq!(
+            flatten_to(&tree, &[4, 9]).unwrap().branches,
+            BTreeMap::from([(vec![4, 9], values(&[1., 2., 3.]))])
+        );
+        assert_eq!(flatten(&tree).unwrap(), flatten_to(&tree, &[0]).unwrap());
+        assert!(flatten_to(&tree, &[]).is_err());
+        assert!(flatten_to(&tree, &[u32::MAX]).is_err());
+        assert_eq!(
+            flatten_to(&Tree::default(), &[5]).unwrap().branches,
+            BTreeMap::from([(vec![5], vec![])])
+        );
+    }
+
+    // Exhaustive small-list oracle, independent of ItemMatches' index arithmetic.
+    #[test]
+    fn expanded_streams_match_independent_nested_loop_oracle() {
+        for a in 0..=4usize {
+            for b in 0..=4usize {
+                for c in 0..=4usize {
+                    let lengths = [a, b, c];
+                    let inputs: Vec<Tree> = lengths
+                        .iter()
+                        .enumerate()
+                        .map(|(port, &n)| Tree {
+                            branches: [(
+                                vec![7],
+                                (0..n)
+                                    .map(|i| Value::Number((100 * port + i) as f64))
+                                    .collect(),
+                            )]
+                            .into(),
+                        })
+                        .collect();
+                    for mode in [MatchMode::Shortest, MatchMode::Longest, MatchMode::Cross] {
+                        let mut expected = [Vec::new(), Vec::new(), Vec::new()];
+                        let mut emit = |indices: [usize; 3]| {
+                            for (port, index) in indices.into_iter().enumerate() {
+                                expected[port].push(Value::Number((100 * port + index) as f64));
+                            }
+                        };
+                        if a > 0 && b > 0 && c > 0 {
+                            match mode {
+                                MatchMode::Cross => {
+                                    for i in 0..a {
+                                        for j in 0..b {
+                                            for k in 0..c {
+                                                emit([i, j, k]);
+                                            }
+                                        }
+                                    }
+                                }
+                                MatchMode::Shortest | MatchMode::Longest => {
+                                    let count = if mode == MatchMode::Shortest {
+                                        a.min(b).min(c)
+                                    } else {
+                                        a.max(b).max(c)
+                                    };
+                                    for i in 0..count {
+                                        emit([i.min(a - 1), i.min(b - 1), i.min(c - 1)]);
+                                    }
+                                }
+                            }
+                        }
+                        let actual = match_reference(&inputs, mode, &|| false).unwrap();
+                        for (port, output) in actual.iter().enumerate() {
+                            assert_eq!(output.branches[&vec![7]], expected[port]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn item_iterator_reports_remaining_cardinality() {
+        let a = values(&[1., 2.]);
+        let b = values(&[3., 4., 5.]);
+        let mut matches = ItemMatches::new(&[&a, &b], MatchMode::Cross, 6).unwrap();
+        for remaining in (1..=6).rev() {
+            assert_eq!(matches.len(), remaining);
+            assert!(matches.next().is_some());
+        }
+        assert_eq!(matches.len(), 0);
+        assert!(matches.next().is_none());
+        assert!(matches.next().is_none());
+    }
+
+    /// cargo test --release --lib reference_stream_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual timing; run in release mode"]
+    fn reference_stream_benchmark() {
+        let a = Tree {
+            branches: [(
+                vec![0],
+                (0..128).map(|i| Value::Number(f64::from(i))).collect(),
+            )]
+            .into(),
+        };
+        let b = a.clone();
+        let inputs = [a, b];
+        let start = std::time::Instant::now();
+        for _ in 0..25 {
+            let output =
+                match_reference(std::hint::black_box(&inputs), MatchMode::Cross, &|| false)
+                    .unwrap();
+            assert_eq!(output[0].item_count(), 128 * 128);
+            std::hint::black_box(output);
+        }
+        eprintln!("25 expansions, 819200 output items: {:?}", start.elapsed());
+    }
+}
+
+#[cfg(test)]
 mod reparameterize_tests {
     use super::*;
     use crate::curve_geometry::{CurveGeometry, NurbsCurve};
@@ -876,6 +1192,283 @@ mod reparameterize_tests {
             }
             other => panic!("expected a curve, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reparameterize_preserves_precise_trimmed_profile_in_both_directions() {
+        let points = vec![
+            [-5., -5., 0.],
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+            [0., 0., 0.],
+            [-5., 0., 0.],
+        ];
+        let native = NurbsCurve::new(
+            1,
+            points.clone(),
+            vec![1.; 7],
+            vec![0., 0., 0.25, 0.375, 0.5, 0.625, 0.75, 1., 1.],
+        )
+        .unwrap();
+        for (old, expected) in [([0.25, 0.75], [0., 1.]), ([0.75, 0.25], [1., 0.])] {
+            let input = Tree::single(Value::Curve(Arc::new(Curve {
+                points: points[1..6].to_vec(),
+                closed: false,
+                geometry: Some(CurveGeometry::nurbs_on_interval(native.clone(), old).unwrap()),
+            })));
+            let out = apply_transform(&input, PortTransform::Reparameterize).unwrap();
+            let Value::Curve(curve) = &out.branches[&vec![0]][0] else {
+                panic!("expected normalized NURBS");
+            };
+            assert_eq!(curve.geometry.as_ref().unwrap().domain(), expected);
+            let face = crate::kernel_ops::planar_patch(curve, &|| false).unwrap();
+            let area = crate::kernel_ops::exact_area(&face, &|| false).unwrap();
+            assert!((area - 4.).abs() < 1e-11);
+        }
+    }
+
+    #[test]
+    fn reparameterize_far_clock_bakes_and_reopens_without_switching_evaluator() {
+        use crate::model::{Graph, NodeKind};
+
+        let a = 2_f64.powi(52);
+        let b = a + 1.;
+        let basis = NurbsCurve::new(
+            1,
+            vec![[10., 0., 0.], [11., 0., 0.]],
+            vec![1.; 2],
+            vec![a, a, b, b],
+        )
+        .unwrap();
+        let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
+        let out = apply_transform(&input, PortTransform::Reparameterize).unwrap();
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Circle, [0., 0.]).unwrap();
+        graph.bake_node(id, &out).unwrap();
+        let data = &graph.node(id).unwrap().baked.as_ref().unwrap().data;
+        let reopened = crate::baked::decode_tree(data, &|| false).unwrap();
+        for t in [&out, &reopened] {
+            let Value::Curve(curve) = &t.branches[&vec![0]][0] else {
+                panic!("expected normalized NURBS");
+            };
+            let g = curve.geometry.as_ref().unwrap();
+            assert_eq!(g.domain(), [0., 1.]);
+            assert_eq!(g.point(0.5).unwrap(), [10.5, 0., 0.]);
+        }
+    }
+
+    #[test]
+    fn reparameterize_rejects_loss_of_a_distinct_native_knot() {
+        let basis = NurbsCurve::new(
+            2,
+            vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [2., 1., 0.],
+                [3., 1., 0.],
+                [4., 0., 0.],
+            ],
+            vec![1.; 5],
+            vec![-1., -1., -1., 0., 2_f64.powi(-55), 1., 1., 1.],
+        )
+        .unwrap();
+        let input = Tree::single(curve_value(Some(CurveGeometry::nurbs(basis))));
+        let before = input.clone();
+        let error = apply_transform(&input, PortTransform::Reparameterize).unwrap_err();
+        assert!(error.contains("項目 1"), "{error}");
+        assert_eq!(input, before);
+    }
+
+    #[test]
+    fn reparameterize_rejects_an_overflowing_outer_knot_span() {
+        let m = f64::from_bits(0x7fd8_0000_0000_0000);
+        let knots = vec![-m, -m, 0., m, m, m];
+        let basis = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+            vec![1.; 3],
+            knots,
+        )
+        .unwrap();
+        let original = CurveGeometry::nurbs_on_interval(basis, [0., 0.5]).unwrap();
+        assert!(original.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_rejects_unusable_derivative_controls_after_remap() {
+        let a = 2_f64.powi(-1020);
+        let b = 2_f64.powi(20);
+        let basis = NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [2_f64.powi(-30), 0., 0.], [1., 0., 0.]],
+            vec![1.; 3],
+            vec![0., 0., a, b, b],
+        )
+        .unwrap();
+        let original = CurveGeometry::nurbs(basis);
+        assert_eq!(original.tangent(0.).unwrap(), [1., 0., 0.]);
+        // This would map the first positive span to an exact subnormal.
+        // The existing first-control evaluator cannot compute its reciprocal.
+        assert!(original.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_only_accepts_unchanged_unit_helix_intervals() {
+        let helix = CurveGeometry::helix(
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 2.],
+            2.,
+            -0.25,
+        )
+        .unwrap();
+        for curve in [helix.clone(), helix.reversed()] {
+            let input = Tree::single(curve_value(Some(curve)));
+            assert_eq!(
+                apply_transform(&input, PortTransform::Reparameterize).unwrap(),
+                input
+            );
+        }
+        let trimmed = helix.subcurve(0.25, 0.75).unwrap();
+        assert!(trimmed.unit_domain().is_err());
+    }
+
+    #[test]
+    fn reparameterize_shares_repeated_rebuilt_curve_values() {
+        let basis = NurbsCurve::new(
+            1,
+            vec![[0., 0., 0.], [2., 0., 0.]],
+            vec![1.; 2],
+            vec![2., 2., 6., 6.],
+        )
+        .unwrap();
+        let curve = curve_value(Some(CurveGeometry::nurbs(basis)));
+        let mut t = Tree::single(curve.clone());
+        t.branches.insert(vec![1], vec![curve]);
+        let out = apply_transform(&t, PortTransform::Reparameterize).unwrap();
+        let (Value::Curve(first), Value::Curve(second)) =
+            (&out.branches[&vec![0]][0], &out.branches[&vec![1]][0])
+        else {
+            panic!("expected normalized NURBS");
+        };
+        assert!(Arc::ptr_eq(first, second));
+    }
+
+    #[test]
+    fn reparameterize_refreshes_preview_when_the_old_clock_skips_the_curve_interior() {
+        let lo = 2_f64.powi(52);
+        let hi = lo + 1.;
+        let basis = NurbsCurve::new(
+            2,
+            vec![[0., 0., 0.], [10., 20., 0.], [20., 0., 0.]],
+            vec![1.; 3],
+            vec![lo, lo, lo, hi, hi, hi],
+        )
+        .unwrap();
+        let geometry = CurveGeometry::nurbs(basis);
+        let old_points = geometry.preview(4, &|| false).unwrap();
+        assert!(old_points.iter().all(|p| p[1] == 0.));
+        let source = Tree::single(Value::Curve(Arc::new(Curve {
+            points: old_points.clone(),
+            closed: false,
+            geometry: Some(geometry),
+        })));
+        let out = apply_transform(&source, PortTransform::Reparameterize).unwrap();
+        let Value::Curve(c) = &out.branches[&vec![0]][0] else {
+            panic!("expected remapped curve");
+        };
+        let center = [10., 10., 0.];
+        assert_eq!(c.geometry.as_ref().unwrap().point(0.5).unwrap(), center);
+        assert!(c.points.contains(&center));
+        let Value::Curve(original) = &source.branches[&vec![0]][0] else {
+            panic!("expected original");
+        };
+        assert_eq!(original.points, old_points);
+    }
+
+    #[test]
+    fn reparameterize_refuses_preview_budget_overflow_without_editing_source() {
+        let a = 2_f64.powi(52);
+        let b = a + 1.;
+        let g = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [10., 20., 0.], [20., 0., 0.]],
+                vec![1.; 3],
+                vec![a, a, a, b, b, b],
+            )
+            .unwrap(),
+        );
+        let points = g.preview(256, &|| false).unwrap();
+        let items = (0..80)
+            .map(|_| {
+                Value::Curve(Arc::new(Curve {
+                    points: points.clone(),
+                    closed: false,
+                    geometry: Some(g.clone()),
+                }))
+            })
+            .collect();
+        let input = Tree {
+            branches: BTreeMap::from([(vec![0], items)]),
+        };
+        let before = input.clone();
+        let error = apply_transform(&input, PortTransform::Reparameterize).unwrap_err();
+        assert!(error.contains("表示を安全に更新できる上限"), "{error}");
+        assert_eq!(input, before);
+    }
+
+    #[test]
+    fn reparameterize_accepts_exact_non_power_of_two_rational_windows() {
+        let points = (0..8).map(|i| [i as f64, (i % 3) as f64, 0.]).collect();
+        let basis = NurbsCurve::new(
+            2,
+            points,
+            vec![1., 0.75, 0.5, 0.875, 1., 1., 0.5, 1.],
+            vec![
+                100., 100., 100., 103., 104.5, 106., 107.5, 109., 112., 112., 112.,
+            ],
+        )
+        .unwrap();
+        for (source, exposed) in [([103., 109.], [0., 1.]), ([109., 103.], [1., 0.])] {
+            let old = CurveGeometry::nurbs_on_interval(basis.clone(), source).unwrap();
+            let new = old.unit_domain().unwrap();
+            assert_eq!(new.domain(), exposed);
+            assert_eq!(
+                new.as_nurbs().unwrap().knots(),
+                &[-0.5, -0.5, -0.5, 0., 0.25, 0.5, 0.75, 1., 1.5, 1.5, 1.5]
+            );
+            for i in 0..=8 {
+                let u = f64::from(i) / 8.;
+                let a = old.point(u).unwrap();
+                let b = new.point(u).unwrap();
+                assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12));
+            }
+        }
+    }
+
+    #[test]
+    fn reparameterize_refuses_inexact_interior_knot_without_changing_the_tree() {
+        let points = vec![[0., 0., 0.], [1., 1., 0.], [2., 1., 0.], [3., 0., 0.]];
+        let basis = NurbsCurve::new(
+            2,
+            points.clone(),
+            vec![1., 0.75, 0.5, 1.],
+            vec![0., 0., 0., 1., 3., 3., 3.],
+        )
+        .unwrap();
+        let source = Tree::single(Value::Curve(Arc::new(Curve {
+            points,
+            closed: false,
+            geometry: Some(CurveGeometry::nurbs(basis)),
+        })));
+        let before = source.clone();
+        let refused = apply_transform(&source, PortTransform::Reparameterize).unwrap_err();
+        assert!(refused.contains("形状を保ったまま"));
+        assert_eq!(source, before);
     }
 
     #[test]

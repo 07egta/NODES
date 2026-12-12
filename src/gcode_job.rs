@@ -155,6 +155,18 @@ impl Printer {
         if !self.bed.iter().all(|v| in_range(*v, 20.0, 1000.0)) {
             return Err("ベッドの大きさは 20〜1000 mm の範囲にしてください。".into());
         }
+        if self.preset != Preset::GenericMarlin
+            && self
+                .bed
+                .iter()
+                .zip(self.preset.bed())
+                .any(|(size, rated)| *size > rated)
+        {
+            return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
+        }
+        if self.heated == self.preset.is_clay() {
+            return Err("機種と加熱設定が一致しません。".into());
+        }
         if !in_range(self.filament_d, 1.0, 100.0) {
             return Err("フィラメント（押出筒）の直径は 1〜100 mm にしてください。".into());
         }
@@ -1056,11 +1068,26 @@ impl GcodeJob {
                 );
             }
         }
-        if pr.heated && (pf.nozzle_c > 300.0 || pf.bed_c > 120.0) {
+        let max_bed_c = if pr.preset.is_bambu() { 80.0 } else { 120.0 };
+        if pr.heated && (pf.nozzle_c > 300.0 || pf.bed_c > max_bed_c) {
             push(
                 true,
-                "温度が高すぎます（ノズル 300 ℃・ベッド 120 ℃ まで）。".into(),
+                format!("温度が高すぎます（ノズル 300 ℃・ベッド {max_bed_c:.0} ℃ まで）。"),
             );
+        }
+        if !pr.heated && (pf.nozzle_c != 0.0 || pf.bed_c != 0.0) {
+            push(true, "非加熱機種には加熱温度を指定できません。".into());
+        }
+        let (max_print, max_travel) = match pr.preset {
+            Preset::BambuA1MiniCorner | Preset::BambuA1MiniCenter => (500.0, 500.0),
+            Preset::FlashForgeCreator5 => (300.0, 600.0),
+            Preset::TronxyMoore1Clay => (40.0, 60.0),
+            Preset::GenericMarlin => (500.0, 1000.0),
+        };
+        if pf.speed_outer.max(pf.speed_inner).max(pf.speed_first) > max_print
+            || pf.speed_travel > max_travel
+        {
+            push(true, "設定された機種の速度上限を超えています。".into());
         }
         if pr.heated && pf.nozzle_c < 150.0 {
             push(true, "ノズル温度が 150 ℃ 未満では押し出せません。".into());
