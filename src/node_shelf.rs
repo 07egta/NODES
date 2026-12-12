@@ -473,8 +473,6 @@ pub enum ShelfAction {
     Add(NodeKind),
     /// Click on a suggestion: added after the source node and connected to it.
     Suggest(NodeId, NodeKind),
-    /// Released over the canvas at this screen position.
-    Place(NodeKind, Pos2),
 }
 
 /// Shelf state: the open tab, favourites, a button being dragged, and Space-tap state.

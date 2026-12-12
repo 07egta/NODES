@@ -1315,9 +1315,6 @@ impl NodesApp {
                 _ => self.add_node(kind, None),
             },
             ShelfAction::Suggest(source, kind) => self.add_suggestion(source, kind),
-            ShelfAction::Place(_, _) => {
-                // Palette drops are resolved after center_panel updates the canvas rect.
-            }
         }
     }
     /// Adds a node after `source` and connects it to the first input (shelf and suggestions).
