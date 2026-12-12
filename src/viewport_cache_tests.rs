@@ -6,6 +6,10 @@ use nodes::model::{Mesh, Value};
 #[path = "stock_preview_bench_tests.rs"]
 mod stock_preview_bench_tests;
 
+#[cfg(test)]
+#[path = "result_refresh_tests.rs"]
+mod result_refresh_tests;
+
 struct PreviewTest {
     context: egui::Context,
     app: NodesApp,
