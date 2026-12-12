@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "name": "Scalar compiler signed-zero and error regression",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "negative zero",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "value": -0.0
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "two",
+        "position": [
+          0,
+          100
+        ],
+        "params": {
+          "value": 2
+        },
+        "inputs": {},
+        "preview": true
+      },
+      {
+        "id": 2,
+        "kind": "multiply",
+        "name": "product",
+        "position": [
+          250,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 3,
+        "kind": "multiply",
+        "name": "same product",
+        "position": [
+          250,
+          100
+        ],
+        "params": {},
+        "inputs": {
+          "a": 0,
+          "b": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "add",
+        "name": "plus five",
+        "position": [
+          500,
+          0
+        ],
+        "params": {
+          "b": 5
+        },
+        "inputs": {
+          "a": 2
+        },
+        "preview": true
+      },
+      {
+        "id": 5,
+        "kind": "divide",
+        "name": "divide by zero",
+        "position": [
+          500,
+          100
+        ],
+        "params": {
+          "b": 0
+        },
+        "inputs": {
+          "a": 1
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}

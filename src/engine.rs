@@ -369,6 +369,24 @@ impl Evaluator {
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
+        self.evaluate_impl(graph, None, cancel)
+    }
+
+    /// Opt-in scalar IR; ordinary cache, scheduling and publication stay authoritative.
+    pub fn evaluate_compiled(
+        &mut self,
+        plan: &crate::graph_compiler::ScalarPlan<'_>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
+        self.evaluate_impl(plan.graph(), Some(plan), cancel)
+    }
+
+    fn evaluate_impl(
+        &mut self,
+        graph: &Graph,
+        plan: Option<&crate::graph_compiler::ScalarPlan<'_>>,
+        cancel: &(dyn Fn() -> bool + Sync),
+    ) -> Evaluation {
         let start = Instant::now();
         let mut out = Evaluation::default();
         // Latch cancellation: a one-shot callback must not become a cached node error.
@@ -393,6 +411,13 @@ impl Evaluator {
                 out.cancelled = stop();
                 out.elapsed_ms = start.elapsed().as_secs_f64() * 1000.;
                 return out;
+            }
+        };
+        let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
+            if let Some(result) = plan.and_then(|plan| plan.try_evaluate(node.id, outputs, &stop)) {
+                result
+            } else {
+                crate::cluster::evaluate_any(graph, node, outputs, &stop)
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
@@ -520,8 +545,7 @@ impl Evaluator {
                         if !stop() {
                             let i = misses[k];
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = compute_node(slots[i].node, outputs);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -542,7 +566,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(slots[i].node, outputs);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -1317,7 +1341,11 @@ pub(crate) fn as_curve(points: Vec<[f64; 3]>, closed: bool) -> Result<Vec<Value>
     }))])
 }
 
-fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(crate) fn run(
+    kind: NodeKind,
+    a: &[&Value],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     use NodeKind::*;
     match kind {
         k if crate::implicit_fields::is_kind(k) => crate::implicit_fields::run(k, a, cancel),
