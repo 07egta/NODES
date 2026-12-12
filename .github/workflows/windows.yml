@@ -99,6 +99,8 @@ jobs:
         run: cargo test --locked -p solidcraft-kernel --lib
       - name: Print evaluator timings (informational, dev profile)
         run: cargo test --locked --test engine_perf_tests -- --nocapture --test-threads=1
+      - name: Measure AI read API scaling (informational timing, required correctness)
+        run: cargo test --locked --test ai_read_api benchmark_ai_read_scaling -- --ignored --nocapture --test-threads=1
       - name: Build Linux desktop and console applications
         run: cargo build --release --locked --bins
       - name: Prepare Linux development artifact
