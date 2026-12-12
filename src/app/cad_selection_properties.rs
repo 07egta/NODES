@@ -343,11 +343,7 @@ mod tests {
             ]
         );
         let mixed = inspect(&project, &BTreeSet::from([a, b]));
-        assert!(
-            mixed.rows[4..]
-                .iter()
-                .all(|(_, value)| value == "複数の値")
-        );
+        assert!(mixed.rows[4..].iter().all(|(_, value)| value == "複数の値"));
         assert_eq!(
             mixed.attributes,
             vec![
