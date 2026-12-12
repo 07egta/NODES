@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use solidcraft_geom::Vec3;
+use truck_modeling as mt;
 
-use crate::body::Body;
+use crate::body::{Body, from_p3};
 use crate::step_in::p21::{self, Param};
+use crate::step_metadata::{StepExportProductMetadata, validate_export_metadata};
 use crate::{KernelError, Result};
 
 /// A named, optionally coloured body to export (coordinates in its part's frame, mm).
@@ -58,6 +60,7 @@ const TOPOLOGY: &[&str] = &[
     "ORIENTED_FACE",
     "CLOSED_SHELL",
     "OPEN_SHELL",
+    "SHELL_BASED_SURFACE_MODEL",
     "ORIENTED_CLOSED_SHELL",
     "MANIFOLD_SOLID_BREP",
     "BREP_WITH_VOIDS",
@@ -78,7 +81,7 @@ fn real(x: f64) -> String {
     }
 }
 
-/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` UTF-16 runs).
+/// A STEP string literal (quotes doubled, non-ASCII as `\X2\` or `\X4\` scalars).
 fn string(s: &str) -> String {
     let mut o = String::from("'");
     for c in s.chars() {
@@ -88,17 +91,22 @@ fn string(s: &str) -> String {
             c if c.is_ascii() && !c.is_ascii_control() => o.push(c),
             c if c.is_ascii_control() => {}
             c => {
-                o.push_str("\\X2\\");
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    let _ = write!(o, "{u:04X}");
+                let scalar = u32::from(c);
+                if scalar <= 0xffff {
+                    let _ = write!(o, "\\X2\\{scalar:04X}\\X0\\");
+                } else {
+                    // Part 21 X2 is one UCS code point per group, not UTF-16.
+                    let _ = write!(o, "\\X4\\{scalar:08X}\\X0\\");
                 }
-                o.push_str("\\X0\\");
             }
         }
     }
     o.push('\'');
     o
+}
+
+fn optional_string(s: Option<&str>) -> String {
+    s.map_or_else(|| "$".into(), string)
 }
 
 fn param(p: &Param, map: &HashMap<u64, u64>, o: &mut String) -> std::result::Result<(), String> {
@@ -557,6 +565,13 @@ fn analytic_revolution(ex: &p21::Exchange, e: &p21::Entity) -> Option<Analytic> 
                 // Open the cone along +z: the radius grows that way.
                 let z = if dr * da > 0.0 { a } else { mul(a, -1.0) };
                 let angle = (dr.abs() / da.abs()).atan();
+                // Tiny fitted inclinations can arise from transforming a
+                // cylinder before STEP encoding. Preserve their revolved line
+                // instead of serializing an unsupported cone or flattening
+                // the represented taper.
+                if !(angle > 1.0e-9 && angle < std::f64::consts::FRAC_PI_2 - 1.0e-9) {
+                    return None;
+                }
                 let r = norm(radial(q));
                 let n = sub(mul(eq, angle.cos()), mul(z, angle.sin()));
                 (AnalyticKind::Cone { o: on_axis(q), z, x: eq, r, angle }, n)
@@ -1509,7 +1524,10 @@ fn trim_sheet(sheet: &truck_modeling::Surface, pts: &[V3]) -> Option<truck_model
 fn brep_exchange(b: &Body, merge: bool) -> Result<(p21::Exchange, HashMap<u64, V3>, HashMap<u64, truck_modeling::Surface>, HashMap<u64, FaceLook>)> {
     let text = crate::step::truck_step(&[b], "SolidCraft")?;
     let mut ex = p21::parse(&text).map_err(|e| KernelError::Failed(format!("STEP export: {e}")))?;
-    collapse_short_edges(&mut ex);
+    let open = crate::step::is_step_open_sheet(b);
+    if !open {
+        collapse_short_edges(&mut ex);
+    }
     // Face colours by exchange face: truck writes each shell's faces in the body's face order.
     let mut paint = HashMap::new();
     if let Some(p) = b.paint()
@@ -1526,7 +1544,7 @@ fn brep_exchange(b: &Body, merge: bool) -> Result<(p21::Exchange, HashMap<u64, V
     }
     let before = shell_face_count(&ex);
     let keep = b.split_lines().map(|l| l.as_slice()).unwrap_or(&[]);
-    let (sheets, trimmed) = if merge {
+    let (sheets, trimmed) = if merge && !open {
         let merged = merge_split_faces(&mut ex, &mut paint, keep);
         let sheets = analytic_sheets(&ex, &merged);
         let trimmed = trimmed_sheets(&ex, &sheets);
@@ -1592,7 +1610,17 @@ fn rigid_frame(m: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3], [f64; 3])> {
     let z = [m[2][0], m[2][1], m[2][2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-    let ok = (dot(x, x) - 1.0).abs() < 1e-6 && (dot(y, y) - 1.0).abs() < 1e-6 && dot(x, y).abs() < 1e-6 && dot(cross, z) > 0.999_999;
+    let ok = (dot(x, x) - 1.0).abs() < 1e-6
+        && (dot(y, y) - 1.0).abs() < 1e-6
+        && (dot(z, z) - 1.0).abs() < 1e-6
+        && dot(x, y).abs() < 1e-6
+        && dot(x, z).abs() < 1e-6
+        && dot(y, z).abs() < 1e-6
+        && dot(cross, z) > 0.999_999
+        && m[0][3] == 0.0
+        && m[1][3] == 0.0
+        && m[2][3] == 0.0
+        && m[3][3] == 1.0;
     if !ok || m.iter().flatten().any(|v| !v.is_finite()) {
         return Err(KernelError::Invalid("component placements must be rigid (rotation and translation) to export as STEP".into()));
     }
@@ -1601,16 +1629,44 @@ fn rigid_frame(m: &[[f64; 4]; 4]) -> Result<([f64; 3], [f64; 3], [f64; 3])> {
 
 /// STEP text (AP242) for products with bodies and assembly placements; `root` is the top product.
 pub fn step_export_products(products: &[ExportProduct], root: usize, header: &StepHeader) -> Result<String> {
+    step_export_products_impl(products, root, header, None)
+}
+
+/// AP242 export retaining explicitly supplied product and occurrence fields.
+/// The caller supplies one metadata row for every product, with child rows aligned
+/// with its children. The same geometry writer and mm placement convention are used.
+pub fn step_export_products_with_metadata(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    metadata: &[StepExportProductMetadata],
+) -> Result<String> {
+    validate_export_metadata(products, root, metadata)?;
+    step_export_products_impl(products, root, header, Some(metadata))
+}
+
+fn step_export_products_impl(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    metadata: Option<&[StepExportProductMetadata]>,
+) -> Result<String> {
     MERGES.with(|m| m.set(0));
-    let text = products_text(products, root, header, true)?;
+    let text = products_text(products, root, header, true, metadata)?;
     // Faces merged per surface, and sheets rewritten as cylinders and cones, must read back as
     // cleanly as truck's pieces (a merge can leave a loop the reader cannot lay out); otherwise
     // the pieces are written as truck made them. Without a change there is nothing to check.
     let clean = |t: &str| crate::step_in::step_import(t).is_ok_and(|i| i.warnings.is_empty());
-    if MERGES.with(|m| m.get()) > 0 && !clean(&text) {
-        let plain = products_text(products, root, header, false)?;
+    // When exporting an actual open sheet, never publish a container the
+    // strict reader cannot accept, even with mixed closed-solid siblings.
+    let contains_open_sheet = products.iter().flat_map(|p| &p.bodies).any(|b| crate::step::is_step_open_sheet(b.body));
+    if (contains_open_sheet || MERGES.with(|m| m.get()) > 0) && !clean(&text) {
+        let plain = products_text(products, root, header, false, metadata)?;
         if clean(&plain) {
             return Ok(plain);
+        }
+        if contains_open_sheet {
+            return Err(KernelError::Failed("STEP export: open surface round-trip could not be verified".into()));
         }
     }
     Ok(text)
@@ -1621,7 +1677,13 @@ thread_local! {
     static MERGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, merge: bool) -> Result<String> {
+fn products_text(
+    products: &[ExportProduct],
+    root: usize,
+    header: &StepHeader,
+    merge: bool,
+    metadata: Option<&[StepExportProductMetadata]>,
+) -> Result<String> {
     if products.is_empty() || root >= products.len() {
         return Err(KernelError::Invalid("nothing to export".into()));
     }
@@ -1705,11 +1767,23 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
         if !reach.get(pi).copied().unwrap_or(false) {
             continue;
         }
-        let name = if p.name.trim().is_empty() { "Part".to_string() } else { p.name.clone() };
-        let prod = o.add(format!("PRODUCT({},{},'',(#{pctx}))", string(&name), string(&name)));
+        let fields = metadata.and_then(|m| m.get(pi)).map(|m| &m.fields);
+        let name = if fields.is_none() && p.name.trim().is_empty() { "Part".to_string() } else { p.name.clone() };
+        let (id, description, formation_id, formation_description, definition_id, definition_description) = match fields {
+            Some(f) => (
+                string(&f.product_id),
+                optional_string(f.description.as_deref()),
+                string(&f.formation_id),
+                optional_string(f.formation_description.as_deref()),
+                string(&f.definition_id),
+                optional_string(f.definition_description.as_deref()),
+            ),
+            None => (string(&name), "''".into(), "''".into(), "''".into(), "'design'".into(), "''".into()),
+        };
+        let prod = o.add(format!("PRODUCT({id},{},{description},(#{pctx}))", string(&name)));
         product_ids.push(prod);
-        let pdf = o.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{prod})"));
-        let d = o.add(format!("PRODUCT_DEFINITION('design','',#{pdf},#{pdctx})"));
+        let pdf = o.add(format!("PRODUCT_DEFINITION_FORMATION({formation_id},{formation_description},#{prod})"));
+        let d = o.add(format!("PRODUCT_DEFINITION({definition_id},{definition_description},#{pdf},#{pdctx})"));
         let pds = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{d})"));
         let mut items = vec![origin];
         items.extend(child_items.get(pi).cloned().unwrap_or_default());
@@ -1724,18 +1798,27 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
         }
         if !p.bodies.is_empty() {
             let mut solids = Vec::new();
+            let mut surfaces = Vec::new();
             for b in &p.bodies {
                 for lump in export_lumps(b.body) {
                     let (ex, merged, trimmed, face_paint) = brep_exchange(&lump, merge)?;
                     o.merged = merged;
                     o.trimmed = trimmed;
                     o.faces_out.clear();
-                    let mut roots: Vec<u64> =
-                        ex.entities.iter().filter(|(_, e)| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS")).map(|(i, _)| *i).collect();
+                    let mut roots: Vec<u64> = ex
+                        .entities
+                        .iter()
+                        .filter(|(_, e)| matches!(e.name(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "SHELL_BASED_SURFACE_MODEL"))
+                        .map(|(i, _)| *i)
+                        .collect();
                     roots.sort();
                     for r in roots {
                         let id = o.copy_solid(&ex, r, &b.name).map_err(|e| KernelError::Failed(format!("STEP export: {e}")))?;
-                        solids.push(id);
+                        if ex.get(r).is_some_and(|item| item.name() == "SHELL_BASED_SURFACE_MODEL") {
+                            surfaces.push(id);
+                        } else {
+                            solids.push(id);
+                        }
                         let opacity = lump.paint().map(|p| p.opacity).unwrap_or(1.0);
                         if let Some(c) = b.color {
                             styled.push(style(&mut o, id, c, opacity));
@@ -1750,9 +1833,13 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
                     }
                 }
             }
-            let list = solids.iter().chain(std::iter::once(&origin)).map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
-            let absr = o.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION({},({list}),#{ctx})", string(&name)));
-            o.add(format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{srep},#{absr})"));
+            for (parts, kind) in [(solids, "ADVANCED_BREP_SHAPE_REPRESENTATION"), (surfaces, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION")] {
+                if !parts.is_empty() {
+                    let list = parts.iter().chain(std::iter::once(&origin)).map(|i| format!("#{i}")).collect::<Vec<_>>().join(",");
+                    let rep = o.add(format!("{kind}({},({list}),#{ctx})", string(&name)));
+                    o.add(format!("SHAPE_REPRESENTATION_RELATIONSHIP('','',#{srep},#{rep})"));
+                }
+            }
         }
     }
     if !product_ids.is_empty() {
@@ -1770,12 +1857,17 @@ fn products_text(products: &[ExportProduct], root: usize, header: &StepHeader, m
             else {
                 continue;
             };
-            let nm = if oname.trim().is_empty() {
+            let fields = metadata.and_then(|m| m.get(pi)).and_then(|m| m.occurrences.get(k));
+            let nm = if fields.is_none() && oname.trim().is_empty() {
                 format!("{}:{}", products.get(*ci).map(|c| c.name.as_str()).unwrap_or(""), k + 1)
             } else {
                 oname.clone()
             };
-            let nauo = o.add(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE({},{},'',#{parent_pd},#{child_pd},$)", string(&nm), string(&nm)));
+            let (id, description, designator) = match fields {
+                Some(f) => (string(&f.id), optional_string(f.description.as_deref()), optional_string(f.reference_designator.as_deref())),
+                None => (string(&nm), "''".into(), "$".into()),
+            };
+            let nauo = o.add(format!("NEXT_ASSEMBLY_USAGE_OCCURRENCE({id},{},{description},#{parent_pd},#{child_pd},{designator})", string(&nm)));
             let pds = o.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
             let idt = o.add(format!("ITEM_DEFINED_TRANSFORMATION('','',#{origin},#{target})"));
             let rr = o.add(format!(
@@ -1815,10 +1907,12 @@ fn style(o: &mut Out, item: u64, c: [f32; 3], opacity: f32) -> u64 {
     let fasc = o.add_shared(format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
     let fas = o.add_shared(format!("FILL_AREA_STYLE('',(#{fasc}))"));
     let ssfa = o.add_shared(format!("SURFACE_STYLE_FILL_AREA(#{fas})"));
-    // See-through looks add a transparency (1 = invisible) to the side style.
+    // Transparency is a rendering property, not an element of the side
+    // style itself. Keep the fill color for readers that ignore rendering.
     let sides = if opacity < 1.0 {
         let tr = o.add_shared(format!("SURFACE_STYLE_TRANSPARENT({})", real((1.0 - opacity as f64).clamp(0.0, 1.0))));
-        format!("#{ssfa},#{tr}")
+        let rendering = o.add_shared(format!("SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.CONSTANT_SHADING.,#{rgb},(#{tr}))"));
+        format!("#{ssfa},#{rendering}")
     } else {
         format!("#{ssfa}")
     };
@@ -1826,6 +1920,336 @@ fn style(o: &mut Out, item: u64, c: [f32; 3], opacity: f32) -> u64 {
     let ssu = o.add_shared(format!("SURFACE_STYLE_USAGE(.BOTH.,#{sss})"));
     let psa = o.add_shared(format!("PRESENTATION_STYLE_ASSIGNMENT((#{ssu}))"));
     o.add(format!("STYLED_ITEM('color',(#{psa}),#{item})"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Exact planar topology export
+// ---------------------------------------------------------------------------------------------
+
+/// A vertex of a planar shell, in the shell's stable vertex order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarVertex {
+    /// Position in [`PlanarShellExport::vertices`].
+    pub index: usize,
+    pub position: Vec3,
+}
+
+/// A straight edge of a planar shell, from `start` to `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarEdge {
+    /// Position in [`PlanarShellExport::edges`].
+    pub index: usize,
+    /// Start vertex index.
+    pub start: usize,
+    /// End vertex index.
+    pub end: usize,
+    /// Unit direction and length from `start` to `end`.
+    pub line: PlanarLine,
+}
+
+/// The line an edge lies on: `origin` is its start, `direction` a unit vector.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarLine {
+    pub origin: Vec3,
+    pub direction: Vec3,
+    pub length: f64,
+}
+
+/// A face's plane, with its outward (as the face is oriented) unit normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarPlane {
+    pub origin: Vec3,
+    pub normal: Vec3,
+    pub u_axis: Vec3,
+    pub v_axis: Vec3,
+}
+
+/// One directed use of an edge by a loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanarCoedge {
+    /// Position in [`PlanarShellExport::edges`].
+    pub edge: usize,
+    /// `true` when the loop runs the edge from its start to its end.
+    pub forward: bool,
+}
+
+/// One closed boundary of a face. The outer loop comes first and is the one with the largest
+/// planar area; the others bound holes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarLoop {
+    pub outer: bool,
+    pub coedges: Vec<PlanarCoedge>,
+}
+
+/// A planar face: its plane and its ordered loops.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarFace {
+    /// Position in the body's face order.
+    pub index: usize,
+    pub plane: PlanarPlane,
+    pub loops: Vec<PlanarLoop>,
+}
+
+/// The exact planar topology of one shell: vertices, straight edges and planar faces, shared by
+/// index. Coordinates are millimetres. `closed` is the truck shell condition, not a tessellation
+/// check.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanarShellExport {
+    pub vertices: Vec<PlanarVertex>,
+    pub edges: Vec<PlanarEdge>,
+    pub faces: Vec<PlanarFace>,
+    pub closed: bool,
+}
+
+impl Body {
+    /// Export this body's exact planar B-rep topology, one entry per shell.
+    ///
+    /// Every face must lie on a plane (including a flat B-spline sheet) and every edge must be
+    /// straight (including a straight B-spline segment). A face with a curved carrier, or an
+    /// edge that is not a line, rejects the whole body with an error; nothing is tessellated.
+    /// Shared vertices keep one index, so a closed shell's edges each have exactly two opposite
+    /// uses. This is read-only and does not change the body.
+    pub fn export_planar_shells(&self) -> Result<Vec<PlanarShellExport>> {
+        if self.is_mesh() {
+            return Err(KernelError::Invalid("mesh body has no B-rep shells".into()));
+        }
+        crate::guard("planar topology export", || {
+            let size = self.size();
+            self.solid.boundaries().iter().map(|shell| planar_shell(shell, size)).collect()
+        })
+    }
+}
+
+fn planar_shell(shell: &mt::Shell, size: f64) -> Result<PlanarShellExport> {
+    use truck_modeling::{BoundedCurve, ParametricCurve};
+
+    let closed = shell.shell_condition() == mt::ShellCondition::Closed;
+    let tol = (size * 1e-7).max(1e-9) * 100.0;
+    let mut vertices: Vec<PlanarVertex> = Vec::new();
+    let mut vertex_index: HashMap<mt::VertexID, usize> = HashMap::new();
+    let mut edges: Vec<PlanarEdge> = Vec::new();
+    let mut edge_index: HashMap<mt::EdgeID, usize> = HashMap::new();
+    let mut faces = Vec::new();
+
+    for (face_position, face) in shell.face_iter().enumerate() {
+        let (normal, plane_point) = planar_face(face, size).ok_or_else(|| KernelError::Invalid(format!("face {face_position} is not planar")))?;
+        let mut loops = Vec::new();
+        for boundary in face.boundary_iters() {
+            let mut coedges = Vec::new();
+            for edge in boundary {
+                let id = edge.id();
+                let (edge_number, forward) = if let Some(&number) = edge_index.get(&id) {
+                    let front = edge.front();
+                    let front =
+                        *vertex_index.get(&front.id()).ok_or_else(|| KernelError::Internal("edge endpoint is absent from its shell".into()))?;
+                    (number, front == edges[number].start)
+                } else {
+                    let start = planar_vertex(edge.front(), &mut vertices, &mut vertex_index)?;
+                    let end = planar_vertex(edge.back(), &mut vertices, &mut vertex_index)?;
+                    if start == end {
+                        return Err(KernelError::Invalid("planar shell has a zero-length edge".into()));
+                    }
+                    let from = vertices[start].position;
+                    let to = vertices[end].position;
+                    let delta = to - from;
+                    let length = delta.len();
+                    let Some(direction) = delta.normalized() else {
+                        return Err(KernelError::Invalid("planar shell has a zero-length edge".into()));
+                    };
+                    let straight = match edge.curve() {
+                        mt::Curve::Line(_) => true,
+                        mt::Curve::BSplineCurve(curve) => {
+                            let (t0, t1) = curve.range_tuple();
+                            spline_endpoints_match(from_p3(curve.subs(t0)), from_p3(curve.subs(t1)), from, to, tol)
+                                && straight_control_hull(curve.control_points().iter().map(|p| Some(from_p3(*p))), from, direction, length, tol)
+                        }
+                        mt::Curve::NurbsCurve(curve) => {
+                            let (t0, t1) = curve.range_tuple();
+                            spline_endpoints_match(from_p3(curve.subs(t0)), from_p3(curve.subs(t1)), from, to, tol)
+                                && straight_control_hull(
+                                    curve
+                                        .control_points()
+                                        .iter()
+                                        .map(|p| (p.w.is_finite() && p.w > 0.0).then(|| Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
+                                    from,
+                                    direction,
+                                    length,
+                                    tol,
+                                )
+                        }
+                        _ => false,
+                    };
+                    if !straight {
+                        return Err(KernelError::Invalid(format!("edge at face {face_position} is not a line")));
+                    }
+                    let number = edges.len();
+                    edges.push(PlanarEdge { index: number, start, end, line: PlanarLine { origin: from, direction, length } });
+                    edge_index.insert(id, number);
+                    (number, true)
+                };
+                coedges.push(PlanarCoedge { edge: edge_number, forward });
+            }
+            if coedges.len() < 3 {
+                return Err(KernelError::Invalid(format!("face {face_position} has a loop with fewer than three edges")));
+            }
+            loops.push(coedges);
+        }
+        if loops.is_empty() {
+            return Err(KernelError::Invalid(format!("face {face_position} has no boundary")));
+        }
+        let mut measured: Vec<PlanarLoop> = loops
+            .into_iter()
+            .map(|coedges| {
+                let area = planar_loop_area(&coedges, &edges, &vertices, normal);
+                if !(area.abs() > tol * tol) || !area.is_finite() {
+                    return Err(KernelError::Invalid(format!("face {face_position} has a loop with no planar area")));
+                }
+                Ok(PlanarLoop { outer: false, coedges })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let outer = measured
+            .iter()
+            .enumerate()
+            .max_by(|a, b| {
+                planar_loop_area(&a.1.coedges, &edges, &vertices, normal)
+                    .abs()
+                    .total_cmp(&planar_loop_area(&b.1.coedges, &edges, &vertices, normal).abs())
+            })
+            .map(|(index, _)| index)
+            .ok_or_else(|| KernelError::Internal("planar face lost its loops".into()))?;
+        measured[outer].outer = true;
+        measured.sort_by_key(|loop_| !loop_.outer);
+        let first = measured[0].coedges.first().copied().ok_or_else(|| KernelError::Internal("planar face lost its outer loop".into()))?;
+        let edge = &edges[first.edge];
+        let vertex = if first.forward { edge.start } else { edge.end };
+        let anchor = vertices[vertex].position;
+        let origin = anchor - normal * (anchor - plane_point).dot(normal);
+        let u_axis = planar_reference(normal).ok_or_else(|| KernelError::Invalid(format!("plane of face {face_position} has no reference axis")))?;
+        let v_axis = normal.cross(u_axis);
+        faces.push(PlanarFace { index: face_position, plane: PlanarPlane { origin, normal, u_axis, v_axis }, loops: measured });
+    }
+
+    let mut uses = vec![0usize; edges.len()];
+    let mut forwards = vec![0usize; edges.len()];
+    for face in &faces {
+        for loop_ in &face.loops {
+            for coedge in &loop_.coedges {
+                uses[coedge.edge] += 1;
+                if coedge.forward {
+                    forwards[coedge.edge] += 1;
+                }
+            }
+        }
+    }
+    for (number, count) in uses.iter().copied().enumerate() {
+        if count == 0 || (closed && count != 2) || count > 2 {
+            return Err(KernelError::Invalid(format!("edge {number} has {count} uses in a {closed} shell")));
+        }
+        if count == 2 && forwards[number] != 1 {
+            return Err(KernelError::Invalid(format!("shared edge {number} has equal directed uses")));
+        }
+    }
+
+    Ok(PlanarShellExport { vertices, edges, faces, closed })
+}
+
+/// A face's outward plane (unit normal and a point on it). A true plane is read from its own
+/// frame; a flat B-spline sheet (as truck makes for an extruded straight side) must be flat to
+/// the kernel's exact tolerance, without the coarser classification used for display queries.
+fn planar_face(face: &mt::Face, size: f64) -> Option<(Vec3, Vec3)> {
+    if let mt::Surface::Plane(plane) = face.oriented_surface() {
+        let normal = plane.normal();
+        let normal = Vec3::new(normal.x, normal.y, normal.z).normalized()?;
+        return Some((normal, from_p3(plane.origin())));
+    }
+    let tol = (size * 1e-7).max(1e-9);
+    let crate::offset::Surf::Plane { n, d } = crate::offset::surf_of(face, tol)? else { return None };
+    let origin = n * d;
+    // The sampled plane determines orientation, not the global flattening bound.
+    // Positive-weight spline faces stay in the convex hull of their Euclidean poles.
+    let on_plane = |p: Vec3| p.is_finite() && ((p - origin).dot(n)).abs() <= tol;
+    let verified = match face.oriented_surface() {
+        mt::Surface::BSplineSurface(surface) => surface.control_points().iter().flatten().all(|p| on_plane(from_p3(*p))),
+        mt::Surface::NurbsSurface(surface) => surface
+            .non_rationalized()
+            .control_points()
+            .iter()
+            .flatten()
+            .all(|p| p.w.is_finite() && p.w > 0.0 && on_plane(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w))),
+        // Other analytic carriers retain their existing classification.
+        _ => true,
+    };
+    verified.then_some((n, origin))
+}
+
+fn planar_vertex(vertex: &mt::Vertex, vertices: &mut Vec<PlanarVertex>, index: &mut HashMap<mt::VertexID, usize>) -> Result<usize> {
+    let id = vertex.id();
+    if let Some(&number) = index.get(&id) {
+        return Ok(number);
+    }
+    let position = from_p3(vertex.point());
+    if !position.is_finite() {
+        return Err(KernelError::Invalid("planar shell has a non-finite vertex".into()));
+    }
+    let number = vertices.len();
+    vertices.push(PlanarVertex { index: number, position });
+    index.insert(id, number);
+    Ok(number)
+}
+
+fn spline_endpoints_match(a: Vec3, b: Vec3, start: Vec3, end: Vec3, tol: f64) -> bool {
+    (a.dist(start) <= tol && b.dist(end) <= tol) || (a.dist(end) <= tol && b.dist(start) <= tol)
+}
+
+/// A spline with positive weights stays in the convex hull of its Euclidean poles.
+/// Certify the entire control hull instead of sampling a few points that can miss a short span.
+fn straight_control_hull(points: impl Iterator<Item = Option<Vec3>>, start: Vec3, direction: Vec3, length: f64, tol: f64) -> bool {
+    let mut min_along = f64::INFINITY;
+    let mut max_along = f64::NEG_INFINITY;
+    let mut increasing = true;
+    let mut decreasing = true;
+    for point in points {
+        let Some(point) = point else { return false };
+        let delta = point - start;
+        let along = delta.dot(direction);
+        if !(along >= -tol && along <= length + tol && (delta - direction * along).len() <= tol) {
+            return false;
+        }
+        // A series of individually small steps can still retrace more than the
+        // tolerance. Compare against the full prefix, in both orientations.
+        increasing &= max_along <= along + tol;
+        decreasing &= along <= min_along + tol;
+        min_along = min_along.min(along);
+        max_along = max_along.max(along);
+    }
+    min_along.is_finite() && (increasing || decreasing)
+}
+
+fn planar_loop_area(coedges: &[PlanarCoedge], edges: &[PlanarEdge], vertices: &[PlanarVertex], normal: Vec3) -> f64 {
+    let Some(first) = coedges.first() else { return 0.0 };
+    let edge = &edges[first.edge];
+    let anchor = if first.forward { vertices[edge.start].position } else { vertices[edge.end].position };
+    let mut sum = Vec3::ZERO;
+    let mut previous = anchor;
+    for coedge in coedges.iter().skip(1) {
+        let edge = &edges[coedge.edge];
+        let point = if coedge.forward { vertices[edge.start].position } else { vertices[edge.end].position };
+        sum += (previous - anchor).cross(point - anchor);
+        previous = point;
+    }
+    sum.dot(normal) * 0.5
+}
+
+/// A deterministic unit vector in a plane, the least aligned global axis projected onto it.
+fn planar_reference(normal: Vec3) -> Option<Vec3> {
+    let axis = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
+        Vec3::X
+    } else if normal.y.abs() <= normal.z.abs() {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    (axis - normal * axis.dot(normal)).normalized()
 }
 
 /// STEP text for bodies of one part (names `Body1`…).
@@ -1997,5 +2421,88 @@ mod tests {
             ExportProduct { name: "B".into(), bodies: vec![ExportBody { name: "B".into(), body: &bx, color: None }], children: vec![] },
         ];
         assert!(step_export_products(&bad, 0, &StepHeader::default()).is_err());
+    }
+
+    fn exported_volume(shell: &PlanarShellExport) -> f64 {
+        let mut volume6 = 0.0;
+        for face in &shell.faces {
+            for loop_ in &face.loops {
+                let ring: Vec<Vec3> = loop_
+                    .coedges
+                    .iter()
+                    .map(|coedge| {
+                        let edge = &shell.edges[coedge.edge];
+                        let vertex = if coedge.forward { edge.start } else { edge.end };
+                        shell.vertices[vertex].position
+                    })
+                    .collect();
+                let Some(origin) = ring.first().copied() else { continue };
+                for pair in ring[1..].windows(2) {
+                    volume6 += origin.dot(pair[0].cross(pair[1]));
+                }
+            }
+        }
+        volume6 / 6.0
+    }
+
+    #[test]
+    fn export_planar_box_has_one_closed_oriented_shell() {
+        let body = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).expect("box");
+        let shells = body.export_planar_shells().expect("planar box");
+        assert_eq!(shells.len(), 1);
+        let shell = &shells[0];
+        assert!(shell.closed, "a box is one closed shell");
+        assert_eq!(shell.faces.len(), 6);
+        assert_eq!(shell.edges.len(), 12);
+        assert_eq!(shell.vertices.len(), 8);
+        assert_eq!(shell.vertices.iter().map(|vertex| vertex.index).collect::<Vec<_>>(), (0..8).collect::<Vec<_>>());
+        assert_eq!(shell.edges.iter().map(|edge| edge.index).collect::<Vec<_>>(), (0..12).collect::<Vec<_>>());
+
+        let mut uses = vec![0usize; shell.edges.len()];
+        let mut forwards = vec![0usize; shell.edges.len()];
+        for face in &shell.faces {
+            assert_eq!(face.loops.len(), 1, "a box face has one loop");
+            assert!(face.loops[0].outer);
+            assert_eq!(face.loops[0].coedges.len(), 4);
+            for coedge in &face.loops[0].coedges {
+                uses[coedge.edge] += 1;
+                if coedge.forward {
+                    forwards[coedge.edge] += 1;
+                }
+            }
+        }
+        assert!(uses.iter().all(|count| *count == 2));
+        assert!(forwards.iter().all(|count| *count == 1));
+        let volume = exported_volume(shell);
+        assert!((volume - 6000.0).abs() < 1e-6, "volume {volume}");
+    }
+
+    #[test]
+    fn export_planar_sheet_is_open_and_shares_each_vertex() {
+        use solidcraft_geom::{Plane, Seg2, Vec2};
+        let corner = [Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 15.0), Vec2::new(0.0, 15.0)];
+        let chain = (0..4).map(|index| Seg2::Line { a: corner[index], b: corner[(index + 1) % 4] }).collect::<Vec<_>>();
+        let body = crate::extrude_sheet(&Plane::XY, &[chain], 0.0, 10.0).expect("extruded sheet");
+        let shells = body.export_planar_shells().expect("planar sheet");
+        assert_eq!(shells.len(), 1);
+        let shell = &shells[0];
+        assert!(!shell.closed, "an extruded profile without caps is open");
+        assert_eq!(shell.faces.len(), 4);
+        assert_eq!(shell.edges.len(), 12);
+        assert_eq!(shell.vertices.len(), 8);
+        assert!(shell.faces.iter().all(|face| face.loops.len() == 1 && face.loops[0].outer));
+        for edge in &shell.edges {
+            assert!(edge.start < shell.vertices.len());
+            assert!(edge.end < shell.vertices.len());
+            assert!(edge.line.length > 0.0);
+        }
+        let mut uses = vec![0usize; shell.edges.len()];
+        for face in &shell.faces {
+            for coedge in &face.loops[0].coedges {
+                uses[coedge.edge] += 1;
+            }
+        }
+        assert!(uses.iter().all(|count| *count == 1 || *count == 2));
+        assert_eq!(uses.iter().filter(|count| **count == 2).count(), 4);
     }
 }

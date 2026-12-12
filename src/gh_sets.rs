@@ -10,6 +10,8 @@ use crate::engine::cancelled;
 use crate::model::{DataType, MAX_ITEMS, Node, NodeKind as K, NodeSpec, Tree, Value, g, i};
 use std::collections::BTreeMap;
 
+pub mod sift;
+
 const LIMIT: f64 = MAX_ITEMS as f64;
 /// Largest number of (target, candidate) distance checks in one closest-member search.
 const MAX_SEARCH: usize = 4_000_000;
@@ -93,7 +95,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SetSift => node_spec!(
             "パターンで番号ごとに分ける",
-            "リストの各要素に、パターンの番号（整数）を順に割り当て、「出力番号」と同じ番号の要素だけを出します。パターンは繰り返し使います。",
+            "リストの各要素に、パターンの番号（整数）を順に割り当て、「出力番号」と同じ番号の要素だけを出します（旧単一出力版。Null の位置保持は未対応）。パターンは繰り返し使います。",
             "sift pattern split lists filter number 仕分け 番号 パターン",
             DataType::Any,
             [
@@ -176,7 +178,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::StreamFilter => node_spec!(
             "ストリームの切り替え",
-            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側は使われません。",
+            "ゲートの番号（0 か 1）で、A と B のどちらのデータ（ツリー）を通すか選びます。選ばれなかった側の接続は不要です。接続済みの上流ノードは通常どおり計算します。",
             "stream filter switch select gate 切り替え 選択 ゲート",
             DataType::Any,
             [
@@ -198,7 +200,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         ),
         K::SplitTree => node_spec!(
             "ツリーを分割",
-            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。マスクは番号か * だけで、パスの段数と同じ数が必要です。",
+            "各枝のパスが「マスク」（script欄、例 {0;*}）に合うかで枝を分けます。出力は「出力番号」で選びます（0 は合う枝、1 は合わない枝）。通常の {0;*} は段数が同じ枝だけ。GH1:{0;*;9} では * が0段以上、? が1段に一致します。",
             "split tree path mask divide filter パス マスク 分割 振り分け 枝",
             DataType::Any,
             [
@@ -332,15 +334,21 @@ fn weave(
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
     let mut order = Vec::with_capacity(pattern.len());
-    for v in pattern {
-        let x = v.number()?.round();
-        if x == 0. {
-            order.push(0usize);
+    let mut selected = [false; 2];
+    for (index, v) in pattern.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            cancelled(stop)?;
+        }
+        let x = v.number()?;
+        let side = if x == 0. {
+            0usize
         } else if x == 1. {
-            order.push(1usize);
+            1usize
         } else {
             return Err("パターンは 0（A）か 1（B）にしてください。".into());
-        }
+        };
+        order.push(side);
+        selected[side] = true;
     }
     if order.is_empty() {
         return Err("パターンが空です。".into());
@@ -349,64 +357,61 @@ fn weave(
     let (mut taken_a, mut taken_b) = (0usize, 0usize);
     let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
     let mut step = 0usize;
-    let mut stalled = 0usize;
-    while taken_a < a.len() || taken_b < b.len() {
+    while taken_a < a.len() && taken_b < b.len() {
         if step.is_multiple_of(256) {
             cancelled(stop)?;
         }
-        let side = order.get(step % order.len()).copied().unwrap_or(0);
+        let side = order[step % order.len()];
         step += 1;
-        let next = if side == 0 {
-            let v = a.get(taken_a);
-            if v.is_some() {
-                taken_a += 1;
-            }
-            v
+        if side == 0 {
+            out.push(a[taken_a].clone());
+            taken_a += 1;
         } else {
-            let v = b.get(taken_b);
-            if v.is_some() {
-                taken_b += 1;
-            }
-            v
-        };
-        match next {
-            Some(v) => {
-                out.push(v.clone());
-                stalled = 0;
-            }
-            None => {
-                // The pattern only names a list that has run out: nothing more can be taken.
-                stalled += 1;
-                if stalled > order.len() {
-                    break;
+            out.push(b[taken_b].clone());
+            taken_b += 1;
+        }
+    }
+
+    // Once one stream is exhausted, skipping its selectors cannot change the
+    // order of the surviving stream. Do not repeatedly scan a sparse pattern.
+    // A stream never named by the pattern must still remain unconsumed.
+    for (is_selected, rest) in [(selected[0], &a[taken_a..]), (selected[1], &b[taken_b..])] {
+        if is_selected {
+            for (index, value) in rest.iter().enumerate() {
+                if index.is_multiple_of(256) {
+                    cancelled(stop)?;
                 }
+                out.push(value.clone());
             }
         }
     }
     Ok(out)
 }
 
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
-enum Gap {
-    Finite(f64),
-    // Every overflowed distance is larger than a finite one. The stored
-    // magnitude is one quarter of the separation so even the longest
-    // 3D diagonal between finite coordinates fits in f64.
-    OverflowScaled(f64),
-}
-
-fn gap(a: &Value, b: &Value) -> Result<Gap, String> {
-    match (a, b) {
-        (Value::Number(x), Value::Number(y)) if x.is_finite() && y.is_finite() => {
-            let d = (x - y).abs();
-            Ok(if d.is_finite() {
-                Gap::Finite(d)
-            } else {
-                Gap::OverflowScaled((0.25 * x - 0.25 * y).abs())
-            })
-        }
+fn scalar_candidate(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Number(x) if x.is_finite() => Ok(*x),
         _ => Err("数値どうし、または点どうしで比べてください。".into()),
     }
+}
+
+fn tied_scalar_is_closer(target: f64, candidate: f64, previous: f64) -> bool {
+    if candidate <= target && previous <= target {
+        return candidate > previous;
+    }
+    if candidate >= target && previous >= target {
+        return candidate < previous;
+    }
+    // The exact midpoint of opposite symmetric values is zero. A zero
+    // query is a true tie and keeps the previously selected member.
+    if candidate == -previous {
+        return target != 0. && candidate.is_sign_negative() == target.is_sign_negative();
+    }
+    crate::robust_geometry::compare_squared_distances(
+        [target, 0., 0.],
+        [candidate, 0., 0.],
+        [previous, 0., 0.],
+    ) == Some(std::cmp::Ordering::Less)
 }
 
 /// A normal rounded squared distance is a cheap approximation. Subtractions,
@@ -494,11 +499,18 @@ fn closest_indices(
             )?);
             continue;
         }
-        let mut best = (0, gap(first, target)?);
+        let target = scalar_candidate(target)?;
+        let first = scalar_candidate(first)?;
+        let mut best = (0, first, (first - target).abs());
         for (index, candidate) in remaining.iter().enumerate() {
-            let d = gap(candidate, target)?;
-            if d < best.1 {
-                best = (index + 1, d);
+            if index.is_multiple_of(256) {
+                cancelled(stop)?;
+            }
+            let x = scalar_candidate(candidate)?;
+            let d = (x - target).abs();
+            // Correct rounding preserves order unless the rounded gaps tie.
+            if d < best.2 || (d == best.2 && tied_scalar_is_closer(target, x, best.1)) {
+                best = (index + 1, x, d);
             }
         }
         out.push(best.0);
@@ -519,17 +531,25 @@ pub fn run_list(
     match kind {
         K::SetWeave => weave(first, second, third, stop),
         K::SetDispatch => {
-            if second.is_empty() && first.is_empty() {
-                return Ok(Vec::new());
+            if second.is_empty() {
+                return if first.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Err("パターンが空です。".into())
+                };
             }
-            let pattern = pattern_numbers(second)?;
+            // Dispatch is a boolean mask, not an integer group assignment.
+            let pattern = second
+                .iter()
+                .map(|value| value.number().map(|number| number != 0.))
+                .collect::<Result<Vec<_>, _>>()?;
             let want_true = setting(lists, 2)? == 0.;
             let mut out = Vec::new();
             for (index, item) in first.iter().enumerate() {
                 if index.is_multiple_of(1024) {
                     cancelled(stop)?;
                 }
-                if (pattern_at(&pattern, index) != 0) == want_true {
+                if pattern[index % pattern.len()] == want_true {
                     out.push(item.clone());
                 }
             }
@@ -538,6 +558,15 @@ pub fn run_list(
         K::SetSift => {
             if first.is_empty() {
                 return Ok(Vec::new());
+            }
+            for (index, entry) in second.iter().enumerate() {
+                cancelled(stop)?;
+                if entry.number()?.fract() != 0. {
+                    return Err(format!(
+                        "パターンの {} 番目には整数を指定してください。",
+                        index + 1
+                    ));
+                }
             }
             let pattern = pattern_numbers(second)?;
             let output = setting(lists, 2)?.round() as i64;
@@ -672,6 +701,10 @@ fn whole_setting(inputs: &[Tree], index: usize, max: usize) -> Result<usize, Str
     Ok(x as usize)
 }
 
+pub(crate) fn stream_filter_input(gate: &Tree) -> Result<usize, String> {
+    Ok(1 + whole_setting(std::slice::from_ref(gate), 0, 1)?)
+}
+
 fn number_branches(tree: &Tree, f: impl Fn(&[u32]) -> Result<f64, String>) -> Result<Tree, String> {
     let mut out = Tree::default();
     for path in tree.branches.keys() {
@@ -692,13 +725,10 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
     }
     let tree = inputs.first().ok_or("ツリーがありません。")?;
     let result = match node.kind {
-        K::StreamFilter => {
-            let gate = whole_setting(inputs, 0, 1)?;
-            inputs
-                .get(1 + gate)
-                .cloned()
-                .ok_or("選んだ入力がありません。")?
-        }
+        K::StreamFilter => inputs
+            .get(stream_filter_input(tree)?)
+            .cloned()
+            .ok_or("選んだ入力がありません。")?,
         K::StreamGate => {
             if whole_setting(inputs, 0, 1000)? == whole_setting(inputs, 2, 1000)? {
                 inputs.get(1).cloned().ok_or("データがありません。")?
@@ -708,7 +738,7 @@ pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Resu
         }
         K::SplitTree => {
             let side = whole_setting(inputs, 1, 1)?;
-            crate::gh_tree_mask::split_tree(tree, &node.script, side)?
+            crate::gh_tree_mask::split_tree_cancellable(tree, &node.script, side, cancel)?
         }
         K::TreeClean => {
             if whole_setting(inputs, 1, 1)? == 1 {

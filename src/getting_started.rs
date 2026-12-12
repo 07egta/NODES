@@ -56,8 +56,65 @@ pub fn show(ctx: &egui::Context, open: &mut bool, scale: &mut f32) -> (Option<Ac
                     });
                     ui.add_space(8.0);
                     ui.separator();
+                    let mut reduce_motion = theme::reduce_motion(ctx);
+                    let error_id = egui::Id::new("reduce_motion_error");
+                    if ui.checkbox(&mut reduce_motion, "動きを減らす").changed() {
+                        let error = match ui_polish::save_reduce_motion(reduce_motion) {
+                            Ok(()) => {
+                                theme::set_reduce_motion(ctx, reduce_motion);
+                                String::new()
+                            }
+                            Err(error) => error,
+                        };
+                        ctx.data_mut(|data| data.insert_temp(error_id, error));
+                    }
+                    if let Some(error) = ctx
+                        .data(|data| data.get_temp::<String>(error_id))
+                        .filter(|error| !error.is_empty())
+                    {
+                        ui.label(RichText::new(error).color(theme::error()));
+                    }
+                    ui.label(theme::small("UIのアニメーションを抑えます。視点の切替は従来から即時です。"));
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new("配線とポートの型（色以外の手がかり）")
+                        .show(ui, |ui| {
+                            use nodes::model::DataType;
+                            ui.label("接続の型は色だけでなく、ポートの輪郭とツールチップの文字で確認できます。");
+                            egui::Grid::new("port_type_legend").show(ui, |ui| {
+                                for (kind, english) in [
+                                    (DataType::Number, "Number"),
+                                    (DataType::Point, "Point"),
+                                    (DataType::Curve, "Curve"),
+                                    (DataType::Surface, "Surface"),
+                                    (DataType::Mesh, "Mesh"),
+                                    (DataType::Solid, "Solid"),
+                                    (DataType::Brep, "B-rep"),
+                                    (DataType::Cage, "Cage"),
+                                    (DataType::Geometry, "Geometry"),
+                                    (DataType::DisplayGeometry, "Display geometry"),
+                                    (DataType::Any, "Any"),
+                                    (DataType::Gcode, "G-code"),
+                                ] {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(26.0, 22.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    crate::melt::port_marker(
+                                        ui.painter(),
+                                        rect.center(),
+                                        7.0,
+                                        kind,
+                                        theme::card_bg(),
+                                        theme::port_color(kind),
+                                        1.6,
+                                    );
+                                    ui.label(format!("{} / {english}", kind.label()));
+                                    ui.end_row();
+                                }
+                            });
+                        });
                     ui.label(RichText::new("現在の対応範囲").strong());
-                    ui.label("メッシュに加え、精密曲線・NURBS曲面の作成と評価に一部対応しています。曲面をそのまま保存する STEP・IGES・3DM の入出力は未対応です。");
+                    ui.label("メッシュに加え、精密曲線・NURBS曲面の作成と評価に一部対応しています。STEP は精密曲面を入出力でき、3DM はメッシュと平面 B-rep を書き出せます。曲面の 3DM B-rep と IGES は未対応です。");
                     ui.label("Grasshopper互換は開発中です。GHX は CLI での検査・限定変換に対応しています。GH バイナリと外部Grasshopperプラグインの実行には対応していません。");
                     ui.label(theme::small("書き出し前の検査は、自己交差・最小肉厚・実機での造形成功を保証するものではありません。"));
                     ui.add_space(8.0);

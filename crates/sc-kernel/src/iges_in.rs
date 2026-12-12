@@ -106,7 +106,7 @@ struct Iges {
 
 /// Split parameter text into fields at `delim`, stopping at `rdelim`; Hollerith strings (`nH…`)
 /// may contain either.
-fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
+fn tokens(s: &str, delim: char, rdelim: char) -> (Vec<String>, bool) {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -117,7 +117,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
             out.push(cur.trim().to_string());
             cur.clear();
             if c == rdelim {
-                return out;
+                return (out, true);
             }
             i += 1;
             continue;
@@ -136,7 +136,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
             }
             if i < chars.len() {
                 if chars[i] == rdelim {
-                    return out;
+                    return (out, true);
                 }
                 i += 1;
             }
@@ -148,7 +148,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
     if !cur.trim().is_empty() {
         out.push(cur.trim().to_string());
     }
-    out
+    (out, false)
 }
 
 fn num(s: &str) -> Option<f64> {
@@ -170,7 +170,7 @@ fn int(s: &str) -> Option<i64> {
 fn parse(text: &str) -> R<Iges> {
     let mut g = String::new();
     let mut d_lines: Vec<String> = Vec::new();
-    let mut p_lines: HashMap<usize, String> = HashMap::new();
+    let mut p_lines: HashMap<usize, (usize, String)> = HashMap::new();
     for raw in text.lines() {
         let line = raw.trim_end_matches(['\r', '\n']);
         if line.trim().is_empty() {
@@ -185,10 +185,19 @@ fn parse(text: &str) -> R<Iges> {
         match sect {
             'S' => {}
             'G' => g.push_str(&body(0, 72)),
-            'D' => d_lines.push(body(0, 72)),
+            'D' => {
+                let expected = d_lines.len() + 1;
+                if body(73, 80).trim().parse::<usize>().ok() != Some(expected) {
+                    return Err(format!("IGES directory sequence mismatch: expected D{expected}"));
+                }
+                d_lines.push(body(0, 72));
+            }
             'P' => {
-                let seq: usize = body(73, 80).trim().parse().unwrap_or(0);
-                p_lines.insert(seq, body(0, 64));
+                let seq = body(73, 80).trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or("invalid IGES parameter sequence")?;
+                let owner = body(64, 72).trim().parse::<usize>().ok().filter(|&n| n > 0 && n % 2 == 1).ok_or("invalid IGES parameter owner")?;
+                if p_lines.insert(seq, (owner, body(0, 64))).is_some() {
+                    return Err(format!("duplicate IGES parameter sequence P{seq}"));
+                }
             }
             'T' => break,
             'C' => return Err("compressed IGES is not supported".into()),
@@ -217,7 +226,7 @@ fn parse(text: &str) -> R<Iges> {
         pos += 1;
     }
     let rest: String = gc.get(pos..).map(|x| x.iter().collect()).unwrap_or_default();
-    let gf = tokens(&rest, delim, rdelim);
+    let (gf, _) = tokens(&rest, delim, rdelim);
     // Field k (1-based) is gf[k - 3].
     let field = |k: usize| gf.get(k.wrapping_sub(3)).map(String::as_str).unwrap_or("");
     // IGES 5.3 §2.2.4.3.14: an explicitly defaulted Units Flag is inches.
@@ -252,18 +261,36 @@ fn parse(text: &str) -> R<Iges> {
     // Directory: two lines per entity, nine 8-column fields each.
     let mut des = HashMap::new();
     for (k, pair) in d_lines.chunks(2).enumerate() {
-        let [a, b] = pair else { break };
+        let seq = 2 * k + 1;
+        let [a, b] = pair else { return Err(format!("incomplete IGES directory entry D{seq}")) };
         let f = |s: &str, i: usize| s.chars().skip(i * 8).take(8).collect::<String>();
+        let typ = f(a, 0).trim().parse::<i64>().map_err(|_| format!("invalid IGES entity type at D{seq}"))?;
+        if f(b, 0).trim().parse::<i64>().ok() != Some(typ) {
+            return Err(format!("IGES directory entity type mismatch at D{seq}"));
+        }
+        // Null entities are expressly ignored by IGES 5.3, section 4.2.
+        let (pd, lines) = if typ == 0 {
+            (0, 0)
+        } else {
+            let pd = f(a, 1).trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("invalid parameter pointer at D{seq}"))?;
+            let lines = f(b, 3)
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| (1..=MAX_LIST).contains(&n))
+                .ok_or_else(|| format!("invalid parameter line count at D{seq}"))?;
+            (pd, lines)
+        };
         let de = De {
-            typ: int(&f(a, 0)).unwrap_or(0),
-            pd: int(&f(a, 1)).unwrap_or(0).max(0) as usize,
+            typ,
+            pd,
             xform: int(&f(a, 6)).unwrap_or(0),
             color: int(&f(b, 2)).unwrap_or(0),
-            lines: int(&f(b, 3)).unwrap_or(0).clamp(0, 1_000_000) as usize,
+            lines,
             form: int(&f(b, 4)).unwrap_or(0),
             label: f(b, 7).trim().to_string(),
         };
-        des.insert(2 * k + 1, de);
+        des.insert(seq, de);
     }
     let mut params = HashMap::new();
     // Nothing stops thousands of directory entries from naming the same parameter range, and
@@ -271,21 +298,36 @@ fn parse(text: &str) -> R<Iges> {
     // proportional to the parameter section the file actually carries.
     let max_lines = p_lines.len().saturating_mul(4).saturating_add(1024);
     let mut lines_used = 0usize;
-    for (seq, de) in &des {
-        lines_used = lines_used.saturating_add(de.lines.max(1));
+    for de in des.values() {
+        lines_used = lines_used.saturating_add(de.lines);
         if lines_used > max_lines {
             return Err("the file's parameter data is too large".into());
         }
-        let mut s = String::new();
-        for l in de.pd..de.pd.saturating_add(de.lines.max(1)) {
-            // Columns 1–64 run on (a long string may continue on the next line).
-            match p_lines.get(&l) {
-                Some(x) => s.push_str(&format!("{x:<64}")),
-                None => break,
-            }
+    }
+    for (&seq, de) in &des {
+        if de.typ == 0 {
+            params.insert(seq, Vec::new());
+            continue;
         }
-        let t = tokens(&s, delim, rdelim);
-        params.insert(*seq, t);
+        let end = de.pd.checked_add(de.lines).ok_or_else(|| format!("parameter range overflow at D{seq}"))?;
+        let mut s = String::new();
+        for l in de.pd..end {
+            // Columns 1–64 run on (a long string may continue on the next line).
+            // Columns 65–72 must refer back to this directory entry, even on continuations.
+            let (owner, data) = p_lines.get(&l).ok_or_else(|| format!("missing parameter line P{l} for D{seq}"))?;
+            if *owner != seq {
+                return Err(format!("parameter owner mismatch at P{l}: D{owner}, expected D{seq}"));
+            }
+            s.push_str(&format!("{data:<64}"));
+        }
+        let (t, terminated) = tokens(&s, delim, rdelim);
+        if !terminated {
+            return Err(format!("missing parameter record terminator at D{seq}"));
+        }
+        if t.first().and_then(|v| v.parse::<i64>().ok()) != Some(de.typ) {
+            return Err(format!("parameter entity type mismatch at D{seq}"));
+        }
+        params.insert(seq, t);
     }
     if des.is_empty() {
         return Err("the file has no entities".into());
@@ -453,6 +495,45 @@ impl Arc {
     }
 }
 
+/// Principal axes and centre of an IGES 104 ellipse, in definition space.
+struct ConicEllipse {
+    center: [f64; 2],
+    axis_x: V3,
+    axis_y: V3,
+    radii: [f64; 2],
+}
+
+impl ConicEllipse {
+    fn from_coefficients(coef: [f64; 6]) -> Option<Self> {
+        let scale = coef[0].abs().max(coef[1].abs()).max(coef[2].abs());
+        if !scale.is_finite() || scale == 0.0 {
+            return None;
+        }
+        let [a, b, c, d, e, f] = coef.map(|v| v / scale);
+        if ![a, b, c, d, e, f].iter().all(|v| v.is_finite()) || a.mul_add(c, -0.25 * b * b) <= 0.0 {
+            return None;
+        }
+        // Diagonalise the symmetric quadratic form. When there is no cross
+        // term, preserve the file's original axis order.
+        let theta = if b == 0.0 { 0.0 } else { 0.5 * b.atan2(a - c) };
+        let (s, t) = theta.sin_cos();
+        let ax = [t, s, 0.0];
+        let ay = [-s, t, 0.0];
+        let lambda_x = a * t * t + b * t * s + c * s * s;
+        let lambda_y = a * s * s - b * t * s + c * t * t;
+        let (dx, dy) = (d * t + e * s, -d * s + e * t);
+        // Complete the square in the principal frame.
+        let (cx, cy) = (-0.5 * dx / lambda_x, -0.5 * dy / lambda_y);
+        let level = -((0.5 * dx).mul_add(cx, (0.5 * dy).mul_add(cy, f)));
+        let squared = [level / lambda_x, level / lambda_y];
+        let center = [cx * t - cy * s, cx * s + cy * t];
+        if center.iter().any(|v| !v.is_finite()) || !squared.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return None;
+        }
+        Some(Self { center, axis_x: ax, axis_y: ay, radii: squared.map(f64::sqrt) })
+    }
+}
+
 struct Tr<'a> {
     f: &'a Iges,
     o: Out,
@@ -578,8 +659,13 @@ impl<'a> Tr<'a> {
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
                 let at = |t: f64| x.point([c[0] + rad * t.cos(), c[1] + rad * t.sin(), zt]);
-                let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate arc frame")?;
                 let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate arc frame")?;
+                let [xx, xy, xz] = xa;
+                let [yx, yy, yz] = unit(x.dir([0.0, 1.0, 0.0])).ok_or("degenerate arc frame")?;
+                // A STEP placement's Y is Z × X. Derive Z from the two transformed
+                // in-plane tangents so a left-handed IGES 124 placement does not
+                // turn the authored sweep into its complementary arc.
+                let z = unit([xy * yz - xz * yy, xz * yx - xx * yz, xx * yy - xy * yx]).ok_or("degenerate arc frame")?;
                 let ax = self.o.placement(x.point(c), z, xa);
                 let cid = self.o.add(format!("CIRCLE('',#{ax},{})", r(rad * x.scale())));
                 Ok(vec![Seg::along(cid, |t| at(a0 + (a1 - a0) * t))])
@@ -613,25 +699,31 @@ impl<'a> Tr<'a> {
                 Ok(vec![Seg::along(c, |t| nb.eval(t0 + (t1 - t0) * t).unwrap_or([0.0; 3]))])
             }
             104 => {
-                // Ellipse (form 1) in canonical position: A x² + C y² + F = 0.
-                let u = self.f.unit;
-                let (a, b, c, d, e, f) = (self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?);
-                let zt = self.n(seq, 7)? * u;
-                if de.form != 1 || b.abs() > 1e-12 || d.abs() > 1e-12 || e.abs() > 1e-12 || !(a * f < 0.0 && c * f < 0.0) {
-                    return Err(format!("entity {seq}: only canonical ellipses are read"));
+                if de.form != 1 {
+                    return Err(format!("entity {seq}: conic arc form {} is not read", de.form));
                 }
-                let (ra, rb) = ((-f / a).sqrt() * u, (-f / c).sqrt() * u);
-                let s = [self.n(seq, 8)? * u, self.n(seq, 9)? * u];
-                let en = [self.n(seq, 10)? * u, self.n(seq, 11)? * u];
-                let t0 = (s[1] / rb).atan2(s[0] / ra);
-                let mut t1 = (en[1] / rb).atan2(en[0] / ra);
+                let coeff = [self.n(seq, 1)?, self.n(seq, 2)?, self.n(seq, 3)?, self.n(seq, 4)?, self.n(seq, 5)?, self.n(seq, 6)?];
+                let ellipse = ConicEllipse::from_coefficients(coeff).ok_or_else(|| format!("entity {seq}: invalid ellipse coefficients"))?;
+                let u = self.f.unit;
+                let center = [ellipse.center[0] * u, ellipse.center[1] * u, self.n(seq, 7)? * u];
+                let [ra, rb] = ellipse.radii.map(|r| r * u);
+                if !center.iter().all(|v| v.is_finite()) || !ra.is_finite() || ra <= 0.0 || !rb.is_finite() || rb <= 0.0 {
+                    return Err(format!("entity {seq}: ellipse is outside the representable range"));
+                }
+                let parameter = |field: usize| -> R<f64> {
+                    let p = [self.n(seq, field)? * u, self.n(seq, field + 1)? * u, center[2]];
+                    let delta = sub(p, center);
+                    Ok((dot(delta, ellipse.axis_y) / rb).atan2(dot(delta, ellipse.axis_x) / ra))
+                };
+                let t0 = parameter(8)?;
+                let mut t1 = parameter(10)?;
                 while t1 <= t0 + 1e-12 {
                     t1 += std::f64::consts::TAU;
                 }
-                let at = |t: f64| x.point([ra * t.cos(), rb * t.sin(), zt]);
+                let at = |t: f64| x.point(add(center, add(mul(ellipse.axis_x, ra * t.cos()), mul(ellipse.axis_y, rb * t.sin()))));
                 let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate ellipse frame")?;
-                let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate ellipse frame")?;
-                let ax = self.o.placement(x.point([0.0, 0.0, zt]), z, xa);
+                let xa = unit(x.dir(ellipse.axis_x)).ok_or("degenerate ellipse frame")?;
+                let ax = self.o.placement(x.point(center), z, xa);
                 let k = x.scale();
                 let cid = if (ra - rb).abs() < 1e-12 * ra {
                     self.o.add(format!("CIRCLE('',#{ax},{})", r(ra * k)))
@@ -1035,7 +1127,14 @@ impl<'a> Tr<'a> {
         let s_knots: Vec<f64> = (0..n1).map(|j| self.n(seq, 10 + j)).collect::<R<_>>()?;
         let t_knots: Vec<f64> = (0..n2).map(|j| self.n(seq, 10 + n1 + j)).collect::<R<_>>()?;
         let base_w = 10 + n1 + n2;
-        let base_p = base_w + (k1 + 1) * (k2 + 1);
+        let count = (k1 + 1) * (k2 + 1);
+        let base_p = base_w + count;
+        let bounds = base_p + 3 * count;
+        let (u0, u1, v0, v1) = (self.n(seq, bounds)?, self.n(seq, bounds + 1)?, self.n(seq, bounds + 2)?, self.n(seq, bounds + 3)?);
+        let (su0, su1, tv0, tv1) = (s_knots[m1], s_knots[k1 + 1], t_knots[m2], t_knots[k2 + 1]);
+        if u0 < su0 || u1 > su1 || u1 <= u0 || v0 < tv0 || v1 > tv1 || v1 <= v0 || !(su1 - su0).is_finite() || !(tv1 - tv0).is_finite() {
+            return Err(format!("entity {seq}: invalid B-spline surface parameter rectangle"));
+        }
         let h = |i: usize, j: usize| -> R<[f64; 4]> {
             let idx = j * (k1 + 1) + i;
             let w = self.n(seq, base_w + idx)?;
@@ -1046,7 +1145,28 @@ impl<'a> Tr<'a> {
         let row = |j: usize| -> R<Nurbs> { Ok(Nurbs { deg: m1, knots: s_knots.clone(), pts: (0..=k1).map(|i| h(i, j)).collect::<R<_>>()? }) };
         let col = |i: usize| -> R<Nurbs> { Ok(Nurbs { deg: m2, knots: t_knots.clone(), pts: (0..=k2).map(|j| h(i, j)).collect::<R<_>>()? }) };
         // Counter-clockwise in parameter space: v = v0 forward, u = u1 forward, v = v1 back, u = u0 back.
-        let curves = [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)];
+        let curves = if (u0, u1, v0, v1) == (su0, su1, tv0, tv1) {
+            [(row(0)?, false), (col(k1)?, false), (row(k2)?, true), (col(0)?, true)]
+        } else {
+            // A bilinear carrier is bilinear in homogeneous coordinates.
+            // The four edges of its exact subrectangle need only its four
+            // evaluated corners; re-interpolating Euclidean points would
+            // discard rational weights.
+            if (k1, k2, m1, m2) != (1, 1, 1, 1) || s_knots != [su0, su0, su1, su1] || t_knots != [tv0, tv0, tv1, tv1] {
+                return Err(format!("entity {seq}: restricted natural boundary supported only for bilinear surfaces"));
+            }
+            let a = row(0)?;
+            let b = row(1)?;
+            let point = |u, v| -> R<[f64; 4]> {
+                let lo = a.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let hi = b.eval_h(u).ok_or("B-spline surface boundary cannot be evaluated")?;
+                let t = (v - tv0) / (tv1 - tv0);
+                Ok(std::array::from_fn(|i| (1.0 - t) * lo[i] + t * hi[i]))
+            };
+            let [a, b, c, d] = [point(u0, v0)?, point(u1, v0)?, point(u1, v1)?, point(u0, v1)?];
+            let side = |a, b| Nurbs { deg: 1, knots: vec![0.0, 0.0, 1.0, 1.0], pts: vec![a, b] };
+            [(side(a, b), false), (side(b, c), false), (side(d, c), true), (side(a, d), true)]
+        };
         let mut out = Vec::new();
         for (nb, rev) in curves {
             let (t0, t1) = nb.range();

@@ -3,18 +3,20 @@
 //! Writes are prepared next to the destination, flushed to disk, and renamed in one
 //! operation. A failed write or rename leaves the old destination untouched.
 
-use crate::model::{Graph, Mesh, Tree, Value};
+use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod ports;
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_CONTROLS: usize = 1024;
 pub const HISTORY_LIMIT: usize = 64;
 const MAX_EXPORT_VERTICES: usize = 2_000_000;
 const MAX_EXPORT_TRIANGLES: usize = 2_000_000;
@@ -32,6 +34,13 @@ pub struct Project {
     pub pan: [f32; 2],
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    /// Number nodes shown on the operation panel, in display order.
+    ///
+    /// Stale and non-Number IDs are kept as written: the panel filters them at
+    /// display time so deleting a node never makes an already-saved file
+    /// unsavable. Files without this field load with an empty list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<NodeId>,
 }
 
 fn default_zoom() -> f32 {
@@ -46,10 +55,60 @@ impl Project {
             graph,
             pan: [32.0, 100.0],
             zoom: 1.0,
+            controls: Vec::new(),
         }
     }
 
+    /// Whether this node is already marked for the operation panel.
+    pub fn is_control(&self, id: NodeId) -> bool {
+        self.controls.contains(&id)
+    }
+
+    /// Mark or unmark a node. Duplicate entries are collapsed first.
+    pub fn toggle_control(&mut self, id: NodeId) {
+        self.dedupe_controls();
+        if let Some(index) = self.controls.iter().position(|&control| control == id) {
+            self.controls.remove(index);
+        } else {
+            self.controls.push(id);
+        }
+    }
+
+    /// Move a marked node by `offset` positions, clamped to the visible list.
+    /// Returns whether the order changed. Duplicate entries are collapsed
+    /// before moving so the stored order stays stable and deduplicated.
+    pub fn move_control(&mut self, id: NodeId, offset: isize) -> bool {
+        self.dedupe_controls();
+        let Some(index) = self.controls.iter().position(|&control| control == id) else {
+            return false;
+        };
+        let target = (index as isize + offset).clamp(0, self.controls.len() as isize - 1) as usize;
+        if target == index {
+            return false;
+        }
+        let control = self.controls.remove(index);
+        self.controls.insert(target, control);
+        true
+    }
+
+    /// Remove every mark for this node. Returns whether anything was removed.
+    pub fn remove_control(&mut self, id: NodeId) -> bool {
+        self.dedupe_controls();
+        let before = self.controls.len();
+        self.controls.retain(|&control| control != id);
+        self.controls.len() != before
+    }
+
+    fn dedupe_controls(&mut self) {
+        let mut seen = BTreeSet::new();
+        self.controls.retain(|control| seen.insert(*control));
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_cancel(&|| false)
+    }
+
+    pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
         check_schema_version(self.schema_version)?;
         if self.name.len() > 1024 || self.name.chars().any(|c| c == '\0') {
             return Err("作品名が長すぎるか、使えない文字が含まれています。".into());
@@ -60,7 +119,20 @@ impl Project {
         {
             return Err("キャンバスの位置または拡大率が正しくありません。".into());
         }
-        self.graph.validate()
+        if self.controls.len() > MAX_CONTROLS {
+            return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
+        }
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -83,7 +155,7 @@ fn parse_error(e: serde_json::Error) -> String {
     )
 }
 
-fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_project_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path).map_err(|e| format!("作品を開けませんでした: {e}"))?;
     if !metadata.is_file() {
         return Err("作品には通常のファイルを指定してください。".into());
@@ -122,10 +194,21 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     struct Header {
         schema_version: u32,
     }
-    // Read only the envelope first so future schemas get an explicit version error.
-    let header: Header = serde_json::from_slice(bytes).map_err(parse_error)?;
-    check_schema_version(header.schema_version)?;
-    let mut project: Project = serde_json::from_slice(bytes).map_err(parse_error)?;
+    // Parse the project once on the common path. A future schema that no longer
+    // fits `Project` is still recognized from its lightweight envelope below, so
+    // it keeps the explicit version error instead of a confusing structural one.
+    let mut project: Project = match serde_json::from_slice::<Project>(bytes) {
+        Ok(project) => project,
+        Err(error) => {
+            let header: Header = match serde_json::from_slice::<Header>(bytes) {
+                Ok(header) => header,
+                Err(_) => return Err(parse_error(error)),
+            };
+            check_schema_version(header.schema_version)?;
+            return Err(parse_error(error));
+        }
+    };
+    check_schema_version(project.schema_version)?;
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
     project.validate()?;
     Ok(project)
@@ -153,6 +236,19 @@ impl<W: Write> Write for ProjectWriter<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Encode the same bounded ordinary v1 bytes as manual save, for a caller
+/// that will publish an independent, non-overwriting copy.
+pub fn encode_normal_copy(project: &Project) -> Result<Vec<u8>, String> {
+    project.validate()?;
+    let mut writer = ProjectWriter {
+        inner: Vec::new(),
+        remaining: MAX_PROJECT_BYTES,
+    };
+    serde_json::to_writer_pretty(&mut writer, project).map_err(|e| e.to_string())?;
+    writer.write_all(b"\n").map_err(|e| e.to_string())?;
+    Ok(writer.inner)
 }
 
 pub fn save(path: &Path, project: &Project) -> Result<(), String> {
@@ -197,23 +293,28 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
             decode_project(&previous).map_err(|e| {
                 format!("既存作品を安全にバックアップできません。別名で保存してください: {e}")
             })?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let backup_root = parent.join(".nodes-backups");
-            ensure_backup_directory(&backup_root)?;
-            let directory = backup_root.join(name);
-            ensure_backup_directory(&directory)?;
-            let backup = directory.join("previous.morph");
-            atomic_write(&backup, |file| file.write_all(&previous))
-                .map_err(|e| format!("バックアップに失敗しました: {e}"))?;
+            backup_project_bytes(path, &previous)?;
         }
         Ok(())
     })
+}
+
+/// Retain already-validated source bytes, without re-encoding or normalizing.
+fn backup_project_bytes(path: &Path, previous: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| "保存先のファイル名を指定してください。".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let backup_root = parent.join(".nodes-backups");
+    ensure_backup_directory(&backup_root)?;
+    let directory = backup_root.join(name);
+    ensure_backup_directory(&directory)?;
+    let backup = directory.join("previous.morph");
+    atomic_write(&backup, |file| file.write_all(previous))
+        .map_err(|e| format!("バックアップに失敗しました: {e}"))
 }
 
 /// Do not follow a symlink into an unrelated backup directory.
@@ -489,62 +590,8 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
-/// Call checkpoint immediately before an actual document edit.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-}
-
-impl History {
-    pub fn checkpoint(&mut self, project: &Project) {
-        self.store_checkpoint(Cow::Borrowed(project));
-    }
-
-    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
-    pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
-    }
-
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
-            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
-            self.undo.push(project.into_owned());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, project: &mut Project) -> bool {
-        let Some(previous) = self.undo.pop() else {
-            return false;
-        };
-        self.redo.push(std::mem::replace(project, previous));
-        true
-    }
-
-    pub fn redo(&mut self, project: &mut Project) -> bool {
-        let Some(next) = self.redo.pop() else {
-            return false;
-        };
-        self.undo.push(std::mem::replace(project, next));
-        true
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-}
+mod history;
+pub use history::{History, same_history_document};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {
@@ -630,6 +677,52 @@ pub fn mesh_stats_refs<'a>(trees: impl Iterator<Item = &'a Tree>) -> Result<Expo
     mesh_stats_of(&meshes, skipped, TopologyCoordinates::Model)
 }
 
+/// Validate the original indices and f64 coordinates for an indexed exporter.
+/// A PLY file preserves the source vertices; do not weld them as for print checks.
+pub(crate) fn indexed_mesh_export_counts(bodies: &[Mesh]) -> Result<(usize, usize), String> {
+    let mut vertices = 0_usize;
+    let mut triangles = 0_usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
+    }
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    let mut degenerate = 0;
+    for body in bodies {
+        if body
+            .vertices
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+        {
+            return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
+        }
+        for triangle in &body.triangles {
+            let [Some(&a), Some(&b), Some(&c)] = triangle.map(|i| body.vertices.get(i as usize))
+            else {
+                return Err(
+                    "面が存在しない頂点を参照しています。形状を作り直してください。".into(),
+                );
+            };
+            let normal = cross(sub(b, a), sub(c, a));
+            if dot(normal, normal) <= 1.0e-24 {
+                degenerate += 1;
+            }
+        }
+    }
+    if degenerate > 0 {
+        return Err(degenerate_model_message(degenerate));
+    }
+    Ok((vertices, triangles))
+}
+
 #[derive(Clone, Copy)]
 enum TopologyCoordinates {
     Model,
@@ -649,6 +742,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -656,7 +770,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -740,7 +854,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -770,42 +884,68 @@ fn degenerate_model_message(faces: usize) -> String {
     format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
 }
 
-fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = mesh_stats(trees)?;
-    if report.degenerate_triangles > 0 {
-        return Err(degenerate_model_message(report.degenerate_triangles));
+// The print-export dialog already owns its prepared meshes. Borrow them rather
+// than cloning their vertex and triangle arrays into temporary graph values.
+fn body_refs(bodies: &[Mesh]) -> Result<Vec<&Mesh>, String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
     }
-    Ok(report)
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    Ok(bodies.iter().collect())
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let (all_meshes, skipped) = meshes(trees)?;
+    export_stl_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_stl_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_stl_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_stl_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
     // Use one topology audit at the same coordinate precision as the bytes.
     // Only actual malformed/collapsed source or f32 faces prevent the write:
     // open or non-manifold shells still export with an accurate report.
-    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
         header[..label.len()].copy_from_slice(label);
         file.write_all(&header)?;
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
-        for mesh in &all_meshes {
+        for mesh in all_meshes {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
                 let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
-                for value in n.map(|v| (v / length) as f32) {
-                    file.write_all(&value.to_le_bytes())?;
+                // One complete 50-byte facet per buffered write, including the
+                // zero attribute count. No allocation or per-float writes.
+                let mut record = [0u8; 50];
+                let values = n
+                    .map(|v| (v / length) as f32)
+                    .into_iter()
+                    .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    chunk.copy_from_slice(&value.to_le_bytes());
                 }
-                for point in [a, b, c] {
-                    for value in point {
-                        file.write_all(&(value as f32).to_le_bytes())?;
-                    }
-                }
-                file.write_all(&0u16.to_le_bytes())?;
+                file.write_all(&record)?;
             }
         }
         Ok(())
@@ -814,8 +954,23 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
+    let (all_meshes, skipped) = meshes(trees)?;
+    export_obj_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_obj_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_obj_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_obj_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::Model)?;
+    if report.degenerate_triangles > 0 {
+        return Err(degenerate_model_message(report.degenerate_triangles));
+    }
     atomic_write(path, |file| {
         writeln!(
             file,
@@ -843,6 +998,70 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         Ok(())
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
 }
 
 #[cfg(test)]
