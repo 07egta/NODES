@@ -488,7 +488,7 @@ fn parse_obj_with_budget(
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
                     }
-                    let head = word.split('/').next().unwrap_or("");
+                    let head = word.split_once('/').map_or(word, |(head, _)| head);
                     let index: i64 = head
                         .parse()
                         .map_err(|_| "面の頂点番号が正しくありません。".to_string())?;
@@ -542,19 +542,49 @@ fn parse_obj_with_budget(
     builder.finish()
 }
 
-fn obj_fragment(line: &str) -> (std::str::SplitWhitespace<'_>, bool) {
+fn obj_fragment(line: &str) -> (ObjWords<'_>, bool) {
     // A backslash in a comment is literal, not a continuation.
-    let text = line.split('#').next().unwrap_or("").trim_end();
+    let text = line.split_once('#').map_or(line, |(prefix, _)| prefix);
+    let text = text.trim_end();
     match text.strip_suffix('\\') {
-        Some(prefix) => (prefix.split_whitespace(), true),
-        None => (text.split_whitespace(), false),
+        Some(prefix) => (ObjWords::new(prefix), true),
+        None => (ObjWords::new(text), false),
+    }
+}
+
+// Most numeric records contain only ASCII. Keep the Unicode tokenizer for
+// non-ASCII records and vertical tab (Unicode whitespace, but not Rust's
+// ASCII whitespace). In both cases tokens borrow the original text.
+enum ObjWords<'text> {
+    Ascii(std::str::SplitAsciiWhitespace<'text>),
+    Unicode(std::str::SplitWhitespace<'text>),
+}
+
+impl<'text> ObjWords<'text> {
+    fn new(text: &'text str) -> Self {
+        if text.is_ascii() && !text.as_bytes().contains(&b'\x0b') {
+            Self::Ascii(text.split_ascii_whitespace())
+        } else {
+            Self::Unicode(text.split_whitespace())
+        }
+    }
+}
+
+impl<'text> Iterator for ObjWords<'text> {
+    type Item = &'text str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Ascii(words) => words.next(),
+            Self::Unicode(words) => words.next(),
+        }
     }
 }
 
 /// Stream one logical record without copying or allocating a joined line.
 struct ObjStatement<'text, 'reader> {
     lines: &'reader mut std::iter::Enumerate<std::str::Lines<'text>>,
-    words: std::str::SplitWhitespace<'text>,
+    words: ObjWords<'text>,
     continued: bool,
     line_no: usize,
     cancel: &'reader dyn Fn() -> bool,

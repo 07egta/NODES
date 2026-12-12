@@ -1,0 +1,56 @@
+name: Native 3DM independent fixture audit
+
+on:
+  pull_request:
+    paths:
+      - 'examples/rhino_native_fixture_roundtrip.rs'
+      - 'scripts/audit_3dm_native_fixtures.py'
+      - '.github/workflows/3dm-native-fixture-audit.yml'
+      - 'tests/fixtures/rhino/**'
+      - 'tests/fixtures/opennurbs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AUDIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate SHA
+        run: test "$(git rev-parse HEAD)" = "$AUDIT_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Independent reader and comparator tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rhino-reference"
+          "$RUNNER_TEMP/rhino-reference/bin/python" -m pip install --only-binary=:all: rhino3dm==8.17.0
+          "$RUNNER_TEMP/rhino-reference/bin/python" scripts/audit_3dm_native_fixtures.py --self-test
+      - name: Build candidate probe
+        run: cargo build --locked --example rhino_native_fixture_roundtrip
+      - name: Audit native archives
+        run: |
+          "$RUNNER_TEMP/rhino-reference/bin/python" scripts/audit_3dm_native_fixtures.py --sha "$AUDIT_SHA" --probe target/debug/examples/rhino_native_fixture_roundtrip --output "$RUNNER_TEMP/native-3dm-audit"
+      - name: Publish observed results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-3dm-audit-${{ env.AUDIT_SHA }}
+          path: ${{ runner.temp }}/native-3dm-audit
+          if-no-files-found: warn
+          retention-days: 14

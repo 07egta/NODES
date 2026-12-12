@@ -1,3 +1,4 @@
+pub mod ai_edit_review;
 pub mod ai_plan;
 pub mod ai_session;
 pub mod annotations;

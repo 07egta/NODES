@@ -47,7 +47,7 @@ pub(crate) struct CoordinateIntent {
 #[derive(Default)]
 pub struct GraphCanvas {
     pub selected: BTreeSet<NodeId>,
-    /// How faint wires that do not touch the selection are drawn (display only).
+    /// How wires that do not touch the selection are displayed (display only).
     pub wire_focus: WireFocus,
     pub connecting: Option<NodeId>,
     pub fit_requested: bool,
@@ -233,6 +233,82 @@ pub struct CanvasOutcome {
     pub(crate) coordinates: Option<CoordinateIntent>,
 }
 
+/// Membership is edited from the empty-canvas menu, not by clicking a group
+/// header (which would replace the selection). This also reaches groups that
+/// have no live members and therefore no drawable rectangle.
+fn group_membership_menu(ui: &mut egui::Ui, graph: &mut Graph, selected: &BTreeSet<NodeId>) {
+    if graph.groups.is_empty() {
+        return;
+    }
+    ui.menu_button("グループの所属ノードを編集", |ui| {
+        ui.label("先にノードを選択してから追加・除外できます。");
+        let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
+        let selected: BTreeSet<_> = selected.intersection(&live).copied().collect();
+        let mut action = None;
+        egui::ScrollArea::vertical()
+            .max_height(300.)
+            .show(ui, |ui| {
+                for (index, group) in graph.groups.iter().enumerate() {
+                    let members: BTreeSet<_> = group
+                        .nodes
+                        .iter()
+                        .copied()
+                        .filter(|id| live.contains(id))
+                        .collect();
+                    let name = if group.name.is_empty() {
+                        "グループ"
+                    } else {
+                        group.name.as_str()
+                    };
+                    ui.push_id(index, |ui| {
+                        let short_name: String = name.chars().take(28).collect();
+                        ui.label(format!(
+                            "{}: {}（{} ノード）",
+                            index + 1,
+                            short_name,
+                            members.len()
+                        ))
+                        .on_hover_text(name);
+                        if ui
+                            .add_enabled(
+                                !selected.is_subset(&members),
+                                egui::Button::new("選択ノードを追加"),
+                            )
+                            .clicked()
+                        {
+                            action = Some((index, Some(annotations::MembershipEdit::Add)));
+                        }
+                        if ui
+                            .add_enabled(
+                                !selected.is_disjoint(&members),
+                                egui::Button::new("選択ノードを除外"),
+                            )
+                            .on_hover_text("最後のノードを除外するとグループだけ解除されます。")
+                            .clicked()
+                        {
+                            action = Some((index, Some(annotations::MembershipEdit::Remove)));
+                        }
+                        if members.is_empty() && ui.button("空グループを削除").clicked() {
+                            action = Some((index, None));
+                        }
+                        ui.separator();
+                    });
+                }
+            });
+        if let Some((index, edit)) = action {
+            match edit {
+                Some(edit) => {
+                    annotations::edit_group_members(graph, index, &selected, edit);
+                }
+                None => {
+                    annotations::delete_empty_group(graph, index);
+                }
+            }
+            ui.close();
+        }
+    });
+}
+
 /// Screen rectangle of a group: the union of its live members plus a label band.
 fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect) -> Option<Rect> {
     let mut bounds = Rect::NOTHING;
@@ -317,6 +393,15 @@ fn node_size(node: &Node) -> Vec2 {
     } else {
         egui::vec2(WIDTH, height(node))
     }
+}
+
+/// A clipped text label cannot contribute pixels outside its existing clip.
+/// Leave widget registration and the card overscan unchanged.
+fn clipped_card_painter(painter: &egui::Painter, bounds: Rect) -> Option<egui::Painter> {
+    painter
+        .clip_rect()
+        .intersects(bounds)
+        .then(|| painter.with_clip_rect(bounds))
 }
 
 fn parameter_number(
@@ -1434,6 +1519,7 @@ impl GraphCanvas {
                 out.group = true;
                 ui.close();
             }
+            group_membership_menu(ui, &mut p.graph, &self.selected);
             if ui.button("ノード辞典  F1").clicked() {
                 out.help_index = true;
                 ui.close();
@@ -1543,7 +1629,9 @@ impl GraphCanvas {
                     display_key.push_str(nodes::data_tree::WIRE_PREFIX);
                     display_key.push_str(key);
                     let display = n.params.get(display_key.as_str()).copied().unwrap_or(0.);
-                    if display == 2. && !selected {
+                    // Visibility also gates the existing hover/midpoint targets.
+                    // Fanout was already counted above; hidden wires remain connected.
+                    if !self.wire_focus.shows_wire(display, any_selected, selected) {
                         continue;
                     }
                     let color = if theme::is_melt() {
@@ -1953,8 +2041,8 @@ impl GraphCanvas {
             }
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
-            if !overview {
-                painter.with_clip_rect(nr).text(
+            if !overview && let Some(text_painter) = clipped_card_painter(&painter, nr) {
+                text_painter.text(
                     pos + egui::vec2(31., 19.) * p.zoom,
                     Align2::LEFT_CENTER,
                     ui_polish::one_line(&n.name, 10),
@@ -2476,45 +2564,50 @@ impl GraphCanvas {
                     ui.label(theme::small("右クリックでプローブを固定"));
                 }
             });
-            let text = if stale {
-                "更新中".to_owned()
-            } else if n.off {
-                "無効 · 出力なし".into()
-            } else if blocked_by_failure {
-                "上流のエラー".into()
-            } else if let Some(message) = error {
-                format!("! {}", short(message, 15))
-            } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
-                format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
-            } else {
-                "入力待ち".into()
-            };
             let footer_split = nr.left() + 112. * p.zoom;
             let status_rect =
                 Rect::from_min_max(nr.left_top(), egui::pos2(footer_split, nr.bottom()));
-            painter.with_clip_rect(status_rect).text(
-                nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
-                Align2::LEFT_CENTER,
-                text,
-                FontId::proportional(10. * p.zoom),
-                if root_error {
-                    theme::error()
+            if let Some(text_painter) = clipped_card_painter(&painter, status_rect) {
+                // item_count traverses all branches. Do not format a status that
+                // is guaranteed to be clipped, even for large evaluated trees.
+                let text = if stale {
+                    "更新中".to_owned()
+                } else if n.off {
+                    "無効 · 出力なし".into()
+                } else if blocked_by_failure {
+                    "上流のエラー".into()
+                } else if let Some(message) = error {
+                    format!("! {}", short(message, 15))
+                } else if let Some(Ok(tree)) = evaluation.and_then(|e| e.outputs.get(&n.id)) {
+                    format!("{} 枝 / {} 個", tree.branches.len(), tree.item_count())
                 } else {
-                    theme::muted()
-                },
+                    "入力待ち".into()
+                };
+                text_painter.text(
+                    nr.left_bottom() + egui::vec2(13., -13.) * p.zoom,
+                    Align2::LEFT_CENTER,
+                    text,
+                    FontId::proportional(10. * p.zoom),
+                    if root_error {
+                        theme::error()
+                    } else {
+                        theme::muted()
+                    },
+                );
+            }
+            let output_rect = Rect::from_min_max(
+                egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
+                nr.right_bottom(),
             );
-            painter
-                .with_clip_rect(Rect::from_min_max(
-                    egui::pos2(footer_split, nr.bottom() - 26. * p.zoom),
-                    nr.right_bottom(),
-                ))
-                .text(
+            if let Some(text_painter) = clipped_card_painter(&painter, output_rect) {
+                text_painter.text(
                     op - egui::vec2(14., 0.) * p.zoom,
                     Align2::RIGHT_CENTER,
                     n.kind.spec().output.label(),
                     FontId::proportional(10. * p.zoom),
                     out_col,
                 );
+            }
             if let Some(message) = error {
                 ui.interact(
                     Rect::from_min_max(
@@ -2900,9 +2993,7 @@ impl GraphCanvas {
             lr.context_menu(|ui| {
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
-                    if ui.text_edit_singleline(&mut g.name).changed()
-                        && g.name.len() > MAX_GROUP_NAME_BYTES
-                    {
+                    if ui.text_edit_singleline(&mut g.name).changed() {
                         g.name = annotations::truncate_bytes(&g.name, MAX_GROUP_NAME_BYTES);
                     }
                     ui.horizontal(|ui| {
@@ -2927,6 +3018,9 @@ impl GraphCanvas {
                         }
                     });
                 }
+                ui.label(theme::small(
+                    "所属ノードの編集はキャンバス空白の右クリックから",
+                ));
                 if ui.button("グループを解除（ノードは残す）").clicked() {
                     remove = Some(gi);
                     ui.close();
@@ -3533,6 +3627,8 @@ pub enum WireFocus {
     Faint,
     /// The rest are drawn very faintly.
     Fainter,
+    /// Hide unrelated wires until the selection is cleared.
+    SelectedOnly,
 }
 
 impl WireFocus {
@@ -3542,6 +3638,7 @@ impl WireFocus {
             "off" => Some(Self::Off),
             "faint" => Some(Self::Faint),
             "fainter" => Some(Self::Fainter),
+            "selected_only" => Some(Self::SelectedOnly),
             _ => None,
         }
     }
@@ -3551,7 +3648,14 @@ impl WireFocus {
             Self::Off => "off",
             Self::Faint => "faint",
             Self::Fainter => "fainter",
+            Self::SelectedOnly => "selected_only",
         }
+    }
+
+    /// A selected endpoint reveals even a per-input hidden wire. Without a
+    /// selection, the individual input's display preference still applies.
+    fn shows_wire(self, display: f64, any_selected: bool, related: bool) -> bool {
+        related || (display != 2. && (!any_selected || self != Self::SelectedOnly))
     }
 
     /// Multiplier on the alpha of a wire that does not touch the selection.
@@ -3560,6 +3664,7 @@ impl WireFocus {
             Self::Off => 1.,
             Self::Faint => 0.35,
             Self::Fainter => 0.12,
+            Self::SelectedOnly => 0.,
         }
     }
 }
@@ -3635,6 +3740,39 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
             stroke,
         ),
     ));
+}
+
+#[cfg(test)]
+#[path = "canvas_clipped_text_tests.rs"]
+mod clipped_text_tests;
+
+#[cfg(test)]
+#[test]
+fn clipped_card_text_keeps_original_clip_for_partial_cards() {
+    let ctx = egui::Context::default();
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 300.))),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let clip = Rect::from_min_max(egui::pos2(100., 100.), egui::pos2(200., 200.));
+                let painter = ui.painter().with_clip_rect(clip);
+                let partial = Rect::from_min_max(egui::pos2(180., 120.), egui::pos2(230., 150.));
+                let outside = partial.translate(egui::vec2(100., 0.));
+                assert!(clipped_card_painter(&painter, outside).is_none());
+                assert_eq!(
+                    clipped_card_painter(&painter, partial).unwrap().clip_rect(),
+                    painter.with_clip_rect(partial).clip_rect()
+                );
+                assert_eq!(
+                    clipped_card_painter(&painter, clip).unwrap().clip_rect(),
+                    clip
+                );
+            });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -3846,9 +3984,155 @@ mod premium_tests {
         assert_eq!(WireFocus::default(), WireFocus::Faint);
         assert_eq!(WireFocus::parse(" fainter "), Some(WireFocus::Fainter));
         assert_eq!(WireFocus::parse("loud"), None);
-        for mode in [WireFocus::Off, WireFocus::Faint, WireFocus::Fainter] {
+        for mode in [
+            WireFocus::Off,
+            WireFocus::Faint,
+            WireFocus::Fainter,
+            WireFocus::SelectedOnly,
+        ] {
             assert_eq!(WireFocus::parse(mode.setting()), Some(mode));
         }
+    }
+
+    #[test]
+    fn selected_only_wire_focus_preserves_connections_and_evaluation() {
+        use nodes::model::Value;
+
+        fn has_wire(shape: &Shape, a: Pos2, b: Pos2) -> bool {
+            match shape {
+                Shape::CubicBezier(curve) => curve.points[0] == a && curve.points[3] == b,
+                Shape::Vec(shapes) => shapes.iter().any(|shape| has_wire(shape, a, b)),
+                _ => false,
+            }
+        }
+
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let b = graph.add(NodeKind::Add, [330., 40.]).unwrap();
+        let c = graph.add(NodeKind::Add, [630., 40.]).unwrap();
+        let d = graph.add(NodeKind::Number, [30., 300.]).unwrap();
+        let e = graph.add(NodeKind::Add, [330., 300.]).unwrap();
+        for (id, key, value) in [
+            (a, "value", 3.),
+            (b, "b", 4.),
+            (c, "b", 5.),
+            (d, "value", 11.),
+            (e, "b", 2.),
+        ] {
+            graph.node_mut(id).unwrap().params.insert(key.into(), value);
+        }
+        for (from, to) in [(a, b), (b, c), (d, e)] {
+            graph.connect(from, to, "a").unwrap();
+        }
+        let all_visible = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+
+        // The existing per-input hidden and faint preferences are independent
+        // of the global focus setting and must never remove an input value.
+        let key = format!("{}a", nodes::data_tree::WIRE_PREFIX);
+        graph.node_mut(c).unwrap().params.insert(key.clone(), 2.);
+        graph.node_mut(e).unwrap().params.insert(key, 1.);
+        let mut evaluator = nodes::engine::Evaluator::default();
+        let baseline = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(baseline.outputs, all_visible.outputs);
+        for (id, expected) in [(b, 7.), (c, 12.), (e, 13.)] {
+            let tree = baseline.outputs[&id].as_ref().unwrap();
+            assert_eq!(tree.item_count(), 1);
+            assert_eq!(
+                tree.branches.values().flatten().next(),
+                Some(&Value::Number(expected))
+            );
+        }
+
+        let mut project = Project::new("wire focus fixture", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let before = serde_json::to_vec(&project).unwrap();
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        for (mode, selection, expected) in [
+            (WireFocus::Off, vec![], [true, false, true]),
+            (WireFocus::Faint, vec![b], [true, true, true]),
+            (WireFocus::Fainter, vec![b], [true, true, true]),
+            (WireFocus::SelectedOnly, vec![b], [true, true, false]),
+            (WireFocus::SelectedOnly, vec![a], [true, false, false]),
+            (WireFocus::SelectedOnly, vec![e], [false, false, true]),
+            (WireFocus::SelectedOnly, vec![a, e], [true, false, true]),
+            (WireFocus::SelectedOnly, vec![c], [false, true, false]),
+            (WireFocus::SelectedOnly, vec![], [true, false, true]),
+            (WireFocus::Off, vec![b], [true, true, true]),
+        ] {
+            canvas.wire_focus = WireFocus::parse(mode.setting()).unwrap();
+            canvas.selected = selection.into_iter().collect();
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000., 650.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let outcome = canvas.show(ui, &mut project, Some(&baseline), false);
+                        assert!(outcome.error.is_none());
+                    });
+                },
+            );
+            let rect = canvas.last_rect.unwrap();
+            for ((from, to), visible) in [(a, b), (b, c), (d, e)].into_iter().zip(expected) {
+                let start = output_pos(
+                    project.graph.node(from).unwrap(),
+                    rect,
+                    project.pan,
+                    project.zoom,
+                );
+                let end = input_pos(
+                    project.graph.node(to).unwrap(),
+                    0,
+                    rect,
+                    project.pan,
+                    project.zoom,
+                );
+                assert_eq!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| has_wire(&shape.shape, start, end)),
+                    visible,
+                    "{mode:?}: {from} -> {to}, selection {:?}",
+                    canvas.selected
+                );
+            }
+            assert_eq!(serde_json::to_vec(&project).unwrap(), before);
+            let result = evaluator.evaluate(&project.graph, &|| false);
+            assert_eq!(result.outputs, baseline.outputs);
+            assert_eq!(result.computed, 0, "focus must not invalidate evaluation");
+        }
+
+        // A click on an unrelated, hidden midpoint must not insert a reroute.
+        // It is empty canvas until selection is cleared and the wire reappears.
+        canvas.wire_focus = WireFocus::SelectedOnly;
+        canvas.select_only(b);
+        wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        let rect = canvas.last_rect.unwrap();
+        let start = output_pos(
+            project.graph.node(d).unwrap(),
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        let end = input_pos(
+            project.graph.node(e).unwrap(),
+            0,
+            rect,
+            project.pan,
+            project.zoom,
+        );
+        wire_click(
+            |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+            start.lerp(end, 0.5),
+            egui::PointerButton::Primary,
+            false,
+        );
+        assert!(canvas.probe_source.is_none());
+        assert_eq!(serde_json::to_vec(&project).unwrap(), before);
     }
 
     #[test]

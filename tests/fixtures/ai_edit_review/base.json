@@ -1,0 +1,20 @@
+{
+  "api_version": 1,
+  "edits": [
+    {"op":"add","alias":"left","kind":"number","position":[0,0]},
+    {"op":"set","node":"left","input":"value","value":2},
+    {"op":"add","alias":"right","kind":"number","position":[0,100]},
+    {"op":"set","node":"right","input":"value","value":3},
+    {"op":"add","alias":"sum","kind":"add","position":[200,0]},
+    {"op":"connect","from":"left","to":"sum","input":"a"},
+    {"op":"connect","from":"right","to":"sum","input":"b"},
+    {"op":"add","alias":"obsolete","kind":"number","position":[0,200]},
+    {"op":"set","node":"obsolete","input":"value","value":11},
+    {"op":"add","alias":"tail","kind":"add","position":[400,0]},
+    {"op":"connect","from":"sum","to":"tail","input":"a"},
+    {"op":"connect","from":"obsolete","to":"tail","input":"b"},
+    {"op":"add","alias":"retired","kind":"add","position":[200,200]},
+    {"op":"connect","from":"obsolete","to":"retired","input":"a"},
+    {"op":"connect","from":"right","to":"retired","input":"b"}
+  ]
+}
