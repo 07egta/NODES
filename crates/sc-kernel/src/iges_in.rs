@@ -644,21 +644,72 @@ impl<'a> Tr<'a> {
         Ok(out)
     }
 
+    fn line_segment(&mut self, a: V3, b: V3) -> R<Option<Seg>> {
+        let delta = sub(b, a);
+        let len = norm(delta);
+        if !(len > 0.0) {
+            return Ok(None);
+        }
+        let (pa, d) = (self.o.point(a), unit(delta).ok_or("zero-length line")?);
+        let dd = self.o.dir(d);
+        let v = self.o.add(format!("VECTOR('',#{dd},{})", r(len)));
+        let c = self.o.add(format!("LINE('',#{pa},#{v})"));
+        Ok(Some(Seg::along(c, |t| add(a, mul(delta, t)))))
+    }
+
+    /// Model-space IGES linear paths: form 11 uses a shared Z, form 12 XYZ tuples.
+    fn linear_path(&mut self, seq: i64, form: i64, x: &Xf) -> R<Vec<Seg>> {
+        let (stride, start, z) = match (form, self.i(seq, 1)?) {
+            (11, 1) => (2, 4, self.n(seq, 3)? * self.f.unit),
+            (12, 2) => (3, 3, 0.0),
+            _ => return Err(format!("entity {seq}: invalid linear path interpretation")),
+        };
+        let n = usize::try_from(self.i(seq, 2)?)
+            .ok()
+            .filter(|n| (2..=MAX_LIST).contains(n))
+            .ok_or_else(|| format!("entity {seq}: invalid linear path point count"))?;
+        if self.p(seq)?.len() < start + stride * n {
+            return Err(format!("entity {seq}: truncated linear path"));
+        }
+        // Charge the attempted segments, including coincident pairs and a
+        // partially decoded path, against the shared document work budget.
+        self.curve_work = self.curve_work.saturating_add(n - 1);
+        if self.curve_work > MAX_CURVE_WORK {
+            return Err("a curve has too many segments".into());
+        }
+        let point = |this: &Self, n: usize| -> R<V3> {
+            let i = start + stride * n;
+            let p = if stride == 2 { [this.n(seq, i)? * this.f.unit, this.n(seq, i + 1)? * this.f.unit, z] } else { this.pt(seq, i)? };
+            Ok(x.point(p))
+        };
+        let mut a = point(self, 0)?;
+        let mut segments = Vec::new();
+        let watch = crate::watch::current();
+        for i in 1..n {
+            if i % 4096 == 0 && watch.as_ref().is_some_and(|w| w.cancelled()) {
+                return Err("IGES import cancelled".into());
+            }
+            let b = point(self, i)?;
+            if let Some(seg) = self.line_segment(a, b)? {
+                segments.push(seg);
+            }
+            a = b;
+        }
+        // The outer curve wrapper counts these emitted segments itself.
+        // Only the work not represented by an emitted segment stays charged here.
+        self.curve_work -= segments.len();
+        Ok(segments)
+    }
+
     fn curve_parts(&mut self, seq: i64, xf: &Xf, depth: usize) -> R<Vec<Seg>> {
         let de = self.de(seq)?;
         let x = xf.then(&self.own_xf(seq, 0)?);
         match de.typ {
             110 => {
                 let (a, b) = (x.point(self.pt(seq, 1)?), x.point(self.pt(seq, 4)?));
-                if !(norm(sub(b, a)) > 0.0) {
-                    return Ok(Vec::new());
-                }
-                let (pa, d) = (self.o.point(a), unit(sub(b, a)).ok_or("zero-length line")?);
-                let dd = self.o.dir(d);
-                let v = self.o.add(format!("VECTOR('',#{dd},{})", r(norm(sub(b, a)))));
-                let c = self.o.add(format!("LINE('',#{pa},#{v})"));
-                Ok(vec![Seg::along(c, |t| add(a, mul(sub(b, a), t)))])
+                Ok(self.line_segment(a, b)?.into_iter().collect())
             }
+            106 if matches!(de.form, 11 | 12) => self.linear_path(seq, de.form, &x),
             100 => {
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
@@ -1042,14 +1093,18 @@ impl<'a> Tr<'a> {
                     return self.revolved_arc(generatrix, &x, a, d);
                 }
                 let segs = self.curve(generatrix, &x, 1)?;
-                let [seg] = segs.as_slice() else { return Err(format!("entity {seq}: composite generatrix is not read")) };
+                let [seg] = segs.as_slice() else {
+                    return Err(format!("entity {seq}: composite generatrix is not read"));
+                };
                 let (pa, dd) = (self.o.point(a), self.o.dir(d));
                 let a1 = self.o.add(format!("AXIS1_PLACEMENT('',#{pa},#{dd})"));
                 Ok(self.o.add(format!("SURFACE_OF_REVOLUTION('',#{},#{a1})", seg.curve)))
             }
             122 => {
                 let segs = self.curve(self.i(seq, 1)?, &x, 1)?;
-                let [seg] = segs.as_slice() else { return Err(format!("entity {seq}: composite directrix is not read")) };
+                let [seg] = segs.as_slice() else {
+                    return Err(format!("entity {seq}: composite directrix is not read"));
+                };
                 let end = x.point(self.pt(seq, 2)?);
                 let v = sub(end, seg.a);
                 let d = unit(v).ok_or("zero-length extrusion")?;
@@ -1175,7 +1230,9 @@ impl<'a> Tr<'a> {
         for (nb, rev) in curves {
             let (t0, t1) = nb.range();
             let ev = |t: f64| nb.eval(t0 + (t1 - t0) * t);
-            let (Some(a), Some(b), Some(mid)) = (ev(0.0), ev(1.0), ev(0.5)) else { return Err("boundary cannot be evaluated".into()) };
+            let (Some(a), Some(b), Some(mid)) = (ev(0.0), ev(1.0), ev(0.5)) else {
+                return Err("boundary cannot be evaluated".into());
+            };
             if norm(sub(a, b)) <= self.tol && norm(sub(a, mid)) <= self.tol {
                 continue; // a pole
             }
@@ -1255,7 +1312,9 @@ impl Sewer {
         let close = |x: V3, y: V3| norm(sub(x, y)) <= self.tol * 10.0 + 1e-9;
         if let Some(list) = self.by_ends.get(&key) {
             for &e in list {
-                let Some(ed) = self.edges.get(e) else { continue };
+                let Some(ed) = self.edges.get(e) else {
+                    continue;
+                };
                 if !close(ed.mid, s.mid) {
                     continue;
                 }
@@ -1376,7 +1435,9 @@ fn write_shell(o: &mut Out, sw: &Sewer, faces: &[FaceB], styles: &mut Vec<(u64, 
                 let id = match eids.get(&e) {
                     Some(id) => *id,
                     None => {
-                        let (Some(a), Some(b)) = (vertex(o, ed.v[0]), vertex(o, ed.v[1])) else { continue };
+                        let (Some(a), Some(b)) = (vertex(o, ed.v[0]), vertex(o, ed.v[1])) else {
+                            continue;
+                        };
                         let id = o.add(format!("EDGE_CURVE('',#{a},#{b},#{},{})", ed.curve, if ed.rev { ".F." } else { ".T." }));
                         eids.insert(e, id);
                         id
@@ -1637,7 +1698,9 @@ fn close_gaps(t: &mut Tr, faces: &mut [Draft], tol: f64) {
     };
     for l in faces.iter().flat_map(|f| f.loops.iter()) {
         for (i, prev) in l.iter().enumerate() {
-            let Some(next) = l.get((i + 1) % l.len()) else { continue };
+            let Some(next) = l.get((i + 1) % l.len()) else {
+                continue;
+            };
             let gap = norm(sub(next.a, prev.b));
             if gap <= tol || gap > MAX_TRIM_GAP || gap > MAX_TRIM_GAP_SHARE * length(prev).min(length(next)) {
                 continue;
@@ -1941,7 +2004,9 @@ fn brep_edge(t: &mut Tr, sw: &mut Sewer, list: i64, ndx: i64, xf: &Xf) -> R<(usi
     let a = vertex(t, t.i(list, base + 1)?, t.i(list, base + 2)?)?;
     let b = vertex(t, t.i(list, base + 3)?, t.i(list, base + 4)?)?;
     let segs = t.curve(curve, xf, 0)?;
-    let [s] = segs.as_slice() else { return Err("composite edge curves are not read".into()) };
+    let [s] = segs.as_slice() else {
+        return Err("composite edge curves are not read".into());
+    };
     // The edge runs from its start vertex to its end vertex; the curve may run the other way.
     let along = norm(sub(s.a, a)) + norm(sub(s.b, b)) <= norm(sub(s.a, b)) + norm(sub(s.b, a));
     let mut s = if along { *s } else { s.reversed() };
