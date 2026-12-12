@@ -8,7 +8,7 @@ use nodes::multi_port::{
     PRIMARY_PORT, PortProject, PortRef, Wire, X_PORT, Y_PORT, Z_PORT, declared_outputs,
     is_copyable_xyz_source,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
     Arc,
@@ -24,13 +24,16 @@ const SHOWN_LIMIT: usize = 256;
 const PORTABLE_COPY_FILENAME_BYTES: usize = 255;
 const AXES: [(u32, &str); 3] = [(X_PORT, "X"), (Y_PORT, "Y"), (Z_PORT, "Z")];
 
-fn source_caption(point_sources: &HashSet<NodeId>, endpoint: PortRef) -> String {
-    if point_sources.contains(&endpoint.node)
-        && let Some((_, axis)) = AXES.iter().find(|(id, _)| *id == endpoint.port)
-    {
-        return format!("#{} 出力 {axis}", endpoint.node);
-    }
+fn source_caption(source_kinds: &HashMap<NodeId, NodeKind>, endpoint: PortRef) -> String {
     // Port IDs are scoped to a kind; Dispatch A (port 1) is not Point X.
+    if let Some(&kind) = source_kinds.get(&endpoint.node)
+        && let Some(output) = declared_outputs(kind)
+            .into_iter()
+            .find(|output| output.id == endpoint.port)
+    {
+        return format!("#{} 出力 {}", endpoint.node, output.label);
+    }
+    // Preserve the numeric identity when no declaration can be resolved.
     format!("#{} 出力ポート {}", endpoint.node, endpoint.port)
 }
 
@@ -687,15 +690,14 @@ impl eframe::App for Editor {
         {
             self.pending = None;
         }
-        let point_sources: HashSet<_> = self
+        let source_kinds: HashMap<_, _> = self
             .session
             .document()
             .project
             .graph
             .nodes
             .iter()
-            .filter(|node| is_copyable_xyz_source(node.kind))
-            .map(|node| node.id)
+            .map(|node| (node.id, node.kind))
             .collect();
         egui::CentralPanel::default().show(ctx, |ui| {
             let filter_changed = ui.horizontal_wrapped(|ui| {
@@ -714,7 +716,7 @@ impl eframe::App for Editor {
                     self.pending = None;
                 }
                 if let Some((selected, _)) = self.pending.as_ref() {
-                    ui.label(format!("選択中: {}", source_caption(&point_sources, *selected)));
+                    ui.label(format!("選択中: {}", source_caption(&source_kinds, *selected)));
                 }
             });
             if ui.available_width() < 580. {
@@ -832,7 +834,7 @@ impl eframe::App for Editor {
                             }
 
                             if let Some(source) = self.input_source(id, key) {
-                                ui.label(format!("← {}", source_caption(&point_sources, source)));
+                                ui.label(format!("← {}", source_caption(&source_kinds, source)));
                                 let remove = ui.push_id(("disconnect", id, key), |ui|
                                     ui.add_enabled(self.pending.is_none(), egui::Button::new(format!("#{id} 入力 {name} の配線を外す")))
                                 ).inner;
@@ -1573,12 +1575,21 @@ mod tests {
             let _ = paint(&mut editor, vec![]);
             let f = paint(&mut editor, vec![]);
             let z_caption = format!("← #{point} 出力 Z");
-            for expected in [z_caption.clone(), format!("← #{dispatch} 出力ポート 1")] {
+            for expected in [z_caption.clone(), format!("← #{dispatch} 出力 A")] {
                 assert!(visible(&f, &expected).is_some(), "{w}×{h}: {expected}");
             }
             assert!(visible(&f, &format!("← #{dispatch} 出力 X")).is_none());
             assert!(visible(&f, &format!("← #{point} / 3")).is_none());
-            let at = visible(&f, &format!("#{point} 出力 Z")).unwrap();
+            let axes =
+                ["X", "Y", "Z"].map(|axis| visible(&f, &format!("#{point} 出力 {axis}")).unwrap());
+            for pair in axes.windows(2) {
+                assert!(
+                    pair[0].y + 1. < pair[1].y
+                        || ((pair[0].y - pair[1].y).abs() <= 1. && pair[0].x < pair[1].x),
+                    "{w}×{h}: XYZ display order {axes:?}"
+                );
+            }
+            let at = axes[2];
             let pointer = |pressed| egui::Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
@@ -1594,7 +1605,7 @@ mod tests {
             assert!(visible(&f, &format!("選択中: #{point} 出力 Z")).is_some());
             assert!(visible(&f, &z_caption).is_some());
             assert!(editor.pending.is_some() && !editor.session.can_undo());
-            let ordinary = format!("← #{number} 出力ポート 0");
+            let ordinary = format!("← #{number} 出力 Result");
             if visible(&f, &ordinary).is_none() {
                 let _ = paint(
                     &mut editor,
@@ -1619,6 +1630,110 @@ mod tests {
             }
             assert_eq!(editor.session.encoded(), before);
         }
+    }
+
+    #[test]
+    fn output_display_order_and_exact_target_rows_match_declarations() {
+        use nodes::multi_port::{DISPATCH_A_PORT, DISPATCH_B_PORT};
+
+        for kind in [NodeKind::Point, NodeKind::ConstructVector] {
+            let mut graph = Graph::default();
+            let xyz = graph.add(kind, [0.; 2]).unwrap();
+            let dispatch = graph.add(NodeKind::SetDispatch, [0.; 2]).unwrap();
+            let first = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+            let second = graph.add(NodeKind::Add, [0.; 2]).unwrap();
+            let mut document =
+                PortProject::from_legacy(Project::new("display fixture", graph)).unwrap();
+            let routes = [
+                (xyz, Y_PORT, first, "a", "A", "Y"),
+                (xyz, X_PORT, first, "b", "B", "X"),
+                (dispatch, DISPATCH_B_PORT, second, "a", "A", "B"),
+                (dispatch, DISPATCH_A_PORT, second, "b", "B", "A"),
+            ];
+            // Connect in reverse declaration order, with the same local IDs
+            // used by two different kinds. Leave Z visible but unwired.
+            for (node, port, to, key, _, _) in routes {
+                document.connect(PortRef { node, port }, to, key).unwrap();
+            }
+            let before = document.encode().unwrap();
+            let mut editor = Editor {
+                source: PathBuf::from("unwritten.morph"),
+                session: PortSession::open_tagged(&before).unwrap(),
+                pending: None,
+                filename: String::new(),
+                copy_ime: CopyIme::default(),
+                node_filter: NodeFilter::default(),
+                notice: String::new(),
+                last_copy: None,
+                close: CloseState::default(),
+            };
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Dark);
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut paint = |editor: &mut Editor| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1000., 900.),
+                        )),
+                        ..Default::default()
+                    },
+                    |c| eframe::App::update(editor, c, &mut frame),
+                )
+            };
+            let _ = paint(&mut editor);
+            let f = paint(&mut editor);
+            let visible = |label: &str| {
+                f.shapes
+                    .iter()
+                    .find_map(|s| find(&s.shape, label).filter(|pos| s.clip_rect.contains(*pos)))
+            };
+            let declared = declared_outputs(kind);
+            assert_eq!(
+                declared.iter().map(|p| p.label).collect::<Vec<_>>(),
+                ["Result", "X", "Y", "Z"]
+            );
+            let axes = ["X", "Y", "Z"].map(|axis| visible(&format!("#{xyz} 出力 {axis}")).unwrap());
+            for pair in axes.windows(2) {
+                assert!((pair[0].y - pair[1].y).abs() <= 1.);
+                assert!(pair[0].x < pair[1].x);
+            }
+            for (node, port, to, key, input_label, output_label) in routes {
+                let declared_kind = if node == xyz {
+                    kind
+                } else {
+                    NodeKind::SetDispatch
+                };
+                assert_eq!(
+                    declared_outputs(declared_kind)
+                        .into_iter()
+                        .find(|p| p.id == port)
+                        .unwrap()
+                        .label,
+                    output_label
+                );
+                let input = visible(&format!("#{to} 入力 {input_label}")).unwrap();
+                let caption = visible(&format!("← #{node} 出力 {output_label}")).unwrap();
+                assert!(caption.x > input.x, "caption must follow its own input");
+                assert!((caption.y - input.y).abs() < 12., "caption on wrong row");
+                assert_eq!(editor.input_source(to, key), Some(PortRef { node, port }));
+            }
+            assert!(visible(&format!("← #{xyz} 出力 Z")).is_none());
+            assert!(visible(&format!("← #{dispatch} 出力 X")).is_none());
+            assert!(visible(&format!("← #{dispatch} 出力 Y")).is_none());
+            // The experimental editor does not offer Dispatch A/B as
+            // editable output buttons. Captions are not new editing support.
+            assert!(visible(&format!("#{dispatch} 出力 A")).is_none());
+            assert!(visible(&format!("#{dispatch} 出力 B")).is_none());
+            assert_eq!(editor.session.encoded(), before);
+            assert!(!editor.session.can_undo());
+            assert!(editor.pending.is_none());
+        }
+        assert_eq!(
+            source_caption(&HashMap::new(), PortRef { node: 42, port: 1 }),
+            "#42 出力ポート 1"
+        );
     }
 
     #[test]

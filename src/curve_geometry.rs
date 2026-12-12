@@ -10,6 +10,7 @@ use std::{
 mod certified_quadratic_length;
 mod evaluation;
 mod high_order;
+mod scalar_quadratic_length;
 pub use high_order::{KnotSide, MAX_CURVE_DERIVATIVE};
 
 pub type Point3 = [f64; 3];
@@ -721,8 +722,7 @@ impl CurveGeometry {
             || !turns.is_finite()
             || turns.abs() > 100.
             || !radial_change.is_finite()
-            || radial_change < -1.
-            || radial_change > 100.
+            || !(-1. ..=100.).contains(&radial_change)
         {
             return Err("らせんのパラメータが無効です。".into());
         }
@@ -1369,6 +1369,10 @@ impl CurveGeometry {
 
     /// Scalar only; parameter lookup and curve division retain their tables.
     pub fn length_value(&self, cancel: &dyn Fn() -> bool) -> R<f64> {
+        if let Some(length) = scalar_quadratic_length::try_length(self) {
+            stopped(cancel)?;
+            return Ok(length);
+        }
         let previous = self.length_table(cancel).map(|table| table.total());
         stopped(cancel)?;
         // Preserve stronger contradictions and the pre-existing short-clock floor.
@@ -1791,17 +1795,34 @@ impl CurveGeometry {
             return self.closest_linear_parameter(curve, p, cancel);
         }
         let mut ts = self.breaks();
+        // Keep all legacy samples. A short knot span may contain no interior
+        // uniform sample at all, even when its spatial extent is large.
+        // Add a degree-dependent local grid only to undersampled NURBS spans.
+        if let Some(curve) = self.as_nurbs() {
+            let subdivisions = 2 * curve.degree();
+            let mut extra = Vec::new();
+            for span in ts.windows(2) {
+                let [lo, hi] = [span[0], span[1]];
+                let width = hi - lo;
+                if width < subdivisions as f64 / 128. {
+                    for i in 1..subdivisions {
+                        let t = lo + width * (i as f64 / subdivisions as f64);
+                        if lo < t && t < hi {
+                            extra.push(t);
+                        }
+                    }
+                }
+            }
+            ts.extend(extra);
+        }
         ts.extend((0..=128).map(|i| i as f64 / 128.));
         ts.sort_by(f64::total_cmp);
         ts.dedup();
-        let dist = |t| -> R<f64> { Ok(norm(sub(self.point(t)?, p))) };
-        let ds = ts
-            .iter()
-            .map(|&t| {
-                stopped(cancel)?;
-                dist(t)
-            })
-            .collect::<R<Vec<_>>>()?;
+        let dist = |t| -> R<f64> {
+            stopped(cancel)?;
+            Ok(norm(sub(self.point(t)?, p)))
+        };
+        let ds = ts.iter().map(|&t| dist(t)).collect::<R<Vec<_>>>()?;
         let mut best = (ts[0], ds[0]);
         for (i, &d) in ds.iter().enumerate() {
             if d < best.1 {
@@ -1812,27 +1833,54 @@ impl CurveGeometry {
             if d > ds[left] || d > ds[right] || d == ds[left] && d == ds[right] {
                 continue;
             }
-            // The endpoint can be the best sample even when the true minimum
-            // lies just inside the first/last sample interval. Refine that
-            // one-sided bracket while retaining the exact endpoint candidate.
+            // Keep every sampled candidate, including the endpoints. Refine
+            // each apparent basin, not just the best coarse sample.
             let (mut a, mut b) = (ts[left], ts[right]);
-            for _ in 0..36 {
-                stopped(cancel)?;
-                let x = a + (b - a) / 3.;
-                let y = b - (b - a) / 3.;
-                if dist(x)? < dist(y)? {
-                    b = y;
-                } else {
-                    a = x;
+            let mut probe = |t| -> R<f64> {
+                let d = dist(t)?;
+                if d < best.1 {
+                    best = (t, d);
+                }
+                Ok(d)
+            };
+            const GOLDEN: f64 = 0.618_033_988_749_894_9;
+            let mut x = b - (b - a) * GOLDEN;
+            let mut y = a + (b - a) * GOLDEN;
+            if a < x && x < y && y < b {
+                let (mut dx, mut dy) = (probe(x)?, probe(y)?);
+                // Golden-section search reuses one distance per iteration.
+                // 34 steps contract more than the old 36 ternary steps.
+                for _ in 0..34 {
+                    if dx < dy {
+                        b = y;
+                        y = x;
+                        dy = dx;
+                        x = b - (b - a) * GOLDEN;
+                        if !(a < x && x < y) {
+                            break;
+                        }
+                        dx = probe(x)?;
+                    } else {
+                        a = x;
+                        x = y;
+                        dx = dy;
+                        y = a + (b - a) * GOLDEN;
+                        if !(x < y && y < b) {
+                            break;
+                        }
+                        dy = probe(y)?;
+                    }
                 }
             }
-            let t = (a + b) / 2.;
-            let d = dist(t)?;
-            if d < best.1 {
-                best = (t, d);
-            }
+            // Retain the best evaluated point even if the remaining bracket
+            // collapses to adjacent representable floating-point parameters.
+            probe(a + (b - a) * 0.5)?;
         }
-        Ok(best.0)
+        if best.1.is_finite() {
+            Ok(best.0)
+        } else {
+            Err("最近接点の計算範囲を超えました。".into())
+        }
     }
 }
 
@@ -1978,8 +2026,26 @@ impl LengthTable {
             if leaf.len == 0. {
                 return Ok(leaf.lo);
             }
-            let f = (target / leaf.len).clamp(0., 1.);
-            let t = f * w0 / ((1. - f) * w1 + f * w0);
+            // The rational linear inverse is a ratio of weighted distances.
+            // Computing 1 - (target / len) loses the small remaining distance
+            // near the endpoint, and the weight ratio can amplify that error.
+            let distance = target.clamp(0., leaf.len);
+            let remaining = leaf.len - distance;
+            // Scale tiny distances before multiplying by weights; the common
+            // power of two preserves their ratio without overflowing.
+            let scale = if leaf.len < 1. { 2_f64.powi(512) } else { 1. };
+            let weight_scale = w0.max(w1);
+            let a = (distance * scale) * (w0 / weight_scale);
+            let b = (remaining * scale) * (w1 / weight_scale);
+            // Divide by the larger term rather than adding large distances.
+            // Form the smaller endpoint complement before subtracting from 1.
+            let t = if a <= b {
+                let ratio = a / b;
+                ratio / (1. + ratio)
+            } else {
+                let ratio = b / a;
+                1. - ratio / (1. + ratio)
+            };
             return Ok((leaf.hi - leaf.lo)
                 .mul_add(t, leaf.lo)
                 .clamp(leaf.lo, leaf.hi));
