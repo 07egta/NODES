@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "name": "保存時の丸め別名 plus-forward",
+  "graph": {
+    "nodes": [
+      {
+        "kind": "curve_weighted_nurbs",
+        "id": 0,
+        "baked": {
+          "inputs": {},
+          "data": {
+            "branches": [
+              {
+                "path": [
+                  0
+                ],
+                "items": [
+                  {
+                    "type": "curve",
+                    "curve": {
+                      "points": [
+                        [
+                          136818.7657571808,
+                          136818.7657571808,
+                          -0.0
+                        ],
+                        [
+                          0.0,
+                          0.0,
+                          -0.0
+                        ],
+                        [
+                          1.0,
+                          1.0,
+                          -0.0
+                        ]
+                      ],
+                      "closed": false,
+                      "nurbs": {
+                        "degree": 2,
+                        "knots": [
+                          0.0,
+                          0.0,
+                          0.0,
+                          1.0,
+                          1.0,
+                          1.0
+                        ],
+                        "weights": [
+                          1.1152555702468873e-10,
+                          1.0,
+                          1.0
+                        ],
+                        "points": [
+                          [
+                            136818.7657571808,
+                            136818.7657571808,
+                            -0.0
+                          ],
+                          [
+                            0.0,
+                            0.0,
+                            -0.0
+                          ],
+                          [
+                            1.0,
+                            1.0,
+                            -0.0
+                          ]
+                        ],
+                        "interval": [
+                          0.0,
+                          1.0
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "name": "curve_weighted_nurbs",
+        "position": [
+          0,
+          0
+        ],
+        "params": {},
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "kind": "curve_length",
+        "id": 1,
+        "inputs": {
+          "curve": 0
+        },
+        "name": "curve_length",
+        "position": [
+          300,
+          0
+        ],
+        "params": {},
+        "preview": false
+      }
+    ],
+    "next_id": 2
+  },
+  "pan": [
+    0,
+    0
+  ],
+  "zoom": 1
+}

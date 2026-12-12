@@ -38,6 +38,7 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
+mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]
@@ -53,6 +54,7 @@ pub mod fuzz;
 mod heal;
 mod helix;
 pub mod history;
+pub mod ifc;
 mod iges_in;
 mod iges_out;
 #[cfg(test)]
@@ -103,8 +105,10 @@ mod outline;
 #[cfg(test)]
 mod outline_tests;
 mod par;
+mod tensor_match;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
+pub mod persistent_topology;
 #[cfg(test)]
 mod pinch_tests;
 mod planar_body;
@@ -130,6 +134,7 @@ mod spline_conv;
 mod splitface;
 mod step;
 mod step_in;
+mod step_metadata;
 mod step_out;
 mod surface_extend;
 mod surface_kind;
@@ -216,9 +221,13 @@ pub use step::step_export;
 pub use step_in::{
     ImportedBody, StepImport, StepNode, StepReading, step_cache_alive, step_import, step_import_shared, step_orientation_errors, step_validate,
 };
+pub use step_metadata::{
+    StepAssemblyMetadata, StepExportProductMetadata, StepOccurrenceFields, StepOccurrenceRecord, StepProductFields, StepProductRecord,
+    step_read_product_metadata,
+};
 pub use step_out::{
     ExportBody, ExportProduct, PlanarCoedge, PlanarEdge, PlanarFace, PlanarLine, PlanarLoop, PlanarPlane, PlanarShellExport, PlanarVertex,
-    StepHeader, step_export_bodies, step_export_products,
+    StepHeader, step_export_bodies, step_export_products, step_export_products_with_metadata,
 };
 pub use surface_extend::{ExtendLimit, ExtendMode, ExtendOptions, extend_surface};
 pub use surface_kind::{EdgeCircle, FaceSurface, edge_circle, face_surface};
@@ -231,6 +240,7 @@ pub use surfaces::{
     stitch, sweep_sheet, sweep_sheet_points, sweep_sheet_points_with, sweep_sheet_with, thicken, unstitch,
 };
 pub use sweep_path::{RailFit, SweepControl, SweepOrientation, sweep_path, sweep_path_with};
+pub use tensor_match::{TensorMatchOptions, TensorMatchReport, TensorMatchSide, match_tensor_surface};
 pub use topo::{CylinderFace, cylinder_end_at, cylinder_face, cylinder_face_at};
 pub use topo::{TopoCounts, merged_topology, seam_flags};
 pub use tspline::tspline_sheet;

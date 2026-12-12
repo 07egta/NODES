@@ -2,6 +2,9 @@ name: Check
 
 on:
   pull_request:
+    # 既定の opened / synchronize / reopened に加え、Draft から Ready にした時も検証し、
+    # その完了で自動マージのキュー（workflow_run）を起動する。
+    types: [opened, synchronize, reopened, ready_for_review]
   # `develop/**` はこのリポジトリでは PR のヘッドブランチ名として使われている
   # （例: develop/render-pipeline-trace-audit-20261208）。push と pull_request の
   # 両方が同じ concurrency グループに入るため、同じコミットに対して 2 本の実行が
@@ -73,6 +76,7 @@ jobs:
       - name: Test inventory and checkpoint scripts
         run: |
           python3 scripts/update_gh2_inventory.py --self-test
+          python3 scripts/run_resilience_soak.py self-test
           python3 scripts/export_ci_checkpoint.py --self-test
           python3 scripts/audit_dependencies.py --self-test
           python3 scripts/test_release_archive.py
@@ -89,6 +93,10 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test all targets
         run: cargo test --all-targets --locked
+      # The root package is the default workspace member. Its --all-targets
+      # command does not execute the vendored kernel's own regression tests.
+      - name: Test SolidCraft kernel library
+        run: cargo test --locked -p solidcraft-kernel --lib
       - name: Print evaluator timings (informational, dev profile)
         run: cargo test --locked --test engine_perf_tests -- --nocapture --test-threads=1
       - name: Build Linux desktop and console applications
@@ -119,7 +127,7 @@ jobs:
   windows:
     needs: linux
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,7 +143,19 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: Restore Rust cache
+      # PR merge refs cannot warm main's cache. Avoid compressing the entire
+      # target directory in a post-job hook after both ZIP uploads succeeded.
+      - name: Restore Rust cache for pull requests
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Restore and save Rust cache on branch builds
+        if: github.event_name != 'pull_request'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -153,6 +173,8 @@ jobs:
         run: cargo build --release --locked --bins
       - name: Test archive helper on Windows
         run: |
+          python scripts/run_resilience_soak.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Soak supervisor telemetry self-test failed" }
           python scripts/test_release_archive.py
           if ($LASTEXITCODE -ne 0) { throw "Archive self-tests failed" }
           python scripts/test_release_evidence.py
