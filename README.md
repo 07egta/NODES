@@ -56,8 +56,8 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/Convex Hull、配置、場、ノイズ、変形 | 3D Voronoi、一般Morph/Flow/最適化は未完成 |
 | 編集・表示 | 日本語/英語検索、`Ctrl+Shift+P` の操作検索、最近使ったノード、Undo/Redo、複数選択、整列、グループ、注釈、ツリー表示、ライト/ダーク | 大規模画面のフレーム時間、各DPI、Intel Arc、最新Windows GUIの計測は未実施 |
 | 操作盤 | よく使う数値ノードを一画面に登録し、値の変更・並び替え・作品への保存 | 数値ノードのみ。古い実行ファイルは操作盤付き作品を開けない |
-| ファイル | native JSON、STL/OBJ、STEP、試験的3MF、3DM（メッシュ + 平面B-repの書き出し・平面B-repの読み込み）、限定GHX解析/変換 | GH binary、IGES/glTFは未対応。3DM の B-rep は平面・1シェル・1体まで。STEP は精密曲面のノードから読み書き |
-| 3DM（メッシュ + 平面B-rep） | メッシュと平面 B-rep を Rhino 7 互換（archive 70）の `.3dm` へ書き出し、平面 B-rep を `3DM B-rep 読み込み` ノードで読み込む。単位は mm | 曲面/NURBS B-rep、複数シェル、複数B-repは未対応。Rhino 実機での表示・保存の確認は未実施 |
+| ファイル | native JSON、STL/OBJ、STEP、試験的3MF、3DM（メッシュ + 平面B-repの書き出し・平面B-repの読み込み）、限定GHX解析/変換 | GH binary、IGES/glTFは未対応。3DM の B-rep は平面・1シェル単位で複数ボディに対応し、曲面/NURBS と複数シェルは未対応。STEP は精密曲面のノードから読み書き |
+| 3DM（メッシュ + 平面B-rep） | メッシュと平面 B-rep を Rhino 7 互換（archive 70）の `.3dm` へ書き出し、平面 B-rep を `3DM B-rep 読み込み` ノードで読み込む。単位は mm。B-rep を含む書き出しは B-rep 1,024 体・メッシュ 4,096 件・64 MiB まで（未対応/空 B-rep も入力上限に数える）。メッシュのみは従来どおり | 曲面/NURBS B-rep、複数シェルは未対応。複数ボディは同時に書き出し・読み込みできるが、読み戻し順はアーカイブ識別子順になる。Rhino 実機での表示・保存の確認は未実施 |
 | 拡張・自動化 | 制限付きRhai、数式、Cluster、安全なJSONグラフAPI | 外部プラグインABI、GH Script互換、一般MCPサーバーは未完成 |
 
 > **ノードの選び方（ノード棚・アイコン・★お気に入り・おすすめ次のノード・Space で検索）の確認状況：** コンパイルもテスト実行もしていません。CIが最初の確認になります。カテゴリ分け・候補の絞り込み・お気に入りの保存形式の単体テストを `src/node_shelf.rs` に、アイコン表の確認を `src/node_icons.rs` に書きましたが、実行はしていません。使い方は [使い方](docs/USER_GUIDE_JA.md) の「ノードの選び方」を参照してください。
