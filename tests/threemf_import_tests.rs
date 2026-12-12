@@ -627,3 +627,160 @@ mod threemf_unused_resources {
         assert!(parse_3mf(UNUSED, &|| true).is_err());
     }
 }
+
+const NESTED_COMPONENT_MODEL: &str = include_str!("fixtures/threemf_components/nested.model");
+
+#[test]
+fn nested_components_apply_local_then_parent_then_build_and_units() {
+    let mesh = parse_3mf(&package(NESTED_COMPONENT_MODEL, RELS), &|| false).unwrap();
+    assert_eq!(
+        mesh.vertices,
+        vec![
+            [50., 70., 0.],
+            [50., 80., 0.],
+            [30., 70., 0.],
+            [50., 70., 10.],
+            [50., 110., 0.],
+            [50., 100., 0.],
+            [30., 110., 0.],
+            [50., 110., 10.],
+            [120., 0., 0.],
+            [130., 0., 0.],
+            [120., 10., 0.],
+            [120., 0., 10.],
+        ]
+    );
+    assert_eq!(
+        mesh.triangles,
+        vec![
+            [0, 2, 1],
+            [0, 1, 3],
+            [0, 3, 2],
+            [1, 2, 3],
+            [4, 5, 6],
+            [4, 7, 5],
+            [4, 6, 7],
+            [5, 7, 6],
+            [8, 10, 9],
+            [8, 9, 11],
+            [8, 11, 10],
+            [9, 10, 11],
+        ]
+    );
+    let sample = include_bytes!("fixtures/threemf_components/nested.3mf");
+    assert_eq!(parse_3mf(sample, &|| false).unwrap(), mesh);
+    let volume = nodes::mesh_fabrication::signed_volume(&mesh, &|| false).unwrap();
+    assert!((volume - 5000. / 6.).abs() < 1e-8);
+    for archive in [
+        encode_3mf(std::slice::from_ref(&mesh)).unwrap(),
+        encode_3mf_colored(std::slice::from_ref(&mesh)).unwrap(),
+    ] {
+        assert_eq!(parse_3mf(&archive, &|| false).unwrap(), mesh);
+    }
+}
+
+#[test]
+fn component_and_build_reflections_cancel_or_reverse_as_expected() {
+    let xml = NESTED_COMPONENT_MODEL.replace("2 0 0 0 1 0 0 0 1 5 2 0", "-2 0 0 0 1 0 0 0 1 5 2 0");
+    let mesh = parse_3mf(&package(&xml, RELS), &|| false).unwrap();
+    assert_eq!(mesh.vertices[2], [70., 70., 0.]);
+    assert_eq!(mesh.triangles[0], [0, 1, 2]);
+    assert_eq!(mesh.triangles[4], [4, 6, 5]);
+}
+
+#[test]
+fn component_structure_errors_fail_without_partial_mesh() {
+    let xml = NESTED_COMPONENT_MODEL;
+    for bad in [
+        xml.replace("<component objectid=\"2\"", "<component objectid=\"3\""),
+        xml.replace("<component objectid=\"2\"", "<component objectid=\"99\""),
+        xml.replace("<component objectid=\"1\"", "<component objectid=\"3\""),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "0 0 0 -1 0 0 0 0 1 0 3 0"),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0"),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0 0 1 0 0 0 1 NaN 0 0"),
+        xml.replace("0 1 0 -1 0 0 0 0 1 0 3 0", "1 0 0 0 1 0 0 0 1 1e308 0 0"),
+        xml.replace(
+            "<component objectid=\"2\" transform=\"0 1 0 -1 0 0 0 0 1 0 3 0\"/>",
+            "",
+        ),
+        xml.replace(
+            "<object id=\"3\" type=\"model\">",
+            "<object id=\"3\" type=\"model\" pid=\"4\" pindex=\"0\">",
+        ),
+        xml.replace(
+            "</mesh>",
+            "</mesh><components><component objectid=\"1\"/></components>",
+        ),
+    ] {
+        assert!(parse_3mf(&package(&bad, RELS), &|| false).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn component_depth_and_repeated_expansion_have_hard_limits() {
+    let flat = model("millimeter", r#"<item objectid="1"/>"#);
+    let mut chain = String::new();
+    for object in 2..=66 {
+        chain.push_str(&format!(
+            r#"<object id="{object}"><components><component objectid="{}"/></components></object>"#,
+            object - 1
+        ));
+    }
+    let xml = flat
+        .replace("</resources>", &format!("{chain}</resources>"))
+        .replace("item objectid=\"1\"", "item objectid=\"66\"");
+    assert!(
+        parse_3mf(&package(&xml, RELS), &|| false)
+            .unwrap_err()
+            .contains("上限")
+    );
+
+    // A tiny resource DAG can otherwise expand exponentially. All references
+    // are valid and backward, and the input archive is small.
+    let mut fanout = String::new();
+    for object in 2..=18 {
+        let child = object - 1;
+        fanout.push_str(&format!(
+            r#"<object id="{object}"><components><component objectid="{child}"/><component objectid="{child}"/></components></object>"#
+        ));
+    }
+    let xml = flat
+        .replace("</resources>", &format!("{fanout}</resources>"))
+        .replace("item objectid=\"1\"", "item objectid=\"18\"");
+    assert!(
+        parse_3mf(&package(&xml, RELS), &|| false)
+            .unwrap_err()
+            .contains("上限")
+    );
+}
+
+#[test]
+fn component_archive_rejects_unsafe_and_duplicate_unused_entry_names() {
+    for name in [
+        "../outside.model",
+        "3D/../other.model",
+        "/absolute.model",
+        "C:/absolute.model",
+        r"3D\other.model",
+        "3D//other.model",
+        "3D/./other.model",
+    ] {
+        let archive = zip_stored(&[
+            ("_rels/.rels", RELS.as_bytes()),
+            ("3D/3dmodel.model", NESTED_COMPONENT_MODEL.as_bytes()),
+            (name, b"ignored"),
+        ])
+        .unwrap();
+        assert!(parse_3mf(&archive, &|| false).is_err(), "{name}");
+    }
+    let valid_entries = [
+        ("_rels/.rels", RELS.as_bytes()),
+        ("3D/3dmodel.model", NESTED_COMPONENT_MODEL.as_bytes()),
+        ("Metadata/", b"".as_slice()),
+        ("Metadata/notes.txt", b"ignored".as_slice()),
+    ];
+    assert!(parse_3mf(&zip_stored(&valid_entries).unwrap(), &|| false).is_ok());
+    let mut duplicate = valid_entries.to_vec();
+    duplicate.push(("Metadata/notes.txt", b"different"));
+    assert!(parse_3mf(&zip_stored(&duplicate).unwrap(), &|| false).is_err());
+}

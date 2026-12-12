@@ -15,6 +15,9 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RELS: usize = 256 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const MAX_OBJECTS: usize = 4096;
+const MAX_COMPONENTS: usize = 100_000;
+const MAX_INSTANCE_VISITS: usize = 100_000;
+const MAX_COMPONENT_DEPTH: usize = 64;
 const BAD_ZIP: &str = "3MF の ZIP 構造が不正か、未対応の形式です。";
 const BAD_XML: &str = "3MF の XML 構造または数値が不正です。";
 const LIMIT: &str = "3MF の読み込み上限を超えています。";
@@ -34,6 +37,19 @@ fn u16_at(b: &[u8], at: usize) -> Res<usize> {
 fn u32_at(b: &[u8], at: usize) -> Res<usize> {
     let raw = bytes_at(b, at, 4)?.try_into().map_err(|_| BAD_ZIP)?;
     usize::try_from(u32::from_le_bytes(raw)).map_err(|_| BAD_ZIP.into())
+}
+
+// ZIP names are never used as filesystem paths. Reject ambiguous or unsafe
+// spellings even on ignored entries; directory markers may end in one slash.
+fn safe_zip_name(name: &[u8]) -> bool {
+    let path = name.strip_suffix(b"/").unwrap_or(name);
+    !path.is_empty()
+        && !path
+            .iter()
+            .any(|&c| c.is_ascii_control() || matches!(c, b'\\' | b':'))
+        && path
+            .split(|&c| c == b'/')
+            .all(|part| !part.is_empty() && part != b"." && part != b"..")
 }
 
 /// Read a single named part using the central directory (including archives with
@@ -62,6 +78,7 @@ fn zip_part(b: &[u8], wanted: &str, limit: usize, stop: &dyn Fn() -> bool) -> Re
     }
     let mut at = cd_start;
     let mut found = None;
+    let mut names = HashSet::new();
     for _ in 0..count {
         cancelled(stop)?;
         if bytes_at(b, at, 4)? != b"PK\x01\x02" || at + 46 > end {
@@ -79,7 +96,7 @@ fn zip_part(b: &[u8], wanted: &str, limit: usize, stop: &dyn Fn() -> bool) -> Re
         let offset = u32_at(b, at + 42)?;
         let name = bytes_at(b, at + 46, name_len)?;
         at += 46 + name_len + extra_len + comment_len;
-        if at > end || disk != 0 {
+        if at > end || disk != 0 || !safe_zip_name(name) || !names.insert(name) {
             return Err(BAD_ZIP.into());
         }
         if name != wanted.as_bytes() {
@@ -267,20 +284,32 @@ fn empty_mesh() -> Mesh {
     }
 }
 
-/// Apply the row-vector affine transform specified by 3MF, then convert to mm.
-/// Mirrored instances reverse their triangle winding to preserve orientation.
-fn append_instance(
-    out: &mut Mesh,
-    mesh: &Mesh,
-    attrs: &[OwnedAttribute],
-    unit: f64,
-    stop: &dyn Fn() -> bool,
-) -> Res<()> {
-    if out.vertices.len() + mesh.vertices.len() > MAX_VERTICES
-        || out.triangles.len() + mesh.triangles.len() > MAX_TRIANGLES
-    {
-        return Err(LIMIT.into());
+type Transform = [f64; 12];
+
+struct Component {
+    object: u32,
+    transform: Transform,
+}
+
+enum Object {
+    Mesh(Mesh),
+    Components(Vec<Component>),
+}
+
+fn determinant(m: &Transform) -> f64 {
+    m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
+        + m[2] * (m[3] * m[7] - m[4] * m[6])
+}
+
+fn checked_transform(m: Transform) -> Res<Transform> {
+    let det = determinant(&m);
+    if m.iter().any(|v| !v.is_finite()) || !det.is_finite() || det == 0.0 {
+        return Err(BAD_XML.into());
     }
+    Ok(m)
+}
+
+fn parse_transform(attrs: &[OwnedAttribute]) -> Res<Transform> {
     let mut m = [1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.];
     if let Some(text) = attr(attrs, "transform") {
         let mut words = text.split_whitespace();
@@ -291,11 +320,37 @@ fn append_instance(
             return Err(BAD_XML.into());
         }
     }
-    let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6])
-        + m[2] * (m[3] * m[7] - m[4] * m[6]);
-    if !det.is_finite() || det == 0.0 {
-        return Err(BAD_XML.into());
+    checked_transform(m)
+}
+
+// Row vectors apply the component-local matrix first and its parent second.
+// Keep all translations in model units until the final mesh is emitted.
+fn compose_transform(local: &Transform, parent: &Transform) -> Res<Transform> {
+    checked_transform(std::array::from_fn(|i| {
+        let row = i / 3;
+        let col = i % 3;
+        let v = local[row * 3] * parent[col]
+            + local[row * 3 + 1] * parent[3 + col]
+            + local[row * 3 + 2] * parent[6 + col];
+        if row == 3 { v + parent[9 + col] } else { v }
+    }))
+}
+
+/// Apply the row-vector affine transform specified by 3MF, then convert to mm.
+/// Mirrored instances reverse their triangle winding to preserve orientation.
+fn append_instance(
+    out: &mut Mesh,
+    mesh: &Mesh,
+    m: &Transform,
+    unit: f64,
+    stop: &dyn Fn() -> bool,
+) -> Res<()> {
+    if out.vertices.len() + mesh.vertices.len() > MAX_VERTICES
+        || out.triangles.len() + mesh.triangles.len() > MAX_TRIANGLES
+    {
+        return Err(LIMIT.into());
     }
+    let det = determinant(m);
     let offset = out.vertices.len() as u32;
     for (i, p) in mesh.vertices.iter().enumerate() {
         if i % 4096 == 0 {
@@ -318,6 +373,53 @@ fn append_instance(
             face.swap(1, 2);
         }
         out.triangles.push(face);
+    }
+    Ok(())
+}
+
+// Expand only objects reachable from build items. Each component reference
+// points to an earlier resource, so the graph is acyclic. Bound total visits
+// across all build items as well as pending work, depth and output geometry.
+fn append_object(
+    out: &mut Mesh,
+    objects: &HashMap<u32, Option<Object>>,
+    object: u32,
+    transform: Transform,
+    unit: f64,
+    stop: &dyn Fn() -> bool,
+    visits: &mut usize,
+) -> Res<()> {
+    let mut pending = vec![(object, transform, 0usize)];
+    while let Some((object, transform, depth)) = pending.pop() {
+        cancelled(stop)?;
+        if *visits >= MAX_INSTANCE_VISITS {
+            return Err(LIMIT.into());
+        }
+        *visits += 1;
+        match objects
+            .get(&object)
+            .ok_or(BAD_XML)?
+            .as_ref()
+            .ok_or(UNSUPPORTED)?
+        {
+            Object::Mesh(mesh) => append_instance(out, mesh, &transform, unit, stop)?,
+            Object::Components(children) => {
+                if depth >= MAX_COMPONENT_DEPTH
+                    || pending.len() + children.len() > MAX_INSTANCE_VISITS - *visits
+                {
+                    return Err(LIMIT.into());
+                }
+                // LIFO: reverse scheduling retains XML component order.
+                for child in children.iter().rev() {
+                    cancelled(stop)?;
+                    pending.push((
+                        child.object,
+                        compose_transform(&child.transform, &transform)?,
+                        depth + 1,
+                    ));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -370,13 +472,18 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     let mut stack: Vec<String> = Vec::new();
     let mut triangle_sets_seen = false;
     let mut ids = HashSet::new();
-    let mut objects: HashMap<u32, Option<Mesh>> = HashMap::new();
+    let mut objects: HashMap<u32, Option<Object>> = HashMap::new();
     let mut current: Option<(u32, Mesh, bool)> = None;
     let mut out = empty_mesh();
     let mut unit = 1.0;
     let mut resources = false;
     let mut build = false;
     let mut mesh_seen = false;
+    let mut components_seen = false;
+    let mut object_has_properties = false;
+    let mut components = Vec::new();
+    let mut raw_components = 0usize;
+    let mut visits = 0usize;
     let mut vertices_seen = false;
     let mut triangles_seen = false;
     let mut metadata_group_seen = false;
@@ -453,6 +560,9 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                             };
                             current = Some((resource, empty_mesh(), is_model));
                             mesh_seen = false;
+                            components_seen = false;
+                            object_has_properties = attr(&attributes, "pid").is_some()
+                                || attr(&attributes, "pindex").is_some();
                             vertices_seen = false;
                             triangles_seen = false;
                             metadata_group_seen = false;
@@ -462,7 +572,8 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                     // Optional Core metadata may annotate objects and build items;
                     // it carries no geometry. Do not skip arbitrary subtrees.
                     ("object" | "item", "metadatagroup")
-                        if !metadata_group_seen && (parent == "item" || !mesh_seen) =>
+                        if !metadata_group_seen
+                            && (parent == "item" || (!mesh_seen && !components_seen)) =>
                     {
                         metadata_group_seen = true;
                         metadata_entry_seen = false;
@@ -473,7 +584,27 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                         }
                         metadata_entry_seen = true;
                     }
-                    ("object", "mesh") if !mesh_seen => mesh_seen = true,
+                    ("object", "mesh") if !mesh_seen && !components_seen => mesh_seen = true,
+                    ("object", "components")
+                        if !mesh_seen && !components_seen && !object_has_properties =>
+                    {
+                        components_seen = true;
+                    }
+                    ("components", "component") => {
+                        let object = id(&attributes, "objectid")?;
+                        // Core resources must be defined before they are referenced.
+                        if !objects.contains_key(&object) {
+                            return Err(BAD_XML.into());
+                        }
+                        if raw_components >= MAX_COMPONENTS {
+                            return Err(LIMIT.into());
+                        }
+                        raw_components += 1;
+                        components.push(Component {
+                            object,
+                            transform: parse_transform(&attributes)?,
+                        });
+                    }
                     ("mesh", "vertices") if !vertices_seen && !triangles_seen => {
                         vertices_seen = true
                     }
@@ -516,14 +647,15 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
                     ("build", "item") => {
                         metadata_group_seen = false;
                         let object = id(&attributes, "objectid")?;
-                        // An auxiliary resource that is not built has no output.
-                        // Do not silently omit or reinterpret a referenced one.
-                        let mesh = objects
-                            .get(&object)
-                            .ok_or(BAD_XML)?
-                            .as_ref()
-                            .ok_or(UNSUPPORTED)?;
-                        append_instance(&mut out, mesh, &attributes, unit, stop)?;
+                        append_object(
+                            &mut out,
+                            &objects,
+                            object,
+                            parse_transform(&attributes)?,
+                            unit,
+                            stop,
+                            &mut visits,
+                        )?;
                     }
                     _ => return Err(UNSUPPORTED.into()),
                 }
@@ -532,10 +664,17 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
             XmlEvent::EndElement { .. } => match stack.pop().ok_or(BAD_XML)?.as_str() {
                 "object" => {
                     let (id, mesh, is_model) = current.take().ok_or(BAD_XML)?;
-                    if !mesh_seen || mesh.vertices.is_empty() || mesh.triangles.is_empty() {
+                    let object = if mesh_seen && !components_seen {
+                        if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
+                            return Err(BAD_XML.into());
+                        }
+                        Object::Mesh(mesh)
+                    } else if components_seen && !mesh_seen && !components.is_empty() {
+                        Object::Components(std::mem::take(&mut components))
+                    } else {
                         return Err(BAD_XML.into());
-                    }
-                    objects.insert(id, is_model.then_some(mesh));
+                    };
+                    objects.insert(id, is_model.then_some(object));
                 }
                 "metadatagroup" if !metadata_entry_seen => return Err(BAD_XML.into()),
                 _ => {}
@@ -561,6 +700,7 @@ fn parse_model(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
 /// Build instances of model objects remain separate index ranges. Unused
 /// non-model mesh resources are validated structurally and not imported; a build
 /// that references one is unsupported. Names, colours, materials,
+/// Component objects are expanded only when a build item references them.
 /// print settings and other non-geometry metadata are not retained.
 pub fn parse_3mf(bytes: &[u8], stop: &dyn Fn() -> bool) -> Res<Mesh> {
     if bytes.len() > MAX_BYTES {
