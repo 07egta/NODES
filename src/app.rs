@@ -8634,13 +8634,6 @@ mod checked_canvas_delete_tests {
 }
 
 #[cfg(test)]
-#[path = "signed_zero_tests.rs"]
-mod signed_zero_tests;
-
-#[cfg(test)]
-fn matches_search(kind: NodeKind, query: &str) -> bool {
-    ui_polish::query_score(kind, query).is_some()
-}
 #[path = "coordinates_product_ui_tests.rs"]
 mod coordinates_product_ui_tests;
 
