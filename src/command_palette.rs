@@ -6,8 +6,10 @@
 //! `show` paints one centered egui window.
 
 use crate::theme;
-use crate::ui_polish::normalize;
+use crate::ui_polish::{CommandSearchIndex, normalize};
 use eframe::egui::{self, Align2, Color32, FontId, Sense};
+use std::cell::RefCell;
+use std::sync::OnceLock;
 
 /// State of the application that decides which operations are available.
 ///
@@ -210,14 +212,14 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
         ),
         command(
             "view.fit_selection",
-            "選択にズーム",
+            "選択範囲を表示",
             "fit selection zoom 選択 せんたく ずーむ",
             Some("Shift+F"),
             CommandAction::FitSelection,
         ),
         command(
             "view.canvas_grid",
-            "キャンバスの格子を切り替える",
+            "キャンバスのグリッドを切り替える",
             "grid dot 格子 こうし グリッド 背景",
             None,
             CommandAction::ToggleCanvasGrid,
@@ -231,14 +233,14 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
         ),
         command(
             "view.wireframe",
-            "ワイヤー表示を切り替える",
+            "ワイヤーフレーム表示を切り替える",
             "wireframe wire ワイヤー 線 表示",
             None,
             CommandAction::ToggleWireframe,
         ),
         command(
             "view.snap",
-            "格子に吸着を切り替える",
+            "グリッドスナップを切り替える",
             "snap grid 吸着 すいちゃく スナップ",
             Some("Ctrl+Shift+G"),
             CommandAction::ToggleSnap,
@@ -404,6 +406,7 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
 
 /// Score: exact label > label prefix > label substring > keyword > multi-token.
 /// Higher is better; ties keep the registry order.
+#[cfg(test)]
 fn score(query: &str, item: &Command) -> Option<i32> {
     let label = normalize(item.label_ja);
     let keywords = normalize(item.keywords_en);
@@ -436,6 +439,36 @@ fn score(query: &str, item: &Command) -> Option<i32> {
         return Some(100);
     }
     None
+}
+
+const MAX_CACHED_COMMAND_QUERY_BYTES: usize = 512;
+
+thread_local! {
+    // One bounded entry per UI thread. Store row indices, never enabled flags.
+    static LAST_COMMAND_QUERY: RefCell<Option<(String, Vec<usize>)>> = const { RefCell::new(None) };
+}
+
+fn indexed_results(query: &str, all: &[Command]) -> Vec<Command> {
+    static INDEX: OnceLock<CommandSearchIndex> = OnceLock::new();
+    let index = INDEX.get_or_init(|| {
+        CommandSearchIndex::new(all.iter().map(|item| (item.label_ja, item.keywords_en)))
+    });
+    let collect = |rows: &[usize]| rows.iter().map(|&row| all[row].clone()).collect();
+    if query.len() > MAX_CACHED_COMMAND_QUERY_BYTES {
+        return collect(&index.rank_desktop(normalize(query).trim()));
+    }
+    LAST_COMMAND_QUERY.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((previous, rows)) = cache.as_ref()
+            && previous == query
+        {
+            return collect(rows);
+        }
+        let rows = index.rank_desktop(normalize(query).trim());
+        let results = collect(&rows);
+        *cache = Some((query.to_owned(), rows));
+        results
+    })
 }
 
 /// The palette state. `cursor` indexes the currently filtered result list.
@@ -488,13 +521,7 @@ impl CommandPalette {
         if self.query.trim().is_empty() {
             return all;
         }
-        let mut scored: Vec<(i32, usize, Command)> = all
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, item)| score(&self.query, &item).map(|value| (value, index, item)))
-            .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, _, item)| item).collect()
+        indexed_results(&self.query, &all)
     }
 
     /// Wrap the cursor inside `count` rows.
@@ -570,7 +597,6 @@ impl CommandPalette {
             return None;
         }
         let ime_event = self.track_ime(ctx);
-        let results = self.results(context);
         let composing = ime_event || self.ime_composing;
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -583,7 +609,7 @@ impl CommandPalette {
 
         let mut open = true;
         let mut chosen = None;
-        let width = (ctx.content_rect().width() - 80.0).clamp(320.0, 560.0);
+        let width = (ctx.content_rect().width() - 80.0).clamp(180.0, 560.0);
         let list_height = (ctx.content_rect().height() * 0.5).clamp(140.0, 400.0);
         let mut scroll_to_cursor = self.focus_requested;
         egui::Window::new("コマンド検索")
@@ -617,7 +643,11 @@ impl CommandPalette {
                     response.request_focus();
                     self.focus_requested = false;
                 }
-                if response.changed() {
+                // Filter after the text edit so the visible rows never describe the
+                // previous query. Do not activate any row on a query-changing frame.
+                let query_changed = response.changed();
+                let results = self.results(context);
+                if query_changed {
                     self.cursor = 0;
                     scroll_to_cursor = true;
                 } else {
@@ -641,14 +671,12 @@ impl CommandPalette {
                 }
                 self.cursor = self.cursor.min(results.len().saturating_sub(1));
                 ui.add_space(3.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(theme::small(format!(
                         "{} 件 · ↑↓ で選択 / Enter で実行 / Esc で閉じる",
                         results.len()
                     )));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::small("Ctrl+Shift+P"));
-                    });
+                    ui.label(theme::small("Ctrl+Shift+P"));
                 });
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -656,11 +684,15 @@ impl CommandPalette {
                     .max_height(list_height)
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
-                            let row = command_row(ui, item, index == self.cursor);
+                            // Stable command IDs prevent a pointer gesture on one row
+                            // from being reused by another row after filtering.
+                            let row = ui
+                                .push_id(item.id, |ui| command_row(ui, item, index == self.cursor))
+                                .inner;
                             if index == self.cursor && scroll_to_cursor {
                                 row.scroll_to_me(Some(egui::Align::Center));
                             }
-                            if row.clicked() && item.enabled {
+                            if row.clicked() && item.enabled && !query_changed && !composing {
                                 chosen = Some(item.action);
                             }
                         }
@@ -716,24 +748,41 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
         } else {
             rect.center().y
         };
-        ui.painter().text(
-            egui::pos2(rect.left() + 9.0, label_y),
+        // A narrow or high-DPI viewport must not draw a keyboard shortcut
+        // over the operation name. Clip the text to the row and show the
+        // shortcut in the tooltip when the two labels cannot fit together.
+        let content = rect.shrink2(egui::vec2(9.0, 0.0));
+        let painter = ui.painter().with_clip_rect(content);
+        let label_font = FontId::proportional(13.0);
+        let label_width = painter
+            .layout_no_wrap(item.label_ja.to_owned(), label_font.clone(), color)
+            .size()
+            .x;
+        painter.text(
+            egui::pos2(content.left(), label_y),
             Align2::LEFT_CENTER,
             item.label_ja,
-            FontId::proportional(13.0),
+            label_font,
             color,
         );
         if let Some(shortcut) = item.shortcut {
-            ui.painter().text(
-                egui::pos2(rect.right() - 9.0, label_y),
-                Align2::RIGHT_CENTER,
-                shortcut,
-                FontId::monospace(10.5),
-                theme::muted(),
-            );
+            let font = FontId::monospace(10.5);
+            let shortcut_width = painter
+                .layout_no_wrap(shortcut.to_owned(), font.clone(), theme::muted())
+                .size()
+                .x;
+            if shortcut_fits(content.width(), label_width, shortcut_width) {
+                painter.text(
+                    egui::pos2(content.right(), label_y),
+                    Align2::RIGHT_CENTER,
+                    shortcut,
+                    font,
+                    theme::muted(),
+                );
+            }
         }
         if let Some(reason) = item.disabled_reason {
-            ui.painter().text(
+            painter.text(
                 egui::pos2(rect.left() + 9.0, rect.top() + 30.0),
                 Align2::LEFT_CENTER,
                 reason,
@@ -742,11 +791,25 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
             );
         }
     }
-    response.on_hover_cursor(if item.enabled {
+    let response = response.on_hover_cursor(if item.enabled {
         egui::CursorIcon::PointingHand
     } else {
         egui::CursorIcon::NotAllowed
-    })
+    });
+    let mut tooltip = item.label_ja.to_owned();
+    if let Some(shortcut) = item.shortcut {
+        tooltip.push('\n');
+        tooltip.push_str(shortcut);
+    }
+    if let Some(reason) = item.disabled_reason {
+        tooltip.push('\n');
+        tooltip.push_str(reason);
+    }
+    response.on_hover_text(tooltip)
+}
+
+fn shortcut_fits(width: f32, label_width: f32, shortcut_width: f32) -> bool {
+    label_width + shortcut_width + 12.0 <= width
 }
 
 #[cfg(test)]
@@ -765,6 +828,172 @@ mod tests {
 
     fn ids(items: &[Command]) -> Vec<&'static str> {
         items.iter().map(|item| item.id).collect()
+    }
+
+    fn legacy_results(query: &str, context: &AppCommandContext) -> Vec<Command> {
+        let all = commands(context);
+        if query.trim().is_empty() {
+            return all;
+        }
+        let mut scored: Vec<_> = all
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, item)| score(query, &item).map(|value| (value, index, item)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, item)| item).collect()
+    }
+
+    #[test]
+    fn command_index_preserves_full_results_and_live_context() {
+        let queries = [
+            "",
+            "　",
+            "保存",
+            "ＳＡＶＥ",
+            "sa",
+            "ほぞん",
+            "グリッド",
+            "ぐりっど",
+            "export stl",
+            "3dm",
+            "書き出し step",
+            "fit selection",
+            "診断",
+            "undo",
+            "redo",
+            "delete",
+            "値",
+            "not-found",
+            "savve",
+        ];
+        // Every possible combination of the existing availability flags.
+        for mask in 0..32 {
+            let context = AppCommandContext {
+                can_undo: mask & 1 != 0,
+                can_redo: mask & 2 != 0,
+                has_selection: mask & 4 != 0,
+                stale: mask & 8 != 0,
+                step_export_ready: mask & 16 != 0,
+            };
+            for query in queries {
+                let palette = CommandPalette {
+                    query: query.into(),
+                    ..CommandPalette::default()
+                };
+                let expected = legacy_results(query, &context);
+                assert_eq!(palette.results(&context), expected, "{query}: {mask}");
+                assert_eq!(
+                    palette.results(&context),
+                    expected,
+                    "cached {query}: {mask}"
+                );
+            }
+        }
+        let palette = CommandPalette {
+            query: "undo".into(),
+            ..CommandPalette::default()
+        };
+        assert!(palette.results(&sample_context())[0].enabled);
+        assert!(!palette.results(&AppCommandContext::default())[0].enabled);
+    }
+
+    #[test]
+    fn command_index_preserves_partial_matches_and_bounds_cache() {
+        let context = sample_context();
+        for command in commands(&context) {
+            for field in [command.label_ja, command.keywords_en] {
+                let normalized = normalize(field);
+                for token in normalized.split_whitespace() {
+                    for (offset, _) in token.char_indices() {
+                        let query = &token[offset..];
+                        let palette = CommandPalette {
+                            query: query.into(),
+                            ..CommandPalette::default()
+                        };
+                        assert_eq!(
+                            palette.results(&context),
+                            legacy_results(query, &context),
+                            "{query}",
+                        );
+                        if offset > 0 {
+                            let query = &token[..offset];
+                            let palette = CommandPalette {
+                                query: query.into(),
+                                ..CommandPalette::default()
+                            };
+                            assert_eq!(palette.results(&context), legacy_results(query, &context));
+                        }
+                    }
+                }
+            }
+        }
+        let palette = CommandPalette {
+            query: "x".repeat(MAX_CACHED_COMMAND_QUERY_BYTES + 1),
+            ..CommandPalette::default()
+        };
+        assert_eq!(
+            palette.results(&context),
+            legacy_results(&palette.query, &context)
+        );
+        LAST_COMMAND_QUERY.with(|cache| {
+            assert!(
+                cache
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(query, _)| query.len() <= MAX_CACHED_COMMAND_QUERY_BYTES)
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "informational timing; run with --release --ignored --nocapture"]
+    fn desktop_command_search_benchmark() {
+        use crate::ui_polish::command_search_timing_summary;
+        use std::hint::black_box;
+        use std::time::Instant;
+        let context = sample_context();
+        let queries = [
+            "s",
+            "sa",
+            "save",
+            "保存",
+            "ほぞん",
+            "ＳＴＬ",
+            "書き出し step",
+            "Grid",
+            "診断",
+            "zzz",
+        ];
+        let mut palette = CommandPalette {
+            query: "save".into(),
+            ..CommandPalette::default()
+        };
+        let init = Instant::now();
+        let _ = black_box(palette.results(&context));
+        println!("desktop first lookup: {}ns", init.elapsed().as_nanos());
+        let mut old = Vec::new();
+        let mut indexed = Vec::new();
+        let mut cached = Vec::new();
+        for _ in 0..200 {
+            for query in queries {
+                palette.query = query.into();
+                let start = Instant::now();
+                let expected = black_box(legacy_results(black_box(query), &context));
+                old.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let actual = black_box(palette.results(black_box(&context)));
+                indexed.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let hit = black_box(palette.results(black_box(&context)));
+                cached.push(start.elapsed().as_nanos());
+                assert_eq!(actual, expected);
+                assert_eq!(hit, expected);
+            }
+        }
+        command_search_timing_summary("desktop full scan", &mut old);
+        command_search_timing_summary("desktop changed query", &mut indexed);
+        command_search_timing_summary("desktop same query", &mut cached);
     }
 
     #[test]
@@ -1023,6 +1252,49 @@ mod tests {
             "the save-as row must be visible: {texts:?}"
         );
         assert!(!texts.iter().any(|text| text.contains("一致する")));
+    }
+
+    #[test]
+    fn shortcut_never_overlaps_the_command_name() {
+        assert!(shortcut_fits(200.0, 90.0, 70.0));
+        assert!(!shortcut_fits(160.0, 90.0, 70.0));
+        assert!(shortcut_fits(172.0, 90.0, 70.0));
+        assert!(!shortcut_fits(40.0, 90.0, 70.0));
+    }
+
+    #[test]
+    fn headless_palette_filters_during_the_text_input_frame() {
+        let ctx = egui::Context::default();
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let context = sample_context();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 560.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let _ = ctx.run(input(vec![]), |ctx| {
+                assert!(palette.show(ctx, &context).is_none());
+            });
+        }
+        let output = ctx.run(input(vec![egui::Event::Text("保存".into())]), |ctx| {
+            assert!(palette.show(ctx, &context).is_none());
+        });
+        assert_eq!(palette.query, "保存");
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text == "名前を付けて保存"),
+            "new results must appear immediately: {texts:?}"
+        );
+        assert_eq!(palette.cursor, 0);
+        assert!(palette.open);
     }
 
     #[test]

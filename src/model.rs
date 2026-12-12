@@ -287,6 +287,9 @@ pub enum NodeKind {
     BoolOr,
     BoolXor,
     BoolNot,
+    BoolNand,
+    BoolNor,
+    BoolXnor,
     Equals,
     LargerThan,
     SmallerThan,
@@ -402,6 +405,11 @@ pub enum NodeKind {
     CurveNurbs,
     CurveWeightedNurbs,
     CurveInterpolate,
+    CurveCircleInFrame,
+    CurveArcInFrame,
+    CurveEllipseInFrame,
+    CurveRectangleInFrame,
+    CurvePolygonInFrame,
     CurveLength,
     CurveEvaluate,
     CurveEvaluateLength,
@@ -1017,6 +1025,20 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Quaternion and coordinate adapters, appended.
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
     // Curve torsion and surface U/V transpose, appended.
@@ -1220,6 +1242,9 @@ impl NodeKind {
             Self::BoolOr,
             Self::BoolXor,
             Self::BoolNot,
+            Self::BoolNand,
+            Self::BoolNor,
+            Self::BoolXnor,
             Self::Equals,
             Self::LargerThan,
             Self::SmallerThan,
@@ -1332,6 +1357,11 @@ impl NodeKind {
             Self::CurveNurbs,
             Self::CurveWeightedNurbs,
             Self::CurveInterpolate,
+            Self::CurveCircleInFrame,
+            Self::CurveArcInFrame,
+            Self::CurveEllipseInFrame,
+            Self::CurveRectangleInFrame,
+            Self::CurvePolygonInFrame,
             Self::CurveLength,
             Self::CurveEvaluate,
             Self::CurveEvaluateLength,
@@ -1899,6 +1929,19 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
@@ -2627,6 +2670,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
@@ -3164,11 +3208,89 @@ impl Graph {
             cursor += 1;
         }
         if order.len() != self.nodes.len() {
-            return Err("この接続は循環します。途中のノードへ戻る線はつなげません。".into());
+            return Err(cycle_error(&nodes, &indegree, &first, &edges, &remote));
         }
         Ok((nodes, order))
     }
 }
+
+/// Kahn's residual includes both cyclic nodes and their downstream dependents.
+/// Every residual node has a residual predecessor. Following one predecessor
+/// per node must eventually repeat; only that repeated segment is a cycle.
+/// This is iterative, reuses the validated adjacency (including hidden wires),
+/// and allocates scratch space only on the invalid-graph path.
+fn cycle_error(
+    nodes: &[&Node],
+    indegree: &[i32],
+    first: &[usize],
+    edges: &[(usize, usize)],
+    remote: &BTreeMap<NodeId, NodeId>,
+) -> String {
+    const MESSAGE: &str = "この接続は循環します。途中のノードへ戻る線はつなげません。";
+    const MAX_SHOWN: usize = 8;
+    let Some(mut current) = indegree.iter().position(|&degree| degree != 0) else {
+        return MESSAGE.into();
+    };
+    let mut predecessor = vec![usize::MAX; nodes.len()];
+    for (parent, &degree) in indegree.iter().enumerate() {
+        if degree == 0 {
+            continue;
+        }
+        let mut edge = first[parent];
+        while edge != usize::MAX {
+            let (child, next) = edges[edge];
+            if indegree[child] != 0 && predecessor[child] == usize::MAX {
+                predecessor[child] = parent;
+            }
+            edge = next;
+        }
+    }
+
+    let mut seen = vec![usize::MAX; nodes.len()];
+    let mut path = Vec::new();
+    while seen[current] == usize::MAX {
+        seen[current] = path.len();
+        path.push(current);
+        current = predecessor[current];
+        if current == usize::MAX {
+            return MESSAGE.into();
+        }
+    }
+    let cycle = &mut path[seen[current]..];
+    cycle.reverse(); // Show the direction of evaluation, not the predecessor walk.
+    let start = cycle
+        .iter()
+        .copied()
+        .enumerate()
+        .min_by_key(|&(_, index)| index)
+        .map_or(0, |(position, _)| position);
+    cycle.rotate_left(start);
+
+    // The evaluator copies this message to each node, so never print an
+    // unbounded path or arbitrary user-controlled labels.
+    let mut route = format!("#{}", nodes[cycle[0]].id);
+    let steps = if cycle.len() <= MAX_SHOWN {
+        cycle.len()
+    } else {
+        MAX_SHOWN - 1
+    };
+    for (&from, &to) in cycle.iter().zip(cycle.iter().cycle().skip(1)).take(steps) {
+        let from = nodes[from].id;
+        let to = nodes[to].id;
+        let arrow = if remote.get(&to) == Some(&from) {
+            " →[無線] "
+        } else {
+            " → "
+        };
+        use std::fmt::Write as _;
+        let _ = write!(route, "{arrow}#{to}");
+    }
+    if cycle.len() > MAX_SHOWN {
+        route.push_str(" → …");
+    }
+    format!("{MESSAGE} 循環経路（{}ノード）: {route}", cycle.len())
+}
+
 pub(crate) fn valid_position(p: [f32; 2]) -> bool {
     p.into_iter()
         .all(|v| v.is_finite() && v.abs() <= 1_000_000.)

@@ -192,6 +192,14 @@ impl Assembly {
             products.insert(seq, (pd, rep));
         }
         if made == 0 {
+            // A file skipped only because it needs an unsupported model-space
+            // carrier is an explicit unsupported import, not an empty parse.
+            // Return the warnings so the caller can distinguish it from a file
+            // with nothing to read. Malformed entities still fail below.
+            let unsupported_only = !t.warnings.is_empty() && t.warnings.iter().all(|w| w.contains("without its model-space curve"));
+            if unsupported_only {
+                return Ok(());
+            }
             let why = t.warnings.first().map(String::as_str).unwrap_or("no solids or trimmed surfaces");
             return Err(format!("IGES import: nothing to read ({why})"));
         }
