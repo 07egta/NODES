@@ -35,6 +35,8 @@ mod snap_adapter;
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
+/// Keep contiguous triangle order (including the original LOD indices).
+const TRIANGLE_BLOCK_SIZE: usize = 64;
 const MAX_SEGMENTS: usize = 18_000;
 const MAX_POINTS: usize = 6_000;
 const MAX_VALUES: usize = 50_000;
@@ -629,6 +631,48 @@ impl Bounds {
         mul(add(self.min, self.max), 0.5)
     }
 
+    /// Conservative screen bounds for the existing camera, including its
+    /// clamped perspective projection. Never reject uncertain/nonfinite bounds.
+    fn offscreen(self, camera: Camera, rect: Rect) -> bool {
+        let corners = self.corners();
+        if !camera.perspective {
+            let projected = corners.map(|p| camera.project(p));
+            return projected.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+                && !Rect::from_points(&projected).intersects(rect);
+        }
+
+        // A perspective AABB's projected corners alone are insufficient when
+        // the eye-distance clamp crosses it. Bound numerator and positive scale
+        // independently; their extrema occur at world-box corners.
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in corners {
+            let relative = sub(p, camera.target);
+            let values = [
+                dot(relative, camera.right),
+                dot(relative, camera.up),
+                camera.scale_at(p),
+            ];
+            if values.iter().any(|v| !v.is_finite()) || values[2] <= 0.0 {
+                return false;
+            }
+            for (i, value) in values.into_iter().enumerate() {
+                lo[i] = lo[i].min(value);
+                hi[i] = hi[i].max(value);
+            }
+        }
+        let projected: [Pos2; 4] = std::array::from_fn(|i| {
+            let v = if i & 1 == 0 { lo } else { hi };
+            let scale = if i & 2 == 0 { lo[2] } else { hi[2] };
+            Pos2::new(
+                camera.center.x + (v[0] * scale) as f32,
+                camera.center.y - (v[1] * scale) as f32,
+            )
+        });
+        projected.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+            && !Rect::from_points(&projected).intersects(rect)
+    }
+
     fn corners(self) -> [V3; 8] {
         std::array::from_fn(|i| {
             [
@@ -669,6 +713,7 @@ struct WorldPoint {
 #[derive(Default)]
 struct Scene {
     triangles: Vec<WorldTriangle>,
+    triangle_blocks: Vec<Bounds>,
     segments: Vec<WorldSegment>,
     points: Vec<WorldPoint>,
     bounds: Option<Bounds>,
@@ -684,6 +729,24 @@ struct Scene {
 }
 
 impl Scene {
+    fn rebuild_triangle_blocks(&mut self) {
+        self.triangle_blocks.clear();
+        if self.triangles.len() < TRIANGLE_BLOCK_SIZE {
+            return;
+        }
+        self.triangle_blocks
+            .reserve(self.triangles.len().div_ceil(TRIANGLE_BLOCK_SIZE));
+        for chunk in self.triangles.chunks(TRIANGLE_BLOCK_SIZE) {
+            let mut bounds = Bounds::point(chunk[0].p[0]);
+            for triangle in chunk {
+                for point in triangle.p {
+                    bounds.include(point);
+                }
+            }
+            self.triangle_blocks.push(bounds);
+        }
+    }
+
     fn preview_warning(&self) -> Option<&'static str> {
         match (self.reduced, self.invalid > 0) {
             (true, true) => Some("簡略表示中・表示できない面や座標あり"),
@@ -1256,7 +1319,13 @@ impl Viewport {
         }
         if let Some(projection) = &self.projected {
             painter.extend(projection.under.iter().cloned());
-            if let Some(texture) = self.texture.as_ref().filter(|_| projection.raster) {
+            // Retain the texture allocation for future visible frames, but
+            // never paint an old surface after a fully culled frame.
+            if let Some(texture) = self
+                .texture
+                .as_ref()
+                .filter(|_| projection.raster && !projection.raster_nodes.is_empty())
+            {
                 painter.image(
                     texture.id(),
                     rect,
@@ -2169,6 +2238,7 @@ impl Viewport {
             self.cache_work.diagnostic_attempts += 1;
             self.cache_work.completed_diagnostics += usize::from(scene.report.is_some());
         }
+        scene.rebuild_triangle_blocks();
         self.scene = scene;
         self.geometry_hash = Some(hash);
         self.selection_hash = Some(selection_hash);
@@ -2231,36 +2301,59 @@ impl Viewport {
         ));
         let specular_direction = normalize(add(light, camera.eye));
         let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
-        let mut projected: Vec<_> = self
-            .scene
-            .triangles
-            .iter()
-            .enumerate()
-            .filter_map(|(index, triangle)| {
-                let p = triangle.p.map(|v| camera.project(v));
-                if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
-                    return None;
-                }
-                let bbox = Rect::from_points(&p);
-                if !bbox.intersects(rect) {
-                    return None;
-                }
-                if skip_tiny(lod, index, bbox.width(), bbox.height()) {
-                    return None;
-                }
-                // Only the fallback painter needs a mean depth for sorting.
-                let depth = if raster_on {
-                    0.0
-                } else {
-                    triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0
-                };
-                Some((triangle, p, depth))
-            })
-            .collect();
+        let mut projected: Vec<_> =
+            self.scene
+                .triangles
+                .chunks(TRIANGLE_BLOCK_SIZE)
+                .enumerate()
+                .filter(|(block, chunk)| {
+                    chunk.len() < 16
+                        || self
+                            .scene
+                            .triangle_blocks
+                            .get(*block)
+                            .is_none_or(|bounds| !bounds.offscreen(camera, rect))
+                })
+                .flat_map(|(block, chunk)| {
+                    chunk.iter().enumerate().map(move |(offset, triangle)| {
+                        (block * TRIANGLE_BLOCK_SIZE + offset, triangle)
+                    })
+                })
+                .filter_map(|(index, triangle)| {
+                    let p = triangle.p.map(|v| camera.project(v));
+                    if p.iter().any(|v| !v.x.is_finite() || !v.y.is_finite()) {
+                        return None;
+                    }
+                    let bbox = Rect::from_points(&p);
+                    if !bbox.intersects(rect) {
+                        return None;
+                    }
+                    if skip_tiny(lod, index, bbox.width(), bbox.height()) {
+                        return None;
+                    }
+                    // Only the fallback painter needs a mean depth for sorting.
+                    let depth = if raster_on {
+                        0.0
+                    } else {
+                        triangle.p.iter().map(|v| camera.depth(*v)).sum::<f64>() / 3.0
+                    };
+                    Some((triangle, p, depth))
+                })
+                .collect();
         if !raster_on {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
 
+        // An empty depth pass would produce only transparent pixels and
+        // background owners. Keep its logical dimensions, but skip allocation,
+        // clearing and uploading the texture until there is a visible face.
+        let raster_size = if raster_on {
+            raster_dimensions(rect, scale)
+        } else {
+            [0, 0]
+        };
+        let mut frame = (raster_on && !projected.is_empty())
+            .then(|| Frame::with_picking(raster_size[0], raster_size[1]));
         #[cfg(test)]
         let start = PreviewPhases::mark();
         let mut frame = raster_on.then(|| {
@@ -4779,6 +4872,160 @@ mod rendering_tests {
             plate: false,
             node_id,
             selected: node_id == 1,
+        }
+    }
+
+    fn block_culling_fixture(count: usize) -> Viewport {
+        let mut view = Viewport {
+            show_grid: false,
+            ..Viewport::default()
+        };
+        for i in 0..count {
+            let offscreen = (i / TRIANGLE_BLOCK_SIZE) % 10 != 1;
+            let x = if offscreen {
+                10_000.0
+            } else {
+                (i % 30) as f64 - 15.0
+            };
+            let y = (i % 29) as f64 - 14.0;
+            let z = (i % 3) as f64;
+            let size = if i % 2 == 0 { 0.25 } else { 2.0 };
+            view.scene.triangles.push(WorldTriangle {
+                p: [[x, y, z], [x + size, y, z], [x, y + size, z]],
+                normals: [[0.0, 0.0, 1.0]; 3],
+                face: [0.0, 0.0, 1.0],
+                plate: false,
+                node_id: i as u64,
+                selected: i % 7 == 0,
+            });
+        }
+        view
+    }
+
+    #[test]
+    fn block_culling_preserves_projection_pixels_and_owners() {
+        let mut view = block_culling_fixture(LOD_MIN_TRIANGLES + 1);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            for wireframe in [false, true] {
+                view.wireframe = wireframe;
+                view.scene.triangle_blocks.clear();
+                let baseline = view.project(camera, rect, 1.0, true, 0);
+                view.scene.rebuild_triangle_blocks();
+                assert!(view.scene.triangle_blocks[0].offscreen(camera, rect));
+                assert!(!view.scene.triangle_blocks[1].offscreen(camera, rect));
+                let candidate = view.project(camera, rect, 1.0, true, 0);
+                assert_eq!(
+                    baseline.image.as_ref().map(|image| &image.pixels),
+                    candidate.image.as_ref().map(|image| &image.pixels)
+                );
+                assert_eq!(baseline.raster_owners, candidate.raster_owners);
+                assert_eq!(baseline.raster_nodes, candidate.raster_nodes);
+                assert_eq!(baseline.under, candidate.under);
+                assert_eq!(baseline.over, candidate.over);
+                assert_eq!(
+                    baseline
+                        .triangles
+                        .iter()
+                        .map(|t| (t.node_id, t.p))
+                        .collect::<Vec<_>>(),
+                    candidate
+                        .triangles
+                        .iter()
+                        .map(|t| (t.node_id, t.p))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_depth_pass_keeps_background_unpickable_and_recovers() {
+        let mut view = block_culling_fixture(64);
+        view.scene.rebuild_triangle_blocks();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let mut camera = camera(false);
+        let empty = view.project(camera, rect, 1.0, true, 0);
+        assert!(empty.raster);
+        assert_eq!(empty.raster_size, [100, 100]);
+        assert!(empty.image.is_none());
+        assert!(empty.raster_owners.is_empty());
+        assert!(empty.raster_nodes.is_empty());
+        view.projected = Some(empty);
+        assert_eq!(view.pick(rect.center()), None);
+
+        camera.target[0] = 10_000.0;
+        let visible = view.project(camera, rect, 1.0, true, 1);
+        assert!(visible.image.is_some());
+        assert!(!visible.raster_nodes.is_empty());
+        assert!(visible.raster_owners.iter().any(|&owner| owner != 0));
+        view.projected = Some(visible);
+
+        camera.target[0] = 0.0;
+        view.projected = Some(view.project(camera, rect, 1.0, true, 2));
+        assert!(view.projected.as_ref().unwrap().image.is_none());
+        assert_eq!(view.pick(rect.center()), None);
+    }
+
+    #[test]
+    fn block_bounds_keep_visible_edges_and_clamped_perspective() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            // The interval crosses both the view edge and the perspective clamp.
+            let bounds = Bounds {
+                min: [-1.0, -2.0, 90.0],
+                max: [1000.0, 2.0, 110.0],
+            };
+            assert!(rect.contains(camera.project([0.0, 0.0, 100.0])));
+            assert!(!bounds.offscreen(camera, rect));
+            let outside = Bounds {
+                min: [10_000.0, -2.0, 90.0],
+                max: [11_000.0, 2.0, 110.0],
+            };
+            assert!(outside.offscreen(camera, rect));
+            let boundary = Bounds::point([-50.0, 0.0, 0.0]);
+            assert!(rect.contains(camera.project(boundary.min)));
+            assert!(!boundary.offscreen(camera, rect));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual CPU projection timing; not a presentation FPS measurement"]
+    fn viewport_culling_frame_benchmark() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut camera = camera(false);
+        camera.center = rect.center();
+        for count in [10_000, 100_000, 200_000] {
+            let mut view = block_culling_fixture(count);
+            let mut times = [Vec::new(), Vec::new()];
+            for repeat in 0..9 {
+                // Alternate order to reduce warm-up/thermal bias.
+                for mode in [repeat % 2, 1 - repeat % 2] {
+                    if mode == 0 {
+                        view.scene.triangle_blocks.clear();
+                    } else {
+                        view.scene.rebuild_triangle_blocks();
+                    }
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(view.project(camera, rect, 1.0, true, 0));
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    if repeat != 0 {
+                        times[mode].push(ms);
+                    }
+                }
+            }
+            for (mode, samples) in times.iter_mut().enumerate() {
+                samples.sort_by(f64::total_cmp);
+                let median = (samples[3] + samples[4]) * 0.5;
+                println!(
+                    "triangles={count} cached_blocks={} cpu_project_p50_ms={median:.3} cpu_project_max_ms={:.3} cpu_only_upper_bound_fps={:.1}",
+                    mode == 1,
+                    samples[7],
+                    1000.0 / median
+                );
+            }
         }
     }
 
