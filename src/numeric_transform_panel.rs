@@ -384,7 +384,11 @@ mod tests {
             PanelAction::Cancelled
         ));
         assert!(matches!(cancelled.dispatch(true, false), PanelAction::Idle));
-        assert!(request(&mut begin()).prepare(STALE, &original, &never).is_err());
+        assert!(
+            request(&mut begin())
+                .prepare(STALE, &original, &never)
+                .is_err()
+        );
         assert!(request(&mut begin()).prepare(STAMP, &[], &never).is_err());
         assert!(
             request(&mut begin())
