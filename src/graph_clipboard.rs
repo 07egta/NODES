@@ -160,9 +160,8 @@ impl GraphClipboard {
         let offset = self.constrained_offset(offset)?;
         let mut mapping = BTreeMap::new();
         for old in &self.nodes {
-            let position = std::array::from_fn(|axis| {
-                (f64::from(old.position[axis]) + offset[axis]) as f32
-            });
+            let position =
+                std::array::from_fn(|axis| (f64::from(old.position[axis]) + offset[axis]) as f32);
             let id = candidate.add(old.kind, position)?;
             if mapping.insert(old.id, id).is_some() {
                 return Err("コピー元のノード ID が重複しています。".into());

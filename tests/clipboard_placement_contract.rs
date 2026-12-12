@@ -12,11 +12,7 @@ fn position(graph: &Graph, id: NodeId) -> [f32; 2] {
 }
 
 fn set_param(graph: &mut Graph, id: NodeId, key: &str, value: f64) {
-    graph
-        .node_mut(id)
-        .unwrap()
-        .params
-        .insert(key.into(), value);
+    graph.node_mut(id).unwrap().params.insert(key.into(), value);
 }
 
 #[test]
@@ -73,9 +69,7 @@ fn paste_at_preserves_reordered_selection_snapshot_and_relative_positions() {
 fn duplicate_uses_one_translation_and_retains_only_incoming_external_wires() {
     let mut graph = Graph::default();
     let outside = graph.add(NodeKind::Number, [0.; 2]).unwrap();
-    let a = graph
-        .add(NodeKind::Number, [999_940., -999_940.])
-        .unwrap();
+    let a = graph.add(NodeKind::Number, [999_940., -999_940.]).unwrap();
     let b = graph.add(NodeKind::Add, [999_980., -999_980.]).unwrap();
     let sink = graph.add(NodeKind::Add, [0.; 2]).unwrap();
     graph.connect(a, b, "a").unwrap();
@@ -204,8 +198,7 @@ fn tagged_two_outputs_two_inputs_and_interleaved_external_wires() {
 
     let start = target.wires.len();
     let p = target.project.graph.next_id;
-    let fresh =
-        PortClipboard::duplicate_selection(&mut target, &selected, [20., 30.]).unwrap();
+    let fresh = PortClipboard::duplicate_selection(&mut target, &selected, [20., 30.]).unwrap();
     assert_eq!(fresh, BTreeSet::from([p, p + 1, p + 2]));
     let [z, x, sum] = internal_routes(p, p + 1, p + 2);
     let expected = [z, wire(PortRef::primary(3), p + 2, "b"), x, sum];
@@ -236,8 +229,7 @@ fn nonfinite_offsets_are_refused_atomically_and_empty_selection_is_a_noop() {
         assert_eq!(graph, before);
         assert!(port_clip.paste(&mut document, invalid).is_err());
         assert!(
-            PortClipboard::duplicate_selection(&mut document, &selected_ports, invalid)
-                .is_err()
+            PortClipboard::duplicate_selection(&mut document, &selected_ports, invalid).is_err()
         );
         assert_eq!(document, before_ports);
     }
