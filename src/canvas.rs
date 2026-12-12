@@ -234,54 +234,56 @@ fn group_membership_menu(ui: &mut egui::Ui, graph: &mut Graph, selected: &BTreeS
         let live: BTreeSet<_> = graph.nodes.iter().map(|node| node.id).collect();
         let selected: BTreeSet<_> = selected.intersection(&live).copied().collect();
         let mut action = None;
-        egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
-            for (index, group) in graph.groups.iter().enumerate() {
-                let members: BTreeSet<_> = group
-                    .nodes
-                    .iter()
-                    .copied()
-                    .filter(|id| live.contains(id))
-                    .collect();
-                let name = if group.name.is_empty() {
-                    "グループ"
-                } else {
-                    group.name.as_str()
-                };
-                ui.push_id(index, |ui| {
-                    let short_name: String = name.chars().take(28).collect();
-                    ui.label(format!(
-                        "{}: {}（{} ノード）",
-                        index + 1,
-                        short_name,
-                        members.len()
-                    ))
-                    .on_hover_text(name);
-                    if ui
-                        .add_enabled(
-                            !selected.is_subset(&members),
-                            egui::Button::new("選択ノードを追加"),
-                        )
-                        .clicked()
-                    {
-                        action = Some((index, Some(annotations::MembershipEdit::Add)));
-                    }
-                    if ui
-                        .add_enabled(
-                            !selected.is_disjoint(&members),
-                            egui::Button::new("選択ノードを除外"),
-                        )
-                        .on_hover_text("最後のノードを除外するとグループだけ解除されます。")
-                        .clicked()
-                    {
-                        action = Some((index, Some(annotations::MembershipEdit::Remove)));
-                    }
-                    if members.is_empty() && ui.button("空グループを削除").clicked() {
-                        action = Some((index, None));
-                    }
-                    ui.separator();
-                });
-            }
-        });
+        egui::ScrollArea::vertical()
+            .max_height(300.)
+            .show(ui, |ui| {
+                for (index, group) in graph.groups.iter().enumerate() {
+                    let members: BTreeSet<_> = group
+                        .nodes
+                        .iter()
+                        .copied()
+                        .filter(|id| live.contains(id))
+                        .collect();
+                    let name = if group.name.is_empty() {
+                        "グループ"
+                    } else {
+                        group.name.as_str()
+                    };
+                    ui.push_id(index, |ui| {
+                        let short_name: String = name.chars().take(28).collect();
+                        ui.label(format!(
+                            "{}: {}（{} ノード）",
+                            index + 1,
+                            short_name,
+                            members.len()
+                        ))
+                        .on_hover_text(name);
+                        if ui
+                            .add_enabled(
+                                !selected.is_subset(&members),
+                                egui::Button::new("選択ノードを追加"),
+                            )
+                            .clicked()
+                        {
+                            action = Some((index, Some(annotations::MembershipEdit::Add)));
+                        }
+                        if ui
+                            .add_enabled(
+                                !selected.is_disjoint(&members),
+                                egui::Button::new("選択ノードを除外"),
+                            )
+                            .on_hover_text("最後のノードを除外するとグループだけ解除されます。")
+                            .clicked()
+                        {
+                            action = Some((index, Some(annotations::MembershipEdit::Remove)));
+                        }
+                        if members.is_empty() && ui.button("空グループを削除").clicked() {
+                            action = Some((index, None));
+                        }
+                        ui.separator();
+                    });
+                }
+            });
         if let Some((index, edit)) = action {
             match edit {
                 Some(edit) => {
@@ -2922,7 +2924,9 @@ impl GraphCanvas {
                         }
                     });
                 }
-                ui.label(theme::small("所属ノードの編集はキャンバス空白の右クリックから"));
+                ui.label(theme::small(
+                    "所属ノードの編集はキャンバス空白の右クリックから",
+                ));
                 if ui.button("グループを解除（ノードは残す）").clicked() {
                     remove = Some(gi);
                     ui.close();
