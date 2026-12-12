@@ -6,9 +6,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+mod scheduler;
 
 /// Wall-clock time spent processing one top-level node during this evaluation.
 /// Includes input/cache preparation, evaluation or retrieval, resource checks and
@@ -437,7 +438,7 @@ impl Evaluator {
             }
         }
         self.cluster_keys.begin(graph);
-        let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
+        let threads = if graph.nodes.len() > 1 {
             self.max_threads
                 .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
                 .clamp(1, MAX_THREADS)
@@ -503,51 +504,34 @@ impl Evaluator {
                 .filter(|&i| slots[i].hit.is_none())
                 .collect();
             let outputs = &out.outputs;
-            if threads > 1 && misses.len() > 1 {
-                let next = AtomicUsize::new(0);
-                let results: Vec<Mutex<Option<Computed>>> =
-                    misses.iter().map(|_| Mutex::new(None)).collect();
-                std::thread::scope(|scope| {
-                    let work = || {
-                        loop {
-                            let k = next.fetch_add(1, Ordering::Relaxed);
-                            let (Some(&i), Some(cell)) = (misses.get(k), results.get(k)) else {
-                                break;
-                            };
-                            if stop() {
-                                break;
-                            }
+            if scheduler::should_parallelize(
+                threads,
+                misses.iter().map(|&i| slots[i].node),
+                outputs,
+            ) {
+                // Each task owns its result slot; no atomic queue or per-slot lock.
+                // The existing batch limit bounds unpublished output memory.
+                let mut results: [Option<Computed>; MAX_LEVEL_BATCH_NODES] =
+                    std::array::from_fn(|_| None);
+                scheduler::with_pool(threads, misses.len(), |pool| {
+                    let work = |k: usize, cell: &mut Option<Computed>| {
+                        if !stop() {
+                            let i = misses[k];
                             let began = Instant::now();
                             let r =
                                 crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
-                            if let Ok(mut cell) = cell.lock() {
-                                *cell = Some((r, spent));
-                            }
+                            *cell = Some((r, spent));
                         }
                     };
-                    // The calling worker is also a compute lane. If the OS
-                    // refuses to create a helper, the remaining lanes drain
-                    // the same queue instead of panicking and losing the evaluator.
-                    let helpers: Vec<_> = (1..threads.min(misses.len()))
-                        .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok())
-                        .collect();
-                    work();
-                    for helper in helpers {
-                        // Preserve the existing panic semantics for node bugs.
-                        if let Err(payload) = helper.join() {
-                            std::panic::resume_unwind(payload);
-                        }
-                    }
+                    scheduler::for_each(pool, &mut results[..misses.len()], work);
                 });
-                for (k, cell) in results.into_iter().enumerate() {
-                    if let Some((r, spent)) = cell.into_inner().ok().flatten()
-                        && let Some(slot) = misses.get(k).and_then(|&i| slots.get_mut(i))
-                    {
-                        slot.fresh = r;
-                        slot.compute = spent;
+                for (i, cell) in misses.into_iter().zip(results) {
+                    if let Some((r, spent)) = cell {
+                        slots[i].fresh = r;
+                        slots[i].compute = spent;
                     }
                 }
             } else {
@@ -647,8 +631,6 @@ impl Evaluator {
     }
 }
 
-/// Graphs with fewer nodes than this are evaluated on one thread (spawning costs more).
-const PARALLEL_MIN_NODES: usize = 8;
 const MAX_THREADS: usize = 8;
 /// Items one exact B-rep node may process in a single evaluation.
 const MAX_EXACT_KERNEL_ITEMS: usize = 1024;
@@ -1069,50 +1051,68 @@ pub(crate) fn evaluate_node(
                 let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                let mut args = Vec::with_capacity(lists.len());
-                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
-                let mut processed = 0usize;
-                while matches.next_into(&mut args) {
-                    cancelled(cancel)?;
-                    // Exact B-rep operations cost milliseconds per item; a huge list
-                    // (for example a pattern with thousands of curves) would run for minutes.
-                    processed += 1;
-                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
-                        return Err(format!(
-                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
-                        ));
-                    }
-                    preflight_run(
-                        node.kind,
-                        &args,
-                        (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
-                        MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
-                    )?;
-                    let made = match (&formula, &implicit_formula) {
-                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
-                        (Some(f), None) => vec![Value::Number(f.eval([
-                            num(&args, 0)?,
-                            num(&args, 1)?,
-                            num(&args, 2)?,
-                            num(&args, 3)?,
-                        ])?)],
-                        (None, None) => run(node.kind, &args, cancel)?,
-                    };
-                    if values.len().saturating_add(made.len()) > MAX_ITEMS {
-                        return Err(
-                            "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                // The original matcher has already enforced cardinality and item
+                // limits. Only dense, weight-one Maths/Vector results can bypass
+                // item dispatch; every other operation uses the original path.
+                let count = matches.cardinality();
+                let batch = if item_mode != dt::MatchMode::Cross
+                    && formula.is_none()
+                    && implicit_formula.is_none()
+                    && count <= (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight)
+                {
+                    crate::math_nodes::batch::try_dense(node.kind, &lists, count, cancel)
+                } else {
+                    None
+                };
+                if let Some(batch) = batch {
+                    values = batch?;
+                    total_weight = total_weight.saturating_add(values.len());
+                } else {
+                    let mut args = Vec::with_capacity(lists.len());
+                    let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                    let mut processed = 0usize;
+                    while matches.next_into(&mut args) {
+                        cancelled(cancel)?;
+                        // Exact B-rep operations cost milliseconds per item; a huge list
+                        // (for example a pattern with thousands of curves) would run for minutes.
+                        processed += 1;
+                        if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                            return Err(format!(
+                                "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                            ));
+                        }
+                        preflight_run(
+                            node.kind,
+                            &args,
+                            (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                            MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
+                        )?;
+                        let made = match (&formula, &implicit_formula) {
+                            (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                            (Some(f), None) => vec![Value::Number(f.eval([
+                                num(&args, 0)?,
+                                num(&args, 1)?,
+                                num(&args, 2)?,
+                                num(&args, 3)?,
+                            ])?)],
+                            (None, None) => run(node.kind, &args, cancel)?,
+                        };
+                        if values.len().saturating_add(made.len()) > MAX_ITEMS {
+                            return Err(
+                                "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                            );
+                        }
+                        for value in &made {
+                            total_weight = total_weight.saturating_add(value.weight());
+                        }
+                        if total_weight > MAX_TOTAL_WEIGHT / 2 {
+                            return Err(
+                            "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
+                                .into(),
                         );
+                        }
+                        values.extend(made);
                     }
-                    for value in &made {
-                        total_weight = total_weight.saturating_add(value.weight());
-                    }
-                    if total_weight > MAX_TOTAL_WEIGHT / 2 {
-                        return Err(
-                        "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
-                            .into(),
-                    );
-                    }
-                    values.extend(made);
                 }
                 values
             };
@@ -1588,7 +1588,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             let axis = num(a, 2)? as usize;
             Ok(vec![map_affine_shape(
                 shape(a)?,
-                |p| rotate(p, rad, axis),
+                axis_rotation(rad, axis),
                 cancel,
             )?])
         }
@@ -1672,7 +1672,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                         count.saturating_sub(1).max(1)
                     };
                     let rad = total.to_radians() * index as f64 / divisor as f64;
-                    values.push(map_affine_shape(source, |p| rotate(p, rad, 2), cancel)?);
+                    values.push(map_affine_shape(source, axis_rotation(rad, 2), cancel)?);
                 }
             }
             Ok(values)
@@ -1799,13 +1799,32 @@ pub(crate) fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 pub(crate) fn validate_mesh(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    validate_mesh_impl(m, cancel, false)
+}
+
+// Only the affine mapper may skip the vertex scan: it has already checked every
+// output point with finite_point before constructing the mesh. The size, index
+// and degeneracy checks are always performed, even for identity transforms.
+fn validate_mesh_impl(
+    m: &Mesh,
+    cancel: &dyn Fn() -> bool,
+    vertices_already_checked: bool,
+) -> Result<(), String> {
     if m.vertices.len() > MAX_VERTICES || m.triangles.len() > MAX_TRIANGLES {
         return Err("メッシュが上限を超えています。分割数を減らしてください。".into());
     }
-    for chunk in m.vertices.chunks(512) {
-        cancelled(cancel)?;
-        if chunk.iter().any(|p| !finite_point(*p)) {
-            return Err("メッシュに無効な座標があります。".into());
+    if vertices_already_checked {
+        // Preserve a cancellation checkpoint at the start of mesh validation.
+        // Mapping checked cancellation every 256 vertices; faces check every 512.
+        if !m.vertices.is_empty() {
+            cancelled(cancel)?;
+        }
+    } else {
+        for chunk in m.vertices.chunks(512) {
+            cancelled(cancel)?;
+            if chunk.iter().any(|p| !finite_point(*p)) {
+                return Err("メッシュに無効な座標があります。".into());
+            }
         }
     }
     for (index, t) in m.triangles.iter().enumerate() {
@@ -1826,17 +1845,28 @@ pub(crate) fn map_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    map_shape_impl(v, f, cancel, false)
+}
+
+fn map_shape_impl(
+    v: &Value,
+    f: impl Fn([f64; 3]) -> [f64; 3],
+    cancel: &dyn Fn() -> bool,
+    affine: bool,
+) -> Result<Value, String> {
     let map = |points: &[[f64; 3]]| -> Result<Vec<[f64; 3]>, String> {
         let mut out = Vec::with_capacity(points.len());
-        for (i, p) in points.iter().enumerate() {
-            if i % 256 == 0 {
-                cancelled(cancel)?;
+        // Keep the exact old cancellation stride and point order. Hoist the
+        // checkpoint out of the inner loop, with no intermediate point buffer.
+        for chunk in points.chunks(256) {
+            cancelled(cancel)?;
+            for p in chunk {
+                let q = f(*p);
+                if !finite_point(q) {
+                    return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
+                }
+                out.push(q);
             }
-            let q = f(*p);
-            if !finite_point(q) {
-                return Err("変形後の座標が大きすぎます。値を小さくしてください。".into());
-            }
-            out.push(q);
         }
         Ok(out)
     };
@@ -1859,7 +1889,7 @@ pub(crate) fn map_shape(
                 vertices: map(&m.vertices)?,
                 triangles: m.triangles.clone(),
             };
-            validate_mesh(&mesh, cancel)?;
+            validate_mesh_impl(&mesh, cancel, affine)?;
             Ok(Value::Mesh(Arc::new(mesh)))
         }
         Value::Number(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
@@ -1875,7 +1905,7 @@ pub(crate) fn map_affine_shape(
     f: impl Fn([f64; 3]) -> [f64; 3],
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    let mut mapped = map_shape(v, &f, cancel)?;
+    let mut mapped = map_shape_impl(v, &f, cancel, true)?;
     if let (Value::Curve(before), Value::Curve(after)) = (v, &mut mapped)
         && let Some(g) = &before.geometry
     {
@@ -1883,8 +1913,19 @@ pub(crate) fn map_affine_shape(
     }
     Ok(mapped)
 }
-fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+// Prepare invariant trigonometry once per affine operation, not per vertex or
+// exact-curve control point. Keep the original arithmetic (including untouched
+// axes and signed zero); a generic dense matrix would change those semantics.
+fn axis_rotation(r: f64, axis: usize) -> impl Fn([f64; 3]) -> [f64; 3] {
     let (s, c) = r.sin_cos();
+    move |p| rotate_with_trig(p, s, c, axis)
+}
+fn rotate(p: [f64; 3], r: f64, axis: usize) -> [f64; 3] {
+    // Non-affine Twist has a different angle at every point.
+    let (s, c) = r.sin_cos();
+    rotate_with_trig(p, s, c, axis)
+}
+fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
     match axis {
         0 => [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c],
         1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
@@ -2071,12 +2112,19 @@ fn mirror(
 ) -> Result<Vec<Value>, String> {
     match source {
         Value::Mesh(m) => {
-            let mut mesh = Mesh::default();
+            let copies = if keep { 2 } else { 1 };
+            let vertex_count = m.vertices.len().saturating_mul(copies);
+            let triangle_count = m.triangles.len().saturating_mul(copies);
             if keep {
-                checked_size(
-                    m.vertices.len().saturating_mul(2),
-                    m.triangles.len().saturating_mul(2),
-                )?;
+                checked_size(vertex_count, triangle_count)?;
+            }
+            // The final sizes are known; avoid geometric Vec growth while
+            // copying or reflecting a large mesh. Keep the existing validation.
+            let mut mesh = Mesh {
+                vertices: Vec::with_capacity(vertex_count),
+                triangles: Vec::with_capacity(triangle_count),
+            };
+            if keep {
                 mesh.vertices.extend(&m.vertices);
                 mesh.triangles.extend(&m.triangles);
             }
@@ -2612,9 +2660,13 @@ fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], eps: f
 }
 
 #[cfg(test)]
+mod affine_perf_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
     fn add(g: &mut Graph, k: NodeKind) -> NodeId {
         g.add(k, [0., 0.]).unwrap()
     }
@@ -2969,6 +3021,127 @@ mod tests {
         assert!(ev.outputs[&v].is_err());
         assert!(ev.outputs[&o].is_err());
     }
+    #[test]
+    fn dense_math_graph_preserves_matching_and_paths() {
+        let mut g = Graph::default();
+        let a = add(&mut g, NodeKind::Series);
+        let b = add(&mut g, NodeKind::Series);
+        let target = add(&mut g, NodeKind::Add);
+        g.node_mut(a).unwrap().params.insert("count".into(), 257.);
+        g.node_mut(b).unwrap().params.insert("count".into(), 1.);
+        g.connect(a, target, "a").unwrap();
+        g.connect(b, target, "b").unwrap();
+        for (mode, n) in [(0., 257), (1., 1), (2., 257)] {
+            g.node_mut(target)
+                .unwrap()
+                .params
+                .insert(dt::MATCH_PARAM.into(), mode);
+            let ev = Evaluator::default().evaluate(&g, &|| false);
+            let x = &ev.outputs[&a].as_ref().unwrap().branches[&vec![0]];
+            let y = &ev.outputs[&b].as_ref().unwrap().branches[&vec![0]];
+            let result = ev.outputs[&target].as_ref().unwrap();
+            assert_eq!(result.branches.len(), 1);
+            let actual = &result.branches[&vec![0]];
+            assert_eq!(actual.len(), n);
+            for (i, v) in actual.iter().enumerate() {
+                let expected = run(NodeKind::Add, &[&x[i], &y[0]], &|| false).unwrap();
+                assert_eq!(v, &expected[0]);
+            }
+        }
+        g.node_mut(b).unwrap().params.insert("count".into(), 0.);
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        assert_eq!(ev.outputs[&target].as_ref().unwrap().item_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "release benchmark of streamed dense node batches"]
+    fn benchmark_dense_math_vector_nodes() {
+        use std::hint::black_box;
+        const CHUNK: usize = 4096;
+        let numbers: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number(i as f64 / 17. - 20.))
+            .collect();
+        let numbers_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number((i % 97 + 1) as f64 / 19.))
+            .collect();
+        let points: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([i as f64 / 17., -2., 0.125]))
+            .collect();
+        let points_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([1., (i % 97) as f64 / 19., -0.25]))
+            .collect();
+        for kind in [
+            NodeKind::Add,
+            NodeKind::Subtract,
+            NodeKind::Multiply,
+            NodeKind::Divide,
+            NodeKind::DotProduct,
+            NodeKind::CrossProduct,
+            NodeKind::VectorLength,
+            NodeKind::Unitize,
+            NodeKind::VectorAddition,
+            NodeKind::VectorSubtraction,
+            NodeKind::VectorMultiply,
+            NodeKind::VectorDivide,
+        ] {
+            let (a, b): (&[Value], Option<&[Value]>) = match kind {
+                NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply | NodeKind::Divide => {
+                    (&numbers, Some(&numbers_b))
+                }
+                NodeKind::VectorLength | NodeKind::Unitize => (&points, None),
+                NodeKind::VectorMultiply | NodeKind::VectorDivide => (&points, Some(&numbers_b)),
+                _ => (&points, Some(&points_b)),
+            };
+            let scalar = |size: usize| {
+                let mut out = Vec::with_capacity(size);
+                for i in 0..size {
+                    let made = if let Some(b) = b {
+                        run(kind, &[&a[i], &b[i]], &|| false)
+                    } else {
+                        run(kind, &[&a[i]], &|| false)
+                    };
+                    out.extend(made.unwrap());
+                }
+                out
+            };
+            let batch = |size: usize| {
+                let lists: Vec<&[Value]> = if let Some(b) = b {
+                    vec![&a[..size], &b[..size]]
+                } else {
+                    vec![&a[..size]]
+                };
+                crate::math_nodes::batch::try_dense(kind, &lists, size, &|| false)
+                    .unwrap()
+                    .unwrap()
+            };
+            // Compare every lane of a representative batch before timing.
+            assert_eq!(scalar(CHUNK), batch(CHUNK));
+            for count in [100_000usize, 1_000_000, 10_000_000] {
+                let time = |evaluate: &dyn Fn(usize) -> Vec<Value>| {
+                    let start = std::time::Instant::now();
+                    for offset in (0..count).step_by(CHUNK) {
+                        black_box(evaluate((count - offset).min(CHUNK)));
+                    }
+                    start.elapsed().as_secs_f64() * 1000.
+                };
+                let mut before = [0.; 3];
+                let mut after = [0.; 3];
+                for trial in 0..3 {
+                    before[trial] = time(&scalar);
+                    after[trial] = time(&batch);
+                }
+                before.sort_by(f64::total_cmp);
+                after.sort_by(f64::total_cmp);
+                println!(
+                    "{kind:?} streamed n={count}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x",
+                    before[1],
+                    after[1],
+                    before[1] / after[1]
+                );
+            }
+        }
+    }
+
     #[test]
     fn lists_repeat_last_item_and_empty_branches_survive() {
         let mut g = Graph::default();
