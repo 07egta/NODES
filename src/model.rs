@@ -2830,7 +2830,19 @@ impl Graph {
                 baked.inputs.retain(|_, source| *source != id);
             }
         }
+        self.remove_group_members(&BTreeSet::from([id]));
     }
+
+    // Remove only memberships touched by this deletion. An unrelated empty
+    // group in an older document is not part of the operation.
+    fn remove_group_members(&mut self, ids: &BTreeSet<NodeId>) {
+        self.groups.retain_mut(|group| {
+            let before = group.nodes.len();
+            group.nodes.retain(|id| !ids.contains(id));
+            group.nodes.len() == before || !group.nodes.is_empty()
+        });
+    }
+
     /// Remove a canvas selection atomically. Deletion normally only removes
     /// edges, but removing a duplicate named sender can expose a hidden edge.
     pub fn remove_nodes_checked(&mut self, ids: &BTreeSet<NodeId>) -> Result<(), String> {
@@ -2849,6 +2861,7 @@ impl Graph {
                     baked.inputs.retain(|_, source| !ids.contains(source));
                 }
             }
+            self.remove_group_members(ids);
             return Ok(());
         }
 
@@ -2889,6 +2902,8 @@ impl Graph {
             surviving.push(node);
         }
         self.nodes = surviving;
+        let Err(error) = self.topological_order() else {
+            self.remove_group_members(ids);
         let Err(error) = self.validate_topology() else {
             return Ok(());
         };
@@ -3542,6 +3557,8 @@ mod checked_delete_tests {
         graph.connect(source, add, "b")?;
         graph.connect(source, baked, "a")?;
         graph.bake_node(baked, &Tree::single(Value::Number(3.)))?;
+        crate::annotations::add_group(&mut graph, &[source, duplicate], "removed")?;
+        crate::annotations::add_group(&mut graph, &[source, baked], "mixed")?;
         graph.nodes.reverse();
         let before = graph.clone();
         let ids = BTreeSet::from([source, duplicate]);
@@ -3568,6 +3585,33 @@ mod checked_delete_tests {
             .and_then(|node| node.baked.as_ref())
             .ok_or("固定値が見つかりません。")?;
         assert!(baked.inputs.is_empty());
+        assert_eq!(graph.groups.len(), 1);
+        assert_eq!(graph.groups[0].name, "mixed");
+        assert_eq!(graph.groups[0].nodes.len(), 1);
+        assert!(graph.node(graph.groups[0].nodes[0]).is_some());
+        graph.validate()
+    }
+
+    #[test]
+    fn direct_and_checked_deletion_remove_only_touched_group_members() -> Result<(), String> {
+        let mut graph = Graph::default();
+        let keep = graph.add(NodeKind::Number, [0., 0.])?;
+        let first = graph.add(NodeKind::Number, [100., 0.])?;
+        let second = graph.add(NodeKind::Number, [200., 0.])?;
+        crate::annotations::add_group(&mut graph, &[keep, first, second], "mixed")?;
+        crate::annotations::add_group(&mut graph, &[first, second], "temporary")?;
+        graph.groups.push(crate::annotations::Group {
+            name: "legacy empty".into(),
+            color: [0; 3],
+            nodes: Vec::new(),
+        });
+        graph.remove(first);
+        assert_eq!(graph.groups[0].nodes, [keep, second]);
+        assert_eq!(graph.groups[1].nodes, [second]);
+        graph.remove_nodes_checked(&BTreeSet::from([second]))?;
+        assert_eq!(graph.groups.len(), 2);
+        assert_eq!(graph.groups[0].nodes, [keep]);
+        assert_eq!(graph.groups[1].name, "legacy empty");
         graph.validate()
     }
 

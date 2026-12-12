@@ -1,8 +1,11 @@
 //! Editing session for the experimental typed-port project. This is not
 //! desktop Undo. Saved snapshots contain authored routes, never gesture leases.
 use super::{MAX_PROJECT_BYTES, PortProject, PortRef, declared_outputs};
-use crate::model::NodeId;
-use std::{collections::VecDeque, sync::Arc};
+use crate::{graph_clipboard::PortClipboard, model::NodeId};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 const HISTORY_SNAPSHOTS: usize = 8;
 const HISTORY_BYTES: usize = 16 * 1024 * 1024;
@@ -203,9 +206,79 @@ impl PortSession {
         if !candidate.replace_input_wire(expected, next, to, input)? {
             return Ok(false);
         }
-        // The byte limit is enforced by encode, after topology validation.
-        // Never publish an unsaveable candidate or discard Redo on failure.
+        self.commit_candidate(candidate)
+    }
+
+    /// Delete a selection in one tagged-session edit. Only live IDs are
+    /// removed; all incident authored wires are removed, never retargeted.
+    pub fn delete_nodes(
+        &mut self,
+        lease: &PortEditLease,
+        selected: &BTreeSet<NodeId>,
+    ) -> Result<bool, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        let ids: BTreeSet<_> = selected
+            .iter()
+            .copied()
+            .filter(|id| self.document.project.graph.node(*id).is_some())
+            .collect();
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        let mut candidate = self.document.clone();
+        candidate.project.graph.remove_nodes_checked(&ids)?;
+        candidate
+            .wires
+            .retain(|wire| !ids.contains(&wire.from.node) && !ids.contains(&wire.to));
+        self.commit_candidate(candidate)
+    }
+
+    /// Paste a captured fragment with fresh node IDs and exact port identity.
+    pub fn paste_nodes(
+        &mut self,
+        lease: &PortEditLease,
+        clipboard: &PortClipboard,
+        offset: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        let mut candidate = self.document.clone();
+        let inserted = clipboard.paste(&mut candidate, offset)?;
+        if !inserted.is_empty() {
+            self.commit_candidate(candidate)?;
+        }
+        Ok(inserted)
+    }
+
+    /// Duplicate within the same document, retaining only valid upstream
+    /// external routes according to the existing clipboard contract.
+    pub fn duplicate_nodes(
+        &mut self,
+        lease: &PortEditLease,
+        selected: &BTreeSet<NodeId>,
+        offset: [f32; 2],
+    ) -> Result<BTreeSet<NodeId>, String> {
+        if !self.lease_is_current(lease) {
+            return Err("stale edit session".into());
+        }
+        let mut candidate = self.document.clone();
+        let inserted = PortClipboard::duplicate_selection(&mut candidate, selected, offset)?;
+        if !inserted.is_empty() {
+            self.commit_candidate(candidate)?;
+        }
+        Ok(inserted)
+    }
+
+    fn commit_candidate(&mut self, candidate: PortProject) -> Result<bool, String> {
+        // Validate both topology and encoded byte limit before publishing.
+        // Failed/no-op edits do not discard Redo or invalidate the lease.
         let bytes = candidate.encode()?;
+        if bytes == self.encoded {
+            return Ok(false);
+        }
         self.undo.push(std::mem::replace(&mut self.encoded, bytes));
         self.redo = Snapshots::default();
         self.document = candidate;
