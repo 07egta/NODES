@@ -4,6 +4,9 @@
 //! The overhang rule is the one used by the 張り出しチェック node
 //! (`gh_nodes::overhang`). A unit test below checks that both agree.
 
+pub mod bridge_paths;
+pub mod support_columns;
+
 /// PLA density used for the weight estimate, in g/cm³. The estimate assumes a
 /// solid part; infill and shells make the real print lighter.
 pub const PLA_DENSITY_G_PER_CM3: f64 = 1.24;
@@ -75,9 +78,18 @@ pub fn fits_in_volume(size: [f64; 3], volume: [f64; 3]) -> bool {
     exceeding_axes(size, volume).iter().all(|over| !over)
 }
 
-/// Per-axis flags: `true` where `size` is larger than `volume`.
+/// Per-axis flags: `true` where `size` is larger than `volume` or either
+/// dimension is invalid. Invalid geometry must never be reported as fitting.
+/// Zero part thickness is valid for a planar preview; build dimensions must
+/// be strictly positive.
 pub fn exceeding_axes(size: [f64; 3], volume: [f64; 3]) -> [bool; 3] {
-    std::array::from_fn(|i| size[i] > volume[i] + 1e-9)
+    std::array::from_fn(|i| {
+        !size[i].is_finite()
+            || size[i] < 0.0
+            || !volume[i].is_finite()
+            || volume[i] <= 0.0
+            || size[i] > volume[i] + 1e-9
+    })
 }
 
 /// Overhang test for one face, using the same rule as `gh_nodes::overhang`.
@@ -137,6 +149,33 @@ mod tests {
             Printer::Custom.volume([5.0, 6.0, 7.0]),
             Some([5.0, 6.0, 7.0])
         );
+    }
+
+    #[test]
+    fn fit_rejects_invalid_dimensions_on_each_axis() {
+        for axis in 0..3 {
+            let mut expected = [false; 3];
+            expected[axis] = true;
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+                let mut size = [10.0; 3];
+                size[axis] = invalid;
+                assert_eq!(exceeding_axes(size, [100.0; 3]), expected);
+                assert!(!fits_in_volume(size, [100.0; 3]));
+            }
+            for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, 0.0] {
+                let mut volume = [100.0; 3];
+                volume[axis] = invalid;
+                assert_eq!(exceeding_axes([10.0; 3], volume), expected);
+                assert!(!fits_in_volume([10.0; 3], volume));
+            }
+        }
+    }
+
+    #[test]
+    fn fit_preserves_planar_dimensions_and_existing_boundary_tolerance() {
+        assert!(fits_in_volume([0.0, -0.0, 100.0], [100.0; 3]));
+        assert!(fits_in_volume([100.0 + 5e-10, 10.0, 10.0], [100.0; 3]));
+        assert!(!fits_in_volume([100.0 + 2e-9, 10.0, 10.0], [100.0; 3]));
     }
 
     #[test]

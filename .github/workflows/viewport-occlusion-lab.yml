@@ -1,0 +1,56 @@
+name: Viewport occlusion lab
+on:
+  pull_request:
+    paths:
+      - 'tools/viewport-occlusion-lab/**'
+      - '.github/workflows/viewport-occlusion-lab.yml'
+  push:
+    branches: ['perf/viewport-depth-occlusion-lab-1368-1369']
+    paths:
+      - 'tools/viewport-occlusion-lab/**'
+      - '.github/workflows/viewport-occlusion-lab.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Confirm exact candidate source
+        shell: bash
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Portable classifier and syntax
+        run: python tools/viewport-occlusion-lab/benchmark.py --self-test
+      - name: Install Mesa for offscreen GL
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl1 libgl1 libgl1-mesa-dri libegl-mesa0
+      - name: Full software GL parity and timing (not Intel Arc)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p viewport-evidence
+          git rev-parse HEAD > viewport-evidence/source-sha.txt
+          python tools/viewport-occlusion-lab/benchmark.py --output viewport-evidence/images | tee viewport-evidence/results.jsonl
+      - name: Archive software-rendering evidence
+        if: runner.os == 'Linux' && success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: viewport-occlusion-lab-${{ github.event.pull_request.head.sha || github.sha }}
+          path: viewport-evidence/
+          if-no-files-found: error
+          retention-days: 14
