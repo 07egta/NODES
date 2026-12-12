@@ -355,7 +355,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::DisplayBoundingBox => node_spec!(
             "外側の箱の枠",
             "曲線",
-            "形状をちょうど囲む、軸に平行な箱の枠線を 6 本の曲線（下の輪・上の輪・縦 4 本）で描きます。大きさの確認用です。",
+            "点・曲線の表示点・メッシュの頂点を囲む、ワールド座標軸に平行な箱の枠線を 6 本の曲線で描きます。厳密曲線の外接箱ではありません。",
             "bounding box frame wire display 外接 箱 枠 表示",
             DataType::Curve,
             [g("geometry", "形状", DataType::Geometry)]
@@ -1017,7 +1017,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         K::DisplayBoundingBox => {
-            let (lo, hi) = bounds(shape_points(shape(a)?)?);
+            let points = shape_points(shape(a)?)?;
+            if points.iter().any(|p| !finite_point(*p)) {
+                return Err("外接枠の入力座標が無効です。".into());
+            }
+            let (lo, hi) = bounds(points);
             let corner = |x: bool, y: bool, z: bool| {
                 [
                     if x { hi[0] } else { lo[0] },
