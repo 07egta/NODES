@@ -1665,19 +1665,11 @@ pub(crate) fn run(
             )?])
         }
         Mirror => mirror(shape(a)?, num(a, 1)? as usize, num(a, 2)? != 0., cancel),
-        Twist => {
-            let value = shape(a)?;
-            let (lo, hi) = z_bounds(value)?;
-            if hi - lo < 1e-9 {
-                return Err("ねじりには高さのある形状が必要です。先に押し出してください。".into());
-            }
-            let angle = num(a, 1)?.to_radians();
-            Ok(vec![map_shape(
-                value,
-                |p| rotate(p, angle * (p[2] - lo) / (hi - lo), 2),
-                cancel,
-            )?])
-        }
+        Twist => Ok(vec![crate::nodes_shape::deformation::legacy_twist(
+            shape(a)?,
+            num(a, 1)?.to_radians(),
+            cancel,
+        )?]),
         Wave => {
             let amp = num(a, 1)?;
             let wavelength = num(a, 2)?;
@@ -1987,22 +1979,6 @@ fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
         1 => [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c],
         _ => [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]],
     }
-}
-fn z_bounds(v: &Value) -> Result<(f64, f64), String> {
-    let points: &[[f64; 3]] = match v {
-        Value::Point(p) => std::slice::from_ref(p),
-        Value::Curve(c) => &c.points,
-        Value::Mesh(m) => &m.vertices,
-        _ => return Err("形状を接続してください。".into()),
-    };
-    if points.is_empty() {
-        return Err("形状に頂点がありません。".into());
-    }
-    Ok(points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            (a.min(p[2]), b.max(p[2]))
-        }))
 }
 pub(crate) fn checked_size(vertices: usize, triangles: usize) -> Result<(), String> {
     if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
