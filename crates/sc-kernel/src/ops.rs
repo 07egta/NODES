@@ -635,28 +635,88 @@ fn take_attempt() -> bool {
 /// The result carries its exact history ([`Body::history`]) over the operands `[a, b]`,
 /// whichever way it was made, or none where a step it took does not report one.
 pub fn boolean(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
-    crate::profile::timed(crate::profile::Kind::Boolean, || boolean_untimed(a, b, op))
+    crate::profile::timed(crate::profile::Kind::Boolean, || match boolean_untimed(a, b, op)? {
+        Some(body) => checked_near_tangent_candidate(a, b, op, body).map(Some),
+        None => Ok(None),
+    })
+}
+
+const RADIAL_CUT_REJECTION: &str = "差演算の候補に、元の立体の外側にある稜線端点が見つかりました。";
+// The native stock enclosure is already rounded outward. Adding numeric
+// slop after that proof can accept a genuinely exterior cut endpoint.
+const RADIAL_CUT_CLEARANCE_MM: f64 = 0.;
+
+/// Only filter a narrow class of native through-cuts, outside explicitly
+/// declared import tolerance. No positive witness is not a proof of success.
+fn near_tangent_stock(a: &Body, b: &Body, op: BoolOp) -> Option<crate::radial_bound::StockEnvelope> {
+    if op != BoolOp::Cut || a.boundary_tol.is_some() || b.boundary_tol.is_some() {
+        return None;
+    }
+    guard("near tangent stock envelope", || {
+        let native = || {
+            let stock = crate::radial_bound::StockEnvelope::from_small_native_stock(a)?;
+            let tool = crate::radial_bound::StockEnvelope::from_small_native_stock(b)?;
+            stock.near_through_inner_tangency(&tool).then_some(stock)
+        };
+        Ok(native())
+    })
+    .ok()
+    .flatten()
+}
+
+fn radial_cut_rejects(stock: Option<&crate::radial_bound::StockEnvelope>, candidate: &Body) -> bool {
+    let outside = stock.is_some_and(|stock| {
+        guard("near tangent candidate endpoint", || Ok(stock.rejects_cut_candidate(candidate, RADIAL_CUT_CLEARANCE_MM))).unwrap_or(false)
+    });
+    if outside {
+        reject(RADIAL_CUT_REJECTION.to_owned());
+        true
+    } else {
+        false
+    }
+}
+
+fn checked_near_tangent_candidate(a: &Body, b: &Body, op: BoolOp, candidate: Body) -> Result<Body> {
+    if radial_cut_rejects(near_tangent_stock(a, b, op).as_ref(), &candidate) {
+        Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()))
+    } else {
+        Ok(candidate)
+    }
 }
 
 fn boolean_untimed(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
+    let stock = near_tangent_stock(a, b, op);
+    let accept = |r: Result<Option<Body>>| {
+        r.and_then(|body| {
+            if body.as_ref().is_some_and(|body| radial_cut_rejects(stock.as_ref(), body)) {
+                Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()))
+            } else {
+                Ok(body)
+            }
+        })
+    };
     if let Some(r) = with_hollow_tool(a, b, op) {
-        return finished(a, b, op, Ok(r));
+        let r = finished(a, b, op, Ok(r));
+        if !matches!(&r, Ok(Some(body)) if radial_cut_rejects(stock.as_ref(), body)) {
+            return r;
+        }
     }
     // Earlier coarse bores can leave a junction a later pattern copy cannot intersect.
     // Resolve conical-cut junctions from the first copy, while the operands are unchanged.
     if op == BoolOp::Cut && !APART.with(|c| c.get()) && conical_cut_junction(a, b) {
         let refined = |a: &Body, b: &Body, op| boolean_whole_with_refinement(a, b, op, true);
-        if let Ok(result) = boolean_via(a, b, op, &refined) {
+        if let Ok(result) = accept(boolean_via(a, b, op, &refined)) {
             return Ok(result);
         }
     }
-    let r = boolean_via(a, b, op, &boolean_whole);
+    let r = accept(boolean_via(a, b, op, &boolean_whole));
     if r.is_err()
         && op == BoolOp::Cut
         && !APART.with(|c| c.get())
         && let Some(result) = tool_reseam::cut(a, b)
+        && let Ok(accepted) = accept(Ok(Some(result)))
     {
-        return Ok(Some(result));
+        return Ok(accepted);
     }
     if r.is_ok() || !crate::tangent_cylinders::needed(a, b) {
         return r;
@@ -666,7 +726,7 @@ fn boolean_untimed(a: &Body, b: &Body, op: BoolOp) -> Result<Option<Body>> {
     let split = |a: &Body, b: &Body, op| {
         crate::tangent_cylinders::boolean(a, b, op, &boolean_whole).unwrap_or_else(|| Err(KernelError::Failed("no split of faces helps".into())))
     };
-    boolean_via(a, b, op, &split).or(r)
+    accept(boolean_via(a, b, op, &split)).or(r)
 }
 
 /// A conical cutter meeting a body with an earlier conical cut needs finer tracing at
@@ -742,8 +802,18 @@ fn boolean_via(a: &Body, b: &Body, op: BoolOp, whole: &dyn Fn(&Body, &Body, Bool
             other => other,
         });
     }
+    if let Ok(Some(body)) = &r
+        && radial_cut_rejects(near_tangent_stock(a, b, op).as_ref(), body)
+    {
+        r = Err(KernelError::Failed(RADIAL_CUT_REJECTION.into()));
+    }
     if r.is_ok() {
         merge(diagnostics);
+    } else if diagnostics.rejected.iter().any(|reason| reason == RADIAL_CUT_REJECTION) {
+        r = r.map_err(|err| match err {
+            KernelError::Failed(detail) => KernelError::Failed(format!("{RADIAL_CUT_REJECTION} {detail}")),
+            other => other,
+        });
     }
     r
 }
@@ -982,16 +1052,18 @@ fn prism_result(a: &Body, b: &Body, op: BoolOp, size: f64, counts: &[(usize, usi
     let keep: Vec<Vec<Vec3>> = a.split_keep().iter().chain(b.split_keep()).cloned().collect();
     let authored = |x: &Body| x.regularization_protected || x.paint().is_some_and(|p| !p.faces.is_empty());
     route(a, b, op).map(|result| {
-        result.map(|body| {
-            body.map(|body| {
-                if op == BoolOp::Union {
-                    guard("heal prism boolean", || recorded::heal_body(&body, (*body.solid).clone(), size, &keep, counts)).unwrap_or(body)
-                } else if authored(a) || authored(b) {
-                    body
-                } else {
-                    guard("heal prism boolean", || recorded::heal_prism_result(&body, size, &keep, counts)).unwrap_or(body)
-                }
-            })
+        result.and_then(|body| {
+            let Some(body) = body else {
+                return Ok(None);
+            };
+            let healed = if op == BoolOp::Union {
+                guard("heal prism boolean", || recorded::heal_body(&body, (*body.solid).clone(), size, &keep, counts)).unwrap_or(body)
+            } else if authored(a) || authored(b) {
+                body
+            } else {
+                guard("heal prism boolean", || recorded::heal_prism_result(&body, size, &keep, counts)).unwrap_or(body)
+            };
+            checked_near_tangent_candidate(a, b, op, healed).map(Some)
         })
     })
 }
@@ -1007,6 +1079,7 @@ fn swept_prism(a: &Body, b: &Body, op: BoolOp) -> Option<Body> {
     }
     let (ra, rb) = (pa.as_ref().unwrap_or(a), pb.as_ref().unwrap_or(b));
     let Some(Ok(Some(body))) = crate::prism::prism_boolean_free_form(ra, rb, op) else { return None };
+    let body = checked_near_tangent_candidate(a, b, op, body).ok()?;
     let (va, vb) = (volume(a), volume(b));
     plausible(volume(&body), op, va, vb, 2e-3 * (va + vb) + 1e-9).then_some(body)
 }
@@ -1239,7 +1312,11 @@ where
             && crate::coplanar::faces_touch(a, b)
     };
     let membership = meshes.0.as_ref().zip(meshes.1.as_ref()).map(|(ma, mb)| MismatchSamples::new(ma, mb, op));
+    let stock = near_tangent_stock(a, b, op);
     let check = |r: &Body| -> (bool, f64) {
+        if radial_cut_rejects(stock.as_ref(), r) {
+            return (false, f64::NAN);
+        }
         if let Some(reason) = reach.as_ref().and_then(|reach| reach.runaway(r)) {
             reject(reason);
             return (false, f64::NAN);
@@ -2302,6 +2379,20 @@ pub(crate) fn off_plane(body: &Body, plane: &solidcraft_geom::Plane, positive: b
                 })
         };
         if !taken.iter().all(|f| lies(f)) {
+            return None;
+        }
+        // Edges in the plane go along with the faces (seams across a curved side, #2077), and
+        // corners on them: whatever is near enough to be taken for in the plane must be in it.
+        let near = |p: mt::Point3| (n.dot(from_p3(p)) - d).abs() < tol * 10.0;
+        let off = |p: mt::Point3| near(p) && (n.dot(from_p3(p)) - d).abs() >= exact;
+        let skewed = |e: &mt::Edge| {
+            use mt::{BoundedCurve, ParametricCurve};
+            let c = e.curve();
+            let (t0, t1) = c.range_tuple();
+            let at: Vec<mt::Point3> = [0.25, 0.5, 0.75].iter().map(|k| c.subs(t0 + (t1 - t0) * k)).collect();
+            near(e.absolute_front().point()) && near(e.absolute_back().point()) && at.iter().all(|p| near(*p)) && at.iter().any(|p| off(*p))
+        };
+        if body.solid.vertex_iter().any(|v| off(v.point())) || body.solid.edge_iter().any(|e| skewed(&e)) {
             return None;
         }
         // Along -keep: inwards for a face facing the kept side, outwards for one facing away.

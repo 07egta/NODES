@@ -1,0 +1,77 @@
+name: AI permission candidate audit
+on:
+  pull_request:
+    paths:
+      - 'tests/fixtures/ai-permissions/**'
+      - '.github/workflows/ai-permission-audit.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ai-permission-audit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: 2
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: session
+            sha: 6cf97776f1c6b63bd25865b5541037276d54debe
+          - mode: files
+            sha: 8684b5e94ea712741dc3f085a91a563222003978
+          - mode: mcp
+            sha: c12b0870a0fc44aba4688480aaae732b97696008
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: audit
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify both immutable sources
+        env:
+          AUDIT_SHA: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE_SHA: ${{ matrix.sha }}
+        run: |
+          test "$(git -C audit rev-parse HEAD)" = "$AUDIT_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'audit=%s candidate=%s\n' "$AUDIT_SHA" "$CANDIDATE_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Install desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Run independent candidate probe
+        working-directory: candidate
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          rustc --version
+          case "$MODE" in
+            session)
+              cp ../audit/tests/fixtures/ai-permissions/session.rs tests/ai_permission_independent.rs
+              cargo test --locked --test ai_permission_independent
+              ;;
+            files)
+              cargo build --locked --bin nodes-cli
+              python3 ../audit/tests/fixtures/ai-permissions/probe.py files --cli target/debug/nodes-cli
+              ;;
+            mcp)
+              cargo build --locked --bin nodes-cli --bin nodes-agent
+              python3 ../audit/tests/fixtures/ai-permissions/probe.py mcp --cli target/debug/nodes-cli --agent target/debug/nodes-agent
+              ;;
+            *) exit 1 ;;
+          esac
