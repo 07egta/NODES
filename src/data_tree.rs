@@ -264,6 +264,10 @@ pub fn remap_paths(
 }
 
 pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
+    merge_iter(trees)
+}
+
+pub(crate) fn merge_iter<'a>(trees: impl IntoIterator<Item = &'a Tree>) -> Result<Tree, String> {
     let mut b = Builder::default();
     for t in trees {
         validate_topology(t)?;
@@ -275,8 +279,12 @@ pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
 }
 
 pub fn entwine(trees: &[Tree]) -> Result<Tree, String> {
+    entwine_iter(trees)
+}
+
+pub(crate) fn entwine_iter<'a>(trees: impl IntoIterator<Item = &'a Tree>) -> Result<Tree, String> {
     let mut b = Builder::default();
-    for (i, t) in trees.iter().enumerate() {
+    for (i, t) in trees.into_iter().enumerate() {
         validate_topology(t)?;
         let prefix = u32::try_from(i).map_err(|_| "入力数が多すぎます。")?;
         for (p, v) in &t.branches {
