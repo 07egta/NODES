@@ -405,21 +405,20 @@ mod tests {
     fn history_deletion_case(multiple: bool) {
         use crate::app::{EditTracker, NodesApp};
         use nodes::cad_scene::SourceSlot;
+        use nodes::engine::Evaluator;
         use nodes::model::{Mesh, NodeKind, Tree};
         use std::sync::Arc;
 
         let (mut project, a, b) = fixture();
         let source = project.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
         let sink = project.graph.add(NodeKind::Reroute, [100., 0.]).unwrap();
+        let expected = Value::Mesh(Arc::new(Mesh {
+            vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 3., 0.]],
+            triangles: vec![[0, 1, 2]],
+        }));
         project
             .graph
-            .bake_node(
-                source,
-                &Tree::single(Value::Mesh(Arc::new(Mesh {
-                    vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 3., 0.]],
-                    triangles: vec![[0, 1, 2]],
-                }))),
-            )
+            .bake_node(source, &Tree::single(expected.clone()))
             .unwrap();
         project.graph.connect(source, sink, "value").unwrap();
         let baked = project
@@ -434,6 +433,21 @@ mod tests {
             )
             .unwrap();
         let before = project.clone();
+        assert!(before.cad_scene.get(baked).unwrap().source().is_some());
+        let check_graph = |project: &Project| {
+            assert_eq!(project.graph, before.graph);
+            assert_eq!(project.controls, before.controls);
+            let evaluation = Evaluator::default().evaluate(&project.graph, &|| false);
+            assert_eq!(
+                evaluation.outputs[&source],
+                Ok(Tree::single(expected.clone()))
+            );
+            assert_eq!(
+                evaluation.outputs[&sink],
+                Ok(Tree::single(expected.clone()))
+            );
+        };
+        check_graph(&project);
         let survivor = project.cad_scene.get(b).unwrap().clone();
         let mut targets = BTreeSet::from([baked]);
         if multiple {
@@ -450,6 +464,7 @@ mod tests {
         app.project = project;
         app.edits = EditTracker::new(&app.project);
         app.cad_object_selection = targets.clone();
+        app.canvas.select_only(source);
 
         let frame = |app: &mut NodesApp, events: Vec<egui::Event>, down: bool| {
             app.edits.begin(&app.project, down);
@@ -497,7 +512,8 @@ mod tests {
         frame(&mut app, vec![event(false)], false);
         assert!(app.history.can_undo());
         assert!(app.cad_object_selection.is_empty());
-        assert_eq!(app.project.graph, before.graph);
+        check_graph(&app.project);
+        assert!(app.canvas.selected.contains(&source));
         assert_eq!(app.project.cad_scene.get(b), Some(&survivor));
         for id in &targets {
             assert!(app.project.cad_scene.get(*id).is_none());
@@ -511,6 +527,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.undo(ctx));
         assert!(app.suppress_history);
         assert_eq!(app.project, before);
+        check_graph(&app.project);
         assert!(app.cad_object_selection.is_empty());
         assert!(
             !app.history.can_undo(),
@@ -535,12 +552,30 @@ mod tests {
             (false, false)
         );
         assert!(app.history.can_redo());
+        // A rejected stale-ID batch must also leave the redo entry intact.
+        app.cad_object_selection = BTreeSet::from([baked, ObjectId(u64::MAX)]);
+        let stale_selection = app.cad_object_selection.clone();
+        app.edits.begin(&app.project, false);
+        assert!(delete_selected(&mut app.project, &mut app.cad_object_selection).is_err());
+        assert_eq!(
+            app.edits
+                .finish(&app.project, false, false, &mut app.history),
+            (false, false)
+        );
+        assert_eq!(app.project, before);
+        assert_eq!(app.cad_object_selection, stale_selection);
+        assert!(app.history.can_redo());
+        assert!(!app.history.can_undo());
+        check_graph(&app.project);
+
         // Select restored objects plus a surviving object before Redo.
         app.cad_object_selection = targets;
         app.cad_object_selection.insert(b);
+        app.edits.begin(&app.project, false);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.redo(ctx));
+        assert!(app.suppress_history);
         assert_eq!(app.project, deleted);
-        assert_eq!(app.project.graph, before.graph);
+        check_graph(&app.project);
         assert_eq!(app.cad_object_selection, BTreeSet::from([b]));
         assert_eq!(inspect(&app.project, &app.cad_object_selection).missing, 0);
         assert_eq!(
@@ -549,6 +584,20 @@ mod tests {
         );
         assert!(!app.history.can_redo());
         assert!(app.history.can_undo());
+        assert_eq!(
+            app.edits
+                .finish(&app.project, false, app.suppress_history, &mut app.history),
+            (false, false)
+        );
+        app.suppress_history = false;
+        app.edits.begin(&app.project, false);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.undo(ctx));
+        assert!(app.suppress_history);
+        assert_eq!(app.project, before);
+        assert_eq!(app.cad_object_selection, BTreeSet::from([b]));
+        assert!(!app.history.can_undo());
+        assert!(app.history.can_redo());
+        check_graph(&app.project);
     }
 
     #[test]
