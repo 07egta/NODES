@@ -186,6 +186,26 @@ fn scale_and_bed_placement_are_applied_in_order() {
 }
 
 #[test]
+fn per_axis_scale_changes_only_its_own_axis() {
+    let options = ExportOptions {
+        axis_scale: [1.01, 1.0, 1.0],
+        place_on_bed: false,
+        ..ExportOptions::default()
+    };
+    let bodies = prepare_bodies(&[cube()], &options).unwrap();
+    let (lo, hi) = bounds_of(&bodies[0]);
+    assert!((hi[0] - lo[0] - 1.01).abs() < 1e-9, "X grows by 1.01");
+    assert!((hi[1] - lo[1] - 1.0).abs() < 1e-9, "Y is unchanged");
+    assert!((hi[2] - lo[2] - 1.0).abs() < 1e-9, "Z is unchanged");
+
+    let bad = ExportOptions {
+        axis_scale: [1.0, f64::INFINITY, 1.0],
+        ..ExportOptions::default()
+    };
+    assert!(prepare_bodies(&[cube()], &bad).is_err());
+}
+
+#[test]
 fn repair_fixes_a_flipped_face() {
     let mut mesh = cube();
     mesh.triangles[4].swap(1, 2);
