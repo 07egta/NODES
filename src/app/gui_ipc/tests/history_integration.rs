@@ -1,7 +1,7 @@
 //! Actual local IPC + headless desktop key dispatch, not a manual History adapter.
-use super::spawn_request;
-use super::super::{DEADLINE, POLL, Session, random_hex};
 use super::super::super::NodesApp;
+use super::super::{DEADLINE, POLL, Session, random_hex};
+use super::spawn_request;
 use eframe::egui;
 use nodes::model::{Graph, NodeKind};
 use nodes::persistence::{self, Project};
@@ -158,10 +158,7 @@ fn live_ipc_and_gui_share_one_history() {
     // Expected documents are derived from the initial fixture, not copied
     // from the app after a successful request.
     let mut after_ai = initial.clone();
-    let extra = after_ai
-        .graph
-        .add(NodeKind::Number, [80., 220.])
-        .unwrap();
+    let extra = after_ai.graph.add(NodeKind::Number, [80., 220.]).unwrap();
     after_ai
         .graph
         .node_mut(extra)
