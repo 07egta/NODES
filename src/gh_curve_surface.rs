@@ -631,25 +631,6 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
-/// The point intersection node must not simplify a nonzero polyline edge:
-/// even an edge shorter than the sampling cleanup distance may cross the plane.
-/// Keep the legacy near-zero whole-path rejection and smooth-curve sampling.
-fn curve_plane_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
-    if c.geometry
-        .as_ref()
-        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
-    {
-        return dense_path(c, stop);
-    }
-    let mut path = open_path(c)?;
-    path.dedup();
-    let path = check_path(path)?;
-    if !path[1..].iter().any(|p| dist(path[0], *p) > 1e-9) {
-        return Err("曲線の長さがほぼ 0 です。".into());
-    }
-    Ok(path)
-}
-
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());
@@ -1839,10 +1820,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         }
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
-            let path = curve_plane_sample_path(curve_at(a, 0)?, stop)?;
-            plane_hits(&path, axis, num(a, 2)?)
             let c = curve_at(a, 0)?;
-            let path = curve_plane_path(c, stop)?;
+            let path = curve_plane_sample_path(c, stop)?;
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
                 .map(point_value)
