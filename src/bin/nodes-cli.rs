@@ -1,5 +1,6 @@
 //! Offline console entry point. Keep the Windows console subsystem default:
 //! the separate NODES GUI binary intentionally uses the Windows GUI subsystem.
+use nodes::cad_command::Invocation;
 use nodes::compute::{self, AcceleratorFailure, Backend, ComputeError, ComputeMode, Vector};
 use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
@@ -35,9 +36,12 @@ Usage:
   nodes-cli diff-content BEFORE.morph AFTER.morph
   nodes-cli build REQUEST.json OUTPUT.morph
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli cad-preview PROJECT.morph REQUEST.json
+  nodes-cli cad-apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
+  nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
@@ -45,7 +49,7 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+cad-preview, cad-apply, or convert-ghx to limit cooperative graph evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
@@ -54,9 +58,11 @@ diff compares native files without evaluating them; diff-content ignores present
 Evaluation failures also include error.diagnostics; exit code remains 1.
 build and apply evaluate every node before an atomic project save.
 apply preserves project metadata and supports saving back to the input project.
+cad-preview is read-only; cad-apply requires a different explicit .morph output.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
+GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
@@ -506,18 +512,87 @@ fn export_stl(
     }))
 }
 
+fn cad_command(
+    input: &Path,
+    request: &Path,
+    destination: Option<&Path>,
+    budget: Option<Duration>,
+) -> Result<Json, CliError> {
+    if let Some(destination) = destination {
+        protect_request(request, destination)?;
+        protect_input(
+            input,
+            destination,
+            "CAD output must differ from the source project.",
+        )?;
+        if !destination
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("morph"))
+        {
+            return Err(problem("invalid_destination", "CAD output must be .morph."));
+        }
+    }
+    let mut project = load_project(input)?;
+    let invocation: Invocation = serde_json::from_slice(&read_request_bytes(request)?)
+        .map_err(|error| problem("invalid_request", error.to_string()))?;
+    let start = Instant::now();
+    let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+    let mut runner = invocation
+        .prepare(&project.graph, 0, [0., 0.], &expired)
+        .map_err(|message| {
+            if expired() {
+                problem("evaluation_timeout", message)
+            } else {
+                problem("cad_command_failed", message)
+            }
+        })?;
+    let kind = runner
+        .kind()
+        .ok_or_else(|| problem("cad_command_failed", "Missing command."))?;
+    let preview = tree_summary(
+        runner
+            .preview()
+            .ok_or_else(|| problem("cad_command_failed", "Missing preview."))?,
+    );
+    if expired() {
+        return Err(problem("evaluation_timeout", "CAD command timed out."));
+    }
+    let Some(destination) = destination else {
+        runner.cancel();
+        return Ok(json!({"command_id": kind.id(), "confirmed": false, "preview": preview}));
+    };
+    let id = runner
+        .confirm(&mut project.graph, 0)
+        .map_err(|message| problem("cad_command_failed", message))?;
+    let remaining = budget.map(|limit| limit.saturating_sub(start.elapsed()));
+    let mut result = save_evaluated(&project, destination, remaining)?;
+    result["command_id"] = json!(kind.id());
+    result["output_node_id"] = json!(id);
+    result["confirmed"] = json!(true);
+    result["preview"] = preview;
+    Ok(result)
+}
+
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" => 2,
-        "apply" | "pack-part" => 3,
+        | "migration-ghx" | "unpack-part" | "vector-add" | "cad-preview" => 2,
+        "apply" | "pack-part" | "cad-apply" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "cad-preview"
+            | "cad-apply"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -548,6 +623,12 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     }
     match command {
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
+        "cad-preview" | "cad-apply" => cad_command(
+            Path::new(&arguments[0]),
+            Path::new(&arguments[1]),
+            arguments.get(2).map(Path::new),
+            budget,
+        ),
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
             Ok(json!({"project": project_summary(&project), "evaluation_performed": false}))
@@ -598,6 +679,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             let destination = Path::new(&arguments[1]);
             ghx::inspect_file(input, destination)
                 .map_err(|message| problem("ghx_inspection_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "evaluation_performed": false
+            }))
+        }
+        "migration-ghx" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            nodes::ghx_migration::write_report(input, destination)
+                .map_err(|message| problem("ghx_migration_failed", message))?;
             Ok(json!({
                 "destination": destination.to_string_lossy(),
                 "evaluation_performed": false

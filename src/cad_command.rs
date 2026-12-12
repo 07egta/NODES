@@ -4,6 +4,7 @@
 use crate::engine::{Evaluation, Evaluator};
 use crate::model::{DataType, Graph, NodeId, NodeKind, Tree, Value};
 use crate::persistence::same_parameter_bits;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 const COORD_LIMIT: f64 = 100_000.;
@@ -46,6 +47,26 @@ impl CommandKind {
             Self::Box => "厳密直方体 (Box)",
             Self::MoveBrep => "B-rep 移動 (Move)",
         }
+    }
+
+    /// Stable IDs and explicit aliases only; fuzzy matches never execute commands.
+    pub fn aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::Line => &["Line", "直線", "ちょくせん"],
+            Self::Box => &["Box", "厳密直方体", "直方体", "ちょくほうたい"],
+            Self::MoveBrep => &["Move", "MoveBrep", "移動", "B-rep 移動", "いどう"],
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        Self::ALL.into_iter().find(|kind| {
+            kind.id().eq_ignore_ascii_case(name)
+                || kind
+                    .aliases()
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
     }
 
     pub fn steps(self) -> &'static [Step] {
@@ -92,7 +113,8 @@ impl CommandKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Arg {
     Point([f64; 3]),
     Length(f64),
@@ -192,6 +214,7 @@ pub struct CommandRunner {
     active: Option<Session>,
     last: Option<CommandKind>,
     serial: u64,
+    history: VecDeque<CommandKind>,
 }
 
 impl CommandRunner {
@@ -201,6 +224,11 @@ impl CommandRunner {
 
     pub fn last(&self) -> Option<CommandKind> {
         self.last
+    }
+
+    /// Confirmed command kinds only; no stale selections or argument values.
+    pub fn history(&self) -> &VecDeque<CommandKind> {
+        &self.history
     }
 
     pub fn args(&self) -> &[Arg] {
@@ -400,7 +428,58 @@ impl CommandRunner {
         let prepared = session.ready.ok_or("プレビューがありません。")?;
         *graph = prepared.graph;
         self.last = Some(session.kind);
+        if self.history.len() >= 32 {
+            let _ = self.history.pop_front();
+        }
+        self.history.push_back(session.kind);
         Ok(prepared.output)
+    }
+}
+
+/// Versioned transport-neutral invocation for restricted, headless hosts.
+/// Numeric lengths and XYZ are in millimetres. Selection uses native node IDs.
+/// Creating a ready runner does not mutate the source graph or confirm anything.
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invocation {
+    pub version: u32,
+    pub command: String,
+    pub args: Vec<Arg>,
+}
+
+impl Invocation {
+    pub fn prepare(
+        &self,
+        graph: &Graph,
+        revision: u64,
+        at: [f32; 2],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Result<CommandRunner, String> {
+        if self.version != 1 || self.command.len() > 128 || stop() {
+            return Err("コマンドの版、名前、または取消状態が無効です。".into());
+        }
+        let kind = CommandKind::from_name(&self.command).ok_or("未知のコマンドです。")?;
+        if self.args.len() != kind.steps().len() {
+            return Err("コマンドの引数数が一致しません。".into());
+        }
+        // Headless clients must never execute scripts or external imports.
+        crate::graph_api::validate_safe_with_cancel(graph, stop)?;
+        let mut runner = CommandRunner::default();
+        runner.start(kind, graph, revision, at)?;
+        for &arg in &self.args {
+            runner.submit(arg)?;
+        }
+        let evaluation = if kind == CommandKind::MoveBrep {
+            Some(crate::graph_api::evaluate(graph, stop)?)
+        } else {
+            None
+        };
+        let request = runner.request_preview(graph, revision, evaluation.as_ref())?;
+        let prepared = request.run(stop)?;
+        if stop() || !runner.accept_preview(prepared) {
+            return Err("コマンドが取り消されたか、プレビューが無効です。".into());
+        }
+        Ok(runner)
     }
 }
 

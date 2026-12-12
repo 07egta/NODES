@@ -30,6 +30,7 @@ pub(super) struct CommandUi {
     runner: CommandRunner,
     entry: String,
     focus_entry: bool,
+    ime_composing: bool,
     message: Option<String>,
     job: Option<Job>,
     preview: Option<Arc<Vec<PreviewItem>>>,
@@ -62,6 +63,8 @@ impl CommandUi {
 
     pub(super) fn open(&mut self) {
         self.open = true;
+        self.focus_entry = true;
+        self.ime_composing = false;
         self.message = None;
     }
 
@@ -77,6 +80,7 @@ impl CommandUi {
         self.open = false;
         self.entry.clear();
         self.focus_entry = false;
+        self.ime_composing = false;
         self.message = None;
         self.clear_preview();
     }
@@ -167,6 +171,23 @@ impl CommandUi {
                 "作品が変更されました。コマンドを開始し直してください。".into(),
             ));
         }
+        // IME owns Enter/Esc during preedit and on commit frames.
+        let mut ime_event = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Ime(event) = event {
+                    ime_event = true;
+                    match event {
+                        egui::ImeEvent::Preedit(text) => self.ime_composing = !text.is_empty(),
+                        egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                            self.ime_composing = false;
+                        }
+                        egui::ImeEvent::Enabled => {}
+                    }
+                }
+            }
+        });
+        let composing = ime_event || self.ime_composing;
         let idle = self.runner.kind().is_none();
         // Capture Escape before the focused TextEdit can consume it.
         let escape_requested = ctx.input(|input| {
@@ -222,12 +243,13 @@ impl CommandUi {
                         }
                         // The text widget handles Enter; ignore an IME event in the
                         // same frame so a composition commit isn't a command submit.
+                        if composing && response.lost_focus() {
+                            self.focus_entry = true;
+                        }
                         let enter = response.lost_focus()
-                            && ui.input(|i| {
-                                i.key_pressed(egui::Key::Enter)
-                                    && !i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
-                            });
-                        if ui.button("次へ").clicked() || enter {
+                            && !composing
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if !composing && (ui.button("次へ").clicked() || enter) {
                             action = match Arg::parse_numeric(step.arg_type, &self.entry) {
                                 Ok(arg) => Action::Submit(arg),
                                 Err(error) => Action::Invalid(error),
@@ -268,7 +290,33 @@ impl CommandUi {
                     action = Action::Back;
                 }
             } else {
-                ui.label("コマンドを開始する");
+                ui.label("コマンド名を入力 / Enter で開始");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.entry)
+                        .hint_text("Line / Box / Move / 直線 / 移動")
+                        .desired_width(280.)
+                        .char_limit(128),
+                );
+                if self.focus_entry {
+                    response.request_focus();
+                    self.focus_entry = false;
+                }
+                if composing && response.lost_focus() {
+                    self.focus_entry = true;
+                }
+                let enter = response.lost_focus()
+                    && !composing
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if !composing && (ui.button("実行").clicked() || enter) {
+                    action = if self.entry.trim().is_empty() && self.runner.last().is_some() {
+                        Action::Repeat
+                    } else {
+                        match CommandKind::from_name(&self.entry) {
+                            Some(kind) => Action::Start(kind),
+                            None => Action::Invalid("未知のコマンド名です。".into()),
+                        }
+                    };
+                }
                 for kind in CommandKind::ALL {
                     if ui.button(kind.label()).clicked() {
                         action = Action::Start(kind);
@@ -281,6 +329,12 @@ impl CommandUi {
                 {
                     action = Action::Repeat;
                 }
+                if !self.runner.history().is_empty() {
+                    ui.label("確定履歴（直近5件）");
+                    for kind in self.runner.history().iter().rev().take(5) {
+                        ui.label(kind.label());
+                    }
+                }
             }
             if let Some(message) = &self.message {
                 ui.label(message);
@@ -291,13 +345,15 @@ impl CommandUi {
             }
             action
         });
-        let escape = modal.is_top_modal && !modal.any_popup_open && escape_requested;
+        let escape = !composing && modal.is_top_modal && !modal.any_popup_open && escape_requested;
         if escape {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
         let action = if escape {
             Action::Cancel
         } else if idle
+            && !composing
+            && self.entry.trim().is_empty()
             && matches!(modal.inner, Action::None)
             && self.runner.last().is_some()
             && modal.is_top_modal
@@ -337,7 +393,7 @@ impl CommandUi {
                 Ok(id) => {
                     self.clear_preview();
                     self.entry.clear();
-                    self.focus_entry = false;
+                    self.focus_entry = true;
                     self.message =
                         Some("確定しました。Enter で前回のコマンドを開始できます。".into());
                     return Some(Ok(id));
@@ -353,7 +409,8 @@ impl CommandUi {
             }
             Err(error) => {
                 self.message = Some(error);
-                self.focus_entry = self.runner.next_step().is_some();
+                self.focus_entry =
+                    self.runner.kind().is_none() || self.runner.next_step().is_some();
             }
         }
         ctx.request_repaint();
@@ -418,6 +475,38 @@ mod tests {
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert!(!modal.is_open());
         assert!(modal.runner.kind().is_none());
+        assert_eq!(graph, before);
+    }
+
+    #[test]
+    fn ime_preedit_owns_escape_until_composition_ends() {
+        let ctx = egui::Context::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        let mut modal = CommandUi::default();
+        modal.open();
+        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![]);
+        let _ = frame(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            1,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Preedit("ちょく".into())),
+                escape(),
+            ],
+        );
+        assert!(modal.is_open());
+        assert!(modal.runner.kind().is_none());
+        let _ = frame(
+            &ctx,
+            &mut modal,
+            &mut graph,
+            1,
+            vec![egui::Event::Ime(egui::ImeEvent::Disabled)],
+        );
+        let _ = frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]);
+        assert!(!modal.is_open());
         assert_eq!(graph, before);
     }
 
