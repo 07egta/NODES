@@ -172,17 +172,58 @@ impl Viewport {
         let Some(bounds) = self.selected_bounds(&ids) else {
             return;
         };
-        self.target = bounds.center();
-        self.auto_rotate = false;
-        if matches!(action, SelectedCameraAction::Frame) {
-            let span = self.required_span(bounds);
-            self.span = if span > 0.0 {
-                span.clamp(1.0e-7, MAX_NAV_SPAN)
-            } else {
-                1.0
-            };
+        match action {
+            SelectedCameraAction::Frame => {
+                self.frame_selected_bounds([(bounds.min, bounds.max)]);
+            }
+            SelectedCameraAction::Pivot => {
+                self.target = bounds.center();
+                self.auto_rotate = false;
+                self.projected = None;
+            }
         }
+    }
+
+    /// Frame the union of current, visible selected objects' world-space bounds.
+    /// The caller owns object identity, visibility, snapshot freshness and selection;
+    /// call after the viewport size is known. No node IDs, selection flags or scene
+    /// rebuilding are required here. Empty or malformed input is a strict no-op.
+    pub(crate) fn frame_selected_bounds(
+        &mut self,
+        bounds: impl IntoIterator<Item = ([f64; 3], [f64; 3])>,
+    ) -> bool {
+        let mut combined: Option<Bounds> = None;
+        for (min, max) in bounds {
+            if !super::valid(min)
+                || !super::valid(max)
+                || min.iter().zip(max).any(|(&lo, hi)| lo > hi)
+            {
+                return false;
+            }
+            let b = combined.get_or_insert_with(|| Bounds::point(min));
+            b.include(min);
+            b.include(max);
+        }
+        let Some(bounds) = combined else {
+            return false;
+        };
+        if !self.last_size.x.is_finite()
+            || !self.last_size.y.is_finite()
+            || self.last_size.x <= 0.0
+            || self.last_size.y <= 0.0
+        {
+            return false;
+        }
+        self.target = bounds.center();
+        let span = self.required_span(bounds);
+        self.span = if span > 0.0 {
+            span.clamp(1.0e-7, MAX_NAV_SPAN)
+        } else {
+            1.0
+        };
+        self.auto_rotate = false;
         self.projected = None;
+        true
     }
 }
 
@@ -382,6 +423,122 @@ mod tests {
         v.apply_selected_camera_request(false);
         assert_eq!(v.target, before);
         assert!(v.selected_camera_request.is_none());
+    }
+
+    #[test]
+    fn cad_selected_bounds_frame_scale_and_separation_matrix() {
+        // These are caller-supplied world AABBs, not node-selection fixtures.
+        let tiny = [(
+            [-0.000003, -0.000002, -0.000001],
+            [0.000003, 0.000002, 0.000001],
+        )];
+        let huge = [([-MAX_COORDINATE; 3], [MAX_COORDINATE; 3])];
+        let nearby = [
+            ([10.0, 20.0, 30.0], [12.0, 24.0, 36.0]),
+            ([30.0, 40.0, 50.0], [34.0, 46.0, 58.0]),
+        ];
+        let distant = [
+            ([-8.0e13, -3.0e13, -1.0e13], [-7.0e13, -2.0e13, -0.5e13]),
+            ([4.0e13, 2.0e13, 3.0e13], [5.0e13, 4.0e13, 4.0e13]),
+        ];
+        let translated = [(
+            [1.0e9, 2.0e9, -3.0e9],
+            [1.0e9 + 4.0, 2.0e9 + 6.0, -3.0e9 + 8.0],
+        )];
+        for (boxes, center) in [
+            (tiny.as_slice(), [0.0; 3]),
+            (huge.as_slice(), [0.0; 3]),
+            (nearby.as_slice(), [22.0, 33.0, 44.0]),
+            (distant.as_slice(), [-1.5e13, 0.5e13, 1.5e13]),
+            (
+                translated.as_slice(),
+                [1.0e9 + 2.0, 2.0e9 + 3.0, -3.0e9 + 4.0],
+            ),
+        ] {
+            for orthographic in [true, false] {
+                for name in ["front", "right", "top", "iso"] {
+                    for size in [
+                        Vec2::new(240.0, 800.0),
+                        Vec2::new(800.0, 240.0),
+                        Vec2::new(600.0, 600.0),
+                    ] {
+                        let r = Rect::from_min_size(Pos2::new(32.0, 45.0), size);
+                        let mut v = Viewport {
+                            orthographic,
+                            last_size: size,
+                            ..Default::default()
+                        };
+                        v.set_view(name);
+                        v.auto_rotate = true;
+                        let orientation = (v.yaw, v.pitch);
+                        assert!(v.frame_selected_bounds(boxes.iter().copied()));
+                        assert_eq!(v.target, center);
+                        assert!(v.span.is_finite() && v.span > 0.0);
+                        assert!(!v.auto_rotate);
+                        assert_eq!((v.yaw, v.pitch), orientation);
+                        let camera = v.camera(r);
+                        for &(min, max) in boxes {
+                            for p in (Bounds { min, max }).corners() {
+                                let projected = camera.project(p);
+                                assert!(
+                                    r.shrink(8.0).contains(projected),
+                                    "{name} {orthographic} {size:?}: {p:?} -> {projected:?}"
+                                );
+                                if !orthographic {
+                                    assert!(camera.distance > camera.depth(p));
+                                }
+                            }
+                        }
+                        if boxes == tiny.as_slice() {
+                            assert!(v.span < 0.0001);
+                        }
+                        if boxes == huge.as_slice() || boxes == distant.as_slice() {
+                            assert!(v.span > 1.0e12);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cad_selected_bounds_empty_invalid_and_point_are_safe() {
+        let mut v = Viewport {
+            auto_rotate: true,
+            ..Default::default()
+        };
+        let before = (v.target, v.span, v.yaw, v.pitch, v.auto_rotate);
+        let valid_box = ([1.0; 3], [2.0; 3]);
+        assert!(!v.frame_selected_bounds([]));
+        for bad in [
+            ([f64::NAN, 0.0, 0.0], [2.0; 3]),
+            ([0.0; 3], [f64::INFINITY; 3]),
+            ([3.0; 3], [2.0; 3]),
+            ([0.0; 3], [MAX_COORDINATE * 2.0; 3]),
+        ] {
+            assert!(!v.frame_selected_bounds([valid_box, bad]));
+            assert_eq!((v.target, v.span, v.yaw, v.pitch, v.auto_rotate), before);
+        }
+        assert_eq!((v.target, v.span, v.yaw, v.pitch, v.auto_rotate), before);
+        let point = [5.0, -6.0, 7.0];
+        assert!(v.frame_selected_bounds([(point, point)]));
+        assert_eq!(v.target, point);
+        assert_eq!(v.span, 1.0);
+    }
+
+    #[test]
+    fn cad_selected_bounds_does_not_replace_the_cached_preview_scene() {
+        let mut v = Viewport::default();
+        let items = [item(1, &[[5000.0, 0.0, 0.0]])];
+        v.ensure_scene(&items);
+        let builds = v.cache_work.scene_builds;
+        let generation = v.generation;
+        let scene_center = v.scene.bounds.unwrap().center();
+        assert!(v.frame_selected_bounds([([10.0; 3], [20.0; 3])]));
+        assert_eq!(v.target, [15.0; 3]);
+        assert_eq!(v.scene.bounds.unwrap().center(), scene_center);
+        assert_eq!(v.generation, generation);
+        assert_eq!(v.cache_work.scene_builds, builds);
     }
 
     fn find_label(shape: &Shape, label: &str) -> Option<Pos2> {
