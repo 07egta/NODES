@@ -23,6 +23,7 @@ use solidcraft_geom::tspline::TSpline;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod limit;
 mod sculpt;
 pub use sculpt::{BrushAction, BrushEdit, Falloff};
 
@@ -503,6 +504,11 @@ impl Cage {
             kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
+            if es.is_empty() {
+                // An unused control vertex has no subdivision stencil.
+                new_vertices.push(p);
+                continue;
+            }
             // Track the three strongest incident tags; ties keep stable edge order.
             // The second tag blends smooth/dart -> crease; the third blends crease -> corner.
             let mut strongest = [(0., (0u32, 0u32)); 3];
