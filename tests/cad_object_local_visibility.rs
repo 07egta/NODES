@@ -1,8 +1,6 @@
 //! Object-local visibility is presentation, not deletion or evaluation masking.
 //! This exercises the existing independent scene API, not a viewport picker.
-use nodes::cad_scene::{
-    CadLineType, CadMetadata, IDENTITY_TRANSFORM, ObjectId, SourceSlot,
-};
+use nodes::cad_scene::{CadLineType, CadMetadata, IDENTITY_TRANSFORM, ObjectId, SourceSlot};
 use nodes::engine::Evaluator;
 use nodes::model::{Graph, Mesh, NodeKind, Tree, Value};
 use nodes::persistence::{self, History, Project};
@@ -33,7 +31,10 @@ fn set_visible(p: &mut Project, id: ObjectId, visible: bool) {
 }
 
 fn assert_visibility(p: &Project, id: ObjectId, expected: bool) {
-    assert_eq!(p.cad_scene.get(id).unwrap().presentation().visible, expected);
+    assert_eq!(
+        p.cad_scene.get(id).unwrap().presentation().visible,
+        expected
+    );
     let effective = p.cad_scene.cad_effective_presentation(id).unwrap();
     assert_eq!(effective.visible, expected);
     assert!(!effective.locked);
@@ -57,11 +58,7 @@ fn local_hide_show_preserves_baked_geometry_and_live_graph_outputs() {
         )
         .unwrap();
     let sibling = p
-        .cad_insert(
-            &Value::Point([7., 8., 9.]),
-            metadata("Direct"),
-            &|| false,
-        )
+        .cad_insert(&Value::Point([7., 8., 9.]), metadata("Direct"), &|| false)
         .unwrap();
     let mut transform = IDENTITY_TRANSFORM;
     transform[0][3] = 12.;
@@ -120,9 +117,7 @@ fn local_hide_show_preserves_baked_geometry_and_live_graph_outputs() {
 #[test]
 fn local_visibility_is_per_object_and_history_restores_only_the_edited_flag() {
     let mut p = Project::new("Visibility history", Graph::default());
-    let a = p
-        .cad_insert(&mesh(2.), metadata("A"), &|| false)
-        .unwrap();
+    let a = p.cad_insert(&mesh(2.), metadata("A"), &|| false).unwrap();
     let b = p
         .cad_insert(&Value::Point([4., 5., 6.]), metadata("B"), &|| false)
         .unwrap();
