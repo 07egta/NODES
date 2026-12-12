@@ -4,8 +4,8 @@ use super::{
     normalized_axis_chart, sub, support_window, uv,
 };
 use crate::curve_geometry::control_edit::{
-    ControlEdit, ControlNet, ControlPoint, greville, point_displacements, prepare, translated,
-    verify_point,
+    ControlEdit, ControlNet, ControlPoint, SoftMove, greville, point_displacements, prepare,
+    translated, verify_point,
 };
 use std::collections::BTreeMap;
 
@@ -169,6 +169,29 @@ impl NurbsSurface {
         Ok(edited)
     }
 
+    /// Move an evaluated point with compact falloff along the control grid.
+    /// All surface knot vectors are clamped. Freezing k rows therefore
+    /// preserves the entire boundary jet of order k-1, including mixed terms.
+    pub fn soft_move(&self, u: f64, v: f64, motion: SoftMove, stop: &dyn Fn() -> bool) -> R<Self> {
+        check_cancel(stop)?;
+        let (u, v) = (uv(u)?, uv(v)?);
+        let before = self.evaluate(u, v)?.point;
+        let net = self.control_net()?;
+        let coefficients = self.edit_coefficients(u, v, net.points.len())?;
+        let layers = motion.locked_layers;
+        let locked = |i: usize| {
+            let (row, col) = (i / self.nv, i % self.nv);
+            self.seam_support(row)
+                || (!self.closed_u && row.min(self.nu - 1 - row) < layers)
+                || col.min(self.nv - 1 - col) < layers
+        };
+        let edits = motion.edits(&net, before, &coefficients, locked, stop)?;
+        let out = self.edit_controls(&edits, &[])?;
+        verify_point(before, out.evaluate(u, v)?.point, motion.delta)?;
+        check_cancel(stop)?;
+        Ok(out)
+    }
+
     fn edit_coefficients(&self, u: f64, v: f64, count: usize) -> R<Vec<(usize, f64)>> {
         let (mut ku, mut kv) = (None, None);
         let uc = normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?;
@@ -220,6 +243,12 @@ impl Surface {
 
     pub fn edit_points(&self) -> R<Vec<SurfaceEditPoint>> {
         self.editable_nurbs()?.edit_points()
+    }
+
+    pub fn soft_move(&self, u: f64, v: f64, motion: SoftMove, stop: &dyn Fn() -> bool) -> R<Self> {
+        Ok(Self::nurbs(
+            self.editable_nurbs()?.soft_move(u, v, motion, stop)?,
+        ))
     }
 
     pub fn move_edit_point(&self, u: f64, v: f64, delta: Point3, fixed: &[usize]) -> R<Self> {

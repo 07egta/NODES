@@ -4,6 +4,9 @@ use super::{CurveGeometry, NurbsCurve, Point3, R, check_t, span, stopped};
 use crate::model::Curve;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod soft;
+pub use soft::SoftMove;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlPoint {
     pub position: Point3,

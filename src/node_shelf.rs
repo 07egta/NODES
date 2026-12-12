@@ -151,6 +151,7 @@ impl LibraryPurpose {
             | CurveOrientationXy
             | CurvePlaneNormal
             | MeshFaceAspectRatio => Self::Measure,
+            CurveSoftMove | SurfaceSoftMove => Self::Transform,
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
