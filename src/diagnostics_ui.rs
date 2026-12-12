@@ -11,11 +11,78 @@ use nodes::{
         SourceResult, inspect_failure_inputs,
     },
     engine::Evaluation,
-    model::{Graph, Node, NodeId},
+    model::{Graph, Node, NodeId, NodeKind, Value},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_VISIBLE_ROWS: usize = 100;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SeverityFilter {
+    #[default]
+    All,
+    Errors,
+    Warnings,
+}
+
+impl SeverityFilter {
+    fn includes(self, error: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Errors => error,
+            Self::Warnings => !error,
+        }
+    }
+}
+
+/// A finding already published by the G-code safety node. A safety error does
+/// not imply an evaluator failure: the node may have been configured to continue.
+struct SafetyNote {
+    node: NodeRef,
+    error: bool,
+    message: String,
+}
+
+fn collect_safety_notes(graph: &Graph, evaluation: &Evaluation) -> Vec<SafetyNote> {
+    let mut notes = Vec::new();
+    for node in &graph.nodes {
+        if node.off || node.kind != NodeKind::GcodeSafety {
+            continue;
+        }
+        let Some(Ok(tree)) = evaluation.outputs.get(&node.id) else {
+            continue;
+        };
+        // Downstream G-code nodes can carry the same notes. Only attribute them
+        // to the safety check that published them, never run job.check in the UI.
+        let mut seen_jobs = BTreeSet::new();
+        let mut seen_messages = BTreeSet::new();
+        for value in tree.branches.values().flatten() {
+            let Value::Gcode(job) = value else {
+                continue;
+            };
+            if !seen_jobs.insert(std::sync::Arc::as_ptr(job)) {
+                continue;
+            }
+            for note in &job.notes {
+                if seen_messages.insert((note.error, note.text.as_str())) {
+                    notes.push(SafetyNote {
+                        node: NodeRef::from(node),
+                        error: note.error,
+                        message: note.text.clone(),
+                    });
+                }
+            }
+        }
+    }
+    // Stable ordering independent of graph storage order; errors before warnings.
+    notes.sort_by(|a, b| {
+        b.error
+            .cmp(&a.error)
+            .then_with(|| a.node.id.cmp(&b.node.id))
+            .then_with(|| a.message.cmp(&b.message))
+    });
+    notes
+}
 
 #[derive(Default)]
 pub struct DiagnosticsWindow {
@@ -23,6 +90,10 @@ pub struct DiagnosticsWindow {
     timings: bool,
     show_cached: bool,
     query: String,
+    severity: SeverityFilter,
+    safety_notes: Vec<SafetyNote>,
+    safety_revision: Option<u64>,
+    safety_page: usize,
     /// Root, blocked, disabled, unevaluated and hotspot pages are independent.
     pages: [usize; 5],
     node_index: BTreeMap<NodeId, usize>,
@@ -54,14 +125,32 @@ impl DiagnosticsWindow {
             self.index_revision = Some(revision);
             self.pages = [0; 5];
             self.inspect_target = None;
+            self.safety_notes.clear();
+            self.safety_revision = None;
+            self.safety_page = 0;
         }
+        // A revision may first be observed while its evaluation is still running.
+        // Populate the safety index only when the matching result is published.
+        if !stale
+            && self.safety_revision != Some(revision)
+            && let (Some(report), Some(evaluation)) = (report, evaluation)
+            && report.graph_error.is_none()
+        {
+            self.safety_notes = collect_safety_notes(graph, evaluation);
+            self.safety_revision = Some(revision);
+        }
+        let safety_notes = if stale || self.safety_revision != Some(revision) {
+            &[][..]
+        } else {
+            self.safety_notes.as_slice()
+        };
         let nodes = IndexedNodes {
             graph,
             indices: &self.node_index,
         };
         let mut open = self.open;
         let mut selected = None;
-        egui::Window::new("診断と処理時間")
+        egui::Window::new("問題と処理時間")
             .id(egui::Id::new("graph_diagnostics"))
             .open(&mut open)
             .constrain_to(ctx.content_rect())
@@ -111,7 +200,7 @@ impl DiagnosticsWindow {
                 )));
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.timings, false, "入力とエラー");
+                    ui.selectable_value(&mut self.timings, false, "問題一覧");
                     ui.selectable_value(&mut self.timings, true, "処理時間");
                 });
                 ui.horizontal(|ui| {
@@ -129,7 +218,7 @@ impl DiagnosticsWindow {
                                 .add(
                                     egui::TextEdit::singleline(&mut self.query)
                                         .id(egui::Id::new("diagnostics_query"))
-                                        .hint_text("名前で絞り込む / #123 で ID")
+                                        .hint_text("ノード名・メッセージ / #123 で ID")
                                         .char_limit(160)
                                         .desired_width(f32::INFINITY),
                                 )
@@ -139,8 +228,53 @@ impl DiagnosticsWindow {
                         .inner;
                     if changed || cleared {
                         self.pages = [0; 5];
+                        self.safety_page = 0;
                     }
                 });
+                if !self.timings {
+                    let safety_errors = safety_notes.iter().filter(|note| note.error).count();
+                    let warnings = safety_notes.len() - safety_errors;
+                    let failures = if report.graph_error.is_some() {
+                        1
+                    } else {
+                        report.root_failures.len() + report.blocked_nodes.len()
+                    };
+                    let previous = self.severity;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut self.severity, SeverityFilter::All, "すべて");
+                        ui.selectable_value(
+                            &mut self.severity,
+                            SeverityFilter::Errors,
+                            format!("エラー {}", failures + safety_errors),
+                        );
+                        ui.selectable_value(
+                            &mut self.severity,
+                            SeverityFilter::Warnings,
+                            if stale {
+                                "警告 —".to_owned()
+                            } else {
+                                format!("警告 {warnings}")
+                            },
+                        );
+                    });
+                    if self.severity != previous {
+                        self.pages = [0; 5];
+                        self.safety_page = 0;
+                        self.inspect_target = None;
+                    }
+                    ui.label(theme::small(
+                        "Tab / Shift+Tab で項目を移動、Enter または Space で選択します。",
+                    ));
+                    if !stale
+                        && report.summary.complete
+                        && !report.summary.cancelled
+                        && failures == 0
+                        && safety_notes.is_empty()
+                        && self.safety_revision == Some(revision)
+                    {
+                        ui.label("問題はありません");
+                    }
+                }
                 let filter = NodeFilter::new(&self.query);
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -160,11 +294,15 @@ impl DiagnosticsWindow {
                             );
                         } else {
                             let inspection_start = ui.next_widget_position();
-                            let inspected = if !stale && report.graph_error.is_none() {
+                            let inspected = if !stale
+                                && report.graph_error.is_none()
+                                && self.severity.includes(true)
+                            {
                                 evaluation.and_then(|evaluation| {
                                     show_inspection(
                                         ui,
                                         &nodes,
+                                        report,
                                         evaluation,
                                         &mut self.inspect_target,
                                     )
@@ -173,16 +311,38 @@ impl DiagnosticsWindow {
                                 None
                             };
                             let mut requested_inspection = None;
-                            selected = show_errors(
-                                ui,
-                                report,
-                                &nodes,
-                                stale,
-                                &filter,
-                                &mut self.pages,
-                                &mut requested_inspection,
-                            )
+                            selected = if self.severity.includes(true) {
+                                show_errors(
+                                    ui,
+                                    report,
+                                    &nodes,
+                                    stale,
+                                    &filter,
+                                    &mut self.pages,
+                                    &mut requested_inspection,
+                                )
+                            } else {
+                                None
+                            }
                             .or(inspected);
+                            selected = show_safety_notes(
+                                ui,
+                                safety_notes,
+                                &nodes,
+                                &filter,
+                                self.severity,
+                                &mut self.safety_page,
+                            )
+                            .or(selected);
+                            if self.severity == SeverityFilter::Warnings
+                                && !safety_notes.iter().any(|note| !note.error)
+                            {
+                                ui.label(theme::small(if stale {
+                                    "更新後に警告を確認できます。"
+                                } else {
+                                    "表示できる警告はありません。"
+                                }));
+                            }
                             if let Some(id) = requested_inspection {
                                 self.inspect_target = Some(id);
                                 // The result appears above the failure list on the next frame.
@@ -247,6 +407,27 @@ impl NodeFilter {
             }
         }
     }
+
+    fn matches_message(&self, node: &NodeRef, nodes: &IndexedNodes<'_>, message: &str) -> bool {
+        self.matches(node, nodes)
+            || matches!(self, Self::Name(query) if ui_polish::normalize(message).contains(query))
+    }
+}
+
+fn matching_failures(
+    failures: &[NodeFailure],
+    nodes: &IndexedNodes<'_>,
+    filter: &NodeFilter,
+) -> Vec<usize> {
+    failures
+        .iter()
+        .enumerate()
+        .filter_map(|(index, failure)| {
+            filter
+                .matches_message(&failure.node, nodes, &failure.message)
+                .then_some(index)
+        })
+        .collect()
 }
 
 fn matching_indices<T>(
@@ -415,12 +596,7 @@ fn show_errors(
         ui.label(theme::small(
             "接続関係から上流の候補を絞っています。下流ノードにも別の入力問題がある場合があります。",
         ));
-        let matching = matching_indices(
-            &report.root_failures,
-            |failure| &failure.node,
-            nodes,
-            filter,
-        );
+        let matching = matching_failures(&report.root_failures, nodes, filter);
         let range = page_controls(
             ui,
             "root_pages",
@@ -469,18 +645,14 @@ fn show_errors(
 
     if !report.blocked_nodes.is_empty() {
         ui.add_space(8.);
-        let matching = matching_indices(
-            &report.blocked_nodes,
-            |failure| &failure.node,
-            nodes,
-            filter,
-        );
+        let matching = matching_failures(&report.blocked_nodes, nodes, filter);
         egui::CollapsingHeader::new(format!(
             "上流にエラーがあるノード · 該当 {} / 全 {} 件",
             matching.len(),
             report.blocked_nodes.len()
         ))
         .id_salt("diagnostics_blocked")
+        .default_open(true)
         .show(ui, |ui| {
             let range = page_controls(
                 ui,
@@ -527,6 +699,61 @@ fn show_errors(
                 }
             });
         }
+    }
+    selected
+}
+
+fn show_safety_notes(
+    ui: &mut egui::Ui,
+    notes: &[SafetyNote],
+    nodes: &IndexedNodes<'_>,
+    filter: &NodeFilter,
+    severity: SeverityFilter,
+    page: &mut usize,
+) -> Option<NodeId> {
+    let total = notes
+        .iter()
+        .filter(|note| severity.includes(note.error))
+        .count();
+    if total == 0 {
+        return None;
+    }
+    ui.separator();
+    ui.label(RichText::new("安全チェックの指摘").strong());
+    ui.label(theme::small(
+        "計算が成功していても、造形の安全性を確認してください。",
+    ));
+    let matching: Vec<_> = notes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, note)| {
+            (severity.includes(note.error)
+                && filter.matches_message(&note.node, nodes, &note.message))
+            .then_some(index)
+        })
+        .collect();
+    let range = page_controls(ui, "safety_pages", page, matching.len(), total);
+    let mut selected = None;
+    for &index in &matching[range] {
+        let note = &notes[index];
+        ui.push_id(("safety_note", note.node.id, index), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if node_link(ui, nodes, &note.node, false) {
+                    selected = Some(note.node.id);
+                }
+                let (label, color) = if note.error {
+                    ("安全チェックのエラー", theme::error())
+                } else {
+                    ("警告", ui.visuals().warn_fg_color)
+                };
+                ui.colored_label(color, label);
+            });
+            ui.label(&note.message);
+            ui.add_space(5.);
+        });
+    }
+    if matching.is_empty() {
+        ui.label(theme::small("絞り込みに一致する指摘はありません。"));
     }
     selected
 }
@@ -581,14 +808,56 @@ fn inspect_button(ui: &mut egui::Ui, id: NodeId, stale: bool, target: &mut Optio
     }
 }
 
+/// Both lists are emitted in NodeId order by the existing diagnostics report.
+fn failure_for_detail(report: &DiagnosticReport, id: NodeId) -> Option<&NodeFailure> {
+    if report.graph_error.is_some() {
+        return None;
+    }
+    [&report.root_failures, &report.blocked_nodes]
+        .into_iter()
+        .find_map(|failures| {
+            failures
+                .binary_search_by_key(&id, |failure| failure.node.id)
+                .ok()
+                .map(|index| &failures[index])
+        })
+}
+
+/// Narrow presentation-only hints for known kernel messages, not a new error
+/// classifier. Do not guess a port for an unknown, truncated or upstream error.
+/// Item kernels can prefix their message with the failing Data Tree branch.
+fn known_kernel_remedy(failure: &NodeFailure) -> Option<(&'static str, &'static str)> {
+    use nodes::model::NodeKind::{Divide, Modulo};
+
+    if failure.message_truncated || failure.upstream_root_count != 0 {
+        return None;
+    }
+    let message = failure
+        .message
+        .strip_prefix("枝 ")
+        .and_then(|branch| branch.split_once(": "))
+        .map_or(failure.message.as_str(), |(_, message)| message);
+    const NONZERO_REMEDY: &str =
+        "0 以外の有限な数値を指定してください。接続時は入力元の値を修正してください。";
+    match (failure.node.kind, message) {
+        (Divide, "ゼロでは割れません。B を 0 以外にしてください。")
+        | (Modulo, "ゼロでの剰余は計算できません。B を 0 以外にしてください。") => {
+            Some(("b", NONZERO_REMEDY))
+        }
+        _ => None,
+    }
+}
+
 fn show_inspection(
     ui: &mut egui::Ui,
     nodes: &IndexedNodes<'_>,
+    report: &DiagnosticReport,
     evaluation: &Evaluation,
     target: &mut Option<NodeId>,
 ) -> Option<NodeId> {
     let id = (*target)?;
     let node = nodes.node(id)?;
+    let failure = failure_for_detail(report, id)?;
     let inputs = inspect_failure_inputs(nodes.graph, evaluation, id)?;
     let mut selected = None;
     ui.push_id(("failure_input_inspection", id), |ui| {
@@ -601,6 +870,31 @@ fn show_inspection(
                 *target = None;
             }
         });
+        ui.label(theme::small(format!(
+            "対象ノード: #{} {} · {}",
+            id,
+            ui_polish::one_line(&node.name, 80),
+            node.kind.spec().label
+        )));
+        ui.label(RichText::new("原因（計算エラーの原文）").strong());
+        ui.colored_label(theme::error(), &failure.message);
+        if failure.message_truncated {
+            ui.label(theme::small("長いメッセージの一部を省略しています。"));
+        }
+        if failure.upstream_root_count > 0 {
+            ui.label(theme::small(format!(
+                "対処方法: 上流の原因候補 {} 件を先に確認してください。このノードに別の問題が残る場合もあります。",
+                failure.upstream_root_count
+            )));
+        } else if let Some((key, remedy)) = known_kernel_remedy(failure)
+            && let Some(input) = inputs.iter().find(|input| input.key == key)
+        {
+            ui.label(format!("対処方法（入力 {}）: {remedy}", input.label));
+        } else {
+            ui.label(theme::small(
+                "対処方法: 下記の入力ごとの確認結果とエラー原文を確認してください。個別の解決方法が分からない場合は、入力や接続を見直してください。",
+            ));
+        }
         ui.label(theme::small(
             "入力元の実データ（ツリー変換・照合前）です。候補は原因の確定ではありません。",
         ));
@@ -611,7 +905,12 @@ fn show_inspection(
             ui.push_id(input.key, |ui| {
                 ui.separator();
                 ui.label(
-                    RichText::new(format!("{} · {}", input.label, input.expected.label())).strong(),
+                    RichText::new(format!(
+                        "入力: {} · 必要な型: {}",
+                        input.label,
+                        input.expected.label()
+                    ))
+                    .strong(),
                 );
                 match input.state {
                     InputState::Connected { source, result } => {
@@ -642,10 +941,15 @@ fn show_inspection(
                             }
                             SourceResult::Failed => {
                                 ui.colored_label(theme::error(), "入力元が失敗しています。");
-                                ui.label(theme::small("まず入力元のエラーを確認してください。"));
+                                ui.label(theme::small(
+                                    "対処方法: まず入力元のエラーを確認してください。",
+                                ));
                             }
                             SourceResult::NotEvaluated => {
                                 ui.label(theme::small("入力元の計算結果はまだありません。"));
+                                ui.label(theme::small(
+                                    "対処方法: 計算の完了後に入力元の結果を確認してください。",
+                                ));
                             }
                         }
                     }
@@ -655,7 +959,7 @@ fn show_inspection(
                     InputState::MissingRequired => {
                         ui.colored_label(theme::error(), "必要な入力が未接続です。");
                         ui.label(theme::small(format!(
-                            "{} 型を出力する適切なノードを接続してください。",
+                            "対処方法: {} 型を出力する適切なノードを接続してください。",
                             input.expected.label()
                         )));
                     }
@@ -675,6 +979,9 @@ fn show_inspection(
                     }
                     InputTransform::Invalid => {
                         ui.colored_label(theme::error(), "ポート変換の設定が無効です。");
+                        ui.label(theme::small(
+                            "対処方法: 入力ポートのツリー変換設定を見直してください。",
+                        ));
                     }
                     InputTransform::Custom => {
                         ui.label(theme::small("独自の入力処理を行うノードです。"));
@@ -683,8 +990,63 @@ fn show_inspection(
                 show_input_check(ui, input.check);
             });
         }
+        if let Some(destination) = show_downstream_links(ui, nodes, id) {
+            selected = Some(destination);
+        }
         ui.separator();
     });
+    selected
+}
+
+/// Inspect only stored direct connections. Do not infer that a disabled node
+/// consumed a value or that the connection necessarily caused its failure.
+fn show_downstream_links(
+    ui: &mut egui::Ui,
+    nodes: &IndexedNodes<'_>,
+    source: NodeId,
+) -> Option<NodeId> {
+    let mut selected = None;
+    egui::CollapsingHeader::new("接続先を確認")
+        .id_salt("diagnostic_downstream_links")
+        .show(ui, |ui| {
+            ui.label(theme::small(
+                "保存された直接配線です。エラーの原因と確定した接続ではありません。",
+            ));
+            let mut count = 0;
+            for node in &nodes.graph.nodes {
+                for (key, id) in &node.inputs {
+                    if *id != source {
+                        continue;
+                    }
+                    count += 1;
+                    if count > MAX_VISIBLE_ROWS {
+                        continue;
+                    }
+                    let label = node
+                        .kind
+                        .spec()
+                        .inputs
+                        .iter()
+                        .find(|input| input.key == key.as_str())
+                        .map_or(key.as_str(), |input| input.label);
+                    ui.push_id((node.id, key), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if node_link(ui, nodes, &NodeRef::from(node), false) {
+                                selected = Some(node.id);
+                            }
+                            ui.label(theme::small(format!("入力: {label}")));
+                        });
+                    });
+                }
+            }
+            if count == 0 {
+                ui.label(theme::small("直接の接続先はありません。"));
+            } else if count > MAX_VISIBLE_ROWS {
+                ui.label(theme::small(format!(
+                    "接続 {count} 件のうち先頭 {MAX_VISIBLE_ROWS} 件を表示しています。"
+                )));
+            }
+        });
     selected
 }
 
@@ -697,31 +1059,55 @@ fn show_input_check(ui: &mut egui::Ui, check: InputCheck<'_>) {
                     data_view::path_text(path)
                 )));
             }
-            let hint = match issue {
-                InputIssue::TypeMismatch(actual) => format!(
-                    "現在の型は {} です。入力元または型変換ノードを確認してください。",
-                    actual.label()
-                ),
-                InputIssue::NonFinite => "有限な数値を指定してください。".into(),
-                InputIssue::OutOfRange { value, min, max } => {
-                    format!("値 {value:e} を {min:e} 〜 {max:e} の範囲にしてください。")
-                }
-                InputIssue::NonInteger(value) => {
-                    format!("値 {value:e} を整数にしてください。")
-                }
-            };
-            ui.colored_label(theme::error(), hint);
+            let (cause, remedy) = input_issue_details(issue);
+            ui.colored_label(theme::error(), format!("確認された問題: {cause}"));
+            ui.label(theme::small(format!("対処方法: {remedy}")));
         }
         InputCheck::NoIssueInPreview { limited: true } => {
             ui.label(theme::small(
                 "先頭の一部だけを確認しました。残りはデータ表示から確認できます。",
             ));
         }
-        InputCheck::NoIssueInPreview { limited: false } | InputCheck::NotChecked => {}
+        InputCheck::NoIssueInPreview { limited: false } => {
+            ui.label(theme::small(
+                "事前検査で問題は見つかりませんでした。計算の成功を保証するものではありません。",
+            ));
+        }
+        InputCheck::NotChecked => {}
+    }
+}
+
+fn input_issue_details(issue: InputIssue) -> (String, String) {
+    match issue {
+        InputIssue::TypeMismatch(actual) => (
+            format!("必要な型と異なります（現在の型: {}）。", actual.label()),
+            "入力元または型変換ノードを確認してください。".into(),
+        ),
+        InputIssue::NonFinite => (
+            "数値が有限ではありません。".into(),
+            "有限な数値を指定してください。".into(),
+        ),
+        InputIssue::OutOfRange { value, min, max } => (
+            format!("値 {value:e} が許容範囲外です。"),
+            format!("{min:e} 〜 {max:e} の範囲にしてください。"),
+        ),
+        InputIssue::NonInteger(value) => (
+            format!("値 {value:e} が整数ではありません。"),
+            "整数を指定してください。".into(),
+        ),
     }
 }
 
 fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale: bool) -> bool {
+    node_link_response(ui, nodes, node, stale).clicked()
+}
+
+fn node_link_response(
+    ui: &mut egui::Ui,
+    nodes: &IndexedNodes<'_>,
+    node: &NodeRef,
+    stale: bool,
+) -> egui::Response {
     // Name-only edits deliberately do not rerun geometry, so read the live label.
     let current = nodes.node(node.id);
     let name = current.map_or(node.name.as_str(), |node| node.name.as_str());
@@ -734,13 +1120,345 @@ fn node_link(ui: &mut egui::Ui, nodes: &IndexedNodes<'_>, node: &NodeRef, stale:
         "{name} · {}\nキャンバスで選択して表示",
         node.kind.spec().label
     ))
-    .clicked()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodes::{diagnostics::diagnose, engine::Evaluator, model::NodeKind};
+    use nodes::{
+        diagnostics::diagnose,
+        engine::Evaluator,
+        gcode_job::{GcodeJob, Issue, Preset, Printer},
+        model::Tree,
+    };
+
+    #[test]
+    fn safety_notes_keep_severity_and_deduplicate_only_within_a_node() {
+        use std::sync::Arc;
+
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::GcodeSafety, [0.; 2]).unwrap();
+        let second = graph.add(NodeKind::GcodeSafety, [0.; 2]).unwrap();
+        let disabled = graph.add(NodeKind::GcodeSafety, [0.; 2]).unwrap();
+        graph.node_mut(disabled).unwrap().off = true;
+        let downstream = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::default()));
+        job.notes = vec![
+            Issue {
+                error: false,
+                text: "速度を確認".into(),
+            },
+            Issue {
+                error: false,
+                text: "速度を確認".into(),
+            },
+            Issue {
+                error: true,
+                text: "速度を確認".into(),
+            },
+        ];
+        let job = Arc::new(job);
+        let mut evaluation = Evaluation::default();
+        for id in [first, second, disabled, downstream] {
+            evaluation.outputs.insert(
+                id,
+                Ok(Tree {
+                    branches: BTreeMap::from([(
+                        vec![0],
+                        vec![
+                            Value::Gcode(Arc::clone(&job)),
+                            Value::Gcode(Arc::clone(&job)),
+                        ],
+                    )]),
+                }),
+            );
+        }
+        let notes = collect_safety_notes(&graph, &evaluation);
+        assert_eq!(notes.len(), 4);
+        assert_eq!(notes.iter().filter(|note| note.error).count(), 2);
+        assert_eq!(notes[0].node.id, first);
+        assert_eq!(notes[1].node.id, second);
+        assert!(!notes[2].error);
+        assert!(SeverityFilter::Errors.includes(true));
+        assert!(!SeverityFilter::Warnings.includes(true));
+        assert!(SeverityFilter::Warnings.includes(false));
+    }
+
+    #[test]
+    fn failure_search_matches_messages_without_weakening_exact_ids() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let mut report = diagnose(&graph, &evaluation);
+        report.root_failures[0].message = "入力値の分母を確認".into();
+        let indices = BTreeMap::from([(id, 0)]);
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
+        assert_eq!(
+            matching_failures(&report.root_failures, &nodes, &NodeFilter::new("分母")),
+            vec![0],
+        );
+        assert!(
+            matching_failures(&report.root_failures, &nodes, &NodeFilter::new("#分母")).is_empty()
+        );
+    }
+
+    #[test]
+    fn thousand_failures_are_searchable_and_last_page_is_reachable() {
+        let mut graph = Graph::default();
+        for _ in 0..1_000 {
+            let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+            graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        }
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let indices = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id, index))
+            .collect();
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
+        let matching = matching_failures(&report.root_failures, &nodes, &NodeFilter::All);
+        assert_eq!(matching.len(), 1_000);
+        let mut page = 9;
+        assert_eq!(page_range(matching.len(), &mut page), 900..1_000);
+        let last = report.root_failures[matching[999]].node.id;
+        let query = NodeFilter::new(&format!("#{last}"));
+        assert_eq!(
+            matching_failures(&report.root_failures, &nodes, &query),
+            vec![999],
+        );
+
+        let ctx = egui::Context::default();
+        let mut window = DiagnosticsWindow {
+            open: true,
+            pages: [9, 0, 0, 0, 0],
+            index_revision: Some(1),
+            node_index: indices,
+            ..Default::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(
+                window
+                    .show(ctx, Some(&report), Some(&evaluation), &graph, false, 1)
+                    .is_none()
+            );
+        });
+        assert_eq!(window.pages[0], 9);
+    }
+
+    #[test]
+    fn stale_safety_result_is_not_indexed_and_fixed_result_clears_notes() {
+        use std::sync::Arc;
+
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GcodeSafety, [0.; 2]).unwrap();
+        let mut job = GcodeJob::new(Printer::from_preset(Preset::default()));
+        job.notes.push(Issue {
+            error: false,
+            text: "速度を確認".into(),
+        });
+        let mut evaluation = Evaluation::default();
+        evaluation
+            .outputs
+            .insert(id, Ok(Tree::single(Value::Gcode(Arc::new(job)))));
+        let report = diagnose(&graph, &evaluation);
+        let ctx = egui::Context::default();
+        let mut window = DiagnosticsWindow {
+            open: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, true, 1);
+        });
+        assert!(window.safety_notes.is_empty());
+        assert_eq!(window.safety_revision, None);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&report), Some(&evaluation), &graph, false, 1);
+        });
+        assert_eq!(window.safety_notes.len(), 1);
+        assert_eq!(window.safety_revision, Some(1));
+        let fixed = Evaluation {
+            outputs: BTreeMap::from([(id, Ok(Tree::default()))]),
+            ..Default::default()
+        };
+        let fixed_report = diagnose(&graph, &fixed);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            window.show(ctx, Some(&fixed_report), Some(&fixed), &graph, false, 2);
+        });
+        assert!(window.safety_notes.is_empty());
+        assert_eq!(window.safety_revision, Some(2));
+    }
+
+    #[test]
+    fn node_link_accepts_keyboard_only_for_current_results() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        let indices = BTreeMap::from([(id, 0)]);
+        let nodes = IndexedNodes {
+            graph: &graph,
+            indices: &indices,
+        };
+        let node = NodeRef::from(&graph.nodes[0]);
+        let ctx = egui::Context::default();
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                node_link_response(ui, &nodes, &node, false).request_focus();
+            });
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key(true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(node_link(ui, &nodes, &node, false));
+                });
+            },
+        );
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key(false), key(true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!node_link(ui, &nodes, &node, true));
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn actual_error_detail_identifies_divisor_and_blocked_input_then_recovers() {
+        let mut graph = Graph::default();
+        let root = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        let blocked = graph.add(NodeKind::Add, [200., 0.]).unwrap();
+        let healthy = graph.add(NodeKind::Number, [400., 0.]).unwrap();
+        graph.node_mut(root).unwrap().params.insert("b".into(), 0.);
+        graph.connect(root, blocked, "a").unwrap();
+        let mut evaluator = Evaluator::default();
+        let evaluation = evaluator.evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let root_failure = failure_for_detail(&report, root).unwrap();
+        assert_eq!(root_failure.node.id, root);
+        assert!(root_failure.message.contains("ゼロでは割れません"));
+        let (key, remedy) = known_kernel_remedy(root_failure).unwrap();
+        assert_eq!(key, "b");
+        assert!(remedy.contains("0 以外"));
+        let inputs = inspect_failure_inputs(&graph, &evaluation, root).unwrap();
+        let divisor = inputs.iter().find(|input| input.key == key).unwrap();
+        assert!(!divisor.label.is_empty());
+        assert!(matches!(divisor.state, InputState::LocalNumber(value) if value == 0.));
+
+        let blocked_failure = failure_for_detail(&report, blocked).unwrap();
+        assert_eq!(blocked_failure.upstream_roots, vec![root]);
+        assert!(known_kernel_remedy(blocked_failure).is_none());
+        let inputs = inspect_failure_inputs(&graph, &evaluation, blocked).unwrap();
+        let input = inputs.iter().find(|input| input.key == "a").unwrap();
+        assert!(!input.label.is_empty());
+        assert!(matches!(
+            input.state,
+            InputState::Connected {
+                source,
+                result: SourceResult::Failed,
+            } if source == root
+        ));
+        assert!(failure_for_detail(&report, healthy).is_none());
+
+        graph.node_mut(root).unwrap().params.insert("b".into(), 1.);
+        let repaired = evaluator.evaluate(&graph, &|| false);
+        let repaired_report = diagnose(&graph, &repaired);
+        assert!(failure_for_detail(&repaired_report, root).is_none());
+        assert!(failure_for_detail(&repaired_report, blocked).is_none());
+    }
+
+    #[test]
+    fn unknown_or_truncated_errors_never_get_a_guessed_port() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Divide, [0.; 2]).unwrap();
+        graph.node_mut(id).unwrap().params.insert("b".into(), 0.);
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let mut report = diagnose(&graph, &evaluation);
+        let mut failure = failure_for_detail(&report, id).unwrap().clone();
+        failure.message_truncated = true;
+        assert!(known_kernel_remedy(&failure).is_none());
+        failure.message_truncated = false;
+        failure.message = "未知のエラー: ゼロでは割れません".into();
+        assert!(known_kernel_remedy(&failure).is_none());
+        failure.message =
+            "枝 {0}: ゼロでの剰余は計算できません。B を 0 以外にしてください。".into();
+        assert!(known_kernel_remedy(&failure).is_none());
+        failure.node.kind = NodeKind::Modulo;
+        assert_eq!(known_kernel_remedy(&failure).unwrap().0, "b");
+        report.graph_error = Some("グラフ構造のエラー".into());
+        assert!(failure_for_detail(&report, id).is_none());
+    }
+
+    #[test]
+    fn actual_missing_input_remains_an_input_observation() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::Move, [0.; 2]).unwrap();
+        let evaluation = Evaluator::default().evaluate(&graph, &|| false);
+        let report = diagnose(&graph, &evaluation);
+        let failure = failure_for_detail(&report, id).unwrap();
+        assert!(!failure.message.is_empty());
+        let inputs = inspect_failure_inputs(&graph, &evaluation, id).unwrap();
+        let missing = inputs
+            .iter()
+            .find(|input| matches!(input.state, InputState::MissingRequired))
+            .unwrap();
+        assert!(!missing.label.is_empty());
+        assert!(known_kernel_remedy(failure).is_none());
+    }
+
+    #[test]
+    fn input_issue_details_separate_observation_and_remedy() {
+        use nodes::model::DataType;
+
+        let fixtures = [
+            (
+                InputIssue::TypeMismatch(DataType::Number),
+                "必要な型",
+                "入力元",
+            ),
+            (InputIssue::NonFinite, "有限ではありません", "有限な数値"),
+            (
+                InputIssue::OutOfRange {
+                    value: 12.,
+                    min: 0.,
+                    max: 10.,
+                },
+                "許容範囲外",
+                "範囲",
+            ),
+            (
+                InputIssue::NonInteger(0.5),
+                "整数ではありません",
+                "整数を指定",
+            ),
+        ];
+        for (issue, cause_fragment, remedy_fragment) in fixtures {
+            let (cause, remedy) = input_issue_details(issue);
+            assert!(cause.contains(cause_fragment), "{cause}");
+            assert!(remedy.contains(remedy_fragment), "{remedy}");
+        }
+    }
 
     #[test]
     fn nonempty_filter_does_not_expand_the_window_each_frame() {
