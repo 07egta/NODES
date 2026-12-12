@@ -1471,15 +1471,15 @@ impl GraphCanvas {
                         pos,
                         button: egui::PointerButton::Primary,
                         pressed: false,
-                        ..
-                    } => Some(*pos),
+                        modifiers,
+                    } => Some((*pos, modifiers.shift)),
                     _ => None,
                 })
             })
         } else {
             None
         };
-        let wire_pointer = wire_release.or(pointer);
+        let wire_pointer = wire_release.map(|(pos, _)| pos).or(pointer);
         // Hit-test the whole graph only when a canvas gesture needs the result.
         // Plain pointer motion, zoom, pan and worker repaints do not use it.
         let needs_card_hit = response.double_clicked()
@@ -1594,6 +1594,7 @@ impl GraphCanvas {
             }
         }
         let mut to_connect = None;
+        let mut keep_wire_source = false;
         let mut to_disconnect = None;
         let mut to_disconnect_wire: Option<(NodeId, String)> = None;
         let mut to_disconnect_all = None;
@@ -1608,7 +1609,7 @@ impl GraphCanvas {
         let probe_pointer = pointer.filter(|&pos| {
             rect.contains(pos) && !over_map && !pan_active && self.connecting.is_none()
         });
-        let mut wire_probe: Option<WireProbe<'_>> = None;
+        let mut wire_probe: Option<(WireProbe<'_>, Pos2, Pos2)> = None;
         for n in &p.graph.nodes {
             for (key, from) in &n.inputs {
                 *output_fanout.entry(*from).or_default() += 1;
@@ -1664,8 +1665,10 @@ impl GraphCanvas {
                             at_midpoint: Rect::from_center_size(mid, egui::vec2(18., 18.))
                                 .contains(pos),
                         };
-                        if wire_probe.is_none_or(|previous| candidate.is_closer_than(previous)) {
-                            wire_probe = Some(candidate);
+                        if wire_probe
+                            .is_none_or(|(previous, _, _)| candidate.is_closer_than(previous))
+                        {
+                            wire_probe = Some((candidate, a, b));
                         }
                     }
                     // Clicks, reroutes and the context menu still belong to
@@ -1738,7 +1741,7 @@ impl GraphCanvas {
         if !kept_wire_menu && let Some(id) = self.wire_menu.take() {
             egui::Popup::close_id(ui.ctx(), id.with("popup"));
         }
-        if let (Some(probe), Some(pos)) = (wire_probe, probe_pointer)
+        if let (Some((probe, a, b)), Some(pos)) = (wire_probe, probe_pointer)
             && !kept_wire_menu
             && !p.graph.nodes.iter().any(|node| {
                 Rect::from_min_size(
@@ -1748,6 +1751,14 @@ impl GraphCanvas {
                 .contains(pos)
             })
         {
+            // A translucent halo marks just the nearest edge without replacing
+            // the underlying single/list/tree/empty stroke or its click targets.
+            bezier(
+                &painter,
+                a,
+                b,
+                Stroke::new(7_f32, theme::teal().gamma_multiply(0.25)),
+            );
             // One hover-only response for the nearest visible wire. It never
             // acts as a click or drag target and cannot insert a reroute.
             ui.interact(
@@ -1938,6 +1949,16 @@ impl GraphCanvas {
                 if can == Some(true) {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
+                if !over_map && !pan_active && active_source.is_none() && pr.hovered() {
+                    highlight_wire_port(&painter, ip, p.zoom);
+                }
+                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
+                    if can == Some(true) {
+                        keep_wire_source = primary_click_has_shift(ui, &pr);
+                        to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                    } else {
+                        self.connecting = None;
+                        out.error = Some(WireStatus::Cycle.message().into());
                 if !over_map
                     && !self.wire_drag
                     && pr.clicked()
@@ -1970,6 +1991,9 @@ impl GraphCanvas {
                 );
                 if type_hints {
                     or.clone().on_hover_text("出力ポート · 中継点");
+                }
+                if !over_map && !pan_active && active_source.is_none() && or.hovered() {
+                    highlight_wire_port(&painter, op, p.zoom);
                 }
                 if !over_map
                     && !pan_active
@@ -2262,12 +2286,16 @@ impl GraphCanvas {
                     Id::new(("in", n.id, spec.key)),
                     Sense::click_and_drag(),
                 );
+                if !over_map && !pan_active && active_source.is_none() && pr.hovered() {
+                    highlight_wire_port(&painter, ip, p.zoom);
+                }
                 if !over_map
                     && !self.wire_drag
                     && pr.clicked()
                     && let Some(status) = status
                 {
                     if status == WireStatus::Compatible {
+                        keep_wire_source = primary_click_has_shift(ui, &pr);
                         to_connect = self.connecting.take().map(|from| (from, n.id, spec.key));
                     } else {
                         self.connecting = None;
@@ -2444,6 +2472,9 @@ impl GraphCanvas {
                 Id::new(("out", self.wire_menu_epoch, n.id)),
                 Sense::click_and_drag(),
             );
+            if !over_map && !pan_active && active_source.is_none() && or.hovered() {
+                highlight_wire_port(&painter, op, p.zoom);
+            }
             if !over_map
                 && !pan_active
                 && !cancel_wire
@@ -2625,12 +2656,13 @@ impl GraphCanvas {
         if self.wire_drag && !ui.input(|i| i.pointer.primary_down()) {
             self.wire_drag = false;
             if let Some(from) = self.connecting.take()
-                && let Some(at) = wire_release
+                && let Some((at, shift)) = wire_release
                 && !pan_active
                 && !over_map
             {
                 if let Some(target) = wire_target {
                     if target.status == WireStatus::Compatible {
+                        keep_wire_source = shift;
                         to_connect = Some((from, target.node, target.key));
                     } else {
                         out.error = Some(target.status.message().into());
@@ -2641,6 +2673,14 @@ impl GraphCanvas {
             }
         }
         if let Some((from, to, key)) = to_connect {
+            match p.graph.connect(from, to, key) {
+                Ok(()) => {
+                    if keep_wire_source {
+                        self.connecting = Some(from);
+                    }
+                }
+                Err(e) => out.error = Some(e),
+            }
             commit_wire(&mut p.graph, &mut out, from, to, key);
         }
         if let Some((to, key)) = to_disconnect {
@@ -2696,6 +2736,9 @@ impl GraphCanvas {
             );
             if let Some(target) = target {
                 painter.circle_stroke(end, 10., Stroke::new(2_f32, color));
+                if target.status != WireStatus::Compatible {
+                    draw_invalid_wire_target(&painter, end, color);
+                }
                 let hint = if target.status == WireStatus::Compatible && target.linked {
                     "接続を置き換えます"
                 } else {
@@ -2708,6 +2751,15 @@ impl GraphCanvas {
                     FontId::proportional(12.),
                     color,
                 );
+                if target.status == WireStatus::Compatible {
+                    painter.text(
+                        end + egui::vec2(12., 28.),
+                        Align2::LEFT_TOP,
+                        "Shift で連続接続",
+                        FontId::proportional(11.),
+                        theme::muted(),
+                    );
+                }
             }
             painter.text(
                 pointer + egui::vec2(12., -10.),
@@ -3433,7 +3485,15 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
         return None;
     }
     let points = cubic::<41>(a, b);
-    let distance = points.windows(2).fold(f32::INFINITY, |best, segment| {
+    // Conservative local rejection: only segments near the pointer need a
+    // projection/division. Four extra points cover rounding at the supported
+    // large pan/zoom coordinates. The 41 samples and distance metric stay intact.
+    let probe_rect = Rect::from_center_size(pointer, egui::vec2(24., 24.));
+    let mut distance = f32::INFINITY;
+    for segment in points.windows(2) {
+        if !Rect::from_two_pos(segment[0], segment[1]).intersects(probe_rect) {
+            continue;
+        }
         let delta = segment[1] - segment[0];
         let length_sq = delta.length_sq();
         let t = if length_sq > 0. {
@@ -3441,9 +3501,30 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
         } else {
             0.
         };
+        distance = distance.min(pointer.distance_sq(segment[0] + delta * t));
+        if distance == 0. {
+            break;
+        }
+    }
+    (distance <= RADIUS * RADIUS).then_some(distance)
         best.min(pointer.distance_sq(segment[0] + delta * t))
     });
     (distance <= WIRE_PROBE_RADIUS * WIRE_PROBE_RADIUS).then_some(distance)
+}
+
+fn highlight_wire_port(painter: &egui::Painter, center: Pos2, zoom: f32) {
+    painter.circle_stroke(
+        center,
+        9. * zoom.max(0.65),
+        Stroke::new(1.5_f32, theme::teal()),
+    );
+}
+
+fn draw_invalid_wire_target(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(2_f32, color);
+    for delta in [egui::vec2(4., 4.), egui::vec2(4., -4.)] {
+        painter.line_segment([center - delta, center + delta], stroke);
+    }
 }
 
 /// Parametric interval of a line segment inside the clip rectangle.
@@ -4178,6 +4259,211 @@ mod premium_tests {
         assert!(!far.is_closer_than(near));
         assert!(equal.is_closer_than(near));
         assert!(!near.is_closer_than(equal));
+    }
+
+    // Unpruned reference with exactly the previous 41-point hover metric.
+    fn reference_wire_probe(a: Pos2, b: Pos2, pointer: Pos2) -> Option<f32> {
+        let distance = cubic::<41>(a, b)
+            .windows(2)
+            .fold(f32::INFINITY, |best, segment| {
+                let delta = segment[1] - segment[0];
+                let length_sq = delta.length_sq();
+                let t = if length_sq > 0. {
+                    ((pointer - segment[0]).dot(delta) / length_sq).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                best.min(pointer.distance_sq(segment[0] + delta * t))
+            });
+        (distance <= 64.).then_some(distance)
+    }
+
+    fn probe_fixture(index: usize) -> (Pos2, Pos2, Pos2) {
+        let i = index as f32;
+        let x = (i % 173.) * 19. - 1600.;
+        let y = (i % 97.) * 13. - 600.;
+        let a = egui::pos2(x, y);
+        let b = egui::pos2(
+            x + ((i * 31.) % 2500.) - 1250.,
+            y + ((i * 17.) % 1100.) - 550.,
+        );
+        let point = cubic::<41>(a, b)[index % 41];
+        let pointer = point + egui::vec2((i % 23.) - 11., (i % 31.) - 15.);
+        (a, b, pointer)
+    }
+
+    #[test]
+    fn wire_probe_pruning_preserves_reference_distances_at_scale() {
+        for index in 0..12_000 {
+            let (a, b, pointer) = probe_fixture(index);
+            assert_eq!(
+                wire_probe_distance(a, b, wire_bounds(a, b), pointer),
+                reference_wire_probe(a, b, pointer),
+                "fixture {index}"
+            );
+        }
+        for (a, b) in [
+            (Pos2::ZERO, Pos2::ZERO),
+            (egui::pos2(-1.25e7, 100.), egui::pos2(1.25e7, 200.)),
+            (egui::pos2(1.25e7, -100.), egui::pos2(-1.25e7, 200.)),
+        ] {
+            for point in cubic::<41>(a, b) {
+                for dy in [-12., -8., 0., 8., 12.] {
+                    let pointer = point + egui::vec2(0., dy);
+                    assert_eq!(
+                        wire_probe_distance(a, b, wire_bounds(a, b), pointer),
+                        reference_wire_probe(a, b, pointer)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wire_hover_halo_is_visible_only_for_a_drawn_edge() {
+        fn halos(shapes: &[egui::epaint::ClippedShape]) -> usize {
+            shapes
+                .iter()
+                .filter(|shape| {
+                    matches!(&shape.shape, Shape::CubicBezier(curve) if curve.stroke.width == 7.)
+                })
+                .count()
+        }
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let to = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+        graph.connect(from, to, "a").unwrap();
+        let mut project = Project::new("wire halo", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let ctx = egui::Context::default();
+        let mut canvas = GraphCanvas::default();
+        let initial = wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+        assert_eq!(halos(&initial.shapes), 0);
+        let rect = canvas.last_rect.unwrap();
+        let a = output_pos(project.graph.node(from).unwrap(), rect, project.pan, 1.);
+        let b = input_pos(project.graph.node(to).unwrap(), 0, rect, project.pan, 1.);
+        let pointer = cubic::<41>(a, b)[10];
+        let hovered = wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(pointer)],
+        );
+        assert_eq!(halos(&hovered.shapes), 1);
+        let away = wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(egui::pos2(450., 470.))],
+        );
+        assert_eq!(halos(&away.shapes), 0);
+
+        project
+            .graph
+            .node_mut(to)
+            .unwrap()
+            .params
+            .insert(format!("{}a", nodes::data_tree::WIRE_PREFIX), 2.);
+        let hidden = wire_frame(
+            &ctx,
+            &mut canvas,
+            &mut project,
+            false,
+            vec![egui::Event::PointerMoved(pointer)],
+        );
+        assert_eq!(halos(&hidden.shapes), 0);
+        assert_eq!(project.graph.node(to).unwrap().inputs["a"], from);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark; 12,000 actual graph connections"]
+    fn benchmark_wire_probe_12000() {
+        use std::{hint::black_box, time::Instant};
+
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [-600., 100.]).unwrap();
+        let to = graph.add(NodeKind::Add, [1600., 100.]).unwrap();
+        let source = graph.nodes[0].clone();
+        let target = graph.nodes[1].clone();
+        graph.nodes = std::iter::once(source)
+            .chain((0..12_000).map(|i| {
+                let mut node = target.clone();
+                node.id = to + i;
+                node.position = [1600., ((i % 200) as f32) * 12.];
+                node.inputs.insert("a".into(), from);
+                node
+            }))
+            .collect();
+        graph.next_id = to + 12_000;
+        assert_eq!(
+            graph
+                .nodes
+                .iter()
+                .map(|node| node.inputs.len())
+                .sum::<usize>(),
+            12_000
+        );
+        assert!(graph.validate().is_ok());
+
+        let mut project = Project::new("dense wire probe", graph);
+        project.pan = [0., 0.];
+        project.zoom = 1.;
+        let mut canvas = GraphCanvas::default();
+        canvas.hide_minimap = true;
+        let ctx = egui::Context::default();
+        let mut times = Vec::new();
+        for frame in 0..35 {
+            let at = egui::pos2(430., 40. + (frame % 20) as f32 * 20.);
+            let start = Instant::now();
+            let output = wire_frame(
+                &ctx,
+                &mut canvas,
+                &mut project,
+                false,
+                vec![egui::Event::PointerMoved(at)],
+            );
+            black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+            if frame >= 5 {
+                times.push(start.elapsed().as_secs_f64() * 1_000.);
+            }
+        }
+        times.sort_unstable_by(f64::total_cmp);
+        println!(
+            "12000 wires headless draw+tessellate+hover p50_ms={:.3} p95_ms={:.3}",
+            times[times.len() / 2],
+            times[(times.len() * 95).div_ceil(100) - 1]
+        );
+
+        let cases: Vec<_> = (0..12_000).map(probe_fixture).collect();
+        let mut reference = Vec::new();
+        let mut pruned = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            for &(a, b, pointer) in &cases {
+                black_box(reference_wire_probe(a, b, black_box(pointer)));
+            }
+            reference.push(start.elapsed().as_secs_f64() * 1_000.);
+            let start = Instant::now();
+            for &(a, b, pointer) in &cases {
+                black_box(wire_probe_distance(
+                    a,
+                    b,
+                    wire_bounds(a, b),
+                    black_box(pointer),
+                ));
+            }
+            pruned.push(start.elapsed().as_secs_f64() * 1_000.);
+        }
+        reference.sort_unstable_by(f64::total_cmp);
+        pruned.sort_unstable_by(f64::total_cmp);
+        println!(
+            "12000 probe fixtures reference_ms={:.3} candidate_ms={:.3}",
+            reference[reference.len() / 2],
+            pruned[pruned.len() / 2]
+        );
     }
 
     #[test]
@@ -6301,6 +6587,70 @@ mod premium_tests {
             );
             out
         }
+    }
+
+    #[test]
+    fn shift_wire_release_keeps_source_for_the_next_input() {
+        let mut test = WireDragTest::start();
+        let first = test.input(0);
+        let second = test.input(1);
+        // A queued pointer move and the frame's unshifted modifiers must not
+        // overwrite the Shift state at the release event.
+        let out = test.frame(vec![
+            egui::Event::PointerButton {
+                pos: first,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::SHIFT,
+            },
+            egui::Event::PointerMoved(second),
+        ]);
+        assert!(out.error.is_none() && out.drop_wire.is_none());
+        assert_eq!(test.source_of(0), Some(test.from));
+        assert_eq!(test.source_of(1), None);
+        assert_eq!(test.canvas.connecting, Some(test.from));
+        assert!(!test.canvas.wire_drag);
+
+        let out = test.click(second);
+        assert!(out.error.is_none());
+        assert_eq!([test.source_of(0), test.source_of(1)], [Some(test.from); 2]);
+        assert!(test.canvas.connecting.is_none());
+    }
+
+    #[test]
+    fn shift_click_wire_continues_and_can_replace_one_input() {
+        let mut graph = Graph::default();
+        let from = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let old = graph.add(NodeKind::Number, [30., 280.]).unwrap();
+        let first = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        let second = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+        graph.connect(old, first, "a").unwrap();
+        graph.connect(old, second, "a").unwrap();
+        let mut test = WireDragTest::with_graph(graph, from, [first, second]);
+        let out = test.click(test.output());
+        assert!(out.error.is_none());
+        let first = test.input(0);
+        test.frame(vec![egui::Event::PointerMoved(first)]);
+        test.frame(vec![WireDragTest::button(first, true)]);
+        let out = test.frame(vec![egui::Event::PointerButton {
+            pos: first,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }]);
+        assert!(out.error.is_none());
+        assert_eq!(test.source_of(0), Some(from));
+        assert_eq!(test.source_of(1), Some(old));
+        assert_eq!(test.canvas.connecting, Some(from));
+        test.frame(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(test.canvas.connecting.is_none());
+        assert_eq!(test.source_of(1), Some(old));
     }
 
     #[test]
