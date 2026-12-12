@@ -44,6 +44,12 @@ const KINDS: &[K] = &[
     K::ParamCurve,
     K::ParamPoint,
     K::ParamNumberPanel,
+    K::ParamVector,
+    K::ParamSurface,
+    K::ParamBrep,
+    K::ParamSolid,
+    K::ParamGeometry,
+    K::ParamValueList,
     K::DisplayDots,
     K::DisplayPlaneFrame,
     K::DisplayLinearDimension,
@@ -69,6 +75,7 @@ const KINDS: &[K] = &[
     K::MeshPlaneSection,
     K::MeshEvalPoint,
     K::MeshFaceSlope,
+    K::MeshSupportColumns,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -94,7 +101,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamInteger => node_spec!(
             "整数",
             "数値",
-            "整数だけを渡す入力部品。小数を入れると四捨五入した整数になります。個数や段数など、整数で指定したい値に使います。",
+            "整数を渡す入力部品です。手で入れる値は整数だけですが、配線でつないだ小数は整数に変換し、0.5 の境界はゼロから遠い方へ丸めます。個数や段数などの指定に使います。",
             "integer param slider whole number 整数 パラメータ 入力",
             DataType::Number,
             [i("value", "値", 0., -BIG, BIG)]
@@ -110,7 +117,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamRangeSlider => node_spec!(
             "範囲つきスライダー",
             "数値",
-            "つまみの位置 (0〜1) を、最小と最大の間の値に変えて渡します。範囲を自由に変えられるスライダーです。「整数にする」を 1 にすると四捨五入します。",
+            "つまみの位置 (0〜1) を指定範囲の値に変えます。最小と最大を逆にすると向きも逆になります。整数モードは範囲内の整数だけを返し、整数がなければエラーになります。",
             "number slider range min max bounds integer スライダー 範囲 最小 最大",
             DataType::Number,
             [
@@ -206,11 +213,11 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamNumberPanel => node_spec!(
             "数値の一覧",
             "数値",
-            "最大 8 個の数値をまとめて書き、先頭から「個数」ぶんをリストにして渡します。短い数値リストを手で入れたいときに使います。",
+            "最大 8 個の数値をまとめて書き、先頭から「個数」ぶんをリストにして渡します。個数 0 は空のリストになります。短い数値リストを手で入れたいときに使います。",
             "panel number list values constant 数値 一覧 リスト パネル",
             DataType::Number,
             [
-                i("count", "個数", 3., 1., 8.),
+                i("count", "個数", 3., 0., 8.),
                 n("v1", "値 1", 1., -BIG, BIG, 1.),
                 n("v2", "値 2", 2., -BIG, BIG, 1.),
                 n("v3", "値 3", 3., -BIG, BIG, 1.),
@@ -219,6 +226,65 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 n("v6", "値 6", 0., -BIG, BIG, 1.),
                 n("v7", "値 7", 0., -BIG, BIG, 1.),
                 n("v8", "値 8", 0., -BIG, BIG, 1.)
+            ]
+        ),
+        K::ParamVector => node_spec!(
+            "ベクトル入力",
+            "データ",
+            "方向と長さを XYZ の 3 成分として受け取り、そのまま渡します。現在は点と共通の値型を使います。ゼロベクトルも渡せます。",
+            "vector param direction xyz ベクトル パラメータ 入力",
+            DataType::Point,
+            [g("vector", "ベクトル (XYZ)", DataType::Point)]
+        ),
+        K::ParamSurface => node_spec!(
+            "曲面入力",
+            "データ",
+            "数学曲面をそのまま渡します。曲面の種類や制御点、パラメータを変えず、メッシュには変換しません。",
+            "surface param nurbs passthrough 曲面 パラメータ 入力",
+            DataType::Surface,
+            [g("surface", "数学曲面", DataType::Surface)]
+        ),
+        K::ParamBrep => node_spec!(
+            "厳密 B-rep 入力",
+            "データ",
+            "厳密 B-rep の面や立体をそのまま渡します。メッシュには変換せず、元の位相と幾何を保持します。",
+            "brep param exact solid sheet 厳密 立体 パラメータ 入力",
+            DataType::Brep,
+            [g("brep", "厳密 B-rep", DataType::Brep)]
+        ),
+        K::ParamSolid => node_spec!(
+            "B-rep 立体入力",
+            "データ",
+            "既存の B-rep 立体型をそのまま渡します。厳密 B-rep 入力とは別の値型です。",
+            "solid param legacy brep 立体 パラメータ 入力",
+            DataType::Solid,
+            [g("solid", "B-rep 立体", DataType::Solid)]
+        ),
+        K::ParamGeometry => node_spec!(
+            "形状入力",
+            "データ",
+            "点、曲線、メッシュ、数学曲面、B-rep、SubD ケージを元の値型のまま渡します。数値や G コードは受け取りません。",
+            "geometry param generic passthrough 形状 パラメータ 入力",
+            DataType::DisplayGeometry,
+            [g("geometry", "形状", DataType::DisplayGeometry)]
+        ),
+        K::ParamValueList => node_spec!(
+            "数値の選択リスト",
+            "数値",
+            "最大 8 個の候補から番号で 1 個を選びます。番号は 0 始まりで、候補数の範囲外や小数はエラーです。候補と番号は作品に保存されます。",
+            "value list selection dropdown numeric enum 選択 リスト 候補 入力",
+            DataType::Number,
+            [
+                i("count", "候補数", 3., 1., 8.),
+                i("index", "番号 (0 始まり)", 0., 0., 7.),
+                n("v1", "候補 0", 1., -BIG, BIG, 1.),
+                n("v2", "候補 1", 2., -BIG, BIG, 1.),
+                n("v3", "候補 2", 3., -BIG, BIG, 1.),
+                n("v4", "候補 3", 0., -BIG, BIG, 1.),
+                n("v5", "候補 4", 0., -BIG, BIG, 1.),
+                n("v6", "候補 5", 0., -BIG, BIG, 1.),
+                n("v7", "候補 6", 0., -BIG, BIG, 1.),
+                n("v8", "候補 7", 0., -BIG, BIG, 1.)
             ]
         ),
         K::DisplayDots => node_spec!(
@@ -360,7 +426,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshAngleDefect => node_spec!(
             "頂点の角度の不足",
             "立体",
-            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。",
+            "頂点ごとに、まわりの角の合計が平らな場合 (内側は 360 度、縁は 180 度) からどれだけ足りないかをラジアンで渡します。尖った所ほど大きく、離散的なガウス曲率に当たります。非多様体や重複面はエラーです。",
             "angle defect gaussian curvature discrete mesh vertex 角度 不足 曲率 頂点",
             DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
@@ -368,7 +434,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshVolumeCentroid => node_spec!(
             "体積の重心",
             "立体",
-            "閉じたメッシュの、中身の重心を点で渡します。面の向きが外向きにそろった閉じたメッシュ向けで、体積が 0 に近いときはエラーです。",
+            "閉じたメッシュの、中身の重心を点で渡します。開いた辺、ばらばらの面の向き、非多様体、ほぼ 0 の体積はエラーです。",
             "volume centroid center of mass mesh solid 重心 体積 メッシュ",
             DataType::Point,
             [g("mesh", "メッシュ", DataType::Mesh)]
@@ -435,7 +501,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MeshRayHits => node_spec!(
             "メッシュと光線の交点",
             "立体",
-            "始点から方向 (XYZ) へ伸ばした光線が、メッシュの面と交わる点を、近い順に並べて渡します。始点より後ろは数えません。交点は 16384 個までです。",
+            "始点から方向 (XYZ) へ伸ばした光線が、メッシュの面と交わる点を、近い順に並べて渡します。始点の交点は含み、始点より後ろは数えません。交点は 16384 個までです。",
             "mesh ray intersection raycast line hit 光線 交点 メッシュ 交差",
             DataType::Point,
             [
@@ -487,6 +553,21 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "face slope tilt angle overhang mesh normal 傾き 角度 面 勾配 メッシュ",
             DataType::Number,
             [g("mesh", "メッシュ", DataType::Mesh)]
+        ),
+        K::MeshSupportColumns => node_spec!(
+            "サポート候補（柱）",
+            "立体",
+            "張り出し面（床から見て傾きが張り出し角より急な面）の真下に、床または下の面へ向かう柱を候補として別のメッシュで作ります。柱の先端は面から先端の隙間だけ離れ、元の形状と交差する柱は作りません。柱は候補の提示までで、自動では確定しません。柱の本数は上限までです。実機での印刷と除去のしやすさは未検証です。",
+            "support overhang column pillar candidate tower 柱 サポート 張り出し 候補 造形 支え",
+            DataType::Mesh,
+            [
+                g("mesh", "メッシュ", DataType::Mesh),
+                n("limit", "張り出し角（度）", 45., 0., 90., 1.),
+                n("gap", "先端の隙間 (mm)", 0.2, 0., 5., 0.05),
+                n("radius", "柱の半径 (mm)", 1., 0.2, 10., 0.1),
+                n("spacing", "柱の間隔 (mm)", 10., 1., 100., 0.5),
+                n("max", "柱の本数の上限", 100., 1., 300., 1.)
+            ]
         ),
         _ => None,
     }
@@ -740,8 +821,9 @@ fn edge_ends(mesh: &Mesh, edge: (u32, u32)) -> Result<([f64; 3], [f64; 3]), Stri
     }
 }
 
-/// Moller-Trumbore. Returns the ray parameter of a hit in front of the origin.
-fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3]) -> Option<f64> {
+/// Moller-Trumbore. The explicit ray node includes the origin; containment
+/// keeps its positive minimum distance so a self-hit does not affect parity.
+fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3], include_origin: bool) -> Option<f64> {
     let e1 = sub(c[1], c[0]);
     let e2 = sub(c[2], c[0]);
     let p = cross(d, e2);
@@ -761,7 +843,8 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], c: [[f64; 3]; 3]) -> Option<f64> {
         return None;
     }
     let t = dot(e2, q) * inv;
-    (t.is_finite() && t > 1e-9).then_some(t)
+    let forward = if include_origin { t >= 0. } else { t > 1e-9 };
+    (t.is_finite() && forward).then_some(t)
 }
 
 /// Sorted ray parameters of every hit; hits on a shared edge are counted once.
@@ -769,6 +852,7 @@ fn ray_hits(
     mesh: &Mesh,
     o: [f64; 3],
     d: [f64; 3],
+    include_origin: bool,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<f64>, String> {
     checked_mesh(mesh, MAX_TRIANGLES)?;
@@ -777,13 +861,229 @@ fn ray_hits(
         if index.is_multiple_of(4096) {
             cancelled(stop)?;
         }
-        if let Some(x) = ray_triangle(o, d, corners(mesh, *t)?) {
+        if let Some(x) = ray_triangle(o, d, corners(mesh, *t)?, include_origin) {
             hits.push(x);
         }
     }
     hits.sort_by(|p, q| p.total_cmp(q));
     hits.dedup_by(|later, earlier| (*later - *earlier).abs() <= 1e-9 * (1. + earlier.abs()));
     Ok(hits)
+}
+
+/// Largest triangle count the support-column search reads.
+const SUPPORT_MAX_TRIANGLES: usize = 20_000;
+/// Most overhang anchors one run tests. Each costs nine vertical scans of the mesh.
+const SUPPORT_MAX_CANDIDATES: usize = 600;
+/// Largest number of columns one run writes.
+pub const SUPPORT_MAX_COLUMNS: usize = 300;
+/// Sides of each column. Its rim also gives the eight sample lines around the centre.
+const SUPPORT_SIDES: usize = 8;
+/// Shortest column that is written, in mm.
+const SUPPORT_MIN_HEIGHT: f64 = 0.2;
+
+/// Settings of the support-column node: angles in degrees, lengths in mm.
+struct SupportSettings {
+    limit_deg: f64,
+    gap: f64,
+    radius: f64,
+    spacing: f64,
+    max_columns: usize,
+}
+
+/// Every crossing of the vertical line through (x, y) with the mesh, sorted by height.
+/// Each crossing is `(z, faces_up)`; grazing faces that are parallel to the line are skipped.
+fn vertical_crossings(
+    mesh: &Mesh,
+    x: f64,
+    y: f64,
+    start_z: f64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(f64, bool)>, String> {
+    let mut out = Vec::new();
+    for (index, t) in mesh.triangles.iter().enumerate() {
+        if index.is_multiple_of(4096) {
+            cancelled(stop)?;
+        }
+        let c = corners(mesh, *t)?;
+        let (e1, e2) = (sub(c[1], c[0]), sub(c[2], c[0]));
+        let nz = e1[0] * e2[1] - e1[1] * e2[0];
+        if nz.abs() < 1e-12 {
+            continue;
+        }
+        if let Some(s) = ray_triangle([x, y, start_z], [0., 0., 1.], c, false) {
+            out.push((start_z + s, nz > 0.));
+        }
+    }
+    out.sort_by(|p, q| p.0.total_cmp(&q.0));
+    out.dedup_by(|later, earlier| (later.0 - earlier.0).abs() <= 1e-9);
+    Ok(out)
+}
+
+/// Finds the column for one overhang anchor at (x, y), whose underside is at `top0`.
+/// The foot stands on the highest upward face under the anchor (or on the bed). The head
+/// stops below the lowest face above the foot, at every sample line. Returns `None` when the
+/// column would be shorter than the minimum height.
+fn support_column(
+    mesh: &Mesh,
+    anchor: [f64; 3],
+    bed: f64,
+    start_z: f64,
+    s: &SupportSettings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<[f64; 4]>, String> {
+    let [x, y, top0] = anchor;
+    let mut lines = vec![[x, y]];
+    for j in 0..SUPPORT_SIDES {
+        let a = TAU * j as f64 / SUPPORT_SIDES as f64;
+        lines.push([x + s.radius * a.cos(), y + s.radius * a.sin()]);
+    }
+    let crossings = lines
+        .iter()
+        .map(|p| vertical_crossings(mesh, p[0], p[1], start_z, stop))
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut base = bed;
+    for list in &crossings {
+        let support = list
+            .iter()
+            .filter(|(z, up)| *up && *z < top0 - 1e-9)
+            .map(|(z, _)| *z)
+            .fold(None, |acc: Option<f64>, z| {
+                Some(acc.map_or(z, |a| a.max(z)))
+            });
+        if let Some(z) = support {
+            base = base.max(z);
+        }
+    }
+    let mut top = top0;
+    for list in &crossings {
+        if let Some(z) = list.iter().map(|(z, _)| *z).find(|z| *z > base + 1e-9) {
+            top = top.min(z - s.gap);
+        }
+    }
+    if top - base < SUPPORT_MIN_HEIGHT {
+        return Ok(None);
+    }
+    let blocked = crossings.iter().any(|list| {
+        list.iter()
+            .any(|(z, _)| *z > base + 1e-6 && *z < top - 1e-6)
+    });
+    if blocked {
+        return Ok(None);
+    }
+    Ok(Some([x, y, base, top]))
+}
+
+/// Candidate columns under the overhangs of `mesh`, one per grid cell (spacing `s.spacing`).
+/// Each column is a closed prism; the columns are separate bodies in one mesh.
+fn support_columns(
+    mesh: &Mesh,
+    s: &SupportSettings,
+    stop: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
+    checked_mesh(mesh, SUPPORT_MAX_TRIANGLES)?;
+    let finite = [s.limit_deg, s.gap, s.radius, s.spacing]
+        .iter()
+        .all(|v| v.is_finite());
+    if !finite || s.gap < 0. || s.radius <= 0. || s.spacing <= 0. {
+        return Err("柱の隙間・半径・間隔の設定が無効です。".into());
+    }
+    if s.spacing < 2. * s.radius {
+        return Err("柱の間隔は柱の直径（半径の 2 倍）以上にしてください。".into());
+    }
+    let lo = mesh
+        .vertices
+        .iter()
+        .map(|p| p[2])
+        .fold(f64::INFINITY, f64::min);
+    if !lo.is_finite() {
+        return Err("メッシュに頂点がありません。".into());
+    }
+    let bed = lo.min(0.);
+    let start_z = lo - 1.;
+    let sin_limit = s.limit_deg.clamp(0., 90.).to_radians().sin().max(0.);
+    let mut anchors: BTreeMap<[i64; 3], [f64; 3]> = BTreeMap::new();
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if k % 512 == 0 {
+            cancelled(stop)?;
+        }
+        let c = corners(mesh, *t)?;
+        let Some(n) = unit(cross(sub(c[1], c[0]), sub(c[2], c[0]))) else {
+            continue;
+        };
+        let on_floor = c.iter().all(|p| (p[2] - lo).abs() < 1e-6);
+        let down = -n[2];
+        if on_floor || down <= 1e-9 || down <= sin_limit + 1e-12 {
+            continue;
+        }
+        let centre = [0, 1, 2].map(|axis| (c[0][axis] + c[1][axis] + c[2][axis]) / 3.);
+        let top = centre[2] - s.gap;
+        if top - bed < SUPPORT_MIN_HEIGHT {
+            continue;
+        }
+        let key = [
+            (centre[0] / s.spacing).floor() as i64,
+            (centre[1] / s.spacing).floor() as i64,
+            (top / s.spacing).floor() as i64,
+        ];
+        anchors.entry(key).or_insert([centre[0], centre[1], top]);
+    }
+    if anchors.len() > SUPPORT_MAX_CANDIDATES {
+        return Err(format!(
+            "張り出しの候補が {SUPPORT_MAX_CANDIDATES} 個を超えました。柱の間隔を広げてください。"
+        ));
+    }
+    let mut columns = Vec::new();
+    for anchor in anchors.into_values() {
+        cancelled(stop)?;
+        if let Some(column) = support_column(mesh, anchor, bed, start_z, s, stop)? {
+            columns.push(column);
+        }
+    }
+    if columns.is_empty() {
+        return Err("柱を置ける張り出し面がありません。張り出し角を確認してください。".into());
+    }
+    if columns.len() > s.max_columns {
+        return Err(format!(
+            "柱が上限の {} 本を超えました（候補 {} 本）。柱の間隔を広げるか、上限を増やしてください。",
+            s.max_columns,
+            columns.len()
+        ));
+    }
+    Ok(column_mesh(&columns, s.radius))
+}
+
+/// Closed prisms, one per column `[x, y, foot, head]`.
+fn column_mesh(columns: &[[f64; 4]], radius: f64) -> Mesh {
+    let n = SUPPORT_SIDES;
+    let mut vertices = Vec::with_capacity(columns.len() * (2 * n + 2));
+    let mut triangles = Vec::with_capacity(columns.len() * 4 * n);
+    let sides = n as u32;
+    for &[x, y, foot, head] in columns {
+        let v0 = vertices.len() as u32;
+        let ring = move |z: f64| {
+            (0..n).map(move |j| {
+                let a = TAU * j as f64 / n as f64;
+                [x + radius * a.cos(), y + radius * a.sin(), z]
+            })
+        };
+        vertices.extend(ring(foot));
+        vertices.extend(ring(head));
+        vertices.push([x, y, foot]);
+        vertices.push([x, y, head]);
+        let (fc, hc) = (v0 + 2 * sides, v0 + 2 * sides + 1);
+        for j in 0..sides {
+            let k = (j + 1) % sides;
+            let (f0, f1, h0, h1) = (v0 + j, v0 + k, v0 + sides + j, v0 + sides + k);
+            triangles.push([f0, f1, h1]);
+            triangles.push([f0, h1, h0]);
+            triangles.push([fc, f1, f0]);
+            triangles.push([hc, h0, h1]);
+        }
+    }
+    Mesh {
+        vertices,
+        triangles,
+    }
 }
 
 /// Directions used for the inside test (unnormalised, deliberately not axis-aligned).
@@ -960,11 +1260,13 @@ fn plane_section(
     let mut point_of: HashMap<(u32, u32), usize> = HashMap::new();
     let mut points: Vec<[f64; 3]> = Vec::new();
     let mut segments: Vec<(usize, usize)> = Vec::new();
+    let mut on_plane_edges = HashSet::new();
     for (index, t) in mesh.triangles.iter().enumerate() {
         if index.is_multiple_of(1024) {
             cancelled(stop)?;
         }
         let mut hits: Vec<usize> = Vec::with_capacity(2);
+        let mut vertex_hits = 0;
         for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (Some(&dp), Some(&dq)) = (dist.get(p as usize), dist.get(q as usize)) else {
                 return Err("面が存在しない頂点を参照しています。".into());
@@ -972,7 +1274,18 @@ fn plane_section(
             if (dp >= 0.) == (dq >= 0.) {
                 continue;
             }
-            let key = (p.min(q), p.max(q));
+            // Different triangle edges meeting at an on-plane vertex must
+            // share one contour slot, just as crossings of a shared edge do.
+            let key = if dp == 0. {
+                (p, p)
+            } else if dq == 0. {
+                (q, q)
+            } else {
+                (p.min(q), p.max(q))
+            };
+            if key.0 == key.1 {
+                vertex_hits += 1;
+            }
             let slot = match point_of.get(&key) {
                 Some(&s) => s,
                 None => {
@@ -985,8 +1298,13 @@ fn plane_section(
                     ) else {
                         return Err("面が存在しない頂点を参照しています。".into());
                     };
-                    let s = da / (da - db);
-                    points.push(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s));
+                    let point = if lo == hi {
+                        a
+                    } else {
+                        let s = da / (da - db);
+                        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * s)
+                    };
+                    points.push(point);
                     point_of.insert(key, points.len() - 1);
                     points.len() - 1
                 }
@@ -995,6 +1313,7 @@ fn plane_section(
         }
         if let [x, y] = hits.as_slice()
             && x != y
+            && (vertex_hits != 2 || on_plane_edges.insert(((*x).min(*y), (*x).max(*y))))
         {
             segments.push((*x, *y));
         }
@@ -1056,6 +1375,23 @@ fn plane_section(
     Ok(out)
 }
 
+/// Use the internal B–D diagonal only when a planar concavity makes the
+/// old A–C diagonal produce opposite windings.
+fn quad_triangles([a, b, c, d]: [[f64; 3]; 4]) -> [[u32; 3]; 2] {
+    let (ab, ac, ad) = (sub(b, a), sub(c, a), sub(d, a));
+    let abc = cross(ab, ac);
+    let acd = cross(ac, ad);
+    if dot(abc, acd) < 0. {
+        let planar = dot(abc, ad).abs() <= EPS * dot(abc, abc).sqrt() * dot(ad, ad).sqrt();
+        let abd = cross(ab, ad);
+        let bcd = cross(sub(c, b), sub(d, b));
+        if planar && dot(abd, bcd) > 0. {
+            return [[0, 1, 3], [1, 2, 3]];
+        }
+    }
+    [[0, 1, 2], [0, 2, 3]]
+}
+
 // ---------------------------------------------------------------- evaluation
 
 pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
@@ -1068,18 +1404,35 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::ParamToggle => number(if num(a, 0)? != 0. { 1. } else { 0. }),
         K::ParamRangeSlider => {
             let t = within(num(a, 0)?, 0., 1., "つまみの位置は 0 〜 1 にしてください。")?;
-            let (lo, hi) = (num(a, 1)?, num(a, 2)?);
-            let value = lo + (hi - lo) * t;
-            number(if num(a, 3)? != 0. {
-                value.round()
+            let lo = within(num(a, 1)?, -BIG, BIG, "最小値が範囲外です。")?;
+            let hi = within(num(a, 2)?, -BIG, BIG, "最大値が範囲外です。")?;
+            let (lower, upper) = (lo.min(hi), lo.max(hi));
+            // Preserve exact endpoints even when subtracting very different magnitudes.
+            let value = if t == 0. {
+                lo
+            } else if t == 1. {
+                hi
+            } else if t <= 0.5 {
+                (lo + (hi - lo) * t).clamp(lower, upper)
             } else {
-                value
-            })
+                (hi + (lo - hi) * (1. - t)).clamp(lower, upper)
+            };
+            if num(a, 3)? != 0. {
+                let (first, last) = (lower.ceil(), upper.floor());
+                if first > last {
+                    return Err("指定範囲に整数がありません。".into());
+                }
+                number(value.round().clamp(first, last))
+            } else {
+                number(value)
+            }
         }
         K::ParamMdSlider => {
             let x = within(num(a, 0)?, 0., 1., "横の位置は 0 〜 1 にしてください。")?;
             let y = within(num(a, 1)?, 0., 1., "縦の位置は 0 〜 1 にしてください。")?;
-            point([x * num(a, 2)?, y * num(a, 3)?, 0.])
+            let width = within(num(a, 2)?, -BIG, BIG, "幅が範囲外です。")?;
+            let height = within(num(a, 3)?, -BIG, BIG, "高さが範囲外です。")?;
+            point([x * width, y * height, 0.])
         }
         K::ParamBoolean => number(if num(a, 0)? != 0. { 1. } else { 0. }),
         K::ManualTrigger => {
@@ -1121,10 +1474,47 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             Some(Value::Curve(c)) => Ok(vec![Value::Curve(c.clone())]),
             _ => Err("曲線を接続してください。".into()),
         },
-        K::ParamPoint => point(pt(a, 0)?),
+        K::ParamPoint | K::ParamVector => point(pt(a, 0)?),
+        K::ParamSurface => match a.first().copied() {
+            Some(Value::Surface(s)) => Ok(vec![Value::Surface(s.clone())]),
+            _ => Err("数学曲面を接続してください。".into()),
+        },
+        K::ParamBrep => match a.first().copied() {
+            Some(Value::Brep(b)) => Ok(vec![Value::Brep(b.clone())]),
+            _ => Err("厳密 B-rep を接続してください。".into()),
+        },
+        K::ParamSolid => match a.first().copied() {
+            Some(Value::Solid(s)) => Ok(vec![Value::Solid(s.clone())]),
+            _ => Err("B-rep 立体を接続してください。".into()),
+        },
+        K::ParamGeometry => match a.first().copied() {
+            Some(Value::Point(p)) => point(*p),
+            Some(v)
+                if matches!(
+                    v.kind(),
+                    DataType::Curve
+                        | DataType::Mesh
+                        | DataType::Surface
+                        | DataType::Solid
+                        | DataType::Brep
+                        | DataType::Cage
+                ) =>
+            {
+                Ok(vec![v.clone()])
+            }
+            _ => Err("形状を接続してください。数値や G コードは扱えません。".into()),
+        },
+        K::ParamValueList => {
+            let count = within(num(a, 0)?, 1., 8., "候補数は 1 〜 8 にしてください。")?;
+            let index = within(num(a, 1)?, 0., count - 1., "番号が候補数の範囲外です。")?;
+            if count.fract() != 0. || index.fract() != 0. {
+                return Err("候補数と番号は整数にしてください。".into());
+            }
+            number(num(a, index as usize + 2)?)
+        }
         K::ParamNumberPanel => {
-            let count = within(num(a, 0)?.round(), 1., 8., "個数は 1 〜 8 にしてください。")?;
-            let mut out = Vec::new();
+            let count = within(num(a, 0)?.round(), 0., 8., "個数は 0 〜 8 にしてください。")?;
+            let mut out = Vec::with_capacity(count as usize);
             for k in 0..count as usize {
                 out.push(num(a, k + 1)?);
             }
@@ -1358,6 +1748,20 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if mesh.vertices.len() > MAX_ITEMS {
                 return Err("頂点が多すぎます。16384 個までです。".into());
             }
+            checked_mesh(mesh, MAX_FACES)?;
+            // A bow-tie vertex can have no edge with more than two faces.
+            // Its disconnected fans don't have a single 180°/360° angle budget.
+            let topology = crate::mesh_fabrication::audit_topology(
+                mesh.vertices.len(),
+                &mesh.triangles,
+                stop,
+            )?;
+            if topology.non_manifold_vertices != 0
+                || topology.non_manifold_edges != 0
+                || topology.duplicate_faces != 0
+            {
+                return Err("角度不足には、重複面のない多様体メッシュが必要です。".into());
+            }
             let map = edge_map(mesh, stop)?;
             let count = mesh.vertices.len();
             let mut sums = vec![0.0f64; count];
@@ -1406,6 +1810,12 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::MeshVolumeCentroid => {
             let mesh = mesh_ref(a)?;
             checked_mesh(mesh, MAX_TRIANGLES)?;
+            // The signed tetrahedron formula only defines a volume moment
+            // for a closed, consistently oriented boundary.
+            let topology = crate::mesh_fabrication::audit(mesh, stop)?;
+            if mesh.triangles.is_empty() || !topology.closed_oriented() {
+                return Err("体積の重心には閉じた一貫したメッシュが必要です。".into());
+            }
             let base = mesh
                 .vertices
                 .first()
@@ -1437,9 +1847,10 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             as_mesh(mesh, stop)
         }
         K::MeshQuadFrom4 => {
+            let points = [pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?];
             let mesh = Mesh {
-                vertices: vec![pt(a, 0)?, pt(a, 1)?, pt(a, 2)?, pt(a, 3)?],
-                triangles: vec![[0, 1, 2], [0, 2, 3]],
+                vertices: points.to_vec(),
+                triangles: quad_triangles(points).to_vec(),
             };
             as_mesh(mesh, stop)
         }
@@ -1502,11 +1913,11 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         K::MeshRayHits => {
             let mesh = mesh_ref(a)?;
-            let (origin, direction) = (pt(a, 1)?, pt(a, 2)?);
-            if unit(direction).is_none() {
-                return Err("方向が 0 です。向きを指定してください。".into());
-            }
-            let hits = ray_hits(mesh, origin, direction, stop)?;
+            let origin = pt(a, 1)?;
+            let direction = unit(pt(a, 2)?).ok_or("方向が 0 です。向きを指定してください。")?;
+            // Ray thresholds and shared-edge deduplication must use distances
+            // in model units, independent of the supplied direction length.
+            let hits = ray_hits(mesh, origin, direction, true, stop)?;
             points_out(
                 hits.into_iter()
                     .map(|t| add3(origin, scaled(direction, t)))
@@ -1518,7 +1929,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let origin = pt(a, 1)?;
             let mut inside = 0;
             for direction in INSIDE_RAYS {
-                if ray_hits(mesh, origin, direction, stop)?.len() % 2 == 1 {
+                if ray_hits(mesh, origin, direction, false, stop)?.len() % 2 == 1 {
                     inside += 1;
                 }
             }
@@ -1554,6 +1965,22 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             );
             point(at)
         }
+        K::MeshSupportColumns => {
+            let mesh = mesh_ref(a)?;
+            let settings = SupportSettings {
+                limit_deg: num(a, 1)?,
+                gap: num(a, 2)?,
+                radius: num(a, 3)?,
+                spacing: num(a, 4)?,
+                max_columns: within(
+                    num(a, 5)?.round(),
+                    1.,
+                    SUPPORT_MAX_COLUMNS as f64,
+                    "柱の本数の上限は 1 〜 300 にしてください。",
+                )? as usize,
+            };
+            as_mesh(support_columns(mesh, &settings, stop)?, stop)
+        }
         K::MeshFaceSlope => {
             let mesh = mesh_ref(a)?;
             checked_mesh(mesh, MAX_ITEMS)?;
@@ -1561,7 +1988,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             numbers_out(
                 normals
                     .into_iter()
-                    .map(|nrm| nrm[2].clamp(-1., 1.).acos().to_degrees())
+                    .map(|nrm| {
+                        if nrm == [0.; 3] {
+                            90. // Preserve the fallback for an undefined face normal.
+                        } else {
+                            // The lateral components retain shallow tilt even when
+                            // the normalized Z rounds to exactly +1 or -1.
+                            nrm[0].hypot(nrm[1]).atan2(nrm[2]).to_degrees()
+                        }
+                    })
                     .collect(),
             )
         }
@@ -1656,7 +2091,7 @@ mod tests {
         for kind in K::all() {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
         }
-        assert_eq!(KINDS.len(), 37);
+        assert_eq!(KINDS.len(), 44);
         for kind in KINDS {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
@@ -1700,6 +2135,232 @@ mod tests {
             run(K::ParamPoint, &[pnt([1., 2., 3.])]).as_deref(),
             Ok([Value::Point(_)])
         ));
+    }
+
+    #[test]
+    fn range_slider_keeps_exact_endpoints_and_integer_bounds() {
+        let slider =
+            |t, lo, hi, integer| scalar(run(K::ParamRangeSlider, &nums(&[t, lo, hi, integer])));
+        assert_eq!(slider(0., -0.0, 5., 0.).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(slider(1., BIG, 0.00001, 0.), 0.00001);
+        assert_eq!(slider(0., 0.2, 2.8, 1.), 1.);
+        assert_eq!(slider(1., 0.2, 2.8, 1.), 2.);
+        assert_eq!(slider(0., -2.8, -0.2, 1.), -2.);
+        assert_eq!(slider(1., -2.8, -0.2, 1.), -1.);
+        assert_eq!(slider(0.25, 10., 0., 0.), 7.5);
+        assert_eq!(slider(0.5, 3., 3., 1.), 3.);
+        for inputs in [
+            [0.5, 0.1, 0.9, 1.],
+            [0.5, 1.5, 1.5, 1.],
+            [0.5, -BIG * 2., 1., 0.],
+            [0.5, 0., f64::INFINITY, 0.],
+            [f64::NAN, 0., 1., 0.],
+        ] {
+            assert!(run(K::ParamRangeSlider, &nums(&inputs)).is_err());
+        }
+        assert!(run(K::ParamRangeSlider, &nums(&[0.5, 0., 1.])).is_err());
+        assert!(run(K::ParamMdSlider, &nums(&[0., 0., BIG * 2., 1.])).is_err());
+    }
+
+    #[test]
+    fn params_numeric_selection_and_empty_panel_are_bounded() {
+        let k = K::ParamValueList;
+        assert_eq!(scalar(run(k, &nums(&[3., 0., -4., 2., 8.]))), -4.);
+        assert_eq!(scalar(run(k, &nums(&[3., 2., -4., 2., 8.]))), 8.);
+        assert_eq!(
+            scalar(run(k, &nums(&[2., 1., 1., -0.0]))).to_bits(),
+            (-0.0f64).to_bits()
+        );
+        for inputs in [
+            vec![0., 0., 4.],
+            vec![9., 0., 4.],
+            vec![2.5, 0., 4.],
+            vec![2., 0.5, 4.],
+            vec![2., -1., 4.],
+            vec![2., 2., 4.],
+            vec![2., 1., 4.],
+            vec![1., 0., f64::NAN],
+        ] {
+            assert!(run(k, &nums(&inputs)).is_err());
+        }
+        assert!(run(K::ParamNumberPanel, &nums(&[0.])).unwrap().is_empty());
+        assert!(run(K::ParamNumberPanel, &nums(&[2., 1.])).is_err());
+        assert!(run(K::ParamBoolean, &nums(&[f64::NAN])).is_err());
+        assert!(run(K::ParamInteger, &nums(&[BIG * 2.])).is_err());
+        assert_eq!(scalar(run(K::ParamInteger, &nums(&[-2.5]))), -3.);
+        assert_eq!(scalar(run(K::ParamToggle, &nums(&[0.]))), 0.);
+    }
+
+    #[test]
+    fn typed_params_reject_wrong_or_missing_values_and_preserve_payloads() {
+        let mesh = cube();
+        for k in [
+            K::ParamMesh,
+            K::ParamCurve,
+            K::ParamPoint,
+            K::ParamVector,
+            K::ParamSurface,
+            K::ParamSolid,
+            K::ParamBrep,
+            K::ParamGeometry,
+        ] {
+            assert!(run(k, &[]).is_err(), "{k:?}");
+            assert!(run(k, &nums(&[1.])).is_err(), "{k:?}");
+        }
+        assert_eq!(only_point(run(K::ParamVector, &[pnt([0.; 3])])), [0.; 3]);
+        assert!(run(K::ParamVector, &[pnt([0., f64::NAN, 0.])]).is_err());
+        assert!(run(K::ParamGeometry, &[pnt([0., f64::INFINITY, 0.])]).is_err());
+        assert!(run(K::ParamSurface, std::slice::from_ref(&mesh)).is_err());
+        assert!(run(K::ParamBrep, std::slice::from_ref(&mesh)).is_err());
+        let Value::Mesh(original) = &mesh else {
+            unreachable!()
+        };
+        for k in [K::ParamMesh, K::ParamGeometry] {
+            let out = run(k, std::slice::from_ref(&mesh)).unwrap();
+            let [Value::Mesh(passed)] = out.as_slice() else {
+                panic!("mesh type was not retained")
+            };
+            assert!(Arc::ptr_eq(original, passed));
+        }
+        let curve = plain_curve(vec![[0.; 3], [1., 0., 0.]], false).unwrap();
+        let Value::Curve(original) = &curve else {
+            unreachable!()
+        };
+        for k in [K::ParamCurve, K::ParamGeometry] {
+            let out = run(k, std::slice::from_ref(&curve)).unwrap();
+            let [Value::Curve(passed)] = out.as_slice() else {
+                panic!("curve type was not retained")
+            };
+            assert!(Arc::ptr_eq(original, passed));
+        }
+        for (maker, holder, key) in [
+            (K::PlaneSurface, K::ParamSurface, "surface"),
+            (K::BrepBox, K::ParamSolid, "solid"),
+            (K::ExactBox, K::ParamBrep, "brep"),
+        ] {
+            let mut graph = crate::model::Graph::default();
+            let source = graph.add(maker, [0.; 2]).unwrap();
+            let typed = graph.add(holder, [0.; 2]).unwrap();
+            let generic = graph.add(K::ParamGeometry, [0.; 2]).unwrap();
+            graph.connect(source, typed, key).unwrap();
+            graph.connect(typed, generic, "geometry").unwrap();
+            let result = crate::engine::Evaluator::default().evaluate(&graph, &|| false);
+            let source = result.outputs[&source].as_ref().unwrap();
+            let typed = result.outputs[&typed].as_ref().unwrap();
+            let generic = result.outputs[&generic].as_ref().unwrap();
+            assert_eq!(source, typed);
+            assert_eq!(typed, generic);
+        }
+    }
+
+    #[test]
+    fn params_defaults_and_numeric_selection_survive_graph_round_trip() {
+        let mut graph = crate::model::Graph::default();
+        let selection = graph.add(K::ParamValueList, [0.; 2]).unwrap();
+        let panel = graph.add(K::ParamNumberPanel, [0.; 2]).unwrap();
+        graph
+            .node_mut(selection)
+            .unwrap()
+            .params
+            .insert("index".into(), 1.);
+        graph
+            .node_mut(selection)
+            .unwrap()
+            .params
+            .insert("v2".into(), 47.);
+        graph
+            .node_mut(panel)
+            .unwrap()
+            .params
+            .insert("count".into(), 0.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let restored: crate::model::Graph = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(graph, restored);
+        let evaluation = crate::engine::Evaluator::default().evaluate(&restored, &|| false);
+        let selected = evaluation.outputs[&selection].as_ref().unwrap();
+        assert_eq!(
+            selected.branches.values().flatten().collect::<Vec<_>>(),
+            vec![&Value::Number(47.)]
+        );
+        assert_eq!(evaluation.outputs[&panel].as_ref().unwrap().item_count(), 0);
+        for k in [
+            K::ParamVector,
+            K::ParamSurface,
+            K::ParamSolid,
+            K::ParamBrep,
+            K::ParamGeometry,
+            K::ParamValueList,
+        ] {
+            let encoded = serde_json::to_string(&k).unwrap();
+            assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), k);
+            assert!(K::all().contains(&k));
+        }
+    }
+
+    #[test]
+    fn connected_integer_cast_accepts_fraction_and_restores_local_default() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Number, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamInteger, [0.; 2]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -2.5);
+        graph
+            .node_mut(holder)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
+        graph.connect(source, holder, "value").unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        let wired = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            wired.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(-3.))
+        );
+        graph.disconnect(holder, "value");
+        let local = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            local.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(7.))
+        );
+    }
+
+    #[test]
+    fn point_parameter_retains_baked_value_and_restores_wire() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Point, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamPoint, [0.; 2]).unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        assert!(evaluator.evaluate(&graph, &|| false).outputs[&holder].is_err());
+        graph.connect(source, holder, "point").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 2.);
+        let live = evaluator.evaluate(&graph, &|| false);
+        let original = live.outputs[&holder].as_ref().unwrap().clone();
+        graph.bake_node(holder, &original).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 9.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let mut restored: crate::model::Graph = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        let frozen = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(frozen.outputs[&holder].as_ref().unwrap(), &original);
+        restored.unbake_node(holder).unwrap();
+        assert_eq!(restored.node(holder).unwrap().inputs["point"], source);
+        let live = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(
+            live.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(pnt([9., 0., 0.]))
+        );
     }
 
     #[test]
@@ -1900,6 +2561,142 @@ mod tests {
         assert!(run(K::MeshDecimate, &[cube(), Value::Number(10.)]).is_err());
     }
 
+    /// A 40 x 40 x 10 mm block: eight vertices and twelve outward triangles.
+    fn block() -> Mesh {
+        Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [40., 0., 0.],
+                [40., 40., 0.],
+                [0., 40., 0.],
+                [0., 0., 10.],
+                [40., 0., 10.],
+                [40., 40., 10.],
+                [0., 40., 10.],
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    /// Adds a two-triangle board whose underside faces down. Its corner at (10, 10, z) runs
+    /// by (dx, 0, dz) along x and by 10 mm along y, so its slope is atan(dz / dx) from horizontal.
+    fn add_board(mut m: Mesh, z_at_10: f64, dx: f64, dz: f64) -> Mesh {
+        let base = m.vertices.len() as u32;
+        let a = [10., 10., z_at_10];
+        let b = [a[0] + dx, 10., a[2] + dz];
+        let c = [b[0], 20., b[2]];
+        let d = [10., 20., z_at_10];
+        m.vertices.extend([a, b, c, d]);
+        m.triangles.push([base, base + 2, base + 1]);
+        m.triangles.push([base, base + 3, base + 2]);
+        m
+    }
+
+    fn support_run(mesh: Mesh, settings: [f64; 5]) -> Result<Mesh, String> {
+        let mut values = vec![Value::Mesh(Arc::new(mesh))];
+        values.extend(nums(&settings));
+        match run(K::MeshSupportColumns, &values)?.as_slice() {
+            [Value::Mesh(m)] => Ok((**m).clone()),
+            _ => Err("no mesh".into()),
+        }
+    }
+
+    #[test]
+    fn support_columns_stand_under_a_steep_overhang_and_stop_at_the_floor() {
+        // Board inclined 30 degrees from horizontal (5 mm rise per 8.66 mm): an overhang at 45.
+        let board_z = |x: f64| 30. + (x - 10.) * 5. / 8.66;
+        let centre_x = (10. + 18.66 + 18.66) / 3.;
+        let head = board_z(centre_x - 1.) - 0.2;
+        let settings = [45., 0.2, 1., 10., 100.];
+
+        // On top of a block: the foot rests on the block top (z = 10).
+        let on_block = support_run(add_board(block(), 30., 8.66, 5.), settings).unwrap();
+        assert_eq!(
+            on_block.vertices.len(),
+            18,
+            "one column, not one per triangle"
+        );
+        assert_eq!(on_block.triangles.len(), 32);
+        let zs: Vec<f64> = on_block.vertices.iter().map(|p| p[2]).collect();
+        let (lo, hi) = (
+            zs.iter().copied().fold(f64::INFINITY, f64::min),
+            zs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!((lo - 10.).abs() < 1e-6, "foot at {lo}");
+        assert!((hi - head).abs() < 1e-6, "head at {hi}, expected {head}");
+        // Stays under the board: no head vertex rises into it.
+        for p in on_block
+            .vertices
+            .iter()
+            .filter(|p| (p[2] - hi).abs() < 1e-9)
+        {
+            assert!(
+                board_z(p[0]) - p[2] >= 0.2 - 1e-6,
+                "column meets board at {p:?}"
+            );
+        }
+        assert!(
+            on_block
+                .vertices
+                .iter()
+                .all(|p| (9.0..=20.).contains(&p[0]) && (9.0..=21.).contains(&p[1]))
+        );
+
+        // Floating board with nothing below: the foot reaches the bed (z = 0).
+        let floating = support_run(
+            add_board(
+                Mesh {
+                    vertices: vec![],
+                    triangles: vec![],
+                },
+                30.,
+                8.66,
+                5.,
+            ),
+            settings,
+        )
+        .unwrap();
+        let low = floating
+            .vertices
+            .iter()
+            .map(|p| p[2])
+            .fold(f64::INFINITY, f64::min);
+        assert!(low.abs() < 1e-6, "floating column foot at {low}");
+    }
+
+    #[test]
+    fn support_columns_ignore_shallow_faces_and_reject_bad_settings() {
+        // A board inclined 60 degrees from horizontal is not an overhang at 45 degrees.
+        let shallow = add_board(block(), 30., 5., 8.66);
+        assert!(support_run(shallow, [45., 0.2, 1., 10., 100.]).is_err());
+        let steep = add_board(block(), 30., 8.66, 5.);
+        assert!(
+            support_run(steep.clone(), [45., 0.2, 1., 1., 100.]).is_err(),
+            "spacing below diameter"
+        );
+        assert!(
+            support_run(steep.clone(), [45., 0.2, 1., 10., 0.]).is_err(),
+            "column cap"
+        );
+        assert!(
+            support_run(steep, [45., -0.5, 1., 10., 100.]).is_err(),
+            "negative gap"
+        );
+    }
+
     #[test]
     fn rays_inclusion_and_sections() {
         let hits = run(
@@ -1945,6 +2742,58 @@ mod tests {
             &[cube(), pnt([0., 0., 5.]), pnt([0., 0., 1.])],
         );
         assert_eq!(none.map(|v| v.len()), Ok(0));
+    }
+
+    #[test]
+    fn mesh_ray_hits_do_not_depend_on_direction_length() {
+        let mut mesh = cube();
+        let Value::Mesh(inner) = &mut mesh else {
+            panic!("box mesh expected")
+        };
+        for p in &mut Arc::make_mut(inner).vertices {
+            p[2] *= 0.125;
+        }
+        for value in [1e-9, 1., 100_000., 1e9] {
+            for origin in [-2., -0.00005] {
+                let hits = run(
+                    K::MeshRayHits,
+                    &[
+                        mesh.clone(),
+                        pnt([0.25, 0.125, origin]),
+                        pnt([0., 0., value]),
+                    ],
+                )
+                .unwrap();
+                assert!(
+                    matches!(
+                        hits.as_slice(),
+                        [Value::Point(a), Value::Point(b)] if near(*a,[0.25,0.125,0.]) && near(*b,[0.25,0.125,0.125])
+                    ),
+                    "direction {value}, origin {origin}: {hits:?}"
+                );
+            }
+            // Both faces are triangulated across this diagonal. Hit each face
+            // once, in ray order, even when travelling in the reverse direction.
+            let hits = run(
+                K::MeshRayHits,
+                &[mesh.clone(), pnt([0.25, 0.25, 1.]), pnt([0., 0., -value])],
+            )
+            .unwrap();
+            assert!(
+                matches!(
+                    hits.as_slice(),
+                    [Value::Point(a), Value::Point(b)] if near(*a,[0.25,0.25,0.125]) && near(*b,[0.25,0.25,0.])
+                ),
+                "direction {}: {hits:?}",
+                -value
+            );
+            let miss = run(
+                K::MeshRayHits,
+                &[mesh.clone(), pnt([0.25, 0.125, -2.]), pnt([0., 0., -value])],
+            )
+            .unwrap();
+            assert!(miss.is_empty());
+        }
     }
 
     #[test]

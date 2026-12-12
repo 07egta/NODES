@@ -514,9 +514,13 @@ impl Support {
             let d3 = (f0 * -5.0 + f1 * 18.0 + f2 * -24.0 + f3 * 14.0 + f4 * -3.0) * (1.0 / (2.0 * h * h * h));
             (d1, d2, d3)
         } else {
-            let d1 = (f0 * -1.0 + f1 * 8.0 + f3 * -8.0 + f4) * (1.0 / (12.0 * h));
-            let d2 = (f0 + f1 * -16.0 + f2 * 30.0 + f3 * -16.0 + f4) * (1.0 / (12.0 * h * h));
-            let d3 = (f0 * -1.0 + f1 * 2.0 + f3 * -2.0 + f4) * (1.0 / (2.0 * h * h * h));
+            // Differences in the direction of increasing parameter t. Group the pairs
+            // before weighting so a common world-space translation cancels.
+            let inner = f3 - f1;
+            let outer = f4 - f0;
+            let d1 = (inner * 8.0 - outer) * (1.0 / (12.0 * h));
+            let d2 = (((f1 - f2) + (f3 - f2)) * 16.0 - ((f0 - f2) + (f4 - f2))) * (1.0 / (12.0 * h * h));
+            let d3 = (outer - inner * 2.0) * (1.0 / (2.0 * h * h * h));
             (d1, d2, d3)
         };
         let (t, bend, bend_change) = shape(d1, d2, d3)?;

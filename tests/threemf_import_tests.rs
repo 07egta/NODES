@@ -1,4 +1,4 @@
-use nodes::import::parse_3mf;
+use nodes::import::{parse_3mf, place};
 use nodes::model::Mesh;
 use nodes::stl_export::{encode_3mf, encode_3mf_colored, zip_stored};
 
@@ -211,6 +211,298 @@ fn other_start_part_forms_and_multiple_start_parts_stay_unsupported() {
 }
 
 // 3MF Core metadata regressions (PR 464)
+fn accepted_indexed_mesh() -> Mesh {
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#;
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+    let model = r#"<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices><vertex x="10" y="20" z="30"/><vertex x="12" y="20" z="30"/><vertex x="10" y="24" z="30"/><vertex x="10" y="20" z="36"/><vertex x="1000" y="-2000" z="-3000"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/><triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
+    let bytes = zip_stored(&[
+        ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("3D/3dmodel.model", model.as_bytes()),
+    ])
+    .unwrap();
+    parse_3mf(&bytes, &|| false).unwrap()
+}
+
+fn face_bounds(mesh: &Mesh) -> [[f64; 3]; 2] {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for &index in mesh.triangles.iter().flatten() {
+        for (axis, &x) in mesh.vertices[index as usize].iter().enumerate() {
+            lo[axis] = lo[axis].min(x);
+            hi[axis] = hi[axis].max(x);
+        }
+    }
+    [lo, hi]
+}
+
+#[test]
+fn imported_faces_center_and_rest_on_bed_without_dropping_unreferenced_vertex() {
+    let original = accepted_indexed_mesh();
+    assert_eq!((original.vertices.len(), original.triangles.len()), (5, 4));
+    assert_eq!(face_bounds(&original), [[10., 20., 30.], [12., 24., 36.]]);
+    for (center, bed, expected_bounds, unused) in [
+        (
+            false,
+            false,
+            [[10., 20., 30.], [12., 24., 36.]],
+            [1000., -2000., -3000.],
+        ),
+        (
+            true,
+            false,
+            [[-1., -2., 30.], [1., 2., 36.]],
+            [989., -2022., -3000.],
+        ),
+        (
+            false,
+            true,
+            [[10., 20., 0.], [12., 24., 6.]],
+            [1000., -2000., -3030.],
+        ),
+        (
+            true,
+            true,
+            [[-1., -2., 0.], [1., 2., 6.]],
+            [989., -2022., -3030.],
+        ),
+    ] {
+        let mut mesh = original.clone();
+        place(&mut mesh, 1., center, bed).unwrap();
+        assert_eq!(face_bounds(&mesh), expected_bounds);
+        assert_eq!(mesh.triangles, original.triangles);
+        assert_eq!(mesh.vertices.len(), 5);
+        assert_eq!(mesh.vertices[4], unused);
+    }
+
+    let mut scaled = original.clone();
+    place(&mut scaled, 2., true, true).unwrap();
+    assert_eq!(face_bounds(&scaled), [[-2., -4., 0.], [2., 4., 12.]]);
+}
+
+#[test]
+fn placement_guards_indices_all_coordinates_and_atomic_failure() {
+    let original = accepted_indexed_mesh();
+    let mut invalid = original.clone();
+    invalid.triangles[0][0] = u32::MAX;
+    let before = invalid.clone();
+    assert!(place(&mut invalid, 2., true, true).is_err());
+    assert_eq!(invalid, before);
+
+    let mut big = original.clone();
+    big.vertices[4][0] = -1.0e9;
+    let before = big.clone();
+    assert!(place(&mut big, 1., true, true).is_err());
+    assert_eq!(big, before);
+
+    let mut loose_points = Mesh {
+        vertices: vec![[10., 20., 30.], [12., 24., 36.]],
+        triangles: vec![],
+    };
+    place(&mut loose_points, 2., true, true).unwrap();
+    assert_eq!(loose_points.vertices, [[-2., -4., 0.], [2., 4., 12.]]);
+}
+
+#[cfg(test)]
+mod threemf_numeric_whitespace {
+    use nodes::import::parse_3mf;
+    use nodes::stl_export::zip_stored;
+
+    const REL: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#;
+    const CT: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+
+    fn model(id: &str, build_id: &str, vertex_x: &str, index: &str) -> String {
+        format!(
+            r#"<model unit="centimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+    <resources><object id="{id}" type="model"><mesh><vertices>
+    <vertex x="0" y="0" z="0"/><vertex x="{vertex_x}" y="0" z="0"/>
+    <vertex x="0" y="3" z="0"/><vertex x="0" y="0" z="4"/>
+    </vertices><triangles><triangle v1="0" v2="{index}" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+    <triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+    </triangles></mesh></object></resources>
+    <build><item objectid="{build_id}" transform="-1 0 0 0 1 0 0 0 1 12 -2 1"/></build></model>"#,
+        )
+    }
+
+    fn archive(model_xml: &str) -> Vec<u8> {
+        zip_stored(&[
+            ("[Content_Types].xml", CT.as_bytes()),
+            ("_rels/.rels", REL.as_bytes()),
+            ("3D/3dmodel.model", model_xml.as_bytes()),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn xml_padded_coordinate_is_the_same_3mf_geometry() {
+        let control = parse_3mf(&archive(&model("1", "1", "2", "2")), &|| false).unwrap();
+        let parsed = parse_3mf(&archive(&model("1", "1", " 2E+0&#x9;&#xD;", "2")), &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(parsed.vertices, control.vertices);
+        assert_eq!(parsed.triangles, control.triangles);
+        assert_eq!(parsed.vertices[1], [100., -20., 10.]);
+        assert_eq!(parsed.triangles[0], [0, 1, 2]); // mirror preserved right-handed orientation
+    }
+
+    #[test]
+    fn xml_padded_resource_references_and_index_are_the_same_3mf_geometry() {
+        let control = parse_3mf(&archive(&model("1", "1", "2", "2")), &|| false).unwrap();
+        let parsed = parse_3mf(
+            &archive(&model("&#x9; 1 ", " 1&#xA;", "2", " 2&#xD;")),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(parsed.vertices, control.vertices);
+        assert_eq!(parsed.triangles, control.triangles);
+    }
+
+    #[test]
+    fn accepting_outer_xml_padding_still_rejects_invalid_numeric_tokens() {
+        for x in [" 1 2 ", " 2&#xA0;", " NaN ", " Inf ", " 1E+150 "] {
+            assert!(
+                parse_3mf(&archive(&model("1", "1", x, "2")), &|| false).is_err(),
+                "{x}"
+            );
+        }
+        for id in [" ", " 0 ", " 1&#xA0; ", " 1 1 ", " 4294967296 "] {
+            assert!(
+                parse_3mf(&archive(&model(id, "1", "2", "2")), &|| false).is_err(),
+                "{id}"
+            );
+        }
+        assert!(parse_3mf(&archive(&model("1", " 3 ", "2", "2")), &|| false).is_err());
+        assert!(parse_3mf(&archive(&model("1", " 1 ", "2", " 4 ")), &|| false).is_err());
+    }
+}
+
+// Regression: 3MF files with optional Core triangle sets import their meshes.
+mod threemf_triangle_sets {
+    use nodes::import::parse_3mf;
+    use nodes::mesh_fabrication::signed_volume;
+    use nodes::stl_export::zip_stored;
+
+    const TRI: &str = "http://schemas.microsoft.com/3dmanufacturing/trianglesets/2021/07";
+    const REL: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="main" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>"#;
+    const CT: &str = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+    const SELECTION: &str = r#"<t:trianglesets><t:triangleset name="Tagged faces" identifier="t:selection">
+<t:ref index="0"/><t:refrange startindex="2" endindex="3"/>
+</t:triangleset></t:trianglesets>"#;
+
+    fn model(prefix: &str, namespace: &str, before: &str, after: &str) -> String {
+        let model_prefix = format!("xmlns:{prefix}=\"{namespace}\"");
+        format!(
+            r#"<model unit="centimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" {model_prefix}>
+<resources><object id="1" type="model"><mesh><vertices>
+<vertex x="0" y="0" z="0"/><vertex x="2" y="0" z="0"/>
+<vertex x="0" y="3" z="0"/><vertex x="0" y="0" z="4"/>
+</vertices>{before}<triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+<triangle v1="0" v2="3" v3="2"/><triangle v1="1" v2="2" v3="3"/>
+</triangles>{after}</mesh></object></resources>
+<build><item objectid="1" transform="-1 0 0 0 1 0 0 0 1 12 2 1"/></build></model>"#,
+        )
+    }
+
+    fn package(xml: &str) -> Vec<u8> {
+        zip_stored(&[
+            ("[Content_Types].xml", CT.as_bytes()),
+            ("_rels/.rels", REL.as_bytes()),
+            ("3D/3dmodel.model", xml.as_bytes()),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn optional_face_selection_does_not_change_the_placed_mesh() {
+        let plain = parse_3mf(&package(&model("t", TRI, "", "")), &|| false).unwrap();
+        for (prefix, selection) in [
+            ("t", SELECTION.to_string()),
+            ("s", SELECTION.replace("t:", "s:")),
+        ] {
+            let file = model(prefix, TRI, "", &selection);
+            let grouped = parse_3mf(&package(&file), &|| false).unwrap();
+            assert_eq!(grouped, plain);
+            assert_eq!(grouped.vertices[1], [100., 20., 10.]);
+            assert_eq!(grouped.triangles[0], [0, 1, 2]);
+            assert!((signed_volume(&grouped, &|| false).unwrap() - 4000.).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn optional_metadata_and_triangle_sets_keep_both_placed_meshes() {
+        const GROUP: &str =
+            r#"<metadatagroup><metadata name="Title">Shape</metadata></metadatagroup>"#;
+        let one = model("t", TRI, "", SELECTION);
+        let mirror = r#"<item objectid="1" transform="-1 0 0 0 1 0 0 0 1 12 2 1"/>"#;
+        assert!(one.contains(mirror));
+        let translated = r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 20 2 1"/>"#;
+        let control_xml = one.replace("</build>", &format!("{translated}</build>"));
+        let control = parse_3mf(&package(&control_xml), &|| false).unwrap();
+        let inside = |item: &str| format!("{}>{GROUP}</item>", item.trim_end_matches("/>"));
+        let annotated = control_xml
+            .replace("<mesh>", &format!("{GROUP}<mesh>"))
+            .replace(mirror, &inside(mirror))
+            .replace(translated, &inside(translated));
+        let mesh = parse_3mf(&package(&annotated), &|| false).unwrap();
+        assert_eq!(mesh, control);
+        assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 8));
+        assert!((signed_volume(&mesh, &|| false).unwrap() - 8000.).abs() < 1e-9);
+
+        let misplaced = control_xml.replace("</mesh>", &format!("</mesh>{GROUP}"));
+        assert!(parse_3mf(&package(&misplaced), &|| false).is_err());
+    }
+
+    #[test]
+    fn only_optional_and_well_placed_triangle_sets_are_accepted() {
+        let good = model("t", TRI, "", SELECTION);
+        let outside_core = good.replace("<model ", "<model requiredextensions=\"t\" ");
+        let unknown_ns = model("t", "http://example.invalid/trianglesets", "", SELECTION);
+        let wrong_order = model("t", TRI, SELECTION, "");
+        let duplicate = model("t", TRI, "", &format!("{SELECTION}{SELECTION}"));
+        let non_selection = good.replace("<t:ref index=\"0\"/>", "<t:vertex x=\"12\"/>");
+        let bad_ref = good.replace("index=\"0\"", "index=\"4\"");
+        let reversed = good.replace("startindex=\"2\"", "startindex=\"4\"");
+        let extra_attribute = good.replace("<t:ref ", "<t:ref t:unrecognized=\"2\" ");
+        for case in [
+            outside_core,
+            unknown_ns,
+            wrong_order,
+            duplicate,
+            non_selection,
+            bad_ref,
+            reversed,
+            extra_attribute,
+        ] {
+            assert!(parse_3mf(&package(&case), &|| false).is_err());
+        }
+        assert!(parse_3mf(&package(&good), &|| true).is_err());
+    }
+
+    #[test]
+    fn each_mesh_has_its_own_optional_triangle_sets() {
+        let one = model("t", TRI, "", SELECTION);
+        let object = one
+            .split_once("<resources>")
+            .unwrap()
+            .1
+            .split_once("</resources>")
+            .unwrap()
+            .0;
+        let second = object.replacen("id=\"1\"", "id=\"2\"", 1);
+        let two = one
+            .replace("</resources>", &format!("{second}</resources>"))
+            .replace(
+                "</build>",
+                "<item objectid=\"2\" transform=\"1 0 0 0 1 0 0 0 1 20 2 1\"/></build>",
+            );
+        let mesh = parse_3mf(&package(&two), &|| false).unwrap();
+        assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 8));
+        assert_eq!(mesh.vertices[5], [220., 20., 10.]);
+        assert!((signed_volume(&mesh, &|| false).unwrap() - 8000.).abs() < 1e-9);
+    }
+}
+
 mod threemf_core_metadata_regressions {
     use nodes::import::parse_3mf;
     use nodes::stl_export::zip_stored;
@@ -276,6 +568,7 @@ mod threemf_core_metadata_regressions {
             ("", repeated.as_str()),
             ("<metadatagroup/>", ""),
             ("", "<metadatagroup><metadata/></metadatagroup>"),
+            ("", "<metadatagroup><metadata name=\" \"/></metadatagroup>"),
             ("", "<metadatagroup><vendor:metadata/></metadatagroup>"),
             ("", "<metadatagroup><mesh/></metadatagroup>"),
             (
@@ -285,5 +578,53 @@ mod threemf_core_metadata_regressions {
         ] {
             assert!(parse_3mf(&package(object, item), &|| false).is_err());
         }
+    }
+}
+
+/// Regression tests moved from threemf_unused_resources.rs.
+mod threemf_unused_resources {
+    use nodes::import::parse_3mf;
+
+    const CONTROL: &[u8] = include_bytes!("fixtures/threemf_unused_resources/control.3mf");
+    const UNUSED: &[u8] =
+        include_bytes!("fixtures/threemf_unused_resources/unused-auxiliaries.3mf");
+
+    #[test]
+    fn unused_supported_core_auxiliary_types_do_not_change_the_build() {
+        let stop = || false;
+        let control = parse_3mf(CONTROL, &stop).unwrap();
+        let got = parse_3mf(UNUSED, &stop).unwrap();
+        assert_eq!(got.vertices, control.vertices);
+        assert_eq!(got.triangles, control.triangles);
+        assert_eq!(got.vertices.len(), 8);
+        assert_eq!(got.triangles.len(), 8);
+        assert_eq!(got.vertices[1], [20., 0., 0.]);
+        assert_eq!(got.vertices[5], [100., 0., 0.]);
+        assert_eq!(got.triangles[4], [4, 5, 6]);
+        let six_volume: f64 = got
+            .triangles
+            .iter()
+            .map(|f| {
+                let [a, b, c] = f.map(|i| got.vertices[i as usize]);
+                a[0] * (b[1] * c[2] - b[2] * c[1])
+                    + a[1] * (b[2] * c[0] - b[0] * c[2])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0])
+            })
+            .sum();
+        assert_eq!(six_volume / 6., 8000.);
+    }
+
+    #[test]
+    fn referenced_or_malformed_auxiliary_resources_do_not_return_partial_output() {
+        for archive in [
+            include_bytes!("fixtures/threemf_unused_resources/built-other.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/built-support.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/malformed-unused.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/unknown-kind.3mf").as_slice(),
+            include_bytes!("fixtures/threemf_unused_resources/missing-item.3mf").as_slice(),
+        ] {
+            assert!(parse_3mf(archive, &|| false).is_err());
+        }
+        assert!(parse_3mf(UNUSED, &|| true).is_err());
     }
 }

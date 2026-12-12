@@ -158,3 +158,78 @@ fn open_mesh_is_rejected() {
     open.triangles.pop();
     assert!(gcode::generate(&tree(open), &GcodeSettings::default()).is_err());
 }
+
+fn append_shell(mesh: &mut Mesh, other: Mesh, offset: [f64; 3], reverse: bool) {
+    let first = mesh.vertices.len() as u32;
+    mesh.vertices.extend(
+        other
+            .vertices
+            .into_iter()
+            .map(|p| [p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]]),
+    );
+    mesh.triangles.extend(other.triangles.into_iter().map(|t| {
+        let [a, b, c] = t.map(|i| first + i);
+        if reverse { [a, c, b] } else { [a, b, c] }
+    }));
+}
+
+#[test]
+fn disjoint_exteriors_cannot_silently_replace_an_existing_vase_job() {
+    let mut specimen = cylinder(10.0, 4.0, 32);
+    append_shell(
+        &mut specimen,
+        cylinder(4.0, 4.0, 32),
+        [25.0, 0.0, 0.0],
+        false,
+    );
+    let input = tree(specimen);
+    assert!(nodes::persistence::mesh_stats(&input).unwrap().is_closed());
+
+    assert_vase_refused_preserving_file(&input, "disjoint");
+}
+
+fn assert_vase_refused_preserving_file(input: &[Tree], fixture: &str) {
+    let tmp = std::env::temp_dir().join(format!("nodes-vase-{fixture}-{}", std::process::id()));
+    std::fs::create_dir(&tmp).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(tmp.clone());
+    let path = tmp.join("existing.gcode");
+    std::fs::write(&path, b"previous complete file").unwrap();
+    let result = gcode::export(&path, input, &GcodeSettings::default());
+    assert!(
+        std::fs::read(&path).unwrap() == b"previous complete file",
+        "refusal must leave the previous G-code untouched"
+    );
+    assert!(result.unwrap_err().contains("別々の外側輪郭"));
+}
+
+#[test]
+fn nested_cavity_remains_usable_as_one_exterior_vase() {
+    let mut specimen = cylinder(10.0, 4.0, 32);
+    append_shell(&mut specimen, cylinder(4.0, 2.0, 32), [0.0, 0.0, 1.0], true);
+    let input = tree(specimen);
+    let (text, report) = gcode::generate(&input, &GcodeSettings::default()).unwrap();
+    assert_eq!(report.layers, 20);
+    assert_eq!(report.spiral_layers, 17);
+    assert!(text.contains(";BODY-END"));
+}
+
+#[test]
+fn nested_material_island_cannot_silently_replace_a_vase_job() {
+    let mut specimen = cylinder(10.0, 4.0, 32);
+    append_shell(&mut specimen, cylinder(4.0, 2.0, 32), [0.0, 0.0, 1.0], true);
+    append_shell(
+        &mut specimen,
+        cylinder(1.5, 1.0, 32),
+        [0.0, 0.0, 1.5],
+        false,
+    );
+    let input = tree(specimen);
+    assert!(nodes::persistence::mesh_stats(&input).unwrap().is_closed());
+    assert_vase_refused_preserving_file(&input, "nested-island");
+}

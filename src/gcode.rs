@@ -1,7 +1,7 @@
 //! Direct G-code for spiral vase mode (花瓶モード).
 //!
-//! One closed mesh is sliced with horizontal planes. Each layer keeps its largest
-//! outer contour, resampled at about 1 mm and started at the point nearest to the
+//! One closed mesh is sliced with horizontal planes. Each layer requires a single exterior
+//! contour (nested boundaries are allowed), resampled at about 1 mm and started at the point nearest to the
 //! previous layer's start. The bottom layers are flat and filled with zigzag
 //! infill. Above them each layer is one continuous spiral wall: Z rises linearly
 //! along the loop and no retraction is used in the body.
@@ -27,6 +27,7 @@ pub const EDGE_MARGIN_MM: f64 = 10.0;
 const SAMPLE_SPACING_MM: f64 = 1.0;
 const MIN_RING_POINTS: usize = 8;
 const MIN_LOOP_AREA_MM2: f64 = 1.0;
+pub(crate) const MAX_VASE_NESTING_CHECKS: usize = 8_000_000;
 const PURGE_Y_MM: f64 = 4.0;
 const PURGE_LENGTH_MM: f64 = 120.0;
 const RETRACT_MM: f64 = 0.8;
@@ -60,8 +61,7 @@ impl Preset {
     }
 
     /// Build volume in mm. Check against the printer's own specification.
-    /// The FlashForge value is the smallest common size, so a model is never
-    /// placed outside a real bed by accident.
+    /// FlashForge and Marlin generic values are examples, not machine limits.
     pub fn bed_mm(self) -> [f64; 3] {
         match self {
             Preset::BambuA1Mini => [180.0, 180.0, 180.0],
@@ -124,11 +124,25 @@ impl GcodeSettings {
         if !self.bed_mm.iter().all(|v| in_range(*v, 20.0, 500.0)) {
             return Err("ベッドの大きさは 20〜500 mm の範囲で指定してください。".into());
         }
+        if self.preset.is_bambu()
+            && self
+                .bed_mm
+                .iter()
+                .zip(self.preset.bed_mm())
+                .any(|(size, rated)| *size > rated)
+        {
+            return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
+        }
         if !in_range(self.nozzle_c, 150.0, 300.0) {
             return Err("ノズル温度は 150〜300 ℃ の範囲で指定してください。".into());
         }
-        if !in_range(self.bed_c, 0.0, 120.0) {
-            return Err("ベッド温度は 0〜120 ℃ の範囲で指定してください。".into());
+        // The Japanese A1 guide lists 80 C; use the conservative value
+        // for both Bambu presets rather than claiming firmware compatibility.
+        let max_bed_c = if self.preset.is_bambu() { 80.0 } else { 120.0 };
+        if !in_range(self.bed_c, 0.0, max_bed_c) {
+            return Err(format!(
+                "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
+            ));
         }
         if !in_range(self.layer_height_mm, 0.05, 0.6) {
             return Err("層の高さは 0.05〜0.6 mm の範囲で指定してください。".into());
@@ -231,6 +245,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
     write_start(&mut writer, settings)?;
 
     let mut prev_start: Option<[f64; 2]> = None;
+    let mut nesting_budget = MAX_VASE_NESTING_CHECKS;
     let mut fan_started = false;
     for k in 0..layer_count {
         let plane = (k as f64 + 0.5) * h;
@@ -238,7 +253,9 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
             .into_iter()
             .filter(|l| signed_area(l.as_slice()).abs() >= MIN_LOOP_AREA_MM2)
             .collect();
-        let Some(outer) = largest(&loops) else {
+        let Some(outer) = vase_outer(&loops, &mut nesting_budget, &|| false)
+            .map_err(|e| format!("層 {}: {e}", k + 1))?
+        else {
             return Err(format!(
                 "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
             ));
@@ -287,6 +304,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
         output_bytes: text.len(),
         size_mm: size,
     };
+    crate::gcode_verify::verify_vase(settings, &text, &report)?;
     Ok((text, report))
 }
 
@@ -478,15 +496,96 @@ pub(crate) fn signed_area(points: &[[f64; 2]]) -> f64 {
     twice * 0.5
 }
 
-fn largest(loops: &[Vec<[f64; 2]>]) -> Option<&[[f64; 2]]> {
-    loops
+/// A single vase spiral may enclose holes, but must not omit other exteriors
+/// or material islands inside those holes. Tests one point per nonintersecting
+/// simple ring; this is not an intersection or general contour-validity test.
+pub(crate) fn vase_outer<'a>(
+    loops: &'a [Vec<[f64; 2]>],
+    remaining: &mut usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<&'a [[f64; 2]]>, String> {
+    const MULTIPLE_EXTERIORS: &str =
+        "別々の外側輪郭があります。花瓶モードでは形状を分けて書き出してください。";
+    let Some((outer_index, outer)) = loops
         .iter()
-        .max_by(|a, b| {
-            signed_area(a.as_slice())
-                .abs()
-                .total_cmp(&signed_area(b.as_slice()).abs())
+        .enumerate()
+        .max_by(|(_, a), (_, b)| signed_area(a).abs().total_cmp(&signed_area(b).abs()))
+    else {
+        return Ok(None);
+    };
+    let interior: Vec<_> = loops
+        .iter()
+        .enumerate()
+        .filter(|(index, ring)| *index != outer_index && !ring.is_empty())
+        .map(|(_, ring)| {
+            let mut low = ring[0];
+            let mut high = ring[0];
+            for &[x, y] in &ring[1..] {
+                low = [low[0].min(x), low[1].min(y)];
+                high = [high[0].max(x), high[1].max(y)];
+            }
+            (ring, low, high)
         })
-        .map(|l| l.as_slice())
+        .collect();
+    for (index, &(ring, _, _)) in interior.iter().enumerate() {
+        let point = ring[0];
+        if vase_contains(outer, point, remaining, cancel)? != Some(true) {
+            return Err(MULTIPLE_EXTERIORS.into());
+        }
+        // For disjoint simple rings, material/hole status alternates with depth.
+        // If any two interior rings nest, some material ring has depth 2:
+        // a single spiral cannot print that island, regardless of ring order.
+        for (other, &(boundary, low, high)) in interior.iter().enumerate() {
+            if other == index {
+                continue;
+            }
+            use_vase_nesting_check(remaining, cancel)?;
+            if point[0] >= low[0]
+                && point[0] <= high[0]
+                && point[1] >= low[1]
+                && point[1] <= high[1]
+                && vase_contains(boundary, point, remaining, cancel)? != Some(false)
+            {
+                return Err(MULTIPLE_EXTERIORS.into());
+            }
+        }
+    }
+    Ok(Some(outer))
+}
+
+fn use_vase_nesting_check(remaining: &mut usize, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    if *remaining == 0 {
+        return Err("輪郭の確認が計算量上限を超えました。形状を簡略化してください。".into());
+    }
+    if (*remaining).is_multiple_of(4096) && cancel() {
+        return Err("計算を停止しました。".into());
+    }
+    *remaining -= 1;
+    Ok(())
+}
+
+fn vase_contains(
+    ring: &[[f64; 2]],
+    [x, y]: [f64; 2],
+    remaining: &mut usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Option<bool>, String> {
+    let mut inside = false;
+    for (&[ax, ay], &[bx, by]) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        use_vase_nesting_check(remaining, cancel)?;
+        if x >= ax.min(bx)
+            && x <= ax.max(bx)
+            && y >= ay.min(by)
+            && y <= ay.max(by)
+            && (bx - ax) * (y - ay) == (by - ay) * (x - ax)
+        {
+            return Ok(None);
+        }
+        if (ay > y) != (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay) {
+            inside = !inside;
+        }
+    }
+    Ok(Some(inside))
 }
 
 /// Resample a closed loop at equal arc length, counter-clockwise, about `spacing` apart.
@@ -545,6 +644,83 @@ pub(crate) fn rotate_to_nearest(ring: &mut [[f64; 2]], target: [f64; 2]) {
         }
     }
     ring.rotate_left(best);
+}
+
+/// Shape of the infill in the bottom layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillPattern {
+    /// One family of parallel lines (the original pattern).
+    Zigzag,
+    /// Two families at 90 degrees.
+    Grid,
+    /// Three families at 60 degrees.
+    Triangle,
+}
+
+impl FillPattern {
+    /// From the node's index: 0 zigzag, 1 grid, 2 triangle.
+    pub fn from_index(index: i64) -> Option<Self> {
+        match index {
+            0 => Some(Self::Zigzag),
+            1 => Some(Self::Grid),
+            2 => Some(Self::Triangle),
+            _ => None,
+        }
+    }
+
+    /// Scan directions from the base angle, and how far apart each family's lines are
+    /// compared with the zigzag spacing. The factor keeps the amount of material per area
+    /// the same for every pattern: a grid has twice the families, so twice the spacing.
+    fn families(self) -> (&'static [f64], f64) {
+        match self {
+            Self::Zigzag => (&[0.], 1.),
+            Self::Grid => (&[0., 90.], 2.),
+            Self::Triangle => (&[0., 60., 120.], 3.),
+        }
+    }
+}
+
+/// Infill lines for one layer: the pattern's families, all turned by `angle_deg`.
+/// Zigzag at 0 degrees is exactly `infill(loops, spacing)`.
+pub(crate) fn infill_pattern(
+    loops: &[Vec<[f64; 2]>],
+    spacing: f64,
+    pattern: FillPattern,
+    angle_deg: f64,
+) -> Vec<([f64; 2], [f64; 2])> {
+    let (directions, factor) = pattern.families();
+    let mut segments = Vec::new();
+    for &direction in directions {
+        segments.extend(infill_at(loops, spacing * factor, angle_deg + direction));
+    }
+    segments
+}
+
+/// Angle of the infill for one layer. With `alternate`, odd layers turn by 90 degrees.
+pub(crate) fn fill_angle(angle_deg: f64, alternate: bool, layer: usize) -> f64 {
+    if alternate && layer % 2 == 1 {
+        angle_deg + 90.
+    } else {
+        angle_deg
+    }
+}
+
+/// Scan lines at `angle_deg`: the loops are turned so the lines run along x, scanned, and turned back.
+fn infill_at(loops: &[Vec<[f64; 2]>], spacing: f64, angle_deg: f64) -> Vec<([f64; 2], [f64; 2])> {
+    if angle_deg.rem_euclid(360.) == 0. {
+        return infill(loops, spacing);
+    }
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    // Turning by -angle puts the scan direction on x; turning back restores it.
+    let turn = |p: [f64; 2], s: f64| [p[0] * cos + s * p[1] * sin, -s * p[0] * sin + p[1] * cos];
+    let turned: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|lp| lp.iter().map(|&p| turn(p, 1.)).collect())
+        .collect();
+    infill(&turned, spacing)
+        .into_iter()
+        .map(|(a, b)| (turn(a, -1.), turn(b, -1.)))
+        .collect()
 }
 
 /// Zigzag scan lines inside all loops (even-odd rule), inset half a line width from the walls.
@@ -754,6 +930,79 @@ fn write_end(w: &mut Writer, s: &GcodeSettings, top_mm: f64) -> Result<(), Strin
 mod tests {
     use super::*;
 
+    /// Even-odd test of a point against the loops (the same rule as the infill).
+    fn inside(loops: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+        let mut crossings = 0;
+        for lp in loops {
+            for (a, b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+                if (a[1] > p[1]) != (b[1] > p[1]) {
+                    let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    if x > p[0] {
+                        crossings += 1;
+                    }
+                }
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    fn length(segments: &[([f64; 2], [f64; 2])]) -> f64 {
+        segments
+            .iter()
+            .map(|(a, b)| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt())
+            .sum()
+    }
+
+    #[test]
+    fn infill_patterns_stay_inside_and_keep_their_material() {
+        let square = vec![vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]]];
+        // Zigzag at 0 degrees is the original routine, so the default output is unchanged.
+        assert_eq!(
+            infill_pattern(&square, 0.5, FillPattern::Zigzag, 0.),
+            infill(&square, 0.5)
+        );
+        // Theory: each family has floor((L - s)/s) + 1 lines of length L - s, where s is
+        // that family's spacing (grid families are 2 s apart, triangle families 3 s apart).
+        let theory = |families: f64, s: f64| {
+            let count = ((10. - s) / s).floor() + 1.;
+            families * count * (10. - s)
+        };
+        let grid = infill_pattern(&square, 0.5, FillPattern::Grid, 0.);
+        assert!((length(&grid) - theory(2., 1.)).abs() <= theory(2., 1.) * 0.01);
+        let zigzag = infill_pattern(&square, 0.5, FillPattern::Zigzag, 0.);
+        assert!((length(&zigzag) - theory(1., 0.5)).abs() <= theory(1., 0.5) * 0.01);
+        for pattern in [
+            FillPattern::Zigzag,
+            FillPattern::Grid,
+            FillPattern::Triangle,
+        ] {
+            for angle in [0., 30., 90., 150.] {
+                let lines = infill_pattern(&square, 0.5, pattern, angle);
+                assert!(!lines.is_empty(), "{pattern:?} at {angle}");
+                for (a, b) in lines {
+                    assert!(
+                        inside(&square, a) && inside(&square, b),
+                        "{pattern:?} at {angle}"
+                    );
+                    assert!(inside(&square, [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]));
+                }
+            }
+        }
+        // A zigzag turned by 90 degrees runs along y, not x.
+        let vertical = infill_pattern(&square, 0.5, FillPattern::Zigzag, 90.);
+        assert!(vertical.iter().all(|(a, b)| (a[0] - b[0]).abs() < 1e-9));
+    }
+
+    #[test]
+    fn fill_angle_alternates_every_other_layer_by_a_quarter_turn() {
+        assert_eq!(fill_angle(0., false, 1), 0.);
+        assert_eq!(fill_angle(0., true, 0), 0.);
+        assert_eq!(fill_angle(0., true, 1), 90.);
+        assert_eq!(fill_angle(30., true, 3), 120.);
+        assert_eq!(FillPattern::from_index(1), Some(FillPattern::Grid));
+        assert_eq!(FillPattern::from_index(3), None);
+    }
+
     #[test]
     fn default_settings_are_valid() {
         assert!(GcodeSettings::default().validate().is_ok());
@@ -775,5 +1024,30 @@ mod tests {
         let ring = resample_ring(&square, 1.0).unwrap_or_default();
         assert_eq!(ring.len(), 40);
         assert!(signed_area(&ring) > 99.0);
+    }
+
+    #[test]
+    fn vase_nesting_checks_have_a_budget_and_a_cancel_checkpoint() {
+        let outer = vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]];
+        let hole = vec![[1., 1.], [2., 1.], [2., 2.], [1., 2.]];
+        let loops = vec![outer, hole];
+        let mut remaining = 3;
+        assert!(
+            vase_outer(&loops, &mut remaining, &|| false)
+                .unwrap_err()
+                .contains("計算量上限")
+        );
+        remaining = 4096;
+        assert!(
+            vase_outer(&loops, &mut remaining, &|| true)
+                .unwrap_err()
+                .contains("停止")
+        );
+        remaining = 4;
+        let accepted = vase_outer(&loops, &mut remaining, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted, loops[0]);
+        assert_eq!(remaining, 0);
     }
 }

@@ -38,6 +38,7 @@ Usage:
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
+  nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
   nodes-cli pack-part MANIFEST.json PART.morphpart OUTPUT.nodespkg
   nodes-cli inspect-package PACKAGE.nodespkg
@@ -57,6 +58,7 @@ apply preserves project metadata and supports saving back to the input project.
 export-stl requires explicit, enabled, nonempty Output nodes containing only Mesh.
 Scripts, expressions, imports, clusters and external plugins are unavailable for Graph API evaluation.
 GHX inspection writes an inert report; conversion evaluates the supported scalar subset.
+GHX migration reports retain unsupported objects and unverified replacement candidates.
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
@@ -125,6 +127,12 @@ fn read_request_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
         .map_err(|error| problem("request_io", error.to_string()))?;
     if bytes.len() > MAX_REQUEST_BYTES {
         return Err(problem("request_size", "Request exceeds the 1 MiB limit."));
+    }
+    // Some editors prepend a UTF-8 BOM to JSON. Count it toward the input limit,
+    // then discard exactly one initial marker before either CLI parser sees it.
+    const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+    if bytes.starts_with(UTF8_BOM) {
+        drop(bytes.drain(..UTF8_BOM.len()));
     }
     Ok(bytes)
 }
@@ -209,18 +217,24 @@ fn vector_add(path: &Path, mode: &OsStr) -> Result<Json, CliError> {
     }))
 }
 
-// Request JSON is an input artifact, unlike a project explicitly edited in place.
-fn protect_request(request: &Path, destination: &Path) -> Result<(), CliError> {
-    if request == destination
-        || matches!((fs::canonicalize(request), fs::canonicalize(destination)),
+// Input artifacts must not be replaced by a command's output. A project
+// explicitly edited in place remains allowed.
+fn protect_input(input: &Path, destination: &Path, message: &str) -> Result<(), CliError> {
+    if input == destination
+        || matches!((fs::canonicalize(input), fs::canonicalize(destination)),
             (Ok(source), Ok(target)) if source == target)
     {
-        return Err(problem(
-            "invalid_destination",
-            "Project output must differ from the input request.",
-        ));
+        return Err(problem("invalid_destination", message));
     }
     Ok(())
+}
+
+fn protect_request(request: &Path, destination: &Path) -> Result<(), CliError> {
+    protect_input(
+        request,
+        destination,
+        "Project output must differ from the input request.",
+    )
 }
 
 fn checked_evaluate(project: &Project, budget: Option<Duration>) -> Result<Evaluation, CliError> {
@@ -388,6 +402,17 @@ fn export_stl(
             "STL output must differ from the input project.",
         ));
     }
+    // Keep extensionless output for existing automation, but never write
+    // binary STL to a filename that explicitly advertises another format.
+    if destination
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("stl"))
+    {
+        return Err(problem(
+            "invalid_destination",
+            "STL output extension must be .stl if specified.",
+        ));
+    }
     let project = load_project(project_path)?;
     let mut evaluation = checked_evaluate(&project, budget)?;
     let outputs: Vec<_> = project
@@ -488,7 +513,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
-        | "unpack-part" | "vector-add" => 2,
+        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
@@ -580,6 +605,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                 "evaluation_performed": false
             }))
         }
+        "migration-ghx" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            nodes::ghx_migration::write_report(input, destination)
+                .map_err(|message| problem("ghx_migration_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "evaluation_performed": false
+            }))
+        }
         "convert-ghx" => {
             let input = Path::new(&arguments[0]);
             let destination = Path::new(&arguments[1]);
@@ -598,19 +633,41 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             save_evaluated(&project, destination, budget)
         }
         "pack-part" => {
-            let package = Package::pack_files(Path::new(&arguments[0]), Path::new(&arguments[1]))
+            let manifest = Path::new(&arguments[0]);
+            let part = Path::new(&arguments[1]);
+            let destination = Path::new(&arguments[2]);
+            protect_input(
+                manifest,
+                destination,
+                "Package output must differ from the input manifest.",
+            )?;
+            protect_input(
+                part,
+                destination,
+                "Package output must differ from the input part.",
+            )?;
+            let package = Package::pack_files(manifest, part)
                 .map_err(|message| problem("invalid_package", message))?;
             package
-                .save(Path::new(&arguments[2]))
+                .save(destination)
                 .map_err(|message| problem("package_io", message))?;
             Ok(json!({"package": package.info()}))
         }
         "inspect-package" | "unpack-part" => {
-            let package = Package::load(Path::new(&arguments[0]))
-                .map_err(|message| problem("invalid_package", message))?;
-            if command == "unpack-part" {
+            let input = Path::new(&arguments[0]);
+            let destination = arguments.get(1).map(Path::new);
+            if let Some(destination) = destination {
+                protect_input(
+                    input,
+                    destination,
+                    "Part output must differ from the input package.",
+                )?;
+            }
+            let package =
+                Package::load(input).map_err(|message| problem("invalid_package", message))?;
+            if let Some(destination) = destination {
                 package
-                    .unpack_part(Path::new(&arguments[1]))
+                    .unpack_part(destination)
                     .map_err(|message| problem("package_io", message))?;
             }
             Ok(json!({"package": package.info()}))

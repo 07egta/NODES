@@ -120,3 +120,61 @@ fn split_tree_complements_explicit_empty_branches_without_flattening() {
         source.branches.len()
     );
 }
+
+#[test]
+fn split_tree_rejects_impossible_saved_masks_and_recovers_on_both_sides() {
+    use nodes::data_tree::MAX_DEPTH;
+
+    let highest = i32::MAX as u32;
+    let full_path = vec![highest; MAX_DEPTH];
+    let valid = format!("{{+{highest};{}}}", vec!["*"; MAX_DEPTH - 1].join(";"));
+    let too_deep = format!("{{{}}}", vec!["*"; MAX_DEPTH + 1].join(";"));
+    let too_high = format!("{{{}}}", highest + 1);
+    let short = vec![2];
+    let value = Tree {
+        branches: [
+            (full_path.clone(), vec![]),
+            (short.clone(), vec![Value::Number(8.)]),
+        ]
+        .into(),
+    };
+    let mut graph = Graph::default();
+    let source = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+    graph.bake_node(source, &value).unwrap();
+    let split = graph.add(NodeKind::SplitTree, [20., 0.]).unwrap();
+    graph.connect(source, split, "tree").unwrap();
+    graph.node_mut(split).unwrap().script = too_high.clone();
+    let bytes = serde_json::to_vec(&Project::new("Split mask bounds", graph)).unwrap();
+    let mut graph = decode_project(&bytes).unwrap().graph;
+    assert_eq!(graph.node(split).unwrap().script, too_high);
+
+    let mut evaluator = Evaluator::default();
+    let mut unexpected = Vec::new();
+    for (mask, expected_error) in [(&too_high, "番号"), (&too_deep, "段数")] {
+        for side in [0., 1.] {
+            let node = graph.node_mut(split).unwrap();
+            node.script.clone_from(mask);
+            node.params.insert("side".into(), side);
+            let result = evaluator.evaluate(&graph, &|| false);
+            match &result.outputs[&split] {
+                Err(error) if error.contains("マスク") && error.contains(expected_error) => (),
+                found => unexpected.push(format!("{mask}, {side}: {found:?}")),
+            }
+        }
+    }
+    for (side, expected) in [
+        (0., [(full_path, vec![])].into()),
+        (1., [(short, vec![Value::Number(8.)])].into()),
+    ] {
+        let node = graph.node_mut(split).unwrap();
+        node.script.clone_from(&valid);
+        node.params.insert("side".into(), side);
+        let fixed = evaluator.evaluate(&graph, &|| false);
+        assert!(fixed.node_timings[&source].cached);
+        assert_eq!(output(&fixed, split).branches, expected);
+    }
+    assert!(
+        unexpected.is_empty(),
+        "impossible saved masks: {unexpected:#?}"
+    );
+}

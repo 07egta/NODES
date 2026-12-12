@@ -39,13 +39,13 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     let response = ui.add(
         egui::TextEdit::multiline(&mut buffer)
             .code_editor()
+            // One extra scalar lets an overlong ASCII paste stay visibly invalid, rather
+            // than silently becoming an executable prefix. UTF-8 bytes are checked below.
+            .char_limit(script::MAX_SCRIPT_BYTES + 1)
             .desired_rows(12)
             .desired_width(f32::INFINITY)
             .hint_text("例: a * 2"),
     );
-    while buffer.len() > script::MAX_SCRIPT_BYTES {
-        buffer.pop();
-    }
     let mut apply = response.lost_focus();
     ui.horizontal(|ui| {
         if ui
@@ -74,7 +74,12 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             ""
         }
     )));
-    if apply && buffer != node.script {
+    if buffer.len() > script::MAX_SCRIPT_BYTES {
+        ui.colored_label(
+            theme::error(),
+            "長すぎるため適用していません。以前のスクリプトを保持しています。",
+        );
+    } else if apply && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -115,7 +120,9 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             egui::TextEdit::singleline(&mut buffer)
                 .code_editor()
                 .desired_width(220.)
-                .char_limit(nodes::expr::MAX_EXPR_LEN)
+                // Keep one over-limit character so a long paste cannot become
+                // a different, silently applied, syntactically valid formula.
+                .char_limit(nodes::expr::MAX_EXPR_LEN + 1)
                 .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
                     nodes::implicit::DEFAULT_FORMULA
                 } else {
@@ -127,10 +134,11 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             apply = true;
         }
     });
+    let oversized = buffer.chars().count() > nodes::expr::MAX_EXPR_LEN;
     if let Err(e) = nodes::expr::parse(&buffer) {
         ui.label(RichText::new(e).size(11.).color(theme::ERROR));
     }
-    if apply && buffer != node.script {
+    if apply && !oversized && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -188,10 +196,11 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
         ui.label(theme::small("ノードを複数選び「まとめる」で作れます。"));
     }
     for def in &graph.clusters {
-        ui.horizontal(|ui| {
+        // Long part names must not push Export outside the scrollable sidebar.
+        ui.horizontal_wrapped(|ui| {
             if ui
-                .button(format!("＋ {}", def.name))
-                .on_hover_text("この部品を置く")
+                .add(egui::Button::new(format!("＋ {}", def.name)).truncate())
+                .on_hover_text(format!("この部品を置く\n{}", def.name))
                 .clicked()
             {
                 action = Some(PartAction::Add(def.id));
@@ -205,4 +214,260 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
         action = Some(PartAction::Import);
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodes::model::NodeKind;
+
+    fn part_library_click(width: f32, name: &str, action_text: &str) {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let part = cluster::group_nodes(&mut graph, &[source], name).unwrap();
+        let id = graph.node(part).unwrap().cluster.unwrap();
+        let ctx = egui::Context::default();
+        theme::configure(&ctx, theme::Mode::Melt);
+        let frame = |events| {
+            let mut action = None;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 450.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::SidePanel::left("parts_test")
+                        .exact_width(width)
+                        .resizable(false)
+                        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(9, 10)))
+                        .show(ctx, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| action = library_parts(ui, &graph));
+                        });
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                },
+            );
+            (out, action)
+        };
+        frame(vec![]);
+        let (rendered, _) = frame(vec![]);
+        fn button_location(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| button_location(s, label)),
+                _ => None,
+            }
+        }
+        let side = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 450.));
+        let location = rendered
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let bounds = button_location(&s.shape, action_text)?;
+                let clip = s.clip_rect.intersect(side);
+                clip.contains_rect(bounds).then_some(bounds.center())
+            })
+            .unwrap_or_else(|| panic!("{action_text:?} outside the {width}-point part library"));
+        frame(vec![egui::Event::PointerMoved(location)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: location,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![button(true)]);
+        let (_, action) = frame(vec![button(false)]);
+        match (action_text, action) {
+            ("書き出し", Some(PartAction::Export(clicked))) => assert_eq!(clicked, id),
+            (_, Some(PartAction::Add(clicked))) if action_text.starts_with("＋ ") => {
+                assert_eq!(clicked, id);
+            }
+            _ => panic!("{action_text:?} did not activate the intended part"),
+        }
+    }
+
+    #[test]
+    fn library_export_stays_visible_at_minimum_sidebar_width() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(140., &long, "書き出し");
+    }
+
+    #[test]
+    fn library_export_stays_visible_at_default_sidebar_width() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(205., &long, "書き出し");
+    }
+
+    #[test]
+    fn library_truncated_name_still_places_the_right_part() {
+        let long = "形状を繰り返す部品".repeat(5);
+        part_library_click(205., &long, &format!("＋ {long}"));
+    }
+
+    #[test]
+    fn library_add_still_works_for_short_part_names() {
+        part_library_click(140., "曲面", "＋ 曲面");
+    }
+}
+
+#[cfg(test)]
+mod formula_overflow_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use nodes::{expr, model::NodeKind};
+
+    const OLD: &str = "x*2";
+
+    fn limit_formula() -> String {
+        let mut formula = format!("x{}", " + sin(y)".repeat(28));
+        formula.push_str(&" ".repeat(expr::MAX_EXPR_LEN - formula.len()));
+        assert_eq!(formula.chars().count(), expr::MAX_EXPR_LEN);
+        assert!(
+            expr::parse(&formula).is_ok(),
+            "the stock truncated prefix is valid"
+        );
+        formula
+    }
+
+    struct Formula {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+    }
+
+    impl Formula {
+        fn new(kind: NodeKind) -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(kind, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = OLD.into();
+            Self {
+                ctx: egui::Context::default(),
+                graph,
+                id,
+            }
+        }
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| expression_editor(ui, &mut self.graph, self.id));
+                },
+            )
+        }
+        fn locate(&mut self, caption: &str) -> Pos2 {
+            self.frame(vec![]);
+            let frame = self.frame(vec![]);
+            painted(&frame, caption).unwrap_or_else(|| panic!("{caption:?} not painted"))
+        }
+        fn click(&mut self, caption: &str) {
+            let pos = self.locate(caption);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        fn paste_into_focused(&mut self, text: &str) -> FullOutput {
+            self.frame(vec![
+                key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                Event::Paste(text.into()),
+            ])
+        }
+        fn applied(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    fn painted(frame: &FullOutput, caption: &str) -> Option<Pos2> {
+        fn visit(shape: &egui::Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(caption) => {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|s| visit(s, clip, caption)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| visit(&s.shape, s.clip_rect, caption))
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn oversized_expression_does_not_apply_a_valid_but_different_prefix() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let text = format!("{}+ 30", limit_formula());
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.click("適用");
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "oversized paste must not silently apply a different formula"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn oversized_full_width_formula_enter_keeps_the_previous_formula() {
+        let mut edit = Formula::new(NodeKind::ImplicitFormula);
+        let prefix: String = limit_formula()
+            .chars()
+            .map(|c| {
+                if c == ' ' {
+                    '　'
+                } else {
+                    char::from_u32(c as u32 + 0xfee0).unwrap()
+                }
+            })
+            .collect();
+        assert!(expr::parse(&prefix).is_ok());
+        let text = format!("{prefix}＋３０");
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "Enter must not accept an overlong Japanese-IME-style draft"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn correcting_a_draft_to_the_exact_limit_still_applies() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let prefix = limit_formula();
+        edit.click(OLD);
+        edit.paste_into_focused(&format!("{prefix}+ 10"));
+        edit.paste_into_focused(&prefix);
+        edit.click("適用");
+        assert_eq!(edit.applied(), prefix);
+    }
 }

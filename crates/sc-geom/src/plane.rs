@@ -77,20 +77,101 @@ impl Plane {
         Plane { origin: self.origin + self.normal() * d, ..*self }
     }
     /// Intersection of the ray `o + t·dir` with the plane (t may be negative).
+    /// The ordinary near-parallel threshold is angular, independent of direction length.
+    /// A finite fused result can still be recovered if an individual displacement would
+    /// overflow before adding the origin.
     pub fn intersect_ray(&self, o: Vec3, dir: Vec3) -> Option<Vec3> {
         let n = self.normal();
         if !self.origin.is_finite() || !o.is_finite() || !dir.is_finite() || !n.is_finite() {
             return None;
         }
-        let den = dir.dot(n);
-        if !den.is_finite() || den.abs() < 1e-12 {
+        // The line does not depend on the magnitude of its direction. Scale
+        // first to keep both the dot product and the parameter well conditioned
+        // even for large or subnormal direction vectors.
+        let scale = dir.x.abs().max(dir.y.abs()).max(dir.z.abs());
+        if scale == 0.0 {
             return None;
         }
-        let t = (self.origin - o).dot(n) / den;
+        let scaled_dir = dir / scale;
+        let den = scaled_dir.dot(n);
+        if !den.is_finite() || den == 0.0 {
+            return None;
+        }
+        let offset = (self.origin - o).dot(n);
+        let (dir, t) = if den.abs() >= 1e-12 * scaled_dir.len() {
+            (scaled_dir, offset / den)
+        } else {
+            // Rescaling can make the parameter unrepresentable even when a
+            // fused coordinate update can cancel an overflowing displacement.
+            // Keep this exception specific to that cancellation; ordinary
+            // near-parallel intersections still use the angular rejection.
+            let original_den = dir.dot(n);
+            if !original_den.is_finite() || original_den == 0.0 {
+                return None;
+            }
+            let t = offset / original_den;
+            if !t.is_finite() || (dir * t).is_finite() {
+                return None;
+            }
+            (dir, t)
+        };
         if !t.is_finite() {
             return None;
         }
         let p = Vec3::new(dir.x.mul_add(t, o.x), dir.y.mul_add(t, o.y), dir.z.mul_add(t, o.z));
         p.is_finite().then_some(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intersection_is_invariant_to_direction_scale_and_sign() {
+        let plane = Plane::XY.offset(7.0);
+        let origin = Vec3::new(0.0, 1.0, 3.0);
+        let direction = Vec3::new(2.0, 4.0, 1.0);
+        let expected = Some(Vec3::new(8.0, 17.0, 7.0));
+        let subnormal = f64::from_bits(1);
+        for magnitude in [subnormal, 2f64.powi(-500), 2f64.powi(-42), 1.0, 2f64.powi(500)] {
+            assert_eq!(plane.intersect_ray(origin, direction * magnitude), expected, "scale {magnitude:e}");
+            assert_eq!(plane.intersect_ray(origin, direction * -magnitude), expected, "scale {magnitude:e}");
+        }
+        let expected = Vec3::new(9.0, 4.0, -2.0);
+        let tilted = Plane::new(expected, Vec3::X, Vec3::new(0.0, 3.0, 4.0)).unwrap();
+        let origin = expected - direction * 2.0;
+        let point = tilted.intersect_ray(origin, direction * 2f64.powi(-200)).unwrap();
+        assert!(point.dist(expected) < 1e-13);
+    }
+
+    #[test]
+    fn angular_cutoff_preserves_fused_overflow_cancellation() {
+        let max = f64::MAX;
+        for sign in [-1.0, 1.0] {
+            let origin = Vec3::new(-max * sign, 0.0, -2.0);
+            let direction = Vec3::new(max * sign, 0.0, 1.0);
+            for scale in [2f64.powi(-500), 0.5, 1.0] {
+                let expected = Some(Vec3::new(max * sign, 0.0, 0.0));
+                assert_eq!(Plane::XY.intersect_ray(origin, direction * scale), expected);
+                assert_eq!(Plane::XY.intersect_ray(origin, direction * -scale), expected);
+                assert!(Plane::XY.intersect_ray(Vec3::new(0.0, 0.0, -2.0), direction * scale).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn near_parallel_rejection_is_angular_and_nonfinite_inputs_stay_invalid() {
+        let plane = Plane::XY.offset(7.0);
+        let origin = Vec3::new(0.0, 1.0, 3.0);
+        for magnitude in [2f64.powi(-42), 1.0, 2f64.powi(12)] {
+            assert!(plane.intersect_ray(origin, Vec3::X * magnitude).is_none());
+            assert!(plane.intersect_ray(origin, Vec3::new(1.0, 0.0, 2f64.powi(-45)) * magnitude).is_none());
+            let p = plane.intersect_ray(origin, Vec3::new(1.0, 0.0, 2f64.powi(-38)) * magnitude).unwrap();
+            assert_eq!(p, Vec3::new(2f64.powi(40), 1.0, 7.0));
+        }
+        assert!(plane.intersect_ray(origin, Vec3::ZERO).is_none());
+        assert!(plane.intersect_ray(origin, Vec3::new(f64::NAN, 0.0, 1.0)).is_none());
+        assert!(plane.intersect_ray(Vec3::new(f64::INFINITY, 0.0, 0.0), Vec3::Z).is_none());
     }
 }

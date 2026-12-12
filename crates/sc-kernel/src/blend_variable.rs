@@ -160,7 +160,7 @@ impl RadiusSpline {
     }
 
     /// Refused unless it is a clamped B-spline from 0 to 1 of degree 1 to 3 with 2 to 100 control
-    /// radii, positive along the edge and zero at most at one end.
+    /// radii, continuous and positive along the edge and zero at most at one end.
     fn check(&self) -> Result<()> {
         let (n, deg) = (self.radii.len(), self.degree);
         if !(1..=3).contains(&deg) || !(2..=100).contains(&n) || n <= deg || self.knots.len() != n + deg + 1 {
@@ -169,6 +169,13 @@ impl RadiusSpline {
         let clamped = self.knots.iter().take(deg + 1).all(|k| *k == 0.0) && self.knots.iter().skip(n).all(|k| *k == 1.0);
         if !clamped || !self.knots.iter().all(|k| k.is_finite()) || self.knots.windows(2).any(|w| w[1] < w[0]) {
             return Err(KernelError::Invalid("radius spline knots rise from 0 to 1, repeated degree + 1 times at each end".into()));
+        }
+        // Full internal multiplicity can jump between different cross sections.
+        // Extra endpoint knots can likewise make an endpoint radius differ from
+        // its one-sided limit. Neither is supported by one continuous blend face.
+        let inner = &self.knots[deg + 1..n];
+        if inner.iter().any(|k| *k <= 0.0 || *k >= 1.0) || inner.windows(deg + 1).any(|w| w[0] == w[deg]) {
+            return Err(KernelError::Invalid("interior radius knots must lie strictly between the ends and repeat at most degree times".into()));
         }
         if self.radii.iter().any(|r| !(r.is_finite() && (*r == 0.0 || *r > 1e-6) && *r < 1e6)) {
             return Err(KernelError::Invalid("fillet radii must be positive (zero only at an end)".into()));
