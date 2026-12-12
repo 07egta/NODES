@@ -272,3 +272,58 @@ fn repeated_parallel_edits_and_cancellation_match_serial_reference() {
         }
     }
 }
+
+// Exercise the same graph and exact output contract at each thread cap.
+// Timings are informational; a busy or differently configured runner must
+// not turn scheduler latency into a flaky correctness assertion.
+#[test]
+fn scheduler_thread_matrix() {
+    let mut scalars = Graph::default();
+    for i in 0..128 {
+        scalars.add(NodeKind::Number, [0., i as f32]).unwrap();
+    }
+    let mut skewed = wide(48);
+    for (i, node) in skewed.nodes.iter_mut().enumerate() {
+        node.params
+            .insert("segments".into(), [16., 24., 48., 64.][i % 4]);
+        node.params
+            .insert("rings".into(), [8., 12., 24., 32.][i % 4]);
+    }
+    for (label, graph) in [
+        ("chain", chain(256)),
+        ("scalar-wide", scalars),
+        ("mesh-narrow", wide(2)),
+        ("mesh-skew", skewed),
+    ] {
+        let mut reference = Evaluator::default();
+        reference.set_max_threads(1);
+        let expected = reference.evaluate(&graph, &|| false);
+        assert!(expected.outputs.values().all(Result::is_ok));
+        assert_eq!(expected.computed, graph.nodes.len());
+        for threads in [1, 2, 4, 8] {
+            let mut cold = [0.; 3];
+            let mut warm = [0.; 3];
+            for (cold_ms, warm_ms) in cold.iter_mut().zip(&mut warm) {
+                let mut evaluator = Evaluator::default();
+                evaluator.set_max_threads(threads);
+                let run = evaluator.evaluate(&graph, &|| false);
+                *cold_ms = run.elapsed_ms;
+                assert!(!run.cancelled);
+                assert_eq!(run.computed, graph.nodes.len());
+                assert_same(&run, &expected);
+                let cached = evaluator.evaluate(&graph, &|| false);
+                *warm_ms = cached.elapsed_ms;
+                assert!(!cached.cancelled);
+                assert_eq!(cached.cached, graph.nodes.len());
+                assert_same(&cached, &expected);
+            }
+            let first = cold[0];
+            cold.sort_by(f64::total_cmp);
+            warm.sort_by(f64::total_cmp);
+            println!(
+                "scheduler_matrix workload={label} cap={threads} first_ms={first:.3} cold_median_ms={:.3} warm_median_ms={:.3}",
+                cold[1], warm[1]
+            );
+        }
+    }
+}
