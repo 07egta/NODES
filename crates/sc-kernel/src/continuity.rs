@@ -281,7 +281,7 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
         let signed = if na.dot(nb) < 0.0 { ka + kb } else { ka - kb };
         points.push(at);
         keep(&mut gap, qa.dist(qb), at, f);
-        keep(&mut angle, na.dot(nb).clamp(-1.0, 1.0).acos().to_degrees(), at, f);
+        keep(&mut angle, normal_angle_deg(na, nb), at, f);
         keep(&mut jump, signed.abs(), at, f);
     }
     let (gap, angle, jump) = (gap?, angle?, jump?);
@@ -305,6 +305,12 @@ fn seam(index: usize, edge: &mt::Edge, face_a: &mt::Face, face_b: &mt::Face, sam
         verdict,
         points,
     })
+}
+
+/// The unsigned angle between the two outward normals, from 0° to 180°. The cross
+/// product preserves a shallow crease even when the dot product has rounded to ±1.
+fn normal_angle_deg(a: Vec3, b: Vec3) -> f64 {
+    a.cross(b).len().atan2(a.dot(b)).to_degrees()
 }
 
 /// The direction in which a face's curvature is read at a seam: across the edge, square to it,
@@ -419,6 +425,19 @@ mod tests {
     }
 
     #[test]
+    fn normal_angle_resolves_both_ends_of_the_angle_range() {
+        let a = Vec3::new(0.0, 0.0, 1.0);
+        let slope = 2.0_f64.powi(-29);
+        let small = Vec3::new(-slope, 0.0, 1.0).normalized().unwrap();
+        let expected = slope.atan().to_degrees();
+        assert_eq!(normal_angle_deg(a, a), 0.0);
+        assert_eq!(normal_angle_deg(a, -a), 180.0);
+        assert!((normal_angle_deg(a, small) - expected).abs() < 1e-12);
+        assert!((normal_angle_deg(a, -small) - (180.0 - expected)).abs() < 1e-12);
+        assert!(normal_angle_deg(a, -small) < 180.0);
+    }
+
+    #[test]
     fn a_box_edge_is_a_gap_free_right_angle() {
         let body = box_body();
         let r = report(&body);
@@ -493,5 +512,49 @@ mod tests {
         assert!(seam_diagnostics(&body, &[], 258, tolerances()).is_err());
         assert!(seam_diagnostics(&body, &[], 33, ContinuityTolerances { gap_mm: f64::NAN, ..tolerances() }).is_err());
         assert!(seam_diagnostics(&body, &[999], 33, tolerances()).is_err());
+    }
+
+    use crate::{EdgeSpec, FaceSpec, SurfSpec, sew};
+
+    fn ridge_report(slope: f64, angle_deg: f64) -> SeamReport {
+        let section = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0 + 5.0 * slope), (0.0, 5.0), (-5.0, 5.0)];
+        let vertices = |y| section.map(|(x, z)| Vec3::new(x, y, z));
+        let front = vertices(0.0);
+        let back = vertices(10.0);
+        let face = |points: &[Vec3]| FaceSpec {
+            loops: vec![(0..points.len()).map(|i| EdgeSpec::Line { a: points[i], b: points[(i + 1) % points.len()] }).collect()],
+            surface: SurfSpec::Plane,
+            probe: None,
+        };
+        let mut faces = vec![face(&front), face(&back.iter().rev().copied().collect::<Vec<_>>())];
+        for i in 0..front.len() {
+            let j = (i + 1) % front.len();
+            faces.push(face(&[front[j], front[i], back[i], back[j]]));
+        }
+        let body = sew(&faces).expect("closed fixture must sew");
+        let edge = pick_edges(&body, &[EdgePick::Point(Vec3::new(0.0, 5.0, 5.0))]).expect("ridge edge must be picked");
+        let tolerances = ContinuityTolerances { gap_mm: 1e-9, angle_deg, curvature_per_mm: 1e-9 };
+        let report = seam_diagnostics(&body, &edge, 5, tolerances).expect("native B-rep seam diagnostics");
+        assert_eq!(report.seams.len(), 1);
+        report.seams.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn shallow_ridge_is_not_reported_as_tangent() {
+        let slope = 1.0 / 536_870_912.0_f64;
+        let expected = slope.atan().to_degrees();
+        let report = ridge_report(slope, expected / 2.0);
+        assert!((report.normal_angle_deg.value - expected).abs() < 1e-12);
+        assert_eq!(report.verdict, SeamVerdict::Sharp);
+    }
+
+    #[test]
+    fn ordinary_planar_ridge_has_analytic_angle_and_no_curvature_jump() {
+        let slope = 0.25_f64;
+        let expected = slope.atan().to_degrees();
+        let report = ridge_report(slope, expected / 2.0);
+        assert!((report.normal_angle_deg.value - expected).abs() < 1e-12);
+        assert_eq!(report.verdict, SeamVerdict::Sharp);
+        assert_eq!(report.curvature_jump_per_mm.value, 0.0);
     }
 }
