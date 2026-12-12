@@ -1,0 +1,20 @@
+# Native ordered .morph persistence integration (#1045)
+
+This integration branch pins main `29305e2b9b9015ac1143966cab004438eed03623`, the native graph draft #1117 (`09673247367e890f9c847fe44fa79cb33782da09`) and canonical codec draft #1225 (`c1ec2ca0e3e9a99b06c7a76b8a73c1f69c670bd2`, includes #1118). No parent branch is modified. The integration commit combines their actual changed paths; the shared multi_port.rs module declaration and decoder guard are retained together.
+
+## File contract
+
+- V1: the existing decoder validates and normalizes historical input aliases. Live top-level wires migrate to primary PortRef(0); node IDs, node state, nested legacy clusters, baked restoration data, view and ordered controls are carried through. Initial migration writes a new named .morph (never silently overwrites the v1 source).
+- V2: exactly the existing `nodes-port-graph` envelope (embedded v1 metadata plus ordered Wire array). NativePortProject decodes it using the shared duplicate-JSON guard and native PortGraph validation instead of the staged adapter-lowering validator. Each input's entire authored source sequence and global serialized wire order survive; stable built-in XYZ and Dispatch endpoint IDs come from existing declarations. No hidden adapter nodes or shadow live edges.
+- NativePortFile uses the same bounded read, stale-source check, exact previous.morph backup and non-overwriting copy machinery as PortFile. A rejected read/reload leaves original bytes and the previously open document untouched. Save validates and encodes before touching the destination. This is not a filesystem-wide lock or cross-process compare-and-swap; hard-link publication fails closed on unsupported filesystems.
+- Unknown versions/tags/structural fields/nodes/ports and duplicate keys are rejected, never silently discarded. Unknown editable placeholders are not supported; #1163 remains the owner of read-only diagnostics. Opaque baked JSON remains subject to the existing metadata validation rules. No generic forward-version editing or byte-for-byte re-encoding of valid JSON (whitespace/default fields may change) is claimed.
+- Strict v1 conversion rejects secondary endpoints, same-input fan-in and extra declarations. Global ordering of independent v1 inputs was never encoded. Staged v2 readers also reject native same-input fan-in; use the native API for these files. Old readers must not overwrite them.
+- V2 has no dynamic output declaration table. Native extra labels are static and arbitrary runtime-owned labels/retired IDs are not yet defined; even unwired extras fail save rather than losing declarations. Coordinate a versioned declaration contract with #1117; no silent new schema.
+
+## Verification / integration limits
+
+`cargo test --locked --test native_port_file_1045` checks literal v1, historical staged v2, and a new literal native v2 fixture: XYZ/Dispatch fan-in, an interleaved independent route, sparse u64 ID beyond JavaScript integer precision, disabled node, signed zero, ordered controls, reordering/disconnect, backup and exact reloaded bytes, unknown/ambiguous inputs, stale save, no-clobber and strict downgrade (including primary-only fan-in).
+
+This is the native file boundary, not a claim that the ordinary desktop is already port-aware. The current app, history, autosave and evaluator still own legacy Project/Graph; their adoption must use one NativePortProject authority (see #1042/#1043/#1044). Nested cluster multi-port, runtime labels, durable retired IDs, and real user project/physical Windows testing are not complete. Do not route a native graph's empty metadata inputs into the old evaluator or serializer. No GUI, evaluator, recovery or unrelated codec changes.
+
+Required exact-head checks: cargo fmt --all -- --check; cargo check --all-targets --locked; cargo clippy --all-targets --locked -- -D warnings; cargo test --all-targets --locked. Local cargo/rustfmt and direct Git DNS were unavailable during authoring. Authored tests are not a passing run. Keep Draft, do not close #1045, do not merge.

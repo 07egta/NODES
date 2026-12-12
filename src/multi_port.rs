@@ -13,6 +13,7 @@ use std::io::{self, Write};
 
 pub mod graph;
 mod legacy_copy;
+pub mod native_file;
 pub mod preview;
 pub mod session;
 
@@ -190,6 +191,11 @@ impl PortProject {
             return Err(stopped());
         }
         let bytes = bytes?;
+        let syntax = persistence::unique_json::validate(&bytes);
+        if stop() {
+            return Err(stopped());
+        }
+        syntax?;
         let decoded = serde_json::from_slice::<Self>(&bytes);
         if stop() {
             return Err(stopped());
@@ -209,6 +215,7 @@ impl PortProject {
         if bytes.len() > MAX_PROJECT_BYTES {
             return Err("port graph file exceeds the project byte limit".into());
         }
+        persistence::unique_json::validate(bytes)?;
         #[derive(Deserialize)]
         struct Header {
             schema_version: u32,
