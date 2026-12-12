@@ -35,3 +35,7 @@ web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1.12"
+
+[dev-dependencies]
+# The STEP test corpus is stored gzip-compressed; see tests/STEP_FIXTURES.md.
+flate2 = "1"

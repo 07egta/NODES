@@ -263,7 +263,7 @@ pub fn flock(
                         if visits > super::MAX_WORK {
                             return Err("群体の近傍探索が上限を超えました。".into());
                         }
-                        if visits % 256 == 0 {
+                        if visits.is_multiple_of(256) {
                             stop(cancel)?;
                         }
                         if i == other {
