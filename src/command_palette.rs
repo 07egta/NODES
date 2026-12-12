@@ -43,6 +43,10 @@ pub enum CommandAction {
     ToggleViewportGrid,
     ToggleWireframe,
     ToggleSnap,
+    ViewTop,
+    ViewFront,
+    ViewRight,
+    ViewIso,
     ToggleMinimap,
     ToggleLibrary,
     ToggleWorkspacePanel,
@@ -238,6 +242,34 @@ pub fn commands(context: &AppCommandContext) -> Vec<Command> {
             "snap grid 吸着 すいちゃく スナップ",
             Some("Ctrl+Shift+G"),
             CommandAction::ToggleSnap,
+        ),
+        command(
+            "view.top",
+            "3D を上から見る",
+            "top view plan 上面 平面 うえ 視点",
+            None,
+            CommandAction::ViewTop,
+        ),
+        command(
+            "view.front",
+            "3D を正面から見る",
+            "front view 正面 しょうめん 視点",
+            None,
+            CommandAction::ViewFront,
+        ),
+        command(
+            "view.right",
+            "3D を右から見る",
+            "right view side 右 みぎ 側面 視点",
+            None,
+            CommandAction::ViewRight,
+        ),
+        command(
+            "view.iso",
+            "3D を斜めから見る",
+            "iso isometric perspective 斜め ななめ 等角 視点",
+            None,
+            CommandAction::ViewIso,
         ),
         command(
             "view.minimap",
@@ -538,7 +570,6 @@ impl CommandPalette {
             return None;
         }
         let ime_event = self.track_ime(ctx);
-        let results = self.results(context);
         let composing = ime_event || self.ime_composing;
         let escape = !composing
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -551,7 +582,7 @@ impl CommandPalette {
 
         let mut open = true;
         let mut chosen = None;
-        let width = (ctx.content_rect().width() - 80.0).clamp(320.0, 560.0);
+        let width = (ctx.content_rect().width() - 80.0).clamp(180.0, 560.0);
         let list_height = (ctx.content_rect().height() * 0.5).clamp(140.0, 400.0);
         let mut scroll_to_cursor = self.focus_requested;
         egui::Window::new("コマンド検索")
@@ -585,7 +616,11 @@ impl CommandPalette {
                     response.request_focus();
                     self.focus_requested = false;
                 }
-                if response.changed() {
+                // Filter after the text edit so the visible rows never describe the
+                // previous query. Do not activate any row on a query-changing frame.
+                let query_changed = response.changed();
+                let results = self.results(context);
+                if query_changed {
                     self.cursor = 0;
                     scroll_to_cursor = true;
                 } else {
@@ -609,14 +644,12 @@ impl CommandPalette {
                 }
                 self.cursor = self.cursor.min(results.len().saturating_sub(1));
                 ui.add_space(3.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(theme::small(format!(
                         "{} 件 · ↑↓ で選択 / Enter で実行 / Esc で閉じる",
                         results.len()
                     )));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(theme::small("Ctrl+Shift+P"));
-                    });
+                    ui.label(theme::small("Ctrl+Shift+P"));
                 });
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -624,11 +657,15 @@ impl CommandPalette {
                     .max_height(list_height)
                     .show(ui, |ui| {
                         for (index, item) in results.iter().enumerate() {
-                            let row = command_row(ui, item, index == self.cursor);
+                            // Stable command IDs prevent a pointer gesture on one row
+                            // from being reused by another row after filtering.
+                            let row = ui
+                                .push_id(item.id, |ui| command_row(ui, item, index == self.cursor))
+                                .inner;
                             if index == self.cursor && scroll_to_cursor {
                                 row.scroll_to_me(Some(egui::Align::Center));
                             }
-                            if row.clicked() && item.enabled {
+                            if row.clicked() && item.enabled && !query_changed && !composing {
                                 chosen = Some(item.action);
                             }
                         }
@@ -684,24 +721,41 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
         } else {
             rect.center().y
         };
-        ui.painter().text(
-            egui::pos2(rect.left() + 9.0, label_y),
+        // A narrow or high-DPI viewport must not draw a keyboard shortcut
+        // over the operation name. Clip the text to the row and show the
+        // shortcut in the tooltip when the two labels cannot fit together.
+        let content = rect.shrink2(egui::vec2(9.0, 0.0));
+        let painter = ui.painter().with_clip_rect(content);
+        let label_font = FontId::proportional(13.0);
+        let label_width = painter
+            .layout_no_wrap(item.label_ja.to_owned(), label_font.clone(), color)
+            .size()
+            .x;
+        painter.text(
+            egui::pos2(content.left(), label_y),
             Align2::LEFT_CENTER,
             item.label_ja,
-            FontId::proportional(13.0),
+            label_font,
             color,
         );
         if let Some(shortcut) = item.shortcut {
-            ui.painter().text(
-                egui::pos2(rect.right() - 9.0, label_y),
-                Align2::RIGHT_CENTER,
-                shortcut,
-                FontId::monospace(10.5),
-                theme::muted(),
-            );
+            let font = FontId::monospace(10.5);
+            let shortcut_width = painter
+                .layout_no_wrap(shortcut.to_owned(), font.clone(), theme::muted())
+                .size()
+                .x;
+            if shortcut_fits(content.width(), label_width, shortcut_width) {
+                painter.text(
+                    egui::pos2(content.right(), label_y),
+                    Align2::RIGHT_CENTER,
+                    shortcut,
+                    font,
+                    theme::muted(),
+                );
+            }
         }
         if let Some(reason) = item.disabled_reason {
-            ui.painter().text(
+            painter.text(
                 egui::pos2(rect.left() + 9.0, rect.top() + 30.0),
                 Align2::LEFT_CENTER,
                 reason,
@@ -710,11 +764,25 @@ fn command_row(ui: &mut egui::Ui, item: &Command, selected: bool) -> egui::Respo
             );
         }
     }
-    response.on_hover_cursor(if item.enabled {
+    let response = response.on_hover_cursor(if item.enabled {
         egui::CursorIcon::PointingHand
     } else {
         egui::CursorIcon::NotAllowed
-    })
+    });
+    let mut tooltip = item.label_ja.to_owned();
+    if let Some(shortcut) = item.shortcut {
+        tooltip.push('\n');
+        tooltip.push_str(shortcut);
+    }
+    if let Some(reason) = item.disabled_reason {
+        tooltip.push('\n');
+        tooltip.push_str(reason);
+    }
+    response.on_hover_text(tooltip)
+}
+
+fn shortcut_fits(width: f32, label_width: f32, shortcut_width: f32) -> bool {
+    label_width + shortcut_width + 12.0 <= width
 }
 
 #[cfg(test)]
@@ -765,6 +833,9 @@ mod tests {
             ("診断", "window.diagnostics"),
             ("テーマ", "view.theme"),
             ("Grid", "view.canvas_grid"),
+            ("上から", "view.top"),
+            ("front", "view.front"),
+            ("iso", "view.iso"),
         ] {
             let palette = CommandPalette {
                 query: query.into(),
@@ -988,6 +1059,49 @@ mod tests {
             "the save-as row must be visible: {texts:?}"
         );
         assert!(!texts.iter().any(|text| text.contains("一致する")));
+    }
+
+    #[test]
+    fn shortcut_never_overlaps_the_command_name() {
+        assert!(shortcut_fits(200.0, 90.0, 70.0));
+        assert!(!shortcut_fits(160.0, 90.0, 70.0));
+        assert!(shortcut_fits(172.0, 90.0, 70.0));
+        assert!(!shortcut_fits(40.0, 90.0, 70.0));
+    }
+
+    #[test]
+    fn headless_palette_filters_during_the_text_input_frame() {
+        let ctx = egui::Context::default();
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let context = sample_context();
+        let input = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 560.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let _ = ctx.run(input(vec![]), |ctx| {
+                assert!(palette.show(ctx, &context).is_none());
+            });
+        }
+        let output = ctx.run(input(vec![egui::Event::Text("保存".into())]), |ctx| {
+            assert!(palette.show(ctx, &context).is_none());
+        });
+        assert_eq!(palette.query, "保存");
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts.iter().any(|text| text == "名前を付けて保存"),
+            "new results must appear immediately: {texts:?}"
+        );
+        assert_eq!(palette.cursor, 0);
+        assert!(palette.open);
     }
 
     #[test]
