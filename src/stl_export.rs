@@ -760,6 +760,60 @@ fn check(level: Level, title: &'static str, detail: impl Into<String>) -> Check 
     }
 }
 
+fn level_label(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "OK",
+        Level::Warn => "注意",
+        Level::Error => "エラー",
+    }
+}
+
+fn level_key(level: Level) -> &'static str {
+    match level {
+        Level::Ok => "ok",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    }
+}
+
+/// Plain-text pre-print report: size and counts, then one line per check.
+pub fn check_report_text(checks: &[Check], stats: &BodyStats) -> String {
+    let [sx, sy, sz] = stats.size_mm;
+    let mut out = format!(
+        "造形前チェックレポート\n部品数: {}\n頂点数: {}\n三角形数: {}\n大きさ: {sx:.1} x {sy:.1} x {sz:.1} mm\n\n",
+        stats.bodies, stats.vertices, stats.triangles
+    );
+    for item in checks {
+        out.push_str(&format!(
+            "[{}] {}: {}\n",
+            level_label(item.level),
+            item.title,
+            item.detail
+        ));
+    }
+    out
+}
+
+/// Machine-readable pre-print report with the same content as `check_report_text`.
+pub fn check_report_json(checks: &[Check], stats: &BodyStats) -> serde_json::Value {
+    serde_json::json!({
+        "stats": {
+            "bodies": stats.bodies,
+            "vertices": stats.vertices,
+            "triangles": stats.triangles,
+            "size_mm": stats.size_mm,
+        },
+        "checks": checks
+            .iter()
+            .map(|item| serde_json::json!({
+                "level": level_key(item.level),
+                "title": item.title,
+                "detail": item.detail,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 /// Plain-language checks for the traffic-light list. Topology comes from `persistence::mesh_stats`.
 /// These are not a proof of printability: self-intersection and wall thickness are not measured.
 pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, BodyStats), String> {
