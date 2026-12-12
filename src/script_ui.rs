@@ -86,8 +86,155 @@ pub fn script_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     ui.data_mut(|d| d.insert_temp(key, (buffer, base)));
 }
 
-/// One-line formula editor for the 式 node. Applied on Enter, focus loss or the button.
-pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
+/// Names are taken from the parsed tree, not guessed from the source text.
+fn expression_variables(expression: &nodes::expr::Expr) -> String {
+    use nodes::expr::Expr;
+
+    fn collect(expression: &Expr, used: &mut [bool; 4]) {
+        match expression {
+            Expr::Num(_) => {}
+            Expr::Var(index) => used[*index] = true,
+            Expr::Neg(inner) => collect(inner, used),
+            Expr::Bin(_, left, right) => {
+                collect(left, used);
+                collect(right, used);
+            }
+            Expr::Call(_, args) => {
+                for arg in args {
+                    collect(arg, used);
+                }
+            }
+        }
+    }
+
+    let mut used = [false; 4];
+    collect(expression, &mut used);
+    let names: Vec<_> = ["x", "y", "z", "w"]
+        .into_iter()
+        .zip(used)
+        .filter_map(|(name, used)| used.then_some(name))
+        .collect();
+    if names.is_empty() {
+        "なし".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// Edit an Expression draft without changing the graph until explicit confirmation.
+/// A changed document revision or externally changed formula invalidates the draft.
+pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId, revision: u64) {
+    use nodes::{expr, model::NodeKind};
+
+    if graph
+        .node(id)
+        .is_some_and(|node| node.kind == NodeKind::ImplicitFormula)
+    {
+        implicit_formula_editor(ui, graph, id);
+        return;
+    }
+    let Some(node) = graph
+        .node_mut(id)
+        .filter(|node| node.kind == NodeKind::Expression)
+    else {
+        return;
+    };
+    ui.add_space(6.);
+    ui.label(RichText::new("式").strong());
+    ui.label(theme::small(
+        "x・y・z・w は左の入力です。値は評価時に決まります。",
+    ));
+    ui.collapsing("使える構文", |ui| {
+        ui.label(theme::small(
+            "例: sin(x) * 10 + y、(x - 5) ^ 2、max(x, y)\n\
+             演算子: + - * / % ^、かっこ。定数: pi e。角度はラジアンです。\n\
+             1引数: sin cos tan asin acos atan sinh cosh tanh sqrt cbrt abs \
+             floor ceil round ln log2 log10 log1p exp expm1\n\
+             2引数: atan2(y,x) hypot(x,y) min(x,y) max(x,y)\n\
+             3引数: clamp(x,lo,hi) lerp(a,b,t) smoothstep(x,lo,hi)\n\
+             a,b,t,lo,hi は引数の説明です。式の変数は x,y,z,w のみです。",
+        ));
+    });
+    let key = egui::Id::new(("expression_draft", id));
+    let field_id = key.with("field");
+    let mut buffer = ui
+        .data(|d| d.get_temp::<(u64, String, String)>(key))
+        .filter(|(saved_revision, base, _)| *saved_revision == revision && base == &node.script)
+        .map(|(_, _, draft)| draft)
+        .unwrap_or_else(|| node.script.clone());
+    // egui clears focus at the beginning of a frame containing Escape.
+    let (focused, previously_focused) = ui.memory(|memory| {
+        (
+            memory.has_focus(field_id),
+            memory.had_focus_last_frame(field_id),
+        )
+    });
+    let (enter, escape) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Enter),
+            input.key_pressed(egui::Key::Escape),
+        )
+    });
+    ui.add(
+        egui::TextEdit::singleline(&mut buffer)
+            .id(field_id)
+            .code_editor()
+            .desired_width(ui.available_width())
+            // Keep an extra scalar so a paste cannot become a valid truncated prefix.
+            .char_limit(expr::MAX_EXPR_LEN + 1)
+            .hint_text(expr::DEFAULT_EXPRESSION),
+    );
+    let mut parsed = expr::parse(&buffer);
+    let dirty = buffer != node.script;
+    let mut apply = focused && enter;
+    let mut cancel = (focused || previously_focused) && escape;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(dirty && parsed.is_ok(), egui::Button::new("適用"))
+            .on_hover_text("式を確定します（Enter）")
+            .clicked()
+        {
+            apply = true;
+        }
+        if ui
+            .add_enabled(dirty, egui::Button::new("取消"))
+            .on_hover_text("確定済みの式に戻します（Esc）")
+            .clicked()
+        {
+            cancel = true;
+        }
+    });
+    if cancel {
+        buffer.clone_from(&node.script);
+        parsed = expr::parse(&buffer);
+        ui.memory_mut(|memory| memory.surrender_focus(field_id));
+    } else if apply && dirty && parsed.is_ok() {
+        node.script.clone_from(&buffer);
+        ui.memory_mut(|memory| memory.surrender_focus(field_id));
+    }
+    match parsed {
+        Ok(expression) => {
+            ui.label(theme::small(format!(
+                "使用変数: {}",
+                expression_variables(&expression)
+            )));
+            ui.label(theme::small("構文は正常です（計算結果は評価時に確認）。"));
+        }
+        Err(error) => {
+            ui.label(theme::small("使用変数: 構文エラーのため未確定"));
+            ui.colored_label(theme::error(), format!("構文エラー: {error}"));
+        }
+    }
+    ui.label(theme::small(if buffer == node.script {
+        "確定済み"
+    } else {
+        "未確定（適用または Enter で確定、取消または Esc で戻す）"
+    }));
+    ui.data_mut(|d| d.insert_temp(key, (revision, node.script.clone(), buffer)));
+}
+
+/// Keep the pre-existing implicit formula editor behavior separate.
+fn implicit_formula_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
     let Some(node) = graph.node_mut(id) else {
         return;
     };
@@ -120,7 +267,9 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             egui::TextEdit::singleline(&mut buffer)
                 .code_editor()
                 .desired_width(220.)
-                .char_limit(nodes::expr::MAX_EXPR_LEN)
+                // Keep one over-limit character so a long paste cannot become
+                // a different, silently applied, syntactically valid formula.
+                .char_limit(nodes::expr::MAX_EXPR_LEN + 1)
                 .hint_text(if node.kind == nodes::model::NodeKind::ImplicitFormula {
                     nodes::implicit::DEFAULT_FORMULA
                 } else {
@@ -132,10 +281,11 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
             apply = true;
         }
     });
+    let oversized = buffer.chars().count() > nodes::expr::MAX_EXPR_LEN;
     if let Err(e) = nodes::expr::parse(&buffer) {
         ui.label(RichText::new(e).size(11.).color(theme::ERROR));
     }
-    if apply && buffer != node.script {
+    if apply && !oversized && buffer != node.script {
         node.script = buffer.clone();
         base = buffer.clone();
     }
@@ -309,5 +459,277 @@ mod tests {
     #[test]
     fn library_add_still_works_for_short_part_names() {
         part_library_click(140., "曲面", "＋ 曲面");
+    }
+}
+
+#[cfg(test)]
+mod formula_overflow_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use nodes::{expr, model::NodeKind};
+
+    const OLD: &str = "x*2";
+
+    fn limit_formula() -> String {
+        let mut formula = format!("x{}", " + sin(y)".repeat(28));
+        formula.push_str(&" ".repeat(expr::MAX_EXPR_LEN - formula.len()));
+        assert_eq!(formula.chars().count(), expr::MAX_EXPR_LEN);
+        assert!(
+            expr::parse(&formula).is_ok(),
+            "the stock truncated prefix is valid"
+        );
+        formula
+    }
+
+    struct Formula {
+        ctx: egui::Context,
+        graph: Graph,
+        id: NodeId,
+        revision: u64,
+    }
+
+    impl Formula {
+        fn new(kind: NodeKind) -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(kind, [0., 0.]).unwrap();
+            graph.node_mut(id).unwrap().script = OLD.into();
+            Self {
+                ctx: egui::Context::default(),
+                graph,
+                id,
+                revision: 0,
+            }
+        }
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600., 400.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        expression_editor(ui, &mut self.graph, self.id, self.revision);
+                    });
+                },
+            )
+        }
+        fn locate(&mut self, caption: &str) -> Pos2 {
+            self.frame(vec![]);
+            let frame = self.frame(vec![]);
+            painted(&frame, caption).unwrap_or_else(|| panic!("{caption:?} not painted"))
+        }
+        fn click(&mut self, caption: &str) {
+            let pos = self.locate(caption);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        fn paste_into_focused(&mut self, text: &str) -> FullOutput {
+            self.frame(vec![
+                key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                Event::Paste(text.into()),
+            ])
+        }
+        fn applied(&self) -> &str {
+            &self.graph.node(self.id).unwrap().script
+        }
+    }
+
+    fn painted(frame: &FullOutput, caption: &str) -> Option<Pos2> {
+        fn visit(shape: &egui::Shape, clip: Rect, caption: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().contains(caption) => {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(children) => children.iter().find_map(|s| visit(s, clip, caption)),
+                _ => None,
+            }
+        }
+        frame
+            .shapes
+            .iter()
+            .find_map(|s| visit(&s.shape, s.clip_rect, caption))
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn oversized_expression_does_not_apply_a_valid_but_different_prefix() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let text = format!("{}+ 30", limit_formula());
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.click("適用");
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "oversized paste must not silently apply a different formula"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn oversized_full_width_formula_enter_keeps_the_previous_formula() {
+        let mut edit = Formula::new(NodeKind::ImplicitFormula);
+        let prefix: String = limit_formula()
+            .chars()
+            .map(|c| {
+                if c == ' ' {
+                    '　'
+                } else {
+                    char::from_u32(c as u32 + 0xfee0).unwrap()
+                }
+            })
+            .collect();
+        assert!(expr::parse(&prefix).is_ok());
+        let text = format!("{prefix}＋３０");
+        edit.click(OLD);
+        let draft = edit.paste_into_focused(&text);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(
+            edit.applied(),
+            OLD,
+            "Enter must not accept an overlong Japanese-IME-style draft"
+        );
+        assert!(painted(&draft, "式が長すぎます。").is_some());
+    }
+
+    #[test]
+    fn correcting_a_draft_to_the_exact_limit_still_applies() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let prefix = limit_formula();
+        edit.click(OLD);
+        edit.paste_into_focused(&format!("{prefix}+ 10"));
+        edit.paste_into_focused(&prefix);
+        edit.click("適用");
+        assert_eq!(edit.applied(), prefix);
+    }
+
+    #[test]
+    fn expression_draft_reports_variables_without_mutating_graph_until_apply() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let original = edit.graph.clone();
+        edit.click(OLD);
+        let draft = edit.paste_into_focused("max(y, x) + y");
+        assert!(painted(&draft, "使用変数: x, y").is_some());
+        assert!(painted(&draft, "未確定（").is_some());
+        assert_eq!(edit.graph, original);
+        edit.click("使える構文");
+        assert_eq!(edit.graph, original, "focus loss is not a commit");
+        edit.click("適用");
+        assert_eq!(edit.applied(), "max(y, x) + y");
+        let mut expected = original;
+        expected.node_mut(edit.id).unwrap().script = "max(y, x) + y".into();
+        assert_eq!(edit.graph, expected, "only the formula may change");
+    }
+
+    #[test]
+    fn expression_rejects_syntax_errors_and_cancel_restores_committed_formula() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        let original = edit.graph.clone();
+        for invalid in ["x +", "q + 2", "unsupported(x)", ""] {
+            edit.click(OLD);
+            let draft = if invalid.is_empty() {
+                edit.frame(vec![
+                    key(Key::A, Modifiers::COMMAND | Modifiers::CTRL),
+                    key(Key::Backspace, Modifiers::NONE),
+                ])
+            } else {
+                edit.paste_into_focused(invalid)
+            };
+            let error = expr::parse(invalid).unwrap_err();
+            assert!(painted(&draft, &error).is_some());
+            assert!(painted(&draft, "使用変数: 構文エラー").is_some());
+            edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+            assert_eq!(edit.graph, original);
+            edit.click("適用");
+            assert_eq!(edit.graph, original);
+            edit.click("取消");
+            assert_eq!(edit.graph, original);
+            let restored = edit.frame(vec![]);
+            assert!(painted(&restored, "使用変数: x").is_some());
+            assert!(painted(&restored, "確定済み").is_some());
+        }
+    }
+
+    #[test]
+    fn expression_keyboard_cancel_and_confirm_are_transactional() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        edit.click(OLD);
+        edit.paste_into_focused("z + w");
+        edit.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD);
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, "使用変数: x").is_some());
+        edit.click(OLD);
+        let draft = edit.paste_into_focused("Ｚ＋ｗ");
+        assert!(painted(&draft, "使用変数: z, w").is_some());
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), "Ｚ＋ｗ");
+        let committed = edit.graph.clone();
+        edit.click("Ｚ＋ｗ");
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.graph, committed, "unchanged confirmation is a no-op");
+    }
+
+    #[test]
+    fn expression_external_revision_discards_draft_even_if_node_id_and_formula_match() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        edit.click(OLD);
+        edit.paste_into_focused("z + 10");
+        edit.revision += 1;
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, "使用変数: x").is_some());
+        assert_eq!(edit.applied(), OLD);
+        edit.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(edit.applied(), OLD);
+
+        edit.click(OLD);
+        edit.paste_into_focused("z + 10");
+        edit.graph.node_mut(edit.id).unwrap().script = "w + 1".into();
+        let restored = edit.frame(vec![]);
+        assert!(painted(&restored, "使用変数: w").is_some());
+        assert_eq!(edit.applied(), "w + 1");
+    }
+
+    #[test]
+    fn expression_variables_come_from_supported_ast_not_function_names() {
+        for (formula, expected) in [
+            ("pi + e + exp(1)", "なし"),
+            ("max(w, x) + sin(Y) + x", "x, y, w"),
+            ("-Ｚ ^ 2 + sqrt(abs(w))", "z, w"),
+            ("clamp(x, y, z) + lerp(w, x, y)", "x, y, z, w"),
+        ] {
+            let parsed = expr::parse(formula).unwrap();
+            assert_eq!(expression_variables(&parsed), expected);
+        }
+    }
+
+    #[test]
+    fn expression_syntax_validation_does_not_attempt_runtime_evaluation() {
+        let mut edit = Formula::new(NodeKind::Expression);
+        edit.click(OLD);
+        let draft = edit.paste_into_focused("1 / 0");
+        assert!(painted(&draft, "構文は正常です").is_some());
+        assert!(painted(&draft, "使用変数: なし").is_some());
+        edit.click("適用");
+        assert_eq!(edit.applied(), "1 / 0");
     }
 }

@@ -118,6 +118,7 @@ impl PreviewTest {
             .unwrap() += 1.;
         self.app.queue_compute();
         // The request has been accepted by a worker, but no result has arrived.
+        self.app.in_flight = Some(self.app.revision);
         self.app.pending_compute = false;
         assert!(self.app.stale());
     }
@@ -127,6 +128,8 @@ impl PreviewTest {
     }
 
     fn complete(&mut self, evaluation: Evaluation) {
+        // The deterministic fixture stands in for submission of this snapshot.
+        self.app.in_flight = Some(self.app.revision);
         self.results
             .send(ComputeResult {
                 revision: self.app.revision,
@@ -387,15 +390,17 @@ fn pending_pick_cannot_select_from_the_adopted_scene_after_undo() {
 }
 
 #[test]
-fn intermediate_result_renders_but_is_not_pickable_until_latest() {
+fn superseded_result_keeps_last_accepted_scene_unpickable_until_latest() {
     let mut test = PreviewTest::new(16);
     test.frame(vec![]);
+    let previous = test.mesh();
+    let serial = test.app.evaluation_serial;
     test.app.queue_compute();
     test.app.in_flight = Some(1);
     test.app.pending_compute = false;
     let intermediate = test.evaluate();
     // A second edit arrives while revision 1 is still running. Its result must
-    // be shown without cancelling the snapshot or exposing stale picking.
+    // not replace the last accepted scene or expose stale picking.
     test.app.queue_compute();
     assert!(test.app.stale());
     test.results
@@ -406,17 +411,19 @@ fn intermediate_result_renders_but_is_not_pickable_until_latest() {
         })
         .unwrap_or_else(|_| panic!("completion mailbox closed"));
     test.app.compute_tick(&test.context);
-    assert_eq!(test.app.result_revision, 1);
+    assert_eq!(test.app.result_revision, 0);
+    assert_eq!(test.app.evaluation_serial, serial);
+    assert!(Arc::ptr_eq(&previous, &test.mesh()));
     assert!(test.app.stale(), "revision 2 is still pending");
     assert!(
         test.app.previews().is_some_and(|items| !items.is_empty()),
-        "the adopted intermediate geometry must remain renderable"
+        "the last accepted geometry must remain renderable"
     );
 
     test.app.preview_mode = 2;
     test.app.canvas.selected.clear();
     test.frame(vec![]);
-    assert_eq!(test.app.preview_revision, Some(1));
+    assert_eq!(test.app.preview_revision, Some(0));
     assert!(test.app.viewport.test_cache_state().triangles > 0);
     let point = test.app.viewport.test_pick_point().unwrap();
     for pressed in [true, false] {
@@ -432,7 +439,7 @@ fn intermediate_result_renders_but_is_not_pickable_until_latest() {
     }
     assert!(
         test.app.canvas.selected.is_empty(),
-        "an intermediate preview must not become pickable"
+        "a retained stale preview must not become pickable"
     );
 }
 
@@ -616,5 +623,109 @@ fn benchmark_pending_preview() {
                 "timed": "egui Context::run -> actual NodesApp::right_panel -> Viewport::show, excluding evaluation and mailbox delivery"
             })
         );
+    }
+}
+
+#[test]
+fn viewport_display_mode_header_and_command_preserve_selection() {
+    fn visible_label(output: &egui::FullOutput, caption: &str) -> Option<egui::Pos2> {
+        fn find(shape: &egui::Shape, clip: egui::Rect, caption: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == caption => {
+                    let pos = text.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, caption)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| find(&shape.shape, shape.clip_rect, caption))
+    }
+
+    fn assert_mode(output: &egui::FullOutput, wireframe: bool) {
+        let (current, other) = if wireframe {
+            ("現在: ワイヤー（面＋辺）", "現在: シェーディング")
+        } else {
+            ("現在: シェーディング", "現在: ワイヤー（面＋辺）")
+        };
+        assert!(visible_label(output, current).is_some(), "{current}");
+        assert!(visible_label(output, other).is_none(), "{other}");
+    }
+
+    fn click_toggle(test: &mut PreviewTest) -> egui::FullOutput {
+        test.frame(vec![]);
+        let output = test.frame(vec![]);
+        let pos = visible_label(&output, "表示切替").expect("display control must be visible");
+        test.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            test.frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        test.frame(vec![])
+    }
+
+    let mut test = PreviewTest::new(16);
+    test.app.show_inspector = false;
+    test.app.viewport.wireframe = false;
+    let graph = test.app.project.graph.clone();
+    let mesh = test.mesh();
+    let output = test.output;
+    let subdivide = test.subdivide;
+    for selection in [
+        BTreeSet::new(),
+        BTreeSet::from([output]),
+        BTreeSet::from([output, subdivide]),
+    ] {
+        test.app.canvas.selected = selection.clone();
+        // In selected-only mode, a switch must not change the preview filter
+        // or the geometry highlighted for the actual selected outputs.
+        let filter = if selection.is_empty() { 0 } else { 1 };
+        test.app.preview_mode = filter;
+        test.frame(vec![]);
+        let frame = test.frame(vec![]);
+        assert_mode(&frame, false);
+        let before = test.app.viewport.test_cache_state();
+        assert!(before.triangles > 0);
+        assert!(before.selected_triangles > 0);
+        let revision = test.app.revision;
+        let serial = test.app.evaluation_serial;
+        let pending = test.app.pending_compute;
+        let dirty = test.app.dirty;
+        let undo = test.app.history.can_undo();
+        let depth = test.app.viewport.accurate_depth;
+
+        let transitions = [(true, false), (false, false), (true, true), (false, true)];
+        for (wireframe, via_command) in transitions {
+            let frame = if via_command {
+                test.app
+                    .execute_command(CommandAction::ToggleWireframe, &test.context);
+                test.frame(vec![])
+            } else {
+                click_toggle(&mut test)
+            };
+            assert_eq!(test.app.viewport.wireframe, wireframe);
+            assert_mode(&frame, wireframe);
+            assert_eq!(test.app.canvas.selected, selection);
+            assert_eq!(test.app.preview_mode, filter);
+            assert_eq!(test.app.viewport.accurate_depth, depth);
+            assert_eq!(test.app.project.graph, graph);
+            assert_eq!(test.app.revision, revision);
+            assert_eq!(test.app.evaluation_serial, serial);
+            assert_eq!(test.app.pending_compute, pending);
+            assert_eq!(test.app.dirty, dirty);
+            assert_eq!(test.app.history.can_undo(), undo);
+            assert!(Arc::ptr_eq(&mesh, &test.mesh()));
+            let after = test.app.viewport.test_cache_state();
+            assert_eq!(after.triangles, before.triangles);
+            assert_eq!(after.selected_triangles, before.selected_triangles);
+            assert_eq!(after.work, before.work);
+        }
     }
 }
