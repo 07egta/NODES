@@ -1,0 +1,39 @@
+name: Sidebar width fixtures (exact head)
+on:
+  pull_request:
+    paths:
+      - 'src/app.rs'
+      - 'src/app/sidebar_width.rs'
+      - 'tests/fixtures/sidebar_screen_sizes.json'
+      - '.github/workflows/sidebar-width-fixtures.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sidebar-width:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require exact PR head (not a merge ref)
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+      - name: Install native UI prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libgl1-mesa-dev
+      - name: Check code formatting
+        run: cargo fmt --all -- --check
+      - name: Verify targeted screen-size and restore fixtures
+        run: cargo test --locked --bin NODES app::sidebar_width::tests -- --nocapture
+      - name: Check entire native UI target
+        run: cargo clippy --locked --bin NODES -- -D warnings

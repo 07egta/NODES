@@ -1,0 +1,382 @@
+{
+  "format": "nodes-audit-scenario-v1",
+  "status": "future-acceptance-fixture-not-a-morph-file-not-executed",
+  "description": "Abstract dynamic output owner. IDs and values are literal independent expectations, not derived from the graph or a GH runtime.",
+  "initial": {
+    "node": "producer",
+    "fixed": [
+      {
+        "id": 0,
+        "label": "Result"
+      }
+    ],
+    "dynamic": [
+      {
+        "id": 17,
+        "label": "A",
+        "value": 11
+      },
+      {
+        "id": 42,
+        "label": "B",
+        "value": 29
+      },
+      {
+        "id": 90,
+        "label": "C",
+        "value": 73
+      }
+    ],
+    "wires": [
+      {
+        "port": 17,
+        "target": "sink_a",
+        "input": "value"
+      },
+      {
+        "port": 42,
+        "target": "sink_b1",
+        "input": "value"
+      },
+      {
+        "port": 90,
+        "target": "sink_c",
+        "input": "value"
+      },
+      {
+        "port": 42,
+        "target": "sink_b2",
+        "input": "value"
+      },
+      {
+        "port": 17,
+        "target": "sink_a2",
+        "input": "value"
+      },
+      {
+        "port": 42,
+        "target": "merge",
+        "input": "items"
+      },
+      {
+        "port": 90,
+        "target": "merge",
+        "input": "items"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "append",
+      "from": "initial",
+      "action": {
+        "append": {
+          "id": 111,
+          "label": "D",
+          "value": 101
+        }
+      },
+      "expect": {
+        "order": [
+          17,
+          42,
+          90,
+          111
+        ],
+        "wires": "identical to initial",
+        "sinks": {
+          "sink_a": 11,
+          "sink_b1": 29,
+          "sink_c": 73,
+          "sink_b2": 29,
+          "sink_a2": 11,
+          "merge": [
+            29,
+            73
+          ]
+        }
+      }
+    },
+    {
+      "id": "reorder",
+      "from": "initial",
+      "action": {
+        "order": [
+          90,
+          17,
+          42
+        ]
+      },
+      "expect": {
+        "order": [
+          90,
+          17,
+          42
+        ],
+        "wires": "identical to initial",
+        "sinks": {
+          "sink_a": 11,
+          "sink_b1": 29,
+          "sink_c": 73,
+          "sink_b2": 29,
+          "sink_a2": 11,
+          "merge": [
+            29,
+            73
+          ]
+        }
+      }
+    },
+    {
+      "id": "rename_duplicate_label",
+      "from": "initial",
+      "action": {
+        "rename": {
+          "id": 42,
+          "label": "A"
+        }
+      },
+      "expect": {
+        "order": [
+          17,
+          42,
+          90
+        ],
+        "wires": "identical to initial",
+        "sinks": {
+          "sink_a": 11,
+          "sink_b1": 29,
+          "sink_c": 73,
+          "sink_b2": 29,
+          "sink_a2": 11,
+          "merge": [
+            29,
+            73
+          ]
+        }
+      }
+    },
+    {
+      "id": "cancel_connected_middle_removal",
+      "from": "initial",
+      "action": {
+        "remove": 42,
+        "confirmed": false
+      },
+      "expect": {
+        "state": "identical to initial",
+        "undo_entry": false
+      }
+    },
+    {
+      "id": "confirm_connected_middle_removal",
+      "from": "initial",
+      "action": {
+        "remove": 42,
+        "confirmed_exact_targets": [
+          "sink_b1/value",
+          "sink_b2/value",
+          "merge/items"
+        ]
+      },
+      "expect": {
+        "order": [
+          17,
+          90
+        ],
+        "retired": [
+          42
+        ],
+        "disconnected": [
+          "sink_b1/value",
+          "sink_b2/value",
+          "merge/items"
+        ],
+        "remaining_wires": [
+          {
+            "port": 17,
+            "target": "sink_a",
+            "input": "value"
+          },
+          {
+            "port": 90,
+            "target": "sink_c",
+            "input": "value"
+          },
+          {
+            "port": 17,
+            "target": "sink_a2",
+            "input": "value"
+          },
+          {
+            "port": 90,
+            "target": "merge",
+            "input": "items"
+          }
+        ],
+        "sinks": {
+          "sink_a": 11,
+          "sink_c": 73,
+          "sink_a2": 11,
+          "merge": [
+            73
+          ]
+        },
+        "no_implicit_replacement": [
+          "sink_b1/value",
+          "sink_b2/value"
+        ]
+      }
+    },
+    {
+      "id": "stale_confirmation",
+      "from": "initial",
+      "action": {
+        "remove": 42,
+        "confirmed_exact_targets": [
+          "sink_b1/value",
+          "sink_b2/value"
+        ]
+      },
+      "expect": {
+        "state": "identical to initial",
+        "error": "stale or incomplete confirmation"
+      }
+    },
+    {
+      "id": "readd_same_name",
+      "from": "confirm_connected_middle_removal",
+      "action": {
+        "append": {
+          "id": 111,
+          "label": "B",
+          "value": 101
+        }
+      },
+      "expect": {
+        "order": [
+          17,
+          90,
+          111
+        ],
+        "retired": [
+          42
+        ],
+        "wires": "identical to confirmed removal",
+        "no_implicit_replacement": [
+          "sink_b1/value",
+          "sink_b2/value"
+        ]
+      }
+    },
+    {
+      "id": "reuse_removed_id",
+      "from": "confirm_connected_middle_removal",
+      "action": {
+        "append": {
+          "id": 42,
+          "label": "B",
+          "value": 101
+        }
+      },
+      "expect": {
+        "state": "identical to confirmed removal",
+        "error": "retired ID"
+      }
+    },
+    {
+      "id": "stale_drag",
+      "from": "confirm_connected_middle_removal",
+      "action": {
+        "connect": {
+          "port": 42,
+          "target": "sink_c",
+          "input": "value"
+        }
+      },
+      "expect": {
+        "state": "identical to confirmed removal",
+        "error": "retired ID",
+        "sink_c": 73
+      }
+    },
+    {
+      "id": "remove_unwired",
+      "from": "append",
+      "action": {
+        "remove": 111,
+        "confirmed_exact_targets": []
+      },
+      "expect": {
+        "order": [
+          17,
+          42,
+          90
+        ],
+        "retired": [
+          111
+        ],
+        "wires": "identical to initial"
+      }
+    },
+    {
+      "id": "undo_redo",
+      "from": "confirm_connected_middle_removal",
+      "action": {
+        "history": [
+          "undo",
+          "redo"
+        ]
+      },
+      "expect": {
+        "after_undo": "exact initial order, IDs, wires and values",
+        "after_redo": "exact confirmed removal state",
+        "old_gesture": "must not silently attach to another output"
+      }
+    },
+    {
+      "id": "save_reopen",
+      "from": "readd_same_name",
+      "action": {
+        "history": [
+          "save",
+          "reopen"
+        ]
+      },
+      "expect": {
+        "order": [
+          17,
+          90,
+          111
+        ],
+        "retired": [
+          42
+        ],
+        "wires": "identical to confirmed removal",
+        "reuse_retired": "rejected"
+      }
+    },
+    {
+      "id": "fixed_remove",
+      "from": "initial",
+      "action": {
+        "remove": 0
+      },
+      "expect": {
+        "state": "identical to initial",
+        "error": "fixed output"
+      }
+    },
+    {
+      "id": "unsupported_export",
+      "from": "readd_same_name",
+      "action": {
+        "export": "unsupported legacy/GHX representation"
+      },
+      "expect": {
+        "state": "unchanged",
+        "error": "explicit unsupported representation; no silently retargeted wires"
+      }
+    }
+  ]
+}
