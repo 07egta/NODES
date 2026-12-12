@@ -104,14 +104,7 @@ fn supplied_plane_grid_uses_the_same_feature_priority_and_modes() {
         .unwrap();
     assert_eq!(hit.kind, SnapKind::Endpoint);
     let hit = index
-        .query_with_grid_candidates(
-            view(),
-            &only(&[SnapKind::Grid]),
-            cursor,
-            None,
-            None,
-            &grid,
-        )
+        .query_with_grid_candidates(view(), &only(&[SnapKind::Grid]), cursor, None, None, &grid)
         .unwrap();
     assert_eq!(hit.kind, SnapKind::Grid);
     assert_eq!(hit.position, grid[0]);
@@ -572,13 +565,7 @@ fn near_clip_preserves_original_segment_and_intersection() {
         );
         let crossing = segment(2, [-1.0, -2.0, 2.5], [-1.0, 2.0, 2.5]);
         let hit = SnapIndex::new([curve, crossing])
-            .query(
-                camera,
-                &only(&[SnapKind::Intersection]),
-                cursor,
-                None,
-                None,
-            )
+            .query(camera, &only(&[SnapKind::Intersection]), cursor, None, None)
             .unwrap();
         close(hit.position, expected);
     }
@@ -652,13 +639,7 @@ fn equivalent_screen_scale_does_not_confuse_world_mm_intersections() {
         assert!(norm(sub(hit.position, p)) / mm < 1e-8);
         let crossing = segment(2, scaled([-1.0, -2.0, 2.5]), scaled([-1.0, 2.0, 2.5]));
         let hit = SnapIndex::new([a, crossing])
-            .query(
-                camera,
-                &only(&[SnapKind::Intersection]),
-                cursor,
-                None,
-                None,
-            )
+            .query(camera, &only(&[SnapKind::Intersection]), cursor, None, None)
             .unwrap();
         assert!(norm(sub(hit.position, p)) / mm < 1e-8);
 
