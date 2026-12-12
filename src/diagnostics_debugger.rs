@@ -355,9 +355,7 @@ impl GraphDebugger {
             ));
             return None;
         };
-        let Some(node) = nodes.node(id) else {
-            return None;
-        };
+        let node = nodes.node(id)?;
         let mut selected = None;
         ui.push_id(("graph_debugger_node", id), |ui| {
             ui.horizontal_wrapped(|ui| {
