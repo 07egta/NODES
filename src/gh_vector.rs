@@ -699,19 +699,27 @@ pub fn run_list(
             if !count.is_finite() || count < 1. {
                 return Err("個数は 1 以上にしてください。".into());
             }
-            let mut order: Vec<(f64, usize)> = points
+            let mut order: Vec<(bool, f64, usize)> = points
                 .iter()
                 .enumerate()
                 .map(|(k, p)| {
                     let d = sub(*p, target);
-                    (dot(d, d), k)
+                    let squared = dot(d, d);
+                    // Retain the ordinary squared comparison, but use a stable
+                    // length below its normal range, where distinct distances
+                    // can round to the same subnormal value (or to zero).
+                    if squared < f64::MIN_POSITIVE {
+                        (false, d[0].hypot(d[1]).hypot(d[2]), k)
+                    } else {
+                        (true, squared, k)
+                    }
                 })
                 .collect();
-            order.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+            order.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)).then(p.2.cmp(&q.2)));
             Ok(order
                 .into_iter()
                 .take(count as usize)
-                .filter_map(|(_, k)| points.get(k).map(|p| Value::Point(*p)))
+                .filter_map(|(_, _, k)| points.get(k).map(|p| Value::Point(*p)))
                 .collect())
         }
         K::PointGroups => group_points(&points_of(list)?, setting(lists, 1)?, stop),
