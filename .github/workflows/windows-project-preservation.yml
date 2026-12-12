@@ -1,0 +1,42 @@
+name: Windows project preservation
+on:
+  pull_request:
+    paths:
+      - 'packaging/windows/NODES.nsi'
+      - 'packaging/windows/NODES-candidate.nsi'
+      - 'scripts/windows_distribution.py'
+      - 'tests/windows_project_preservation/**'
+      - '.github/workflows/windows-project-preservation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  packaging-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Exact source and generator self-test
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 -m py_compile tests/windows_project_preservation/run.py
+          python3 scripts/windows_distribution.py --self-test
+  install-lifecycle:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [legacy, candidate]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Compile existing NSIS script and exercise preservation
+        run: python tests/windows_project_preservation/run.py ${{ matrix.installer }}
