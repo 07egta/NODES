@@ -65,30 +65,104 @@ pub fn set_channel(graph: &mut Graph, id: NodeId, channel: &str) -> Result<(), S
 
 const SENDER_EMPTY: &str = "送信名を入力してください。";
 
-/// Senders named `name` (exact match), in node order.
-fn senders<'a>(graph: &'a Graph, name: &str) -> Vec<&'a Node> {
-    graph
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::RemoteSend && n.script == name)
-        .collect()
+// Keep a count as well as the first sender: duplicates are errors, including
+// disabled and baked senders. A single-name scan remains useful to UI callers.
+#[derive(Clone, Copy, Default)]
+struct SenderMatch<'a> {
+    first: Option<&'a Node>,
+    count: usize,
+}
+
+impl<'a> SenderMatch<'a> {
+    fn add(&mut self, sender: &'a Node) {
+        if self.first.is_none() {
+            self.first = Some(sender);
+        }
+        self.count += 1;
+    }
+
+    fn unique(self, name: &str) -> Result<&'a Node, String> {
+        if name.trim().is_empty() {
+            return Err(SENDER_EMPTY.into());
+        }
+        match (self.count, self.first) {
+            (1, Some(sender)) => Ok(sender),
+            (0, _) => Err(format!("送信名「{name}」の無線送信ノードがありません。")),
+            (count, _) => Err(format!(
+                "送信名「{name}」の無線送信ノードが{count}個あります。送信名は1つだけにしてください。"
+            )),
+        }
+    }
+}
+
+fn scan_senders<'a>(graph: &'a Graph, name: &str) -> SenderMatch<'a> {
+    let mut found = SenderMatch::default();
+    for node in &graph.nodes {
+        if node.kind == NodeKind::RemoteSend && node.script == name {
+            found.add(node);
+        }
+    }
+    found
+}
+
+/// A read-only index for one graph snapshot. The borrow prevents stale results
+/// after channel, wire, baked-state, or disabled-state edits. Only sender
+/// references and counts are kept, never cloned nodes or cached output trees.
+pub(crate) struct RemoteIndex<'a> {
+    graph: &'a Graph,
+    senders: BTreeMap<&'a str, SenderMatch<'a>>,
+}
+
+impl<'a> RemoteIndex<'a> {
+    pub(crate) fn new(graph: &'a Graph) -> Self {
+        let mut senders: BTreeMap<&str, SenderMatch<'_>> = BTreeMap::new();
+        for node in &graph.nodes {
+            if node.kind == NodeKind::RemoteSend {
+                senders.entry(node.script.as_str()).or_default().add(node);
+            }
+        }
+        Self { graph, senders }
+    }
+
+    fn find(&self, name: &str) -> SenderMatch<'a> {
+        self.senders.get(name).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn sources(&self) -> BTreeMap<NodeId, NodeId> {
+        if self.senders.is_empty() {
+            return BTreeMap::new();
+        }
+        self.graph
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::RemoteReceive && node.baked.is_none())
+            .filter_map(|node| {
+                let name = node.script.as_str();
+                let found = self.find(name);
+                if name.trim().is_empty() || found.count != 1 {
+                    return None;
+                }
+                Some((node.id, published_source(found.first?)?))
+            })
+            .collect()
+    }
+
+    pub(crate) fn key_extra(&self, node: &Node) -> String {
+        key_extra_with(node, self.find(&node.script))
+    }
+
+    pub(crate) fn evaluate(
+        &self,
+        node: &Node,
+        outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    ) -> Result<Tree, String> {
+        evaluate_with(node, outputs, self.find(&node.script))
+    }
 }
 
 /// The one sender a receiver reads, or the reason there is none.
 pub fn sender_of<'a>(graph: &'a Graph, receiver: &Node) -> Result<&'a Node, String> {
-    let name = receiver.script.as_str();
-    if name.trim().is_empty() {
-        return Err(SENDER_EMPTY.into());
-    }
-    let found = senders(graph, name);
-    match found.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(format!("送信名「{name}」の無線送信ノードがありません。")),
-        _ => Err(format!(
-            "送信名「{name}」の無線送信ノードが{}個あります。送信名は1つだけにしてください。",
-            found.len()
-        )),
-    }
+    scan_senders(graph, &receiver.script).unique(&receiver.script)
 }
 
 /// A live sender publishes its input; a fixed sender publishes its own stored output.
@@ -103,15 +177,7 @@ fn published_source(sender: &Node) -> Option<NodeId> {
 /// Hidden dependency of each live receiver on the value's source.
 /// A fixed receiver has no live dependency; fixed senders are themselves sources.
 pub fn sources(graph: &Graph) -> BTreeMap<NodeId, NodeId> {
-    graph
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::RemoteReceive && n.baked.is_none())
-        .filter_map(|receiver| {
-            let sender = sender_of(graph, receiver).ok()?;
-            Some((receiver.id, published_source(sender)?))
-        })
-        .collect()
+    RemoteIndex::new(graph).sources()
 }
 
 /// Failed dependencies that the canvas should attribute to a live remote link.
@@ -162,12 +228,16 @@ pub fn failed_live_inputs(
 /// Cache-key text: the name, plus the wiring state that the node's own inputs do not show
 /// (sender count for a sender, sender disabled flag or error for a receiver).
 pub fn key_extra(graph: &Graph, node: &Node) -> String {
+    key_extra_with(node, scan_senders(graph, &node.script))
+}
+
+fn key_extra_with(node: &Node, found: SenderMatch<'_>) -> String {
     let state = match node.kind {
-        NodeKind::RemoteReceive => match sender_of(graph, node) {
+        NodeKind::RemoteReceive => match found.unique(&node.script) {
             Ok(sender) => format!("sender:{}", sender.off),
             Err(err) => err,
         },
-        _ => senders(graph, &node.script).len().to_string(),
+        _ => found.count.to_string(),
     };
     format!("{}\u{1}{state}", node.script)
 }
@@ -191,12 +261,20 @@ pub fn evaluate(
     node: &Node,
     outputs: &BTreeMap<NodeId, Result<Tree, String>>,
 ) -> Result<Tree, String> {
+    evaluate_with(node, outputs, scan_senders(graph, &node.script))
+}
+
+fn evaluate_with(
+    node: &Node,
+    outputs: &BTreeMap<NodeId, Result<Tree, String>>,
+    found: SenderMatch<'_>,
+) -> Result<Tree, String> {
     match node.kind {
         NodeKind::RemoteSend => {
             if node.script.trim().is_empty() {
                 return Err(SENDER_EMPTY.into());
             }
-            let count = senders(graph, &node.script).len();
+            let count = found.count;
             if count > 1 {
                 return Err(format!(
                     "送信名「{}」の無線送信ノードが{count}個あります。送信名は1つだけにしてください。",
@@ -210,7 +288,7 @@ pub fn evaluate(
             value_of(outputs, *source)
         }
         _ => {
-            let sender = sender_of(graph, node)?;
+            let sender = found.unique(&node.script)?;
             if sender.off {
                 return Ok(Tree::default());
             }
