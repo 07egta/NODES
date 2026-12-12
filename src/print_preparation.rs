@@ -106,8 +106,26 @@ impl ColorPlan {
         }
         if !self.enough_filaments {
             s.push_str("\n警告: フィラメント本数不足。自動設定しません。");
+        } else if let Ok(setting) = self.filament_colour_setting() {
+            s.push_str(&format!("\n3MF の色割り当て（filament_colour）: {setting}"));
         }
         s
+    }
+
+    /// Bambu filament preset fragment for this plan: one `#RRGGBB` per colour, in slot
+    /// order, so the 3MF colour list matches the M600 changes written from the same plan.
+    /// Refused unless every colour has a filament slot. No AMS mapping is implied.
+    pub fn filament_colour_setting(&self) -> Result<serde_json::Value, String> {
+        if !self.enough_filaments {
+            return Err(
+                "フィラメント本数が色数に足りないため、3MF の色割り当てを作りません。".into(),
+            );
+        }
+        if self.colors.is_empty() || self.colors.iter().any(|&c| c > 0xFF_FF_FF) {
+            return Err("色が不正です。".into());
+        }
+        let list: Vec<String> = self.colors.iter().map(|c| format!("#{c:06X}")).collect();
+        Ok(serde_json::json!({ "filament_colour": list }))
     }
 }
 pub fn color_plan(
@@ -571,6 +589,24 @@ mod tests {
         assert_eq!(p.changes, vec![25, 51]);
         assert!(!p.enough_filaments);
         assert!(!job.printer.can_emit_m600());
+        // Too few filaments: no 3MF colour list is produced, and the M600 plan is not applied.
+        assert!(p.filament_colour_setting().is_err());
+        assert!(!p.report().contains("3MF の色割り当て"));
+        // With one slot per colour, the 3MF colour list follows the plan's colour order.
+        let ready = color_plan(
+            &job,
+            &[5., 10.01],
+            &[0xFF0000, 0x00FF00, 0x0000FF],
+            3,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(ready.changes, p.changes);
+        assert_eq!(
+            ready.filament_colour_setting().unwrap(),
+            serde_json::json!({ "filament_colour": ["#FF0000", "#00FF00", "#0000FF"] })
+        );
+        assert!(ready.report().contains("#00FF00"));
         assert!(color_plan(&job, &[5., 5.01, 5.02], &[0, 1, 2, 3], 4, &|| false).is_err());
         assert!(color_plan(&job, &[5.], &[0, 1], 2, &|| true).is_err());
     }
