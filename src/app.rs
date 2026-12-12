@@ -3310,7 +3310,7 @@ impl NodesApp {
             }
         }
         if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
-            crate::script_ui::expression_editor(ui, &mut self.project.graph, id);
+            crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
             ui.label(theme::small(
