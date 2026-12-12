@@ -411,7 +411,6 @@ impl Graph {
 /// Checks fixed values on load: source nodes must exist, keys must be inputs of the node,
 /// every stored value must decode, and the total must stay within the limit.
 pub(crate) fn validate(graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {
-    let mut total = 0usize;
     for node in &graph.nodes {
         let Some(baked) = &node.baked else {
             continue;
@@ -425,6 +424,16 @@ pub(crate) fn validate(graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), S
                 return Err("固定ノードに不明な入力があります。".into());
             }
         }
+    }
+    validate_payloads(graph, cancel)
+}
+
+/// Validate stored values separately from their restoration links. A cluster
+/// created from a selection can retain frozen links to nodes outside that
+/// selection in older v1 projects; those links are not resolved here.
+pub(crate) fn validate_payloads(graph: &Graph, cancel: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut total = 0usize;
+    for baked in graph.nodes.iter().filter_map(|node| node.baked.as_ref()) {
         let bytes = stored_bytes(&baked.data);
         if bytes > MAX_BAKED_BYTES {
             return Err(size_error(bytes));
