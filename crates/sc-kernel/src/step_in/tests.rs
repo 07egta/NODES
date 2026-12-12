@@ -349,8 +349,11 @@ fn parallel_import_does_not_prepare_past_body_budget_with_duplicates_or_mapped_i
         assert_eq!(reader.oriented.len(), 2);
         assert!(!reader.oriented.contains_key(&2003) && !reader.unreadable.contains_key(&2003));
         assert!(!reader.used_items.contains(&3000));
-        assert_eq!(reader.warnings.len(), 1);
-        assert!(reader.warnings.keys().next().unwrap().contains("more than"));
+        // The malformed mapped item #3000 is reached before the budget fills, so it is reported
+        // (it is never planned or used); the solid after the last free slot is the one left out.
+        assert_eq!(reader.warnings.len(), 2, "{:?}", reader.warnings);
+        assert!(reader.warnings.keys().any(|w| w.contains("more than")));
+        assert!(reader.warnings.keys().any(|w| w.contains("#3000")));
     }
 }
 
@@ -2259,8 +2262,11 @@ fn extruded_ellipse_patch_crossing_profile_seam_stays_trimmed() {
             assert!(text.contains(&old));
             let text = text.replacen(&old, &surface, 1);
             let imported = step_import(&text).unwrap();
-            assert_eq!(imported.warnings, ["solid 'Strip': imported as an open body (the shell is not closed)"]);
+            // An explicit single OPEN_SHELL is an intentionally open sheet (#737): it is still
+            // open (no solid), but the old "imported as an open body" warning no longer applies.
             assert_eq!(imported.bodies.len(), 1);
+            assert!(imported.warnings.is_empty(), "radius={radius}, sense={sense}, outer={outer}: {:?}", imported.warnings);
+            assert!(!imported.bodies[0].closed);
             let body = &imported.bodies[0].body;
             assert_eq!(imported.bodies[0].file_faces, 1);
             let plan = body.display_plan(0.01).unwrap();
