@@ -1,0 +1,40 @@
+name: Local LLM HTTP fixture (mock only)
+
+on:
+  pull_request:
+    paths:
+      - scripts/local_llm_http_fixture.py
+      - docs/development/LOCAL_LLM_HTTP_FIXTURE.md
+      - .github/workflows/local-llm-http-fixture.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mock-only:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record and verify exact head
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Fixture SHA: $actual (mock only; provider and real model not tested)"
+          python --version
+      - name: Loopback fixture self-tests (not product provider)
+        run: python scripts/local_llm_http_fixture.py

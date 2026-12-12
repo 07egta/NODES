@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "reference_family": "GH1",
+  "evidence_status": "PUBLIC_SPEC_DERIVED_NOT_RUNTIME_CAPTURED",
+  "references": {
+    "weave": "https://grasshopperdocs.com/components/grasshoppersets/weave.html",
+    "stream_filter": "https://grasshopperdocs.com/components/grasshoppersets/streamFilter.html",
+    "sets_behavior": "https://www.applicraft.com/ghcp_sets/",
+    "unequal_weave_streams": "https://discourse.mcneel.com/t/stream-filter-is-not-working/215897"
+  },
+  "weave": {
+    "port_order": ["pattern", "a", "b"],
+    "cases": [
+      {
+        "id": "alternating-pattern-and-longer-b",
+        "pattern": [0, 1],
+        "a": [1, 2, 3],
+        "b": [10, 20, 30, 40],
+        "expected": [1, 10, 2, 20, 3, 30, 40]
+      },
+      {
+        "id": "repeated-weighted-pattern",
+        "pattern": [0, 0, 1],
+        "a": [1, 2, 3],
+        "b": [10, 20, 30, 40],
+        "expected": [1, 2, 10, 3, 20, 30, 40]
+      },
+      {
+        "id": "longer-a-after-b-is-depleted",
+        "pattern": [0, 1],
+        "a": [1, 2, 3, 4],
+        "b": [10],
+        "expected": [1, 10, 2, 3, 4]
+      },
+      {
+        "id": "empty-a-is-skipped",
+        "pattern": [0, 1],
+        "a": [],
+        "b": [10, 20],
+        "expected": [10, 20]
+      },
+      {
+        "id": "empty-b-is-skipped",
+        "pattern": [0, 1],
+        "a": [1, 2],
+        "b": [],
+        "expected": [1, 2]
+      },
+      {
+        "id": "pattern-can-start-with-b",
+        "pattern": [1, 0],
+        "a": [1, 2],
+        "b": [10, 20],
+        "expected": [10, 1, 20, 2]
+      },
+      {
+        "id": "pattern-only-selects-a",
+        "pattern": [0],
+        "a": [1, 2],
+        "b": [10, 20],
+        "expected": [1, 2]
+      }
+    ],
+    "invalid_cases": [
+      {
+        "id": "empty-pattern",
+        "pattern": [],
+        "a": [1],
+        "b": [10],
+        "error_contains": "パターンが空"
+      },
+      {
+        "id": "out-of-range-stream-index",
+        "pattern": [0, 2],
+        "a": [1],
+        "b": [10],
+        "error_contains": "0（A）か 1（B）"
+      },
+      {
+        "id": "fractional-stream-index",
+        "pattern": [0, 0.5],
+        "a": [1],
+        "b": [10],
+        "error_contains": "0（A）か 1（B）"
+      }
+    ],
+    "missing_required_wire": {
+      "id": "missing-stream-b",
+      "missing": "b",
+      "error_contains": "リスト B"
+    }
+  },
+  "trees": {
+    "a": {
+      "branches": [
+        {"path": [2, 4], "values": [1, 2]},
+        {"path": [9], "values": []}
+      ]
+    },
+    "b": {
+      "branches": [
+        {"path": [5], "values": [10]}
+      ]
+    }
+  },
+  "stream_filter": {
+    "port_order": ["gate", "a", "b"],
+    "cases": [
+      {"id": "gate-0-selects-whole-a", "gate": 0, "expected_tree": "a"},
+      {"id": "gate-1-selects-whole-b", "gate": 1, "expected_tree": "b"}
+    ],
+    "invalid_gates": [-1, 0.5, 2],
+    "missing_selected_wire": {
+      "id": "gate-1-missing-b",
+      "gate": 1,
+      "connected": ["a"],
+      "error_contains": "データ B"
+    }
+  },
+  "stream_gate": {
+    "port_order": ["gate", "data", "output"],
+    "data_tree": "a",
+    "cases": [
+      {
+        "id": "matching-index-passes-whole-tree",
+        "gate": 2,
+        "output": 2,
+        "expected_tree": "a"
+      },
+      {
+        "id": "nonmatching-index-returns-empty-tree",
+        "gate": 2,
+        "output": 1,
+        "expected_tree": "empty"
+      }
+    ],
+    "invalid_indices": [-1, 0.5, 1001],
+    "missing_data_wire": {
+      "id": "missing-data",
+      "gate": 2,
+      "output": 2,
+      "error_contains": "データ"
+    }
+  },
+  "limits": {
+    "weave_stream_count": 2,
+    "filter_stream_count": 2,
+    "stream_gate_outputs": "One output per NODES node; the output index is an input.",
+    "unselected_missing_stream_filter_arm": "Owned by open PR #562; intentionally not asserted here.",
+    "gh2_weave_stop_rule": "Not tested; GH2 has a distinct rule input."
+  }
+}

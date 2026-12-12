@@ -6,6 +6,7 @@
 //! than the model limits. Nothing here panics on hostile meshes.
 #![allow(clippy::needless_range_loop)]
 pub(crate) mod manifold_boolean;
+pub mod normal_sampling;
 
 use crate::engine::cancelled;
 use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
