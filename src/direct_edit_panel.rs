@@ -221,9 +221,7 @@ impl NumericTransformPanel {
                 if self.uniform {
                     ui.horizontal(|ui| {
                         ui.label("倍率");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.factors[0]).desired_width(90.),
-                        );
+                        ui.add(egui::TextEdit::singleline(&mut self.factors[0]).desired_width(90.));
                     });
                 } else {
                     vector_fields(ui, "軸別倍率", &mut self.factors);
@@ -304,14 +302,18 @@ mod tests {
         let mut rotate = NumericTransformPanel::begin(STAMP, 2, TransformMode::Rotate).unwrap();
         rotate.pivot = fields([1., 1., 0.]);
         rotate.angle = "90".into();
-        let preview = request(&mut rotate).prepare(STAMP, &source, &never).unwrap();
+        let preview = request(&mut rotate)
+            .prepare(STAMP, &source, &never)
+            .unwrap();
         assert_points(preview.result(), &[[1., 2., 0.], [-1., 1., 0.]]);
         let rotated = preview.accept(STAMP, &never).unwrap().after;
         let mut scale = NumericTransformPanel::begin(STAMP, 2, TransformMode::Scale).unwrap();
         scale.pivot = fields([1., 1., 0.]);
         scale.uniform = false;
         scale.factors = fields([2., 0.5, 3.]);
-        let preview = request(&mut scale).prepare(STAMP, &rotated, &never).unwrap();
+        let preview = request(&mut scale)
+            .prepare(STAMP, &rotated, &never)
+            .unwrap();
         assert_points(preview.result(), &[[1., 1.5, 0.], [-3., 1., 0.]]);
     }
 
@@ -324,7 +326,9 @@ mod tests {
         let preview = request(&mut panel).prepare(STAMP, &source, &never).unwrap();
         assert_points(preview.result(), &[[1.5, -1., 2.]]);
         let mut identity = NumericTransformPanel::begin(STAMP, 1, TransformMode::Scale).unwrap();
-        let preview = request(&mut identity).prepare(STAMP, &source, &never).unwrap();
+        let preview = request(&mut identity)
+            .prepare(STAMP, &source, &never)
+            .unwrap();
         assert_points(preview.result(), &[[3., -2., 4.]]);
     }
 
@@ -365,16 +369,35 @@ mod tests {
         assert!(matches!(cancelled.cancel(), PanelAction::Cancelled));
         assert!(matches!(cancelled.confirm(STAMP, 2), PanelAction::Idle));
         let mut stale = NumericTransformPanel::begin(STAMP, 2, TransformMode::Move).unwrap();
-        assert!(matches!(stale.confirm(changed, 2), PanelAction::Invalidated));
+        assert!(matches!(
+            stale.confirm(changed, 2),
+            PanelAction::Invalidated
+        ));
         let mut pending = NumericTransformPanel::begin(STAMP, 2, TransformMode::Move).unwrap();
-        assert!(request(&mut pending).prepare(changed, &source, &never).is_err());
+        assert!(
+            request(&mut pending)
+                .prepare(changed, &source, &never)
+                .is_err()
+        );
         let mut wrong_count = NumericTransformPanel::begin(STAMP, 2, TransformMode::Move).unwrap();
-        assert!(request(&mut wrong_count).prepare(STAMP, &source[..1], &never).is_err());
+        assert!(
+            request(&mut wrong_count)
+                .prepare(STAMP, &source[..1], &never)
+                .is_err()
+        );
         let mut failed = NumericTransformPanel::begin(STAMP, 2, TransformMode::Move).unwrap();
-        assert!(request(&mut failed).prepare(STAMP, &source, &never).is_err());
+        assert!(
+            request(&mut failed)
+                .prepare(STAMP, &source, &never)
+                .is_err()
+        );
         assert_eq!(source, [Value::Point([1., 2., 3.]), Value::Number(2.)]);
         let mut stopped = NumericTransformPanel::begin(STAMP, 1, TransformMode::Move).unwrap();
-        assert!(request(&mut stopped).prepare(STAMP, &source[..1], &|| true).is_err());
+        assert!(
+            request(&mut stopped)
+                .prepare(STAMP, &source[..1], &|| true)
+                .is_err()
+        );
         let mut accepted = NumericTransformPanel::begin(STAMP, 1, TransformMode::Move).unwrap();
         let preview = request(&mut accepted)
             .prepare(STAMP, &source[..1], &never)
@@ -421,7 +444,11 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let _ = frame(ctx, panel, vec![egui::Event::PointerMoved(pos), event(true)]);
+        let _ = frame(
+            ctx,
+            panel,
+            vec![egui::Event::PointerMoved(pos), event(true)],
+        );
         frame(ctx, panel, vec![event(false)]).0
     }
 
@@ -444,7 +471,10 @@ mod tests {
             .prepare(STAMP, &[Value::Point([1., 2., 3.])], &never)
             .unwrap();
         assert_points(preview.result(), &[[3., 2., 3.]]);
-        assert!(matches!(frame(&ctx, &mut panel, vec![]).0, PanelAction::Idle));
+        assert!(matches!(
+            frame(&ctx, &mut panel, vec![]).0,
+            PanelAction::Idle
+        ));
 
         let ctx = egui::Context::default();
         let mut panel = NumericTransformPanel::begin(STAMP, 1, TransformMode::Rotate).unwrap();
@@ -453,6 +483,9 @@ mod tests {
             click(&ctx, &mut panel, buttons[1].center()),
             PanelAction::Cancelled
         ));
-        assert!(matches!(frame(&ctx, &mut panel, vec![]).0, PanelAction::Idle));
+        assert!(matches!(
+            frame(&ctx, &mut panel, vec![]).0,
+            PanelAction::Idle
+        ));
     }
 }
