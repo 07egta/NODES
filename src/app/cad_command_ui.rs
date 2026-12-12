@@ -450,10 +450,7 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(
-                            self.job.is_none(),
-                            egui::Button::new("プレビュー (Enter)"),
-                        )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -555,7 +552,11 @@ impl CommandUi {
         } else if composing
             && matches!(
                 modal.inner,
-                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+                Action::Start(_)
+                    | Action::Repeat
+                    | Action::Submit(_)
+                    | Action::Preview
+                    | Action::Confirm
             )
         {
             Action::None
@@ -770,16 +771,8 @@ mod tests {
             }
         );
         assert_eq!(modal.active_history_label().unwrap(), waiting);
-        dispatch_nonterminal(
-            &mut modal,
-            &mut graph,
-            Action::Submit(Arg::Point([0.; 3])),
-        );
-        dispatch_nonterminal(
-            &mut modal,
-            &mut graph,
-            Action::Submit(Arg::Point([0.; 3])),
-        );
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
         assert_eq!(modal.outcomes.len(), 2);
         assert_eq!(modal.runner.args().len(), 1);
         assert_eq!(graph, before);
@@ -796,21 +789,11 @@ mod tests {
                 .contains("プレビュー待ち")
         );
         let request = modal.runner.request_preview(&graph, 1, None).unwrap();
-        assert!(
-            modal
-                .active_history_label()
-                .unwrap()
-                .contains("計算中")
-        );
+        assert!(modal.active_history_label().unwrap().contains("計算中"));
         assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
         modal.preview = Some(Arc::new(Vec::new()));
         modal.preview_presented = true;
-        assert!(
-            modal
-                .active_history_label()
-                .unwrap()
-                .contains("確定待ち")
-        );
+        assert!(modal.active_history_label().unwrap().contains("確定待ち"));
         assert!(matches!(
             dispatch(&mut modal, &mut graph, Action::Confirm),
             Some(Ok(_))
@@ -825,12 +808,7 @@ mod tests {
         assert_eq!(modal.runner.history().len(), 1);
 
         dispatch_nonterminal(&mut modal, &mut graph, Action::Repeat);
-        assert!(
-            modal
-                .active_history_label()
-                .unwrap()
-                .contains("入力待ち")
-        );
+        assert!(modal.active_history_label().unwrap().contains("入力待ち"));
         let committed = graph.clone();
         assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
         assert_eq!(
@@ -852,11 +830,7 @@ mod tests {
         let mut graph = Graph::default();
         modal.open();
         dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
-        dispatch_nonterminal(
-            &mut modal,
-            &mut graph,
-            Action::Submit(Arg::Point([0.; 3])),
-        );
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
         dispatch_nonterminal(
             &mut modal,
             &mut graph,
@@ -879,12 +853,7 @@ mod tests {
             assert_eq!(modal.outcomes[0].outcome, HistoryOutcome::Failure);
             assert_eq!(modal.outcomes[0].phase, "プレビュー");
         }
-        assert!(
-            modal
-                .active_history_label()
-                .unwrap()
-                .contains("入力待ち")
-        );
+        assert!(modal.active_history_label().unwrap().contains("入力待ち"));
         assert!(graph.nodes.is_empty());
         assert!(modal.runner.history().is_empty());
     }
@@ -953,11 +922,7 @@ mod tests {
         dispatch_nonterminal(&mut modal, &mut graph, Action::Confirm);
         assert_eq!(modal.outcomes[1].outcome, HistoryOutcome::Failure);
         assert_eq!(modal.outcomes[1].phase, "確定");
-        dispatch_nonterminal(
-            &mut modal,
-            &mut graph,
-            Action::Submit(Arg::Point([0.; 3])),
-        );
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
         dispatch_nonterminal(
             &mut modal,
             &mut graph,
