@@ -1067,6 +1067,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Bridge-span speed and fan override for G-code, appended.
+    GcodeBridge,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1959,7 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::GcodeBridge,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

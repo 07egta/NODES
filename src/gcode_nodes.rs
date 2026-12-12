@@ -47,6 +47,7 @@ pub const KINDS: &[K] = &[
     K::GcodeSafety,
     K::GcodeColorChange,
     K::GcodeColorGradient,
+    K::GcodeBridge,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -209,6 +210,17 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("travel", "移動 (mm/s)", 150., 5., 1000., 1.),
                 n("first", "1層目 (mm/s)", 20., 1., 500., 1.),
                 i("first_layers", "1層目扱いの層数", 1., 0., 50.)
+            ]
+        ),
+        K::GcodeBridge => spec!(
+            "ブリッジ区間",
+            "両端が支えられた水平の区間（ブリッジ）だけ、速度とファンを変えます。速度 0・ファン -1 のときは変えません。",
+            "bridge overhang speed fan ブリッジ 橋渡し 速度 ファン gcode",
+            Gcode,
+            [
+                JOB,
+                n("speed", "速度 (mm/s、0=そのまま)", 0., 0., 500., 1.),
+                n("fan", "ファン (%、-1=そのまま)", -1., -1., 100., 1.)
             ]
         ),
         K::GcodeTemp => spec!(
@@ -580,6 +592,12 @@ fn apply(
             job.profile.speed_travel = s(3)?;
             job.profile.speed_first = s(4)?;
             job.profile.first_layers = index_of(inputs, 5)?.clamp(0, 50) as u32;
+        }
+        K::GcodeBridge => {
+            let speed = s(1)?;
+            let fan = s(2)?;
+            job.profile.bridge_speed = (speed > 0.0).then_some(speed);
+            job.profile.bridge_fan_pct = (fan >= 0.0).then_some(fan);
         }
         K::GcodeTemp => {
             job.profile.nozzle_c = s(1)?;
