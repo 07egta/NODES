@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "name": "楕円スペーサー（卓上小物用）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "number",
+        "name": "幅 X (mm)",
+        "position": [
+          20,
+          30
+        ],
+        "params": {
+          "value": 40
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "number",
+        "name": "奥行 Y (mm)",
+        "position": [
+          20,
+          240
+        ],
+        "params": {
+          "value": 24
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "number",
+        "name": "厚さ Z (mm)",
+        "position": [
+          20,
+          450
+        ],
+        "params": {
+          "value": 5
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "cylinder",
+        "name": "直径1の基準円柱",
+        "position": [
+          280,
+          380
+        ],
+        "params": {
+          "radius": 0.5,
+          "height": 5,
+          "segments": 64
+        },
+        "inputs": {
+          "height": 2
+        },
+        "preview": false
+      },
+      {
+        "id": 4,
+        "kind": "scale_xyz",
+        "name": "幅・奥行を実寸に変換",
+        "position": [
+          540,
+          110
+        ],
+        "params": {
+          "sx": 40,
+          "sy": 24,
+          "sz": 1
+        },
+        "inputs": {
+          "geometry": 3,
+          "sx": 0,
+          "sy": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 5,
+        "kind": "output",
+        "name": "STL出力対象",
+        "position": [
+          800,
+          110
+        ],
+        "params": {},
+        "inputs": {
+          "geometry": 4
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 6
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
