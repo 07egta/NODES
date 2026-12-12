@@ -333,8 +333,15 @@ fn weld_tessellation(raw: &solidcraft_geom::Mesh, size: f64, stop: Stop) -> R<Me
 }
 
 /// Merge points closer than `eps` (grid hashing with neighbour lookup). Returns the merged
-/// points and the new index of every input point.
+/// points and the new index of every input point. The distance test is inclusive.
+/// Invalid (negative or non-finite) tolerances leave the points unmerged.
 pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
+    if !eps.is_finite() || eps < 0.0 {
+        return (
+            points.to_vec(),
+            (0..points.len()).map(|i| i as u32).collect(),
+        );
+    }
     let cell = eps.max(f64::MIN_POSITIVE) * 4.;
     let key = |p: [f64; 3]| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::with_capacity(points.len());
@@ -346,9 +353,21 @@ pub fn weld(points: &[[f64; 3]], eps: f64) -> (Vec<[f64; 3]>, Vec<u32>) {
         'search: for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    if let Some(list) = grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]) {
+                    // Float-to-integer conversion saturates for extreme cell indices.
+                    // Skip nonexistent neighbours instead of overflowing the index.
+                    let (Some(x), Some(y), Some(z)) = (
+                        k[0].checked_add(dx),
+                        k[1].checked_add(dy),
+                        k[2].checked_add(dz),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(list) = grid.get(&[x, y, z]) {
                         for &i in list {
-                            if out.get(i as usize).is_some_and(|q| dist(*q, p) <= eps) {
+                            if out
+                                .get(i as usize)
+                                .is_some_and(|q| v3(*q).dist(v3(p)) <= eps)
+                            {
                                 found = Some(i);
                                 break 'search;
                             }
@@ -472,9 +491,9 @@ pub fn curve_pieces(c: &Curve, stop: Stop) -> R<(Vec<Piece>, bool)> {
             Some(n) if n.degree() <= solidcraft_geom::bspline::MAX_SPLINE_DEGREE => {
                 nurbs_pieces(n, g.domain(), stop)?
             }
-            _ => polyline_pieces(&g.preview(512, stop)?, g.closed()?),
+            _ => polyline_pieces(&g.preview(512, stop)?, g.closed()?)?,
         },
-        None => polyline_pieces(&c.points, c.closed),
+        None => polyline_pieces(&c.points, c.closed)?,
     };
     if pieces.is_empty() {
         return Err("曲線に長さがありません。点が重なっていないか確認してください。".into());
@@ -505,7 +524,12 @@ pub fn curve_pieces(c: &Curve, stop: Stop) -> R<(Vec<Piece>, bool)> {
     Ok((pieces, closed))
 }
 
-fn polyline_pieces(points: &[P3], closed: bool) -> Vec<Piece> {
+fn polyline_pieces(points: &[P3], closed: bool) -> R<Vec<Piece>> {
+    // Validate the source before removing short edges. A NaN distance would
+    // otherwise silently discard both adjacent edges, hiding malformed input.
+    if points.iter().any(|&p| !finite(p)) {
+        return Err("曲線に無効な座標があります。".into());
+    }
     let mut out = Vec::new();
     let n = points.len();
     let count = if closed { n } else { n.saturating_sub(1) };
@@ -517,7 +541,7 @@ fn polyline_pieces(points: &[P3], closed: bool) -> Vec<Piece> {
             out.push(Piece::line(a, b));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Exact Bézier decomposition of a NURBS curve over `interval` (reversed when it runs backwards),
@@ -627,6 +651,11 @@ pub fn sample_curve(c: &Curve, per_piece: usize, stop: Stop) -> R<Vec<P3>> {
 pub fn fit_plane(points: &[P3], hint: Option<P3>) -> R<Plane> {
     if points.len() < 3 {
         return Err("平面を決めるには 3 点以上が必要です。".into());
+    }
+    if points.iter().flatten().any(|v| !v.is_finite())
+        || hint.is_some_and(|h| h.iter().any(|v| !v.is_finite()))
+    {
+        return Err("平面の点または方向に無効な数値があります。".into());
     }
     let c = scale(
         points.iter().fold([0.; 3], |s, p| add(s, *p)),
