@@ -127,9 +127,7 @@ fn rows_for(plan: &Prepared) -> Vec<ReviewRow> {
     for node in plan.removed_nodes() {
         append_details(&mut rows, node, false);
     }
-    rows.sort_by(|a, b| {
-        (a.category, a.node_id, &a.field).cmp(&(b.category, b.node_id, &b.field))
-    });
+    rows.sort_by(|a, b| (a.category, a.node_id, &a.field).cmp(&(b.category, b.node_id, &b.field)));
     rows
 }
 
@@ -206,38 +204,40 @@ impl Review {
         if self.rows.is_empty() {
             ui.label("表示対象の差分はありません。");
         }
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for category in [
-                Category::NodeAdded,
-                Category::NodeRemoved,
-                Category::Wire,
-                Category::Parameter,
-                Category::Other,
-            ] {
-                if self.rows.iter().any(|row| row.category == category) {
-                    ui.strong(category.label());
-                    for row in self.rows.iter().filter(|row| row.category == category) {
-                        let target = row
-                            .node_id
-                            .map_or_else(|| "グラフ".into(), |id| format!("#{id}"));
-                        ui.label(format!(
-                            "{target} {}: {} → {}",
-                            row.field,
-                            display(row.before.as_ref()),
-                            display(row.after.as_ref())
-                        ));
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for category in [
+                    Category::NodeAdded,
+                    Category::NodeRemoved,
+                    Category::Wire,
+                    Category::Parameter,
+                    Category::Other,
+                ] {
+                    if self.rows.iter().any(|row| row.category == category) {
+                        ui.strong(category.label());
+                        for row in self.rows.iter().filter(|row| row.category == category) {
+                            let target = row
+                                .node_id
+                                .map_or_else(|| "グラフ".into(), |id| format!("#{id}"));
+                            ui.label(format!(
+                                "{target} {}: {} → {}",
+                                row.field,
+                                display(row.before.as_ref()),
+                                display(row.after.as_ref())
+                            ));
+                        }
                     }
                 }
-            }
-            ui.label(format!(
-                "影響範囲（変更前）: {}",
-                node_list(self.affected_before())
-            ));
-            ui.label(format!(
-                "影響範囲（変更後）: {}",
-                node_list(self.affected_after())
-            ));
-        });
+                ui.label(format!(
+                    "影響範囲（変更前）: {}",
+                    node_list(self.affected_before())
+                ));
+                ui.label(format!(
+                    "影響範囲（変更後）: {}",
+                    node_list(self.affected_after())
+                ));
+            });
         ui.horizontal(|ui| {
             let reject = ui.button("適用しない").clicked();
             let apply = ui

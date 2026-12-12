@@ -65,7 +65,11 @@ fn mixed_preview_discloses_all_lifecycle_edges_and_literal_values() {
         assert_eq!(entry.after, new.map(|id| json!(id)));
     }
     assert_eq!(
-        review.rows().iter().filter(|r| r.category == Category::Wire).count(),
+        review
+            .rows()
+            .iter()
+            .filter(|r| r.category == Category::Wire)
+            .count(),
         6
     );
     let entry = row(&review, Category::Parameter, 1, "params.value");
@@ -96,7 +100,10 @@ fn mixed_preview_discloses_all_lifecycle_edges_and_literal_values() {
     assert_eq!(graph.node(7).unwrap().inputs["a"], 6);
     assert_eq!(graph.node(7).unwrap().inputs["b"], 0);
     let evaluation = graph_api::evaluate(graph, &|| false).unwrap();
-    assert_eq!(evaluation.outputs[&2], Ok(Tree::single(Value::Number(12.0))));
+    assert_eq!(
+        evaluation.outputs[&2],
+        Ok(Tree::single(Value::Number(12.0)))
+    );
     assert_eq!(evaluation.outputs[&7], Ok(Tree::single(Value::Number(9.0))));
     assert!(session.host_undo().unwrap());
     assert_eq!(snapshot(&session), before);

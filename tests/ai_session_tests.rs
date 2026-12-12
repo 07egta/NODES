@@ -415,8 +415,7 @@ fn cascading_group_removal_is_reviewed_and_undo_restores_membership() {
     assert_eq!(bytes(&doc), original);
 
     let approval = doc.approve(&grant, &plan).unwrap();
-    doc.commit(&grant, plan, Some(approval), &|| false)
-        .unwrap();
+    doc.commit(&grant, plan, Some(approval), &|| false).unwrap();
     let edited = bytes(&doc);
     assert_eq!(doc.host_project().graph.groups[0].name, "mixed");
     assert!(doc.host_undo().unwrap());
