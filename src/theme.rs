@@ -330,6 +330,12 @@ fn apply_motion_preference(ctx: &egui::Context, style: &mut egui::Style) {
     style.animation_time = if reduce_motion(ctx) { 0.0 } else { 0.12 };
 }
 
+/// Duration in seconds for a small UI transition; zero when "動きを減らす" is on,
+/// so the value jumps to its target on the next frame.
+pub fn motion_secs(ctx: &egui::Context, secs: f32) -> f32 {
+    if reduce_motion(ctx) { 0.0 } else { secs }
+}
+
 /// Re-applies colours and spacing for the current mode. Called again when the toggle changes.
 pub fn apply_style(ctx: &egui::Context) {
     if is_melt() {
@@ -792,6 +798,17 @@ mod tests {
         set_reduce_motion(&ctx, false);
         assert_eq!(ctx.style().animation_time, 0.12);
         set_mode(Mode::Melt);
+    }
+
+    #[test]
+    fn motion_secs_is_zero_only_while_reduce_motion_is_on() {
+        let ctx = egui::Context::default();
+        assert_eq!(motion_secs(&ctx, 0.10), 0.10);
+        set_reduce_motion(&ctx, true);
+        assert_eq!(motion_secs(&ctx, 0.10), 0.0);
+        assert_eq!(motion_secs(&ctx, 0.12), 0.0);
+        set_reduce_motion(&ctx, false);
+        assert_eq!(motion_secs(&ctx, 0.12), 0.12);
     }
 
     #[test]
