@@ -2568,3 +2568,124 @@ fn old_plane_part_selectors_load_and_keep_their_point_outputs() {
         }
     }
 }
+
+mod read_boundary_regressions {
+    use super::*;
+
+    // Literal v1 fixture: optional fields intentionally omitted. Do not use
+    // the current serializer as the compatibility oracle.
+    const LEGACY: &str = r#"{"schema_version":1,"name":"旧作","graph":{"nodes":[{"id":0,"kind":"number","name":"数値","position":[0,0],"params":{"value":-0.0},"inputs":{},"preview":false}],"next_id":1}}"#;
+
+    #[test]
+    fn legacy_read_boundary_keeps_defaults_and_parameter_bits() {
+        let project = decode_project(LEGACY.as_bytes()).unwrap();
+        assert_eq!(project.name, "旧作");
+        assert_eq!(project.pan, [0., 0.]);
+        assert_eq!(project.zoom, 1.);
+        assert!(project.controls.is_empty());
+        assert_eq!(
+            project.graph.nodes[0].params["value"].to_bits(),
+            (-0.0_f64).to_bits()
+        );
+    }
+
+    #[test]
+    fn malformed_project_boundaries_are_errors() {
+        let invalid = [
+            LEGACY.replace("\"schema_version\":1,", ""),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967295"),
+            LEGACY.replace("\"schema_version\":1", "\"schema_version\":4294967296"),
+            LEGACY.replace("\"next_id\":1", "\"next_id\":-1"),
+            LEGACY.replace("\"id\":0", "\"id\":18446744073709551616"),
+            LEGACY.replace("[0,0]", "[0,0,0]"),
+            LEGACY.replace("[0,0]", "[0]"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":1e999"),
+            LEGACY.replace("\"value\":-0.0", "\"value\":0,\"value\":1"),
+            LEGACY.replace("\"preview\":false", "\"preview\":null"),
+            LEGACY.replace("\"kind\":\"number\"", "\"kind\":\"unknown_kind\""),
+            format!("{LEGACY} trailing"),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            assert!(decode_project(text.as_bytes()).is_err(), "case {index}");
+        }
+        assert!(
+            decode_project(
+                LEGACY
+                    .replace("\"schema_version\":1", "\"schema_version\":42")
+                    .as_bytes()
+            )
+            .unwrap_err()
+            .contains("v42")
+        );
+        assert!(decode_project(&[0xff, 0xfe]).is_err());
+        assert!(decode_project(&vec![b' '; MAX_PROJECT_BYTES + 1]).is_err());
+        let mut at_limit = LEGACY.as_bytes().to_vec();
+        at_limit.resize(MAX_PROJECT_BYTES, b' ');
+        assert!(decode_project(&at_limit).is_ok());
+        at_limit.push(b' ');
+        assert!(decode_project(&at_limit).is_err());
+    }
+
+    // A second literal seed exercises the nested fixed-value reader as well.
+    const FIXED: &str = r#"{"schema_version":1,"name":"fixed","graph":{"nodes":[{"id":0,"kind":"number","name":"number","position":[0,0],"params":{"value":1.0},"inputs":{},"preview":false,"baked":{"data":{"branches":[{"path":[0],"items":[{"type":"number","value":2.0}]}]}}}],"next_id":1}}"#;
+
+    #[test]
+    fn corrupt_fixed_values_are_rejected_without_rewriting_source() {
+        let temp = TempDir::new();
+        let path = temp.file("corrupt.morph");
+        assert!(decode_project(FIXED.as_bytes()).is_ok());
+        let invalid = [
+            FIXED.replace("\"value\":2.0", "\"value\":null"),
+            FIXED.replace("\"value\":2.0", "\"unexpected\":2.0"),
+            FIXED.replace("[0]", "[-1]"),
+            FIXED.replace("[0]", "[4294967296]"),
+            FIXED.replace(
+                "{\"type\":\"number\",\"value\":2.0}",
+                "{\"type\":\"mesh\",\"vertices\":[[0,0,0]],\"triangles\":[[0,1,4294967295]]}",
+            ),
+        ];
+        for (index, text) in invalid.iter().enumerate() {
+            fs::write(&path, text).unwrap();
+            assert!(persistence::load(&path).is_err(), "case {index}");
+            assert_eq!(fs::read(&path).unwrap(), text.as_bytes());
+        }
+    }
+
+    // Reproducible byte mutation fuzz smoke test, with no additional runtime or
+    // Cargo dependency. Any panic fails the normal all-targets CI gate.
+    #[test]
+    fn deterministic_project_read_mutation_fuzz() {
+        for fixture in [LEGACY, FIXED] {
+            fuzz_seed(fixture.as_bytes());
+        }
+    }
+
+    fn fuzz_seed(seed: &[u8]) {
+        for end in 0..seed.len() {
+            assert!(decode_project(&seed[..end]).is_err(), "prefix {end}");
+        }
+
+        let mut state = 0x4e4f_4445_u32;
+        for case in 0..2048 {
+            let mut bytes = seed.to_vec();
+            for _ in 0..=case % 4 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let index = state as usize % bytes.len();
+                match state % 3 {
+                    0 => bytes[index] = (state >> 8) as u8,
+                    1 => {
+                        bytes.remove(index);
+                    }
+                    _ => bytes.insert(index, (state >> 8) as u8),
+                }
+            }
+            if let Ok(project) = decode_project(&bytes) {
+                project.validate().unwrap();
+                let encoded = serde_json::to_vec(&project).unwrap();
+                assert_eq!(decode_project(&encoded).unwrap(), project, "case {case}");
+            }
+        }
+    }
+}
