@@ -61,6 +61,7 @@ pub mod mesh_gpu;
 pub mod mesh_tools;
 pub mod mesh_topology_queries;
 pub mod model;
+pub mod morph_inspection;
 pub mod multi_port;
 pub mod multiscale;
 pub mod ngk;
