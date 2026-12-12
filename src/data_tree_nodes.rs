@@ -238,7 +238,7 @@ node!(
 node!(
     MEMBER,
     "要素の出現位置",
-    "完全一致する全番号を返します。",
+    "値が完全一致する全番号を検索します。見つからない場合は番号を返しません。Grasshopper の Item Index のような参照同一性の検索ではなく、出現数の出力もありません。",
     "member index item index 検索",
     &[LIST, g("member", "探すデータ", DataType::Any)],
     DataType::Number
