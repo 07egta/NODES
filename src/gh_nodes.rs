@@ -68,7 +68,7 @@ static CULL_PATTERN: NodeSpec = NodeSpec {
 static SHIFT_LIST: NodeSpec = NodeSpec {
     label: "シフト",
     category: "データ",
-    description: "正の数で先頭側、負の数で末尾側へずらします。「折り返す」が 1 ならはみ出した要素を反対側へ回し、0 なら取り除きます。",
+    description: "要素の位置を指定した数だけ前へずらします。「折り返す」が 1 ならはみ出した要素を反対側へ回し、0 なら取り除きます。",
     keywords: "shift list offset rotate ずらす シフト 回す 隣",
     inputs: &[
         LIST,
@@ -344,16 +344,6 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .ok_or("設定の値がありません。")?
         .number()
 }
-// Reject integers outside the contiguous exact f64 range before casting.
-// In particular, a saturating cast must not silently select a different item.
-fn list_integer(value: f64) -> Result<i64, String> {
-    const MAX_EXACT: f64 = 9_007_199_254_740_992.;
-    if value.fract() != 0. || !(-MAX_EXACT..=MAX_EXACT).contains(&value) {
-        return Err("リストの番号と個数は範囲内の整数にしてください。".into());
-    }
-    Ok(value as i64)
-}
-
 fn numbers(list: &[Value]) -> Result<Vec<f64>, String> {
     list.iter().map(Value::number).collect()
 }
