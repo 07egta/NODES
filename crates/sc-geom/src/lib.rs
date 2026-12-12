@@ -19,6 +19,8 @@ pub mod cell;
 mod chain;
 pub mod compare;
 pub mod curved_trim_mass;
+pub mod drawing_layout;
+pub mod drafting_style;
 pub mod drawing_sheet;
 pub mod drawing_view;
 pub mod env;
