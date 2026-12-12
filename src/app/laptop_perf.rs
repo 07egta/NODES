@@ -185,7 +185,12 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    fn limits(&mut self, settings: Settings, available: Option<u64>, cores: usize) -> (usize, usize) {
+    fn limits(
+        &mut self,
+        settings: Settings,
+        available: Option<u64>,
+        cores: usize,
+    ) -> (usize, usize) {
         // A missing reading cannot clear an already observed pressure state.
         if let Some(available) = available {
             if available < ENTER {
@@ -380,7 +385,11 @@ impl Panel {
                     ui.label(format!(
                         "計算前の空き物理メモリ: {} / 圧迫制限: {}",
                         available,
-                        if report.pressure_latched { "有効" } else { "無効" }
+                        if report.pressure_latched {
+                            "有効"
+                        } else {
+                            "無効"
+                        }
                     ));
                     if let Some(ms) = report.evaluation_wall_ms {
                         ui.label(format!("評価 wall: {ms:.3} ms"));
