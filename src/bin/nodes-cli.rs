@@ -298,6 +298,7 @@ fn value_kind(value: &Value) -> &'static str {
         Value::Brep(_) => "brep",
         Value::Cage(_) => "cage",
         Value::Gcode(_) => "gcode",
+        Value::Plane(_) => "plane",
     }
 }
 
@@ -323,6 +324,9 @@ fn preview(value: &Value) -> Json {
         }),
         Value::Gcode(job) => json!({
             "kind": "gcode", "path_count": job.paths.len(), "layers": job.layer_count()
+        }),
+        Value::Plane(p) => json!({
+            "kind": "plane", "origin": p.origin, "x_axis": p.x_axis, "y_axis": p.y_axis
         }),
     }
 }

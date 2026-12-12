@@ -180,6 +180,7 @@ fn same_output(a: &Tree, b: &Tree) -> bool {
                         (Value::Brep(a), Value::Brep(b)) => Arc::ptr_eq(a, b),
                         (Value::Cage(a), Value::Cage(b)) => Arc::ptr_eq(a, b),
                         (Value::Gcode(a), Value::Gcode(b)) => Arc::ptr_eq(a, b),
+                        (Value::Plane(a), Value::Plane(b)) => a == b,
                         _ => false,
                     })
             })
@@ -1981,7 +1982,9 @@ fn map_shape_impl(
             "精密曲面・B-rep・ケージは専用ノードで変換するか、明示的にメッシュ化してください。"
                 .into(),
         ),
-        Value::Gcode(_) => Err("点・曲線・メッシュのいずれかを接続してください。".into()),
+        Value::Gcode(_) | Value::Plane(_) => {
+            Err("点・曲線・メッシュのいずれかを接続してください。".into())
+        }
     }
 }
 pub(crate) fn map_affine_shape(

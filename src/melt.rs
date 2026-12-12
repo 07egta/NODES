@@ -43,6 +43,7 @@ pub fn marker_of(kind: DataType) -> Marker {
         DataType::Cage => Marker::Cross,
         DataType::Any => Marker::Ring,
         DataType::Gcode => Marker::VerticalPill,
+        DataType::Plane => Marker::Diamond,
     }
 }
 
@@ -902,6 +903,7 @@ mod tests {
             DataType::Cage,
             DataType::Any,
             DataType::Gcode,
+            DataType::Plane,
         ];
         for (index, kind) in kinds.iter().enumerate() {
             for other in &kinds[index + 1..] {

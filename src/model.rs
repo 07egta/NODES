@@ -28,6 +28,8 @@ pub enum DataType {
     Cage,
     /// A G-code job (printer, settings, toolpaths). See `gcode_job.rs`.
     Gcode,
+    /// Native plane value (origin plus X and Y axes). See `Plane`.
+    Plane,
 }
 impl DataType {
     pub fn label(self) -> &'static str {
@@ -44,6 +46,7 @@ impl DataType {
             Self::Brep => "厳密 B-rep",
             Self::Cage => "SubD ケージ",
             Self::Gcode => "Gコード",
+            Self::Plane => "平面",
         }
     }
     pub fn accepts(self, source: Self) -> bool {
@@ -1067,6 +1070,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Native plane value: build from three points, and take parts back out, appended.
+    ConstructPlane,
+    DeconstructPlane,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1963,8 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::ConstructPlane,
+            Self::DeconstructPlane,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -3317,6 +3325,26 @@ pub enum Value {
     /// SubD / T-spline control cage.
     Cage(Arc<crate::subd::Cage>),
     Gcode(Arc<crate::gcode_job::GcodeJob>),
+    /// Native plane: origin plus orthonormal X and Y axes (Z is X cross Y).
+    Plane(Plane),
+}
+/// A plane stored as an origin and two axes. Missing fields in older saved data fall back
+/// to the world XY plane, so the type can grow without breaking earlier files.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plane {
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
+}
+impl Default for Plane {
+    fn default() -> Self {
+        Self {
+            origin: [0., 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+        }
+    }
 }
 impl Value {
     pub fn kind(&self) -> DataType {
@@ -3330,11 +3358,12 @@ impl Value {
             Self::Brep(_) => DataType::Brep,
             Self::Cage(_) => DataType::Cage,
             Self::Gcode(_) => DataType::Gcode,
+            Self::Plane(_) => DataType::Plane,
         }
     }
     pub fn weight(&self) -> usize {
         match self {
-            Self::Number(_) | Self::Point(_) => 1,
+            Self::Number(_) | Self::Point(_) | Self::Plane(_) => 1,
             Self::Curve(c) => c
                 .points
                 .len()

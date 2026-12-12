@@ -36,6 +36,10 @@ fn check_tree(t: &Tree, what: &str) {
             Value::Point(p) => assert!(finite3(p), "{what}: non-finite point"),
             Value::Curve(c) => assert!(c.points.iter().all(finite3), "{what}: non-finite curve"),
             Value::Mesh(m) => check_mesh(m, what),
+            Value::Plane(plane) => assert!(
+                finite3(&plane.origin) && finite3(&plane.x_axis) && finite3(&plane.y_axis),
+                "{what}: non-finite plane"
+            ),
             Value::Surface(_) | Value::Solid(_) | Value::Gcode(_) => {}
             Value::Brep(b) => check_mesh(b.preview(), what),
             Value::Cage(c) => check_mesh(c.preview(), what),

@@ -459,6 +459,7 @@ fn stats(
                 }
                 Value::Cage(_) => "cage",
                 Value::Gcode(_) => "gcode",
+                Value::Plane(_) => "plane",
             };
             stats.items = stats.items.saturating_add(1);
             let count = stats.kinds.entry(kind).or_default();
