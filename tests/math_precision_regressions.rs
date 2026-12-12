@@ -220,3 +220,200 @@ mod normal_pdf_tail_graph {
         assert!(failures.is_empty(), "{failures:?}");
     }
 }
+
+// Regression: integer division truncates the exact quotient, not a value rounded up to an integer.
+mod integer_quotient_graph {
+    use nodes::{
+        engine::Evaluator,
+        gh_gaps2::run_item,
+        model::{Graph, NodeKind, Tree, Value},
+        persistence::{Project, decode_project},
+    };
+
+    fn vals(numbers: &[f64]) -> Vec<Value> {
+        numbers.iter().copied().map(Value::Number).collect()
+    }
+    fn input(first: &[f64], second: &[f64]) -> Tree {
+        Tree {
+            branches: [
+                (vec![2, 3], vals(first)),
+                (vec![5], vals(second)),
+                (vec![8, 1], vec![]),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn saved_integer_quotient_truncates_before_rounding_across_an_integer() {
+        let a = 1_f64.next_down();
+        let b = 1. / 3.;
+        let mut graph = Graph::default();
+        let left = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let right = graph.add(NodeKind::Number, [0.; 2]).unwrap();
+        let quotient = graph.add(NodeKind::MathIntDivide, [0.; 2]).unwrap();
+        graph
+            .bake_node(left, &input(&[a, -a, a, -a], &[1., 9., -7.]))
+            .unwrap();
+        graph
+            .bake_node(right, &input(&[b, b, -b, -b], &[b, 3., 2.]))
+            .unwrap();
+        graph.connect(left, quotient, "a").unwrap();
+        graph.connect(right, quotient, "b").unwrap();
+        let bytes = serde_json::to_vec(&Project::new("exact integer quotient", graph)).unwrap();
+        let graph = decode_project(&bytes).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        assert_eq!(
+            result.outputs[&quotient],
+            Ok(input(&[2., -2., -2., 2.], &[3., 3., -3.]))
+        );
+    }
+
+    #[test]
+    fn integer_quotient_leaves_exact_integer_and_rejects_zero_denominator() {
+        let divide = |x, y| {
+            run_item(
+                NodeKind::MathIntDivide,
+                &[&Value::Number(x), &Value::Number(y)],
+                &|| false,
+            )
+        };
+        let a = 1_f64.next_down();
+        let b = 1. / 3.;
+        assert_eq!(divide(a, b), Ok(vals(&[2.])));
+        assert_eq!(divide(-a, b), Ok(vals(&[-2.])));
+        assert_eq!(divide(1., b), Ok(vals(&[3.])));
+        assert_eq!(divide(3., 0.75), Ok(vals(&[4.])));
+        assert_eq!(divide(5.5, 2.), Ok(vals(&[2.])));
+        assert_eq!(
+            divide(2_f64.powi(53) - 1., 1.),
+            Ok(vals(&[2_f64.powi(53) - 1.]))
+        );
+        assert!(
+            divide(-0.5, 4.).unwrap()[0]
+                .number()
+                .unwrap()
+                .is_sign_negative()
+        );
+        assert!(divide(1., 0.).is_err());
+        assert!(divide(1., -0.).is_err());
+    }
+}
+
+/// Regression tests moved from trig_near_origin_graph.rs.
+mod trig_near_origin_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_sine_reciprocals_distinguish_nearby_valid_angles_from_the_origin() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/trig-near-origin.morph")).unwrap();
+        let mut evaluator = Evaluator::default();
+        let mut run = |p: &persistence::Project| {
+            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+            evaluator.evaluate(&reopened.graph, &|| false)
+        };
+        let output = run(&project);
+        for id in [2, 3] {
+            let tree = output.outputs[&id].as_ref().unwrap();
+            let reciprocal = 2_f64.powi(54);
+            assert_eq!(tree.branches.len(), 2);
+            assert_eq!(tree.branches[&vec![0, 0]], vec![Value::Number(-reciprocal)]);
+            assert_eq!(tree.branches[&vec![0, 1]], vec![Value::Number(reciprocal)]);
+        }
+
+        for pole in [0., std::f64::consts::PI] {
+            let series = project.graph.node_mut(0).unwrap();
+            series.params.insert("start".into(), pole);
+            series.params.insert("step".into(), 0.);
+            let output = run(&project);
+            for id in [2, 3] {
+                let error = output.outputs[&id].as_ref().unwrap_err();
+                assert!(error.contains("sin が 0"), "{error}");
+            }
+        }
+    }
+}
+
+/// Regression tests moved from golden_ratio_subnormal_graph.rs.
+mod golden_ratio_subnormal_graph {
+    use nodes::engine::Evaluator;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_golden_ratio_rounds_subnormal_factors_only_once() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/golden-ratio-subnormal.morph"))
+                .unwrap();
+        let mut evaluator = Evaluator::default();
+        let mut run = |p: &persistence::Project| {
+            let reopened = persistence::decode_project(&serde_json::to_vec(p).unwrap()).unwrap();
+            evaluator.evaluate(&reopened.graph, &|| false)
+        };
+        let output = run(&project);
+        let input = output.outputs[&3].as_ref().unwrap();
+        let result = output.outputs[&4].as_ref().unwrap();
+        assert_eq!(result.branches.len(), 2);
+        for (index, sign) in [(0, 1 << 63), (1, 0)] {
+            let path = vec![0, index];
+            assert_eq!(
+                input.branches[&path][0].number().unwrap().to_bits(),
+                sign | 7
+            );
+            assert_eq!(
+                result.branches[&path][0].number().unwrap().to_bits(),
+                sign | 11
+            );
+        }
+
+        project
+            .graph
+            .node_mut(1)
+            .unwrap()
+            .params
+            .insert("x".into(), 0.);
+        let normal = run(&project);
+        let result = normal.outputs[&4].as_ref().unwrap();
+        assert_eq!(
+            result.branches[&vec![0, 0]][0].number().unwrap(),
+            -11.326_237_921_249_264
+        );
+        assert_eq!(
+            result.branches[&vec![0, 1]][0].number().unwrap(),
+            11.326_237_921_249_264
+        );
+    }
+}
+
+/// Regression tests moved from math_blur_finite_graph.rs.
+mod math_blur_finite_graph {
+    use nodes::engine::Evaluator;
+    use nodes::model::Value;
+    use nodes::persistence;
+
+    #[test]
+    fn saved_blur_handles_finite_neighbours_whose_sum_overflows() {
+        let mut project =
+            persistence::decode_project(include_bytes!("fixtures/math-blur-finite.morph")).unwrap();
+        let high = 2_f64.powi(1023);
+        let mut evaluator = Evaluator::default();
+        for (strength, middle) in [(0., 1.), (0.5, 2_f64.powi(1022)), (1., high)] {
+            project
+                .graph
+                .node_mut(6)
+                .unwrap()
+                .params
+                .insert("strength".into(), strength);
+            let reopened =
+                persistence::decode_project(&serde_json::to_vec(&project).unwrap()).unwrap();
+            let result = evaluator.evaluate(&reopened.graph, &|| false);
+            let tree = result.outputs[&6].as_ref().unwrap();
+            assert_eq!(tree.branches.len(), 2);
+            let numbers = |xs: [f64; 3]| xs.map(Value::Number).to_vec();
+            assert_eq!(tree.branches[&vec![0, 0]], numbers([high, middle, high]));
+            assert_eq!(tree.branches[&vec![1, 0]], numbers([1., 2., 3.]));
+        }
+    }
+}

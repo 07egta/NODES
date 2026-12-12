@@ -540,3 +540,7 @@ mod tests {
         eprintln!("million reverse queries: {elapsed:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "set_ops_compat_tests.rs"]
+mod compat_tests;
