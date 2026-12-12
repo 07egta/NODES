@@ -87,6 +87,7 @@ pub mod remote_nodes;
 pub mod robust_geometry;
 pub mod scientific;
 pub mod script;
+pub mod shape_history;
 pub mod sketch_nodes;
 pub mod stl_export;
 pub mod subd;
