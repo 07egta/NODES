@@ -160,6 +160,16 @@ impl NurbsSurface {
             return fail("固定制御点が範囲外です。");
         }
         let before = self.evaluate(u, v)?.point;
+        let coefficients = self.edit_coefficients(u, v, net.points.len())?;
+        let mut locked = fixed.to_vec();
+        locked.extend((0..net.points.len()).filter(|&i| self.seam_support(i / self.nv)));
+        let edits = point_displacements(&coefficients, delta, &locked)?;
+        let edited = self.edit_controls(&edits, &locked)?;
+        verify_point(before, edited.evaluate(u, v)?.point, delta)?;
+        Ok(edited)
+    }
+
+    fn edit_coefficients(&self, u: f64, v: f64, count: usize) -> R<Vec<(usize, f64)>> {
         let (mut ku, mut kv) = (None, None);
         let uc = normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?;
         let vc = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
@@ -177,22 +187,16 @@ impl NurbsSurface {
                     return fail("曲面編集点の基底係数が無効です。");
                 }
                 sum += a;
-                *coefficients.entry(raw % net.points.len()).or_default() += a;
+                *coefficients.entry(raw % count).or_default() += a;
             }
         }
         if !sum.is_finite() || sum <= 0. {
             return fail("曲面編集点の分母が無効です。");
         }
-        let coefficients: Vec<_> = coefficients
+        Ok(coefficients
             .into_iter()
             .map(|(i, a)| (i, a / sum))
-            .collect();
-        let mut locked = fixed.to_vec();
-        locked.extend((0..net.points.len()).filter(|&i| self.seam_support(i / self.nv)));
-        let edits = point_displacements(&coefficients, delta, &locked)?;
-        let edited = self.edit_controls(&edits, &locked)?;
-        verify_point(before, edited.evaluate(u, v)?.point, delta)?;
-        Ok(edited)
+            .collect())
     }
 }
 

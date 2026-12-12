@@ -336,6 +336,14 @@ impl NurbsCurve {
             return Err("固定制御点が範囲外です。".into());
         }
         let before = self.point(t)?;
+        let coefficients = self.edit_coefficients(t, n)?;
+        let edits = point_displacements(&coefficients, delta, fixed)?;
+        let out = self.edit_controls(&edits, fixed)?;
+        verify_point(before, out.point(t)?, delta)?;
+        Ok(out)
+    }
+
+    fn edit_coefficients(&self, t: f64, n: usize) -> R<Vec<(usize, f64)>> {
         let s = span(self.degree, self.h.len(), &self.knots, t);
         let logical: BTreeSet<_> = (s - self.degree..=s).map(|i| i % n).collect();
         // Evaluate scalar indicator fields with identical weights/knots. This
@@ -360,10 +368,7 @@ impl NurbsCurve {
                 indicator.h[i + n][0] = 0.;
             }
         }
-        let edits = point_displacements(&coefficients, delta, fixed)?;
-        let out = self.edit_controls(&edits, fixed)?;
-        verify_point(before, out.point(t)?, delta)?;
-        Ok(out)
+        Ok(coefficients)
     }
 }
 
