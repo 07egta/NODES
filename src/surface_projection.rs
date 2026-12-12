@@ -1,9 +1,7 @@
 //! Independent surface projection. Analytic primitives use closed forms;
 //! general NURBS use bounded, multi-start local minimization on native knot cells.
 //! The NURBS result is a numerical candidate, not a certified global minimum.
-use super::{
-    Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, finite, sub,
-};
+use super::{Geometry, NurbsSurface, Point3, R, Sample, Surface, check_cancel, dot, fail, sub};
 
 const MAX_STARTS: usize = 32;
 const MAX_ITERATIONS: usize = 64;
@@ -17,8 +15,15 @@ fn length(v: Point3) -> f64 {
 fn better(candidate: Point3, incumbent: Point3, target: Point3) -> bool {
     let a = sub(candidate, target);
     let b = sub(incumbent, target);
-    let sum = std::array::from_fn(|i| a[i] + b[i]);
-    dot(sub(candidate, incumbent), sum) < 0.
+    // Halve before adding: a common distant normal component can otherwise
+    // overflow, even though the tangential distance difference is finite.
+    let midpoint = std::array::from_fn(|i| 0.5 * a[i] + 0.5 * b[i]);
+    let difference = dot(sub(candidate, incumbent), midpoint);
+    if difference.is_nan() {
+        length(a) < length(b)
+    } else {
+        difference < 0.
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +62,23 @@ struct Seed {
     cell: Cell,
     uv: [f64; 2],
     sample: Sample,
-    distance: f64,
+}
+
+// Keep a bounded shortlist using the same residual comparison as refinement.
+// Rounded absolute distances can all tie for a distant query. Pairwise
+// comparisons are approximate, so avoid relying on a total-order sort contract.
+// Preserve discovery order for ties; this is not global root isolation.
+fn retain_seed(seeds: &mut Vec<Seed>, seed: Seed, target: Point3, limit: usize) {
+    let index = seeds
+        .iter()
+        .position(|old| better(seed.sample.point, old.sample.point, target))
+        .unwrap_or(seeds.len());
+    if index < limit {
+        if seeds.len() == limit {
+            seeds.pop();
+        }
+        seeds.insert(index, seed);
+    }
 }
 
 // The full and one-axis steps share exactly the same bounded line search.
@@ -204,7 +225,7 @@ fn improve(
 fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool) -> R<Seed> {
     // Every nonzero native knot cell contributes its three best 3x3 samples.
     // This avoids a uniform normalized grid missing narrow knot spans.
-    let mut seeds = Vec::new();
+    let mut seeds = Vec::with_capacity(MAX_STARTS);
     for u in surface.ku[surface.pu..=surface.nu].windows(2) {
         if u[0] == u[1] {
             continue;
@@ -218,27 +239,21 @@ fn project_nurbs(surface: &NurbsSurface, target: Point3, stop: &dyn Fn() -> bool
                 u: [u[0], u[1]],
                 v: [v[0], v[1]],
             };
-            let mut local = Vec::with_capacity(9);
+            let mut local = Vec::with_capacity(3);
             for a in [0., 0.5, 1.] {
                 for b in [0., 0.5, 1.] {
                     let uv = [a, b];
                     let sample = cell.sample(surface, uv)?;
-                    let candidate = Seed {
-                        cell,
-                        uv,
-                        sample,
-                        distance: length(sub(sample.point, target)),
-                    };
-                    local.push(candidate);
+                    retain_seed(&mut local, Seed { cell, uv, sample }, target, 3);
                 }
             }
-            local.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-            seeds.extend(local.into_iter().take(3));
+            for seed in local {
+                retain_seed(&mut seeds, seed, target, MAX_STARTS);
+            }
         }
     }
-    seeds.sort_by(|a, b| a.distance.total_cmp(&b.distance));
     let mut best = *seeds.first().ok_or("NURBS の探索区間がありません。")?;
-    for seed in seeds.into_iter().take(MAX_STARTS) {
+    for seed in seeds {
         check_cancel(stop)?;
         // An exact hit cannot be improved by another knot-cell start.
         // Keep the first representative for a non-unique UV.
@@ -262,7 +277,10 @@ impl Surface {
     /// optimality is not guaranteed. Does not project onto a trimmed B-rep face.
     pub fn closest_point_cancellable(&self, p: Point3, stop: &dyn Fn() -> bool) -> R<Point3> {
         check_cancel(stop)?;
-        if !finite(p) {
+        // This projection compares residuals by differences and uses hypot for
+        // lengths, so a finite but very distant target is valid input. Keep the
+        // stricter 1e9 absolute bound on the other Surface APIs.
+        if !p.iter().all(|x| x.is_finite()) {
             return fail("点の座標が無効です。");
         }
         match &self.0 {
@@ -282,7 +300,7 @@ impl Surface {
             return Ok(None);
         };
         check_cancel(stop)?;
-        if !finite(p) {
+        if !p.iter().all(|x| x.is_finite()) {
             return fail("点の座標が無効です。");
         }
         let seed = project_nurbs(surface, p, stop)?;
@@ -639,6 +657,209 @@ mod tests {
                 .unwrap(),
             [2.3, 7.1, 0.],
             1e-7,
+        );
+    }
+
+    fn check_projection(
+        surface: &Surface,
+        query: Point3,
+        expected: Point3,
+        expected_uv: [f64; 2],
+        expected_distance: f64,
+        tolerance: f64,
+    ) {
+        let point = surface.closest_point_cancellable(query, &|| false).unwrap();
+        let uv = surface
+            .closest_nurbs_uv_cancellable(query, &|| false)
+            .unwrap()
+            .unwrap();
+        near(point, expected, tolerance);
+        for (actual, expected) in uv.into_iter().zip(expected_uv) {
+            assert!(
+                (actual - expected).abs() <= tolerance,
+                "UV {actual} != {expected}"
+            );
+        }
+        near(
+            surface.evaluate(uv[0], uv[1]).unwrap().point,
+            expected,
+            tolerance,
+        );
+        let distance = length(sub(point, query));
+        let distance_tolerance = tolerance.max(expected_distance * (4. * f64::EPSILON));
+        assert!(
+            (distance - expected_distance).abs() <= distance_tolerance,
+            "distance {distance} != {expected_distance}"
+        );
+    }
+
+    #[test]
+    fn distant_queries_preserve_the_correct_knot_cell() {
+        // S(u,v)=(20u,v,0) with 20 native knot cells. The old shortlist
+        // retains only cells 0..=10 when all hypot distances round to 1e12.
+        let mut knots = vec![0.];
+        knots.extend((0..=20).map(f64::from));
+        knots.push(20.);
+        let points = (0..=20)
+            .flat_map(|i| [[f64::from(i), 0., 0.], [f64::from(i), 1., 0.]])
+            .collect();
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                21,
+                2,
+                1,
+                1,
+                knots,
+                vec![0., 0., 1., 1.],
+                points,
+                vec![1.; 42],
+            )
+            .unwrap(),
+        );
+        for height in [1e12, 1e308] {
+            check_projection(
+                &surface,
+                [18.37, 0.37, height],
+                [18.37, 0.37, 0.],
+                [18.37 / 20., 0.37],
+                height,
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., 0.37, height],
+                [20., 0.37, 0.],
+                [1., 0.37],
+                height,
+                1e-7,
+            );
+            check_projection(
+                &surface,
+                [23., -2., height],
+                [20., 0., 0.],
+                [1., 0.],
+                height,
+                1e-7,
+            );
+        }
+    }
+
+    #[test]
+    fn parabola_strip_with_two_local_minima() {
+        // S=(x,v,x^2), x=4u-2. For query (5/32,0.37,2), the
+        // stationary cubic is 2x^3-3x-5/32=0. Its unique positive
+        // root x=5/4 is globally best: reflecting a negative x lowers
+        // the distance, and the derivative has only one positive root.
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [-2., 0., 4.],
+                    [-2., 1., 4.],
+                    [0., 0., -4.],
+                    [0., 1., -4.],
+                    [2., 0., 4.],
+                    [2., 1., 4.],
+                ],
+                vec![1.; 6],
+            )
+            .unwrap(),
+        );
+        check_projection(
+            &surface,
+            [5. / 32., 0.37, 2.],
+            [1.25, 0.37, 1.5625],
+            [0.8125, 0.37],
+            (35_f64 / 32.).hypot(7. / 16.),
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_quarter_cylinder_interior_and_rim() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                2,
+                2,
+                1,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 1., 1.],
+                vec![
+                    [2., 0., 0.],
+                    [2., 0., 4.],
+                    [2., 2., 0.],
+                    [2., 2., 4.],
+                    [0., 2., 0.],
+                    [0., 2., 4.],
+                ],
+                vec![1., 1., w, w, 1., 1.],
+            )
+            .unwrap(),
+        );
+        // Exact rational quadratic circle at t=1/4, radius two.
+        let (a, b, c) = (9. / 16., 6. * w / 16., 1. / 16.);
+        let den = a + b + c;
+        let x = 2. * (a + b) / den;
+        let y = 2. * (b + c) / den;
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 1.48],
+            [x, y, 1.48],
+            [0.25, 0.37],
+            4.,
+            2e-6,
+        );
+        check_projection(
+            &surface,
+            [3. * x, 3. * y, 7.],
+            [x, y, 4.],
+            [0.25, 1.],
+            5.,
+            2e-6,
+        );
+    }
+
+    #[test]
+    fn rational_sphere_octant_radial_projection() {
+        // Tensor product of exact rational circular quadrants; the
+        // midpoint of each parameter is a 45-degree angle.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (x, y, wu) in [(1., 0., 1.), (1., 1., w), (0., 1., 1.)] {
+            for (rho, z, wv) in [(2., 0., 1.), (2., 2., w), (0., 2., 1.)] {
+                points.push([rho * x, rho * y, z]);
+                weights.push(wu * wv);
+            }
+        }
+        let surface = Surface::nurbs(
+            NurbsSurface::new(
+                3,
+                3,
+                2,
+                2,
+                vec![0., 0., 0., 1., 1., 1.],
+                vec![0., 0., 0., 1., 1., 1.],
+                points,
+                weights,
+            )
+            .unwrap(),
+        );
+        let z = std::f64::consts::SQRT_2;
+        check_projection(
+            &surface,
+            [3., 3., 3. * z],
+            [1., 1., z],
+            [0.5, 0.5],
+            4.,
+            2e-6,
         );
     }
 
