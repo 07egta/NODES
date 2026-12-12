@@ -22,6 +22,7 @@ mod operation_manual;
 mod port_inspector;
 mod recent_projects_ui;
 mod script_ui;
+mod shortcut_help;
 mod sketch_ui;
 mod startup;
 mod stl_export_ui;
