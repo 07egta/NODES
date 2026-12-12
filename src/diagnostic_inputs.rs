@@ -158,7 +158,7 @@ pub fn inspect_failure_inputs<'a>(
             InputState::MissingRequired
         } else if cluster::input_is_optional(node, spec) {
             InputState::OptionalUnconnected
-        } else if node.kind == NodeKind::Cluster {
+        } else if cluster::is_definition_node(node.kind) {
             match node.params.get(spec.key) {
                 Some(&value) => InputState::LocalNumber(value),
                 None => InputState::ClusterDefault,
@@ -168,19 +168,20 @@ pub fn inspect_failure_inputs<'a>(
         } else {
             InputState::OptionalUnconnected
         };
-        let transform = if matches!(node.kind, NodeKind::Script | NodeKind::Cluster) {
-            InputTransform::Custom
-        } else {
-            let raw = node
-                .params
-                .get(&format!("{PORT_PREFIX}{}", spec.key))
-                .copied()
-                .unwrap_or(0.);
-            match PortTransform::from_number(raw) {
-                Ok(transform) => InputTransform::Configured(transform),
-                Err(_) => InputTransform::Invalid,
-            }
-        };
+        let transform =
+            if matches!(node.kind, NodeKind::Script) || cluster::is_definition_node(node.kind) {
+                InputTransform::Custom
+            } else {
+                let raw = node
+                    .params
+                    .get(&format!("{PORT_PREFIX}{}", spec.key))
+                    .copied()
+                    .unwrap_or(0.);
+                match PortTransform::from_number(raw) {
+                    Ok(transform) => InputTransform::Configured(transform),
+                    Err(_) => InputTransform::Invalid,
+                }
+            };
         let check = if transform == InputTransform::Configured(PortTransform::None) {
             match state {
                 InputState::Connected {

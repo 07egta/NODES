@@ -1055,6 +1055,8 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Cluster loop: repeats a definition N times, appended (see `cluster.rs`).
+    ClusterLoop,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -2591,6 +2593,7 @@ impl NodeKind {
             }
             Self::Script => &crate::script::SCRIPT_SPEC,
             Self::Cluster => &crate::cluster::CLUSTER_SPEC,
+            Self::ClusterLoop => &crate::cluster::LOOP_SPEC,
             other if crate::curve_nodes::is_curve_kind(other) => crate::curve_nodes::spec(other),
             other if crate::surface_nodes::KINDS.contains(&other) => {
                 crate::surface_nodes::spec(other)

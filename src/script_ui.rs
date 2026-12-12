@@ -3,12 +3,14 @@ use crate::theme;
 use eframe::egui::{self, RichText};
 use nodes::{
     cluster,
-    model::{Graph, NodeId},
+    model::{Graph, NodeId, NodeKind},
     script,
 };
 
 pub enum PartAction {
     Add(u64),
+    /// Places a repetition node (反復ノード) of the definition.
+    AddLoop(u64),
     Export(u64),
     Import,
 }
@@ -148,6 +150,24 @@ pub fn expression_editor(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) {
 /// Cluster node details. Returns an action for the app to carry out.
 pub fn cluster_panel(ui: &mut egui::Ui, graph: &mut Graph, id: NodeId) -> Option<PartAction> {
     let def_id = graph.node(id)?.cluster?;
+    if graph.node(id)?.kind == NodeKind::ClusterLoop
+        && let Some(node) = graph.node_mut(id)
+    {
+        ui.add_space(6.);
+        let count = node
+            .params
+            .entry(cluster::LOOP_COUNT_KEY.into())
+            .or_insert(cluster::LOOP_DEFAULT_COUNT);
+        ui.horizontal(|ui| {
+            ui.label("回数");
+            ui.add(
+                egui::DragValue::new(&mut *count)
+                    .range(1.0..=cluster::MAX_LOOP_COUNT as f64)
+                    .speed(1.0),
+            );
+        });
+        *count = count.round().clamp(1.0, cluster::MAX_LOOP_COUNT as f64);
+    }
     let def = graph.clusters.iter_mut().find(|d| d.id == def_id)?;
     ui.add_space(6.);
     ui.label(RichText::new("部品（まとめノード）").strong());
@@ -204,6 +224,13 @@ pub fn library_parts(ui: &mut egui::Ui, graph: &Graph) -> Option<PartAction> {
                 .clicked()
             {
                 action = Some(PartAction::Add(def.id));
+            }
+            if ui
+                .small_button("反復")
+                .on_hover_text("同じ部品を回数ぶん くり返す反復ノードとして置く")
+                .clicked()
+            {
+                action = Some(PartAction::AddLoop(def.id));
             }
             if ui.small_button("書き出し").clicked() {
                 action = Some(PartAction::Export(def.id));
