@@ -5256,6 +5256,89 @@ mod premium_tests {
     }
 
     #[test]
+    fn group_membership_recovers_invisible_group_and_selects_only_its_members() {
+        use annotations::MembershipEdit::{Add, Remove};
+
+        for old_members in [vec![], vec![999]] {
+            let ctx = egui::Context::default();
+            let mut canvas = GraphCanvas::default();
+            let mut graph = Graph::default();
+            let a = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+            let b = graph.add(NodeKind::Number, [380., 100.]).unwrap();
+            let c = graph.add(NodeKind::Number, [100., 350.]).unwrap();
+            annotations::add_group(&mut graph, &[a, b], "同名").unwrap();
+            graph.groups.push(annotations::Group {
+                name: "同名".into(),
+                color: GROUP_COLORS[4],
+                nodes: old_members,
+            });
+            let before_nodes = graph.nodes.clone();
+            let peer = graph.groups[0].clone();
+            let mut project = Project::new("empty group fixture", graph);
+            project.pan = [0., 0.];
+            project.zoom = 1.;
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let rect = canvas.last_rect.unwrap();
+            let peer_bounds = group_rect(&project, &canvas.node_indices, &[a, b], rect);
+            assert!(peer_bounds.is_some());
+            assert!(
+                group_rect(
+                    &project,
+                    &canvas.node_indices,
+                    &project.graph.groups[1].nodes,
+                    rect,
+                )
+                .is_none()
+            );
+
+            let selection = BTreeSet::from([c]);
+            assert!(annotations::edit_group_members(
+                &mut project.graph,
+                1,
+                &selection,
+                Add,
+            ));
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            let recovered = group_rect(
+                &project,
+                &canvas.node_indices,
+                &project.graph.groups[1].nodes,
+                rect,
+            )
+            .unwrap();
+            assert_eq!(
+                group_rect(&project, &canvas.node_indices, &[a, b], rect),
+                peer_bounds
+            );
+            assert_eq!(project.graph.groups[1].color, GROUP_COLORS[4]);
+            assert_eq!(project.graph.groups[1].name, "同名");
+            canvas.select_only(a);
+            wire_click(
+                |events| wire_frame(&ctx, &mut canvas, &mut project, false, events),
+                recovered.min + egui::vec2(44., 12.),
+                egui::PointerButton::Primary,
+                false,
+            );
+            assert_eq!(canvas.selected, selection);
+            assert_eq!(project.graph.nodes, before_nodes);
+
+            assert!(annotations::edit_group_members(
+                &mut project.graph,
+                1,
+                &selection,
+                Remove,
+            ));
+            wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+            assert_eq!(project.graph.groups, vec![peer]);
+            assert_eq!(project.graph.nodes, before_nodes);
+            assert_eq!(
+                group_rect(&project, &canvas.node_indices, &[a, b], rect),
+                peer_bounds
+            );
+        }
+    }
+
+    #[test]
     fn slow_group_drag_moves_as_far_as_one_fast_movement() {
         let slow = [
             egui::vec2(2., 0.),
