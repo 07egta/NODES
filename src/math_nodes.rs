@@ -7,6 +7,8 @@ use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::collections::BTreeSet;
 use std::f64::consts::{E, PI, TAU};
 
+pub mod domain_deconstruct;
+
 pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
     use NodeKind::*;
     match kind {
