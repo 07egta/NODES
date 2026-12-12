@@ -3422,8 +3422,10 @@ impl NodesApp {
                     && self.coordinate_popup_allowed()
                     && !self.command_palette.open
                     && same_calculation(&self.edits.previous.graph, &self.project.graph);
-                let candidate = if gumball_current && self.canvas.selected.len() == 1 {
-                    self.canvas.selected.iter().next().and_then(|&id| {
+                let gumball_selected =
+                    crate::viewport::gumball::single_selected(&self.canvas.selected);
+                let candidate = if gumball_current {
+                    gumball_selected.and_then(|id| {
                         items
                             .as_ref()?
                             .iter()
@@ -3483,8 +3485,8 @@ impl NodesApp {
                     if let Some(commit) = self.viewport.gumball.take_commit()
                         && gumball_current
                         && commit.key.revision == self.revision
-                        && self.canvas.selected.len() == 1
-                        && self.canvas.selected.contains(&commit.key.id)
+                        && crate::viewport::gumball::single_selected(&self.canvas.selected)
+                            == Some(commit.key.id)
                         && same_calculation(&self.edits.previous.graph, &self.project.graph)
                     {
                         let id = commit.key.id;

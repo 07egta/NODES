@@ -202,6 +202,15 @@ pub(crate) struct Key {
     pub revision: u64,
 }
 
+// Both the preview candidate and final commit require exactly one selected node.
+pub(crate) fn single_selected(selected: &std::collections::BTreeSet<NodeId>) -> Option<NodeId> {
+    if selected.len() == 1 {
+        selected.iter().next().copied()
+    } else {
+        None
+    }
+}
+
 fn source(graph: &Graph, id: NodeId) -> Option<(NodeId, bool)> {
     let selected = graph.node(id)?;
     if selected.off {
@@ -1212,4 +1221,6 @@ mod tests {
                 .is_none()
         );
     }
+
+    include!("gumball_move_fixtures.rs");
 }

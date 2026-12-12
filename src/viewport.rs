@@ -25,8 +25,8 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
-pub(crate) mod gumball;
 mod camera_navigation;
+pub(crate) mod gumball;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
@@ -1016,9 +1016,6 @@ impl Viewport {
             Some(ui_polish::NavAction::Orbit)
                 if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
             {
-                self.yaw -= f64::from(delta.x) * 0.008;
-                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
-            Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.orbit_by_screen(delta);
             }
             _ => {}
