@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod multi_selection_properties;
 mod release_info;
 
 #[cfg(test)]
@@ -2818,22 +2819,7 @@ impl NodesApp {
     fn multi_selection_tools(&mut self, ui: &mut egui::Ui, kind: NodeKind) {
         let selected = self.canvas.selected.clone();
         ui.label(RichText::new(format!("{} ノードを一括編集", selected.len())).strong());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("有効 / 無効")
-                .on_hover_text("Ctrl+E")
-                .clicked()
-            {
-                self.toggle_off_selected();
-            }
-            if ui
-                .small_button("表示 / 非表示")
-                .on_hover_text("Ctrl+Q")
-                .clicked()
-            {
-                self.toggle_preview_selected();
-            }
-        });
+        let _ = multi_selection_properties::show(ui, &mut self.project.graph, &selected);
         if kind == NodeKind::Cluster
             || self
                 .project
