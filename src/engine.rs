@@ -1515,6 +1515,8 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         Series => {
             let start = num(a, 0)?;
             let step = num(a, 1)?;
+            let count = generation_count(num(a, 2)?, MAX_ITEMS)?;
+            let mut out = generation_buffer(count)?;
             for i in 0..count {
                 if i % 256 == 0 {
                     cancelled(cancel)?;
