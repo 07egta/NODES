@@ -362,7 +362,10 @@ pub struct NodesApp {
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
+    recovery_inspection: Option<(PathBuf, String)>,
     recovery_slot: Option<persistence::RecoverySlot>,
+    /// A recovered document must first be published at a new, unused path.
+    recovered_copy: bool,
     ui_scale: f32,
     screenshot: Option<PathBuf>,
     started: Instant,
@@ -540,7 +543,9 @@ impl NodesApp {
             preview_revision: None,
             last_autosave: Instant::now() - Duration::from_secs(20),
             recovery,
+            recovery_inspection: None,
             recovery_slot: None,
+            recovered_copy: false,
             ui_scale,
             screenshot,
             started: Instant::now(),
@@ -790,10 +795,11 @@ impl NodesApp {
     }
     fn save(&mut self, save_as: bool) -> bool {
         if save_as || self.file_path.is_none() {
+            let suffix = if self.recovered_copy { "-復元" } else { "" };
             self.file_picker = Some(FilePicker::new(
                 FileTask::Save,
                 self.start_directory(),
-                format!("{}.morph", safe_name(&self.project.name)),
+                format!("{}{suffix}.morph", safe_name(&self.project.name)),
             ));
             return false;
         }
@@ -803,8 +809,14 @@ impl NodesApp {
         self.save_to(path)
     }
     fn save_to(&mut self, path: PathBuf) -> bool {
-        match persistence::save_with_backup(&path, &self.project) {
+        let result = if self.recovered_copy {
+            persistence::save_recovered_copy(&path, &self.project)
+        } else {
+            persistence::save_with_backup(&path, &self.project)
+        };
+        match result {
             Ok(()) => {
+                self.recovered_copy = false;
                 self.file_path = Some(path);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -867,6 +879,7 @@ impl NodesApp {
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
+            self.recovered_copy = false;
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -4354,12 +4367,14 @@ impl NodesApp {
             return;
         }
         let mut selected = None;
+        let mut inspect = None;
         let mut skip = false;
         egui::Modal::new(egui::Id::new("recovery")).show(ctx, |ui| {
             ui.set_width(480.);
             ui.heading("前回の作業が残っています");
             ui.label("復旧ファイルを選んでください（新しい順）。");
             ui.label("元のファイルは変更せず、別の作品として開きます。");
+            ui.label("最初の保存は未使用のファイル名が必要です。古い候補も削除しません。");
             ui.add_space(12.);
             egui::ScrollArea::vertical()
                 .max_height(260.)
@@ -4373,6 +4388,24 @@ impl NodesApp {
                             selected = Some(path.clone());
                         }
                         ui.label(theme::small(path.display().to_string()));
+                        ui.label(theme::small(persistence::recovery_time_label(
+                            path,
+                            std::time::SystemTime::now(),
+                        )));
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == "previous.morph")
+                        {
+                            ui.label(theme::small("前のチェックポイント"));
+                        }
+                        if ui.button("内容と世代差分を確認").clicked() {
+                            inspect = Some(path.clone());
+                        }
+                        if let Some((inspected, summary)) = &self.recovery_inspection
+                            && inspected == path
+                        {
+                            ui.label(theme::small(summary.clone()));
+                        }
                     }
                 });
             if ui.button("今回は開かない（復旧ファイルを保持）").clicked() {
@@ -4381,42 +4414,56 @@ impl NodesApp {
         });
         if skip {
             self.recovery.clear();
+            self.recovery_inspection = None;
         } else if let Some(path) = selected {
-            match persistence::load(&path) {
-                Ok(recovery) => {
-                    crate::gcode_ui::script_project_changed(ctx);
-                    self.replaced_document_this_frame = true;
-                    self.close_unaccepted_3dm_picker();
-                    self.project = recovery;
-                    self.file_path = None;
-                    self.stl_export.project_changed();
-                    self.tutorial.project_changed();
-                    self.clipboard.clear();
-                    self.clipboard_marker = None;
-                    self.canvas.selected.clear();
-                    self.canvas.restore_graph(&self.project.graph);
-                    self.wire_source = None;
-                    self.palette_open = false;
-                    self.cage_edit = Default::default();
-                    self.history = History::default();
-                    self.viewport = Viewport::default();
-                    self.preview_revision = None;
-                    self.evaluation = None;
-                    // Do not let the previous document's in-flight revision
-                    // block (or be mistaken for) the recovery document's work.
-                    self.in_flight = None;
-                    self.diagnostics = None;
-                    self.recovery.clear();
-                    self.recovery_slot = None;
-                    self.last_autosave = Instant::now() - Duration::from_secs(20);
-                    self.dirty = true;
-                    self.suppress_history = true;
-                    self.canvas.fit_requested = false;
-                    self.queue_compute();
-                }
-                Err(error) => self.notify(format!("復旧できませんでした: {error}"), true),
+            if let Err(error) = self.restore_recovery(&path, ctx) {
+                self.notify(format!("復旧できませんでした: {error}"), true);
             }
+        } else if let Some(path) = inspect {
+            let summary = persistence::recovery_comparison_label(&path)
+                .unwrap_or_else(|error| format!("復旧できません: {error}"));
+            self.recovery_inspection = Some((path, summary));
+            ctx.request_repaint();
         }
+    }
+
+    fn restore_recovery(&mut self, path: &Path, ctx: &egui::Context) -> Result<(), String> {
+        // Validate before mutating the active document or any UI state.
+        let recovery = persistence::load_recovery(path)?;
+        crate::gcode_ui::script_project_changed(ctx);
+        self.replaced_document_this_frame = true;
+        self.close_unaccepted_3dm_picker();
+        self.project = recovery;
+        self.file_path = None;
+        self.recovered_copy = true;
+        self.stl_export.project_changed();
+        self.tutorial.project_changed();
+        self.clipboard.clear();
+        self.clipboard_marker = None;
+        self.canvas.selected.clear();
+        self.canvas.restore_graph(&self.project.graph);
+        self.wire_source = None;
+        self.palette_open = false;
+        self.cage_edit = Default::default();
+        self.history = History::default();
+        self.viewport = Viewport::default();
+        self.preview_revision = None;
+        self.evaluation = None;
+        // Do not let the previous document's in-flight revision or preview
+        // cache block (or be mistaken for) the recovered document's work.
+        self.in_flight = None;
+        self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+        self.preview_cache = None;
+        self.diagnostics = None;
+        self.recovery.clear();
+        self.recovery_inspection = None;
+        self.recovery_slot = None;
+        self.last_autosave = Instant::now() - Duration::from_secs(20);
+        self.dirty = true;
+        self.suppress_history = true;
+        self.canvas.fit_requested = false;
+        self.queue_compute();
+        Ok(())
     }
     /// 「名前」: message for the selected node's error, else the first error.
     fn error_line(&self, e: &Evaluation) -> Option<String> {
@@ -4478,21 +4525,26 @@ impl NodesApp {
             return;
         }
         let result = (|| {
+            let legacy_path =
+                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
             if self.recovery_slot.is_none() {
-                let legacy_path =
-                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
                 self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
             }
             self.recovery_slot
-                .as_ref()
+                .as_mut()
                 .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save(&self.project)
+                .save_or_rotate(&legacy_path, &self.project)
         })();
-        if let Err(error) = result {
-            self.notify(
+        match result {
+            Ok(true) => self.notify(
+                "破損した復旧ファイルを保持し、新しい自動保存を作成しました。",
+                false,
+            ),
+            Ok(false) => {}
+            Err(error) => self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
-            );
+            ),
         }
         self.last_autosave = Instant::now();
     }
@@ -5628,6 +5680,56 @@ mod save_shortcut_ui_tests {
             assert_eq!(std::fs::read(&other).unwrap(), other_bytes);
             assert_eq!(std::fs::read(&mesh).unwrap(), mesh_bytes);
         }
+    }
+
+    #[test]
+    fn restored_document_requires_unused_save_path_and_keeps_source() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-recovery-ui-{}-{nonce}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let original = root.0.join("original.morph");
+        let snapshot = root.0.join("recovery.morph");
+        let broken = root.0.join("broken.morph");
+        let recovered = root.0.join("recovered.morph");
+        let before = Project::new("Original", Graph::default());
+        let mut graph = Graph::default();
+        graph.add(NodeKind::Number, [21., 34.]).unwrap();
+        let after = Project::new("Recovered", graph);
+        persistence::save(&original, &before).unwrap();
+        persistence::save(&snapshot, &after).unwrap();
+        std::fs::write(&broken, b"{broken").unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        let snapshot_bytes = std::fs::read(&snapshot).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(original.clone()), Some(root.0.join("unused.png")));
+        assert!(app.restore_recovery(&broken, &ctx).is_err());
+        assert_eq!(app.project, before);
+        assert_eq!(app.file_path.as_ref(), Some(&original));
+        app.restore_recovery(&snapshot, &ctx).unwrap();
+        assert_eq!(app.project, after);
+        assert!(app.dirty && app.recovered_copy);
+        assert!(app.file_path.is_none());
+        assert!(!app.save_to(original.clone()));
+        assert!(!app.save_to(snapshot.clone()));
+        assert!(app.dirty && app.recovered_copy);
+        assert!(app.save_to(recovered.clone()));
+        assert!(!app.dirty && !app.recovered_copy);
+        assert_eq!(persistence::load(&recovered).unwrap(), after);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&snapshot).unwrap(), snapshot_bytes);
+        assert_eq!(std::fs::read(&broken).unwrap(), b"{broken");
     }
 
     #[test]
