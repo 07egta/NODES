@@ -1,0 +1,31 @@
+name: Single-input evaluation benchmark
+on:
+  pull_request:
+    paths:
+      - tests/single_input_fanout_benchmark.rs
+      - .github/workflows/single-input-fanout-benchmark.yml
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Record exact checkout and environment
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          if ((git rev-parse HEAD) -ne '${{ github.event.pull_request.head.sha }}') { throw 'Unexpected checkout SHA' }
+          rustc -Vv
+          cargo -V
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture, TotalVisibleMemorySize
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
+      - name: Run release benchmark with raw paired samples
+        shell: pwsh
+        run: cargo test --locked --release --test single_input_fanout_benchmark -- --ignored --nocapture --test-threads=1

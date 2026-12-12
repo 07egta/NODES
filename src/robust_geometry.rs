@@ -163,6 +163,295 @@ fn orient3_fast(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> Option<Or
     ])
 }
 
+/// Did the stored result u preserve the exact affine value a + t(b - a)?
+/// In a translated narrow chart, adjacent represented t values may map to
+/// the same u. Exact certification at that u does not certify both values.
+pub(crate) fn represented_affine_is_exact(a: f64, b: f64, t: f64, u: f64) -> bool {
+    if ![a, b, t, u].iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    if t == 0. {
+        return u == a;
+    }
+    if t == 1. {
+        return u == b;
+    }
+    let mut pos = [0; LIMBS];
+    let mut neg = [0; LIMBS];
+    add_product(&mut pos, &mut neg, u, 1., false);
+    add_product(&mut pos, &mut neg, a, 1., true);
+    add_product(&mut pos, &mut neg, b, t, true);
+    add_product(&mut pos, &mut neg, a, t, false);
+    pos == neg
+}
+
+/// Directed chord between two positive-weight homogeneous points. Compute
+/// spatial numerators exactly, then scale their leading bits by a shared
+/// power of two before direction normalization. No absolute speed epsilon.
+pub(crate) fn projective_chord_direction(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 3]> {
+    if !(a[3] > 0. && b[3] > 0.) || a.iter().chain(&b).any(|x| !x.is_finite()) {
+        return None;
+    }
+    let differences: [(Magnitude, bool); 3] = std::array::from_fn(|i| {
+        let mut pos = [0; LIMBS];
+        let mut neg = [0; LIMBS];
+        add_product(&mut pos, &mut neg, b[i], a[3], false);
+        add_product(&mut pos, &mut neg, a[i], b[3], true);
+        let negative = pos.iter().rev().cmp(neg.iter().rev()) == Ordering::Less;
+        let (mut result, small) = if negative { (neg, pos) } else { (pos, neg) };
+        let mut borrow = false;
+        for (word, rhs) in result.iter_mut().zip(small) {
+            let (value, first) = word.overflowing_sub(rhs);
+            let (value, second) = value.overflowing_sub(borrow as u64);
+            *word = value;
+            borrow = first || second;
+        }
+        debug_assert!(!borrow);
+        (result, negative)
+    });
+    let highest = differences.each_ref().map(|(words, _)| {
+        let i = words.iter().rposition(|&word| word != 0)?;
+        Some(i * 64 + 63 - words[i].leading_zeros() as usize)
+    });
+    let common = highest.iter().flatten().copied().max()?;
+    Some(std::array::from_fn(|axis| {
+        let Some(top) = highest[axis] else {
+            return 0.;
+        };
+        let shift = top.saturating_sub(52);
+        let index = shift / 64;
+        let offset = shift % 64;
+        let (words, negative) = &differences[axis];
+        let mut leading = words[index] >> offset;
+        if offset != 0
+            && let Some(&next) = words.get(index + 1)
+        {
+            leading |= next << (64 - offset);
+        }
+        leading <<= 52_usize.saturating_sub(top);
+        let relative = (common - top) as i32;
+        if relative > 1074 {
+            return 0.; // below one subnormal at the common direction scale
+        }
+        let mantissa = leading as f64 / ((1_u64 << 52) as f64);
+        let scale = if relative <= 1022 {
+            f64::from_bits(((1023 - relative) as u64) << 52)
+        } else {
+            f64::from_bits(1_u64 << (1074 - relative))
+        };
+        if *negative {
+            -mantissa * scale
+        } else {
+            mantissa * scale
+        }
+    }))
+}
+
+// Finite binary64 inputs are integers in units of the least subnormal.
+// Five factors occupy at most 10490 bits; the sum adds at most 7 bits.
+const QUADRATIC_TANGENT_LIMBS: usize = 165;
+type TangentMagnitude = [u64; QUADRATIC_TANGENT_LIMBS];
+
+fn add_tangent_product<const N: usize, const K: usize>(
+    pos: &mut [u64; N],
+    neg: &mut [u64; N],
+    factors: [f64; K],
+    negative: bool,
+) {
+    let mut negative = negative;
+    let mut product = [0_u64; K];
+    product[0] = 1;
+    let mut shift = 0;
+    for factor in factors {
+        let (mantissa, exponent, sign) = parts(factor);
+        if mantissa == 0 {
+            return;
+        }
+        shift += exponent;
+        negative ^= sign;
+        let mut carry = 0_u128;
+        for word in &mut product {
+            let x = *word as u128 * mantissa as u128 + carry;
+            *word = x as u64;
+            carry = x >> 64;
+        }
+        debug_assert_eq!(carry, 0);
+    }
+    let words = if negative { neg } else { pos };
+    for (i, word) in product.into_iter().enumerate() {
+        add_word(words, word, shift + 64 * i);
+    }
+}
+
+fn add_tangent_group(
+    pos: &mut TangentMagnitude,
+    neg: &mut TangentMagnitude,
+    poles: [[f64; 2]; 2],
+    differences: [[f64; 2]; 3],
+) {
+    let [[xi, wi], [xj, wj]] = poles;
+    for m in 0_usize..8 {
+        let [a, b, c] = std::array::from_fn(|j| differences[j][(m >> j) & 1]);
+        let negative = m.count_ones() % 2 == 1;
+        add_tangent_product(pos, neg, [xj, wi, a, b, c], negative);
+        add_tangent_product(pos, neg, [xi, wj, a, b, c], !negative);
+    }
+}
+
+/// Exact sign of X'W-XW' on a nonempty degree-two native knot interval.
+/// Work on represented inputs without forming rounded knot differences.
+pub(crate) fn quadratic_projective_tangent_sign(
+    poles: [[f64; 2]; 3],
+    knots: [f64; 4],
+    u: f64,
+) -> Option<Ordering> {
+    let [lambda, a, b, mu] = knots;
+    if poles
+        .iter()
+        .any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
+        || knots.iter().any(|x| !x.is_finite())
+        || !(lambda <= a && a < b && b <= mu && a <= u && u <= b)
+    {
+        return None;
+    }
+    let d = |i: usize, j: usize| orient2d([0.; 2], poles[i], poles[j]).map(|s| s.sign.reverse());
+    if u == a {
+        return d(0, 1);
+    }
+    if u == b {
+        return d(1, 2);
+    }
+    let dd = [d(0, 1)?, d(0, 2)?, d(1, 2)?];
+    // The three coefficients of the determinants are positive in the
+    // interior, including when a neighboring knot equals the span boundary.
+    if let Some(sign) = dd.iter().copied().find(|s| *s != Ordering::Equal) {
+        if dd.iter().all(|s| *s == sign || *s == Ordering::Equal) {
+            return Some(sign);
+        }
+    } else {
+        return Some(Ordering::Equal);
+    }
+    let l = [u, a];
+    let r = [b, u];
+    let mut pos = [0; QUADRATIC_TANGENT_LIMBS];
+    let mut neg = [0; QUADRATIC_TANGENT_LIMBS];
+    // D01[(mu-a)R² + (mu-b)LR] + D02(b-a)LR
+    // + D12[(a-lambda)LR + (b-lambda)L²]. The omitted denominator is positive.
+    for (i, j, reference, factor, x, y) in [
+        (0, 1, 0, [mu, a], r, r),
+        (0, 1, 0, [mu, b], l, r),
+        (0, 2, 1, [b, a], l, r),
+        (1, 2, 2, [a, lambda], l, r),
+        (1, 2, 2, [b, lambda], l, l),
+    ] {
+        // Zero coefficients are proved by the already certified minor
+        // sign or exact equality of the two represented knot values.
+        if dd[reference] != Ordering::Equal && factor[0] != factor[1] {
+            add_tangent_group(&mut pos, &mut neg, [poles[i], poles[j]], [factor, x, y]);
+        }
+    }
+    Some(pos.iter().rev().cmp(neg.iter().rev()))
+}
+
+// Six represented inputs need at most 12588 bits. After reducing by the
+// common positive factor three, at most 320 products enter the sum,
+// requiring at most nine carry bits; 197 limbs cover 12608 bits.
+const CUBIC_TANGENT_LIMBS: usize = 197;
+const CUBIC_PAIRS: [(usize, usize, usize, usize); 6] = [
+    (0, 1, 0, 1),
+    (0, 2, 1, 2),
+    (0, 3, 2, 1),
+    (1, 2, 2, 3),
+    (1, 3, 3, 2),
+    (2, 3, 4, 1),
+];
+
+fn cubic_tangent_interval(poles: [[f64; 2]; 4], a: f64, b: f64, u: f64) -> Option<Ordering> {
+    let l = Interval::point(u)?.checked_sub(Interval::point(a)?)?;
+    let r = Interval::point(b)?.checked_sub(Interval::point(u)?)?;
+    let mut sum = Interval::point(0.)?;
+    for (i, j, power, coefficient) in CUBIC_PAIRS {
+        let [xi, wi] = poles[i];
+        let [xj, wj] = poles[j];
+        let mut term = Interval::point(xj)?
+            .checked_mul(Interval::point(wi)?)?
+            .checked_sub(Interval::point(xi)?.checked_mul(Interval::point(wj)?)?)?;
+        term = term.checked_mul(Interval::point(coefficient as f64)?)?;
+        for k in 0..4 {
+            term = term.checked_mul(if k < power { l } else { r })?;
+        }
+        sum = sum.checked_add(term)?;
+    }
+    sum.strict_sign()
+}
+
+/// Exact derivative-numerator sign for a selected degree-three Bézier span.
+/// The represented native parameter and endpoints are used without taking
+/// rounded quotients, powers or knot differences in the exact fallback.
+pub(crate) fn cubic_projective_tangent_sign(
+    poles: [[f64; 2]; 4],
+    a: f64,
+    b: f64,
+    u: f64,
+) -> Option<Ordering> {
+    if ![a, b, u].iter().all(|x| x.is_finite())
+        || !(a < b && a <= u && u <= b)
+        || poles
+            .iter()
+            .any(|h| !h[0].is_finite() || !h[1].is_finite() || h[1] <= 0.)
+    {
+        return None;
+    }
+    let minor =
+        |i: usize, j: usize| orient2d([0.; 2], poles[i], poles[j]).map(|s| s.sign.reverse());
+    if u == a {
+        return minor(0, 1);
+    }
+    if u == b {
+        return minor(2, 3);
+    }
+    let mut minor_signs = [Ordering::Equal; 6];
+    for (index, (i, j, _, _)) in CUBIC_PAIRS.into_iter().enumerate() {
+        minor_signs[index] = minor(i, j)?;
+    }
+    if minor_signs.iter().all(|s| *s == Ordering::Equal) {
+        return Some(Ordering::Equal);
+    }
+    if !minor_signs.contains(&Ordering::Less) {
+        return Some(Ordering::Greater);
+    }
+    if !minor_signs.contains(&Ordering::Greater) {
+        return Some(Ordering::Less);
+    }
+    if let Some(sign) = cubic_tangent_interval(poles, a, b, u) {
+        return Some(sign);
+    }
+
+    let mut pos = [0; CUBIC_TANGENT_LIMBS];
+    let mut neg = [0; CUBIC_TANGENT_LIMBS];
+    let l = [u, a];
+    let r = [b, u];
+    for (index, (i, j, power, coefficient)) in CUBIC_PAIRS.into_iter().enumerate() {
+        if minor_signs[index] == Ordering::Equal {
+            continue;
+        }
+        let [xi, wi] = poles[i];
+        let [xj, wj] = poles[j];
+        for mask in 0_usize..16 {
+            let [d0, d1, d2, d3] = std::array::from_fn(|k| {
+                let difference = if k < power { l } else { r };
+                difference[(mask >> k) & 1]
+            });
+            let minus = !mask.count_ones().is_multiple_of(2);
+            for _ in 0..coefficient {
+                add_tangent_product(&mut pos, &mut neg, [xj, wi, d0, d1, d2, d3], minus);
+                add_tangent_product(&mut pos, &mut neg, [xi, wj, d0, d1, d2, d3], !minus);
+            }
+        }
+    }
+    Some(pos.iter().rev().cmp(neg.iter().rev()))
+}
+
 fn orient_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<Ordering> {
     let x = |p: [f64; 2], q: [f64; 2], i: usize| {
         Interval::point(p[i])?.checked_sub(Interval::point(q[i])?)
@@ -484,6 +773,29 @@ pub fn segment_contact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn affine_guard_does_not_equate_coincident_native_parameters() {
+        let a = 2_f64.powi(29);
+        let b = f64::from_bits(a.to_bits() + 8);
+        let native_midpoint = f64::from_bits(a.to_bits() + 4);
+        assert!(represented_affine_is_exact(a, b, 0.5, native_midpoint));
+        assert!(!represented_affine_is_exact(
+            a,
+            b,
+            0.5_f64.next_up(),
+            native_midpoint
+        ));
+        assert!(represented_affine_is_exact(b, a, 0.5, native_midpoint));
+        assert!(!represented_affine_is_exact(
+            b,
+            a,
+            0.5_f64.next_up(),
+            native_midpoint
+        ));
+        // Even an FMA residual would round this nonzero 2^-1075 to zero.
+        assert!(!represented_affine_is_exact(0., 0.5, f64::from_bits(1), 0.));
+    }
 
     #[test]
     fn squared_distance_order_keeps_ties_and_handles_extreme_products() {
