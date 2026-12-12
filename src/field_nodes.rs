@@ -355,25 +355,27 @@ fn plant(
     angle: f64,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
-    let mut grammar = vec![b'F'];
-    for _ in 0..iterations {
-        cancelled(cancel)?;
-        let mut next = Vec::new();
-        for &token in &grammar {
-            if token == b'F' {
-                next.extend_from_slice(b"F[+F]F[-F]F");
-            } else {
-                next.push(token);
-            }
-        }
-        grammar = next;
+    // The public node settings admit at most five rewrites. Enforce that
+    // independently before exponentiation or allocation.
+    cancelled(cancel)?;
+    if iterations > 5 || !(0.001..=1000.).contains(&step) || !angle.is_finite() {
+        return Err("L-system の反復数・長さ・角度が範囲外です。".into());
     }
-    let mut out = Vec::with_capacity(5usize.pow(iterations as u32));
+    let segment_count = 5usize.pow(iterations as u32);
+    // Expand depth first, in the exact legacy token order, with at most
+    // 1 + 10 * iterations pending tokens instead of a full expanded string.
+    let mut pending = Vec::with_capacity(1 + 10 * iterations);
+    pending.push((b'F', iterations));
+    let mut out = Vec::with_capacity(segment_count);
     let mut stack = Vec::new();
     let mut p = [0., 0., 0.];
     let mut heading = std::f64::consts::FRAC_PI_2;
-    for token in grammar {
+    while let Some((token, depth)) = pending.pop() {
         cancelled(cancel)?;
+        if token == b'F' && depth > 0 {
+            pending.extend(b"F[+F]F[-F]F".iter().rev().map(|&t| (t, depth - 1)));
+            continue;
+        }
         match token {
             b'F' => {
                 let (s, c) = heading.sin_cos();
@@ -390,7 +392,7 @@ fn plant(
             _ => return Err("未知の文法記号です。".into()),
         }
     }
-    if !stack.is_empty() {
+    if !stack.is_empty() || out.len() != segment_count {
         return Err("分岐の文法が無効です。".into());
     }
     Ok(out)
