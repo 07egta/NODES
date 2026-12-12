@@ -673,15 +673,55 @@ fn scalar_default(e: &Element) -> Res<Option<f64>> {
     }
     allowed(items[0], &["number"], &[])?;
     let number = items[0].item("number")?.ok_or("missing numeric data")?;
-    if let Some(ty) = number.attributes.get("type_name")
-        && !matches!(
-            ty.as_str(),
-            "gh_double" | "gh_single" | "gh_int32" | "gh_int64" | "gh_decimal"
-        )
+    let text = items[0].required("number")?;
+    let type_name = number.attributes.get("type_name").map(String::as_str);
+    // GH_IO.Types.GH_Types: the numeric code and name describe the same
+    // serialized type. An omitted pair remains supported for legacy fixtures.
+    let code_name = match number.attributes.get("type_code").map(String::as_str) {
+        None => None,
+        Some("3") => Some("gh_int32"),
+        Some("4") => Some("gh_int64"),
+        Some("5") => Some("gh_single"),
+        Some("6") => Some("gh_double"),
+        Some("7") => Some("gh_decimal"),
+        Some(_) => return Err("unsupported persistent numeric type_code".into()),
+    };
+    if let (Some(name), Some(code)) = (type_name, code_name)
+        && name != code
     {
-        return Err("persistent data is not a numeric scalar".into());
+        return Err("conflicting persistent numeric type_name and type_code".into());
     }
-    Ok(Some(finite(items[0].required("number")?)?))
+    let value = match type_name.or(code_name) {
+        None | Some("gh_double") => finite(text)?,
+        Some("gh_single") => {
+            let single: f32 = text.parse().map_err(|_| "invalid GHX single")?;
+            if !single.is_finite() {
+                return Err("non-finite GHX single".into());
+            }
+            f64::from(single)
+        }
+        Some("gh_int32") => {
+            let integer: i32 = text.parse().map_err(|_| "invalid GHX int32")?;
+            f64::from(integer)
+        }
+        Some("gh_int64") => {
+            let integer: i64 = text.parse().map_err(|_| "invalid GHX int64")?;
+            let converted = integer as f64;
+            // Compare in i128 so the saturating f64 -> i64 boundary cannot
+            // mistake i64::MAX rounded to 2^63 for an exact conversion.
+            if converted as i128 != i128::from(integer) {
+                return Err("GHX int64 cannot be represented exactly as a NODES number".into());
+            }
+            converted
+        }
+        Some("gh_decimal") => {
+            return Err(
+                "GHX decimal requires manual migration; exact decimal type unavailable".into(),
+            );
+        }
+        Some(_) => return Err("persistent data is not a numeric scalar".into()),
+    };
+    Ok(Some(value))
 }
 
 fn set_number(graph: &mut Graph, id: NodeId, key: &str, value: f64) -> Res<()> {
