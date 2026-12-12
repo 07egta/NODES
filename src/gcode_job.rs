@@ -688,11 +688,8 @@ impl GcodeJob {
 impl GcodeJob {
     /// Highest printed outer or inner perimeter height per grid cell. `None` when the
     /// grid would be too large; the caller then retracts as before.
-    fn wall_grid(
-        &self,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Option<HashMap<(i32, i32), f64>>, String> {
-        let mut grid: HashMap<(i32, i32), f64> = HashMap::new();
+    fn wall_grid(&self, cancel: &dyn Fn() -> bool) -> Result<Option<WallGrid>, String> {
+        let mut grid: WallGrid = HashMap::new();
         for (k, path) in self.paths.iter().enumerate() {
             if k.is_multiple_of(CANCEL_EVERY) && cancel() {
                 return Err(STOPPED.into());
@@ -727,7 +724,7 @@ impl GcodeJob {
 
 /// True when a straight travel passes over a printed wall at about its own height.
 /// Samples near both ends are ignored, as in the safety check.
-fn crosses_wall(grid: &HashMap<(i32, i32), f64>, from: [f64; 3], to: [f64; 3]) -> bool {
+fn crosses_wall(grid: &WallGrid, from: [f64; 3], to: [f64; 3]) -> bool {
     let len = dist3(from, to);
     let steps = ((len / TRAVEL_SAMPLE_MM).ceil() as usize).max(1);
     for i in 1..steps {
@@ -890,6 +887,8 @@ const MAX_GRID_CELLS: usize = 2_000_000;
 /// Spacing of the wall samples and of the travel samples, mm.
 const WALL_SAMPLE_MM: f64 = 0.5;
 const TRAVEL_SAMPLE_MM: f64 = 0.25;
+/// Highest printed outer or inner wall height per grid cell.
+type WallGrid = HashMap<(i32, i32), f64>;
 
 fn cell(x: f64, y: f64) -> (i32, i32) {
     (
@@ -2408,8 +2407,7 @@ impl GcodeJob {
                 j += 1;
             }
             let len = j - i;
-            let eligible = len >= 2
-                && len <= MAX_TWO_OPT_PATHS
+            let eligible = (2..=MAX_TWO_OPT_PATHS).contains(&len)
                 && self.paths[i..j].iter().all(|p| p.kind != PathKind::Spiral);
             if eligible {
                 applied += two_opt_run(&mut self.paths[i..j], start, cancel)?;
