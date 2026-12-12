@@ -52,7 +52,7 @@ fn f64_roundtrip_does_not_weld_or_reorder() {
         ],
         triangles: vec![[0, 1, 2], [3, 2, 4]],
     };
-    let bytes = encode_ply(&[mesh.clone()], false).unwrap();
+    let bytes = encode_ply(std::slice::from_ref(&mesh), false).unwrap();
     let decoded = ply::parse_mesh(&bytes, &|| false).unwrap();
     assert_mesh(&decoded, &mesh);
     for (actual, original) in decoded.vertices.iter().zip(&mesh.vertices) {
