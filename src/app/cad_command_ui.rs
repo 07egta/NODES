@@ -299,10 +299,6 @@ impl CommandUi {
                             )
                             .clicked()
                             && let Some(arg) = selected_arg
-                        if ui
-                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
-                            .clicked()
-                            && let Some(id) = selected
                         {
                             action = Action::Submit(arg);
                         }
@@ -352,10 +348,7 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(
-                            self.job.is_none(),
-                            egui::Button::new("プレビュー (Enter)"),
-                        )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
                         .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
                         .clicked()
                     {
@@ -436,12 +429,6 @@ impl CommandUi {
                     for kind in self.runner.history().iter().rev().take(5) {
                         ui.label(kind.label());
                     }
-                if let Some(last) = self.runner.last()
-                    && ui
-                        .button(format!("前回を再実行: {} (Enter)", last.label()))
-                        .clicked()
-                {
-                    action = Action::Repeat;
                 }
             }
             if let Some(message) = &self.message {
@@ -469,7 +456,11 @@ impl CommandUi {
         } else if composing
             && matches!(
                 modal.inner,
-                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+                Action::Start(_)
+                    | Action::Repeat
+                    | Action::Submit(_)
+                    | Action::Preview
+                    | Action::Confirm
             )
         {
             Action::None

@@ -586,7 +586,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         | "migration-ghx" | "unpack-part" | "vector-add" | "cad-preview" => 2,
         "apply" | "pack-part" | "cad-apply" => 3,
         "migration-ghx" | "unpack-part" | "vector-add" => 2,
-        | "migration-ghx" | "unpack-part" | "vector-add" => 2,
+        "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
