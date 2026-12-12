@@ -48,7 +48,9 @@ fn point_curve_mesh_and_surface_input_keep_original_node_and_typed_output() {
         ),
     ];
     for (kind, value) in cases {
-        let object = p.cad_insert(&value, CadMetadata::default(), &|| false).unwrap();
+        let object = p
+            .cad_insert(&value, CadMetadata::default(), &|| false)
+            .unwrap();
         let target = p.graph.add(kind, [300., 100.]).unwrap();
         let key = kind.spec().inputs[0].key;
         let expected = p.graph.node(target).unwrap().clone();
@@ -60,9 +62,12 @@ fn point_curve_mesh_and_surface_input_keep_original_node_and_typed_output() {
         assert_eq!(node.name, expected.name);
         assert_eq!(node.params, expected.params);
         assert_eq!(node.inputs[key], reference);
-        assert!(p.cad_scene.references().iter().any(|r| {
-            r.node == reference && r.object == object
-        }));
+        assert!(
+            p.cad_scene
+                .references()
+                .iter()
+                .any(|r| { r.node == reference && r.object == object })
+        );
         let eval = Evaluator::default().evaluate(&p.graph, &|| false);
         assert!(eval.outputs[&target].is_ok());
         assert!(eval.outputs[&reference].is_ok());
@@ -70,8 +75,8 @@ fn point_curve_mesh_and_surface_input_keep_original_node_and_typed_output() {
             assert_eq!(eval.outputs[&target], Ok(Tree::single(value)));
         }
     }
-    let restored = persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap())
-        .unwrap();
+    let restored =
+        persistence::decode_project(&persistence::encode_normal_copy(&p).unwrap()).unwrap();
     assert_eq!(restored, p);
 }
 
@@ -79,9 +84,13 @@ fn point_curve_mesh_and_surface_input_keep_original_node_and_typed_output() {
 fn cancellation_mismatch_missing_object_and_missing_target_leave_everything_unchanged() {
     let mut p = project();
     let target = p.graph.add(NodeKind::ParamPoint, [0., 0.]).unwrap();
-    let wrong = p.cad_insert(&mesh(), CadMetadata::default(), &|| false).unwrap();
+    let wrong = p
+        .cad_insert(&mesh(), CadMetadata::default(), &|| false)
+        .unwrap();
     let point = p
-        .cad_insert(&Value::Point([1., 2., 3.]), CadMetadata::default(), &|| false)
+        .cad_insert(&Value::Point([1., 2., 3.]), CadMetadata::default(), &|| {
+            false
+        })
         .unwrap();
     let before = p.clone();
     assert_eq!(assign(&mut p, target, "point", None, &|| false), Ok(None));
@@ -104,7 +113,9 @@ fn cancellation_mismatch_missing_object_and_missing_target_leave_everything_unch
 fn occupied_numeric_and_frozen_inputs_are_not_overwritten() {
     let mut p = project();
     let object = p
-        .cad_insert(&Value::Point([1., 2., 3.]), CadMetadata::default(), &|| false)
+        .cad_insert(&Value::Point([1., 2., 3.]), CadMetadata::default(), &|| {
+            false
+        })
         .unwrap();
     let source = p.graph.add(NodeKind::Reroute, [0., 0.]).unwrap();
     let target = p.graph.add(NodeKind::ParamPoint, [200., 0.]).unwrap();

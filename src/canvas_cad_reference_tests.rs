@@ -95,7 +95,13 @@ fn cad_right_click_menu_is_available_on_empty_typed_input() {
         p.zoom,
     );
     let before = p.clone();
-    let painted = click(&ctx, &mut canvas, &mut p, at, egui::PointerButton::Secondary);
+    let painted = click(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        at,
+        egui::PointerButton::Secondary,
+    );
     assert!(find_text(&painted, "CAD オブジェクトを参照…").is_some());
     assert_eq!(p, before);
 }
@@ -182,13 +188,25 @@ fn real_picker_confirmation_and_cancellation_are_atomic() {
     let before = p.clone();
     let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
     let cancel = find_text(&painted, "選択を取り消す").unwrap();
-    click(&ctx, &mut canvas, &mut p, cancel, egui::PointerButton::Primary);
+    click(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        cancel,
+        egui::PointerButton::Primary,
+    );
     assert_eq!(p, before);
 
     let (ctx, mut canvas, mut p, target, object) = fixture();
     let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
     let choice = find_text(&painted, &choice_label(object)).unwrap();
-    click(&ctx, &mut canvas, &mut p, choice, egui::PointerButton::Primary);
+    click(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        choice,
+        egui::PointerButton::Primary,
+    );
     let node = p.graph.node(target).unwrap();
     assert_eq!(node.kind, NodeKind::ParamPoint);
     let source = node.inputs["point"];
@@ -217,7 +235,12 @@ fn deleted_object_during_press_cannot_select_the_replacement_row() {
         .unwrap();
     let painted = open_object_list(&ctx, &mut canvas, &mut p, target);
     let choice = find_text(&painted, &choice_label(first)).unwrap();
-    frame(&ctx, &mut canvas, &mut p, vec![egui::Event::PointerMoved(choice)]);
+    frame(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        vec![egui::Event::PointerMoved(choice)],
+    );
     let pointer = |pressed| egui::Event::PointerButton {
         pos: choice,
         button: egui::PointerButton::Primary,
@@ -251,6 +274,12 @@ fn replacing_document_dismisses_real_picker_even_if_node_and_object_ids_repeat()
     let before = p.clone();
     let restored = frame(&ctx, &mut canvas, &mut p, vec![]);
     assert!(find_text(&restored, "選択を取り消す").is_none());
-    click(&ctx, &mut canvas, &mut p, stale, egui::PointerButton::Primary);
+    click(
+        &ctx,
+        &mut canvas,
+        &mut p,
+        stale,
+        egui::PointerButton::Primary,
+    );
     assert_eq!(p, before);
 }

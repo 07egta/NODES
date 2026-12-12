@@ -1119,12 +1119,20 @@ impl GraphCanvas {
         if action.epoch != self.wire_menu_epoch {
             return Ok(None);
         }
-        if project.graph.node(action.target).is_some_and(|node| node.off) {
+        if project
+            .graph
+            .node(action.target)
+            .is_some_and(|node| node.off)
+        {
             return Err("無効なノードには CAD 参照を設定できません。".into());
         }
-        assign(project, action.target, action.key, Some(action.object), &|| {
-            false
-        })
+        assign(
+            project,
+            action.target,
+            action.key,
+            Some(action.object),
+            &|| false,
+        )
     }
 
     pub(crate) fn show_with_coordinate_keys(
@@ -2197,9 +2205,11 @@ impl GraphCanvas {
                                     ui.label("作品に CAD オブジェクトがありません。");
                                 }
                                 let height = ui.spacing().interact_size.y;
-                                egui::ScrollArea::vertical()
-                                    .max_height(260.)
-                                    .show_rows(ui, height, p.cad_scene.objects().len(), |ui, rows| {
+                                egui::ScrollArea::vertical().max_height(260.).show_rows(
+                                    ui,
+                                    height,
+                                    p.cad_scene.objects().len(),
+                                    |ui, rows| {
                                         for object in &p.cad_scene.objects()[rows] {
                                             let id = object.id();
                                             let name = &object.metadata().name;
@@ -2215,10 +2225,10 @@ impl GraphCanvas {
                                             );
                                             // The row index can change between pointer press
                                             // and release. Key each choice by the object itself.
-                                            let choice = ui.push_id(
-                                                ("cad_reference_choice", id.0),
-                                                |ui| ui.button(label),
-                                            );
+                                            let choice = ui
+                                                .push_id(("cad_reference_choice", id.0), |ui| {
+                                                    ui.button(label)
+                                                });
                                             if choice.inner.clicked() {
                                                 to_reference = Some(CadInputIntent {
                                                     target: n.id,
@@ -2229,7 +2239,8 @@ impl GraphCanvas {
                                                 ui.close();
                                             }
                                         }
-                                    });
+                                    },
+                                );
                                 if ui.button("選択を取り消す").clicked() {
                                     ui.close();
                                 }

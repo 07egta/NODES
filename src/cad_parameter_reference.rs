@@ -34,7 +34,10 @@ pub fn assign(
         return Ok(None);
     };
     crate::engine::cancelled(cancel)?;
-    let node = project.graph.node(target).ok_or("参照設定先がありません。")?;
+    let node = project
+        .graph
+        .node(target)
+        .ok_or("参照設定先がありません。")?;
     let port = node
         .kind
         .spec()
