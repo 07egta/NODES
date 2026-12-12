@@ -1,4 +1,4 @@
-//! Mesh file import (STL, OBJ, limited 3MF and 3DM) for the ファイル読み込み node.
+//! Mesh file import (STL, OBJ, limited 3MF, 3DM, glTF and GLB) for the ファイル読み込み node.
 //!
 //! The files come from outside the app, so every input is treated as hostile: sizes are
 //! checked before anything is allocated, coordinates must be finite, slices are read with
@@ -48,8 +48,7 @@ enum FileReadError {
     Cancelled,
 }
 
-const NO_FILE: &str =
-    "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM を選んでください。";
+const NO_FILE: &str = "ファイルが選ばれていません。「ファイルを選ぶ」で STL・OBJ・3MF・3DM・glTF・GLB を選んでください。";
 const BAD_FORMAT: &str = "STL または OBJ として読めませんでした。ファイルが途中で切れていないか、形式を確認してください。";
 const BAD_NUMBER: &str =
     "座標の数値が正しくありません（NaN・無限大・極端に大きな値は使えません）。";
@@ -63,6 +62,8 @@ pub enum Format {
     Obj,
     ThreeMf,
     Rhino3dm,
+    Gltf,
+    Glb,
 }
 
 /// File format from the extension (case-insensitive). None for other files.
@@ -73,6 +74,8 @@ pub fn format_of(path: &Path) -> Option<Format> {
         "obj" => Some(Format::Obj),
         "3mf" => Some(Format::ThreeMf),
         "3dm" => Some(Format::Rhino3dm),
+        "gltf" => Some(Format::Gltf),
+        "glb" => Some(Format::Glb),
         _ => None,
     }
 }
@@ -91,6 +94,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     if path.is_empty() {
         return Err(NO_FILE.into());
     }
+    let format = format_of(Path::new(path)).ok_or(
+        "STL・OBJ・3MF・3DM・glTF・GLB 以外のファイルは読み込めません。拡張子を確認してください。",
+    )?;
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
     if format == Format::Stl {
@@ -105,6 +111,12 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
         Format::Obj => parse_obj(&bytes, cancel),
         Format::ThreeMf => parse_3mf(&bytes, cancel),
         Format::Rhino3dm => parse_3dm(&bytes, cancel),
+        Format::Gltf | Format::Glb => {
+            if (format == Format::Glb) != bytes.starts_with(b"glTF") {
+                return Err("glTF / GLB の内容と拡張子が一致しません。".into());
+            }
+            crate::gltf_io::Document::decode(&bytes, cancel)?.to_mesh(cancel)
+        }
     }
 }
 

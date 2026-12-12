@@ -18,6 +18,8 @@ pub enum FileTask {
     ExportStl,
     ExportObj,
     ExportPly,
+    ExportGltf,
+    ExportGlb,
     ExportGcode,
     ExportThreeMf,
     ExportStep,
@@ -78,6 +80,8 @@ impl FileTask {
             Self::ExportStl => "STL に書き出す",
             Self::ExportObj => "OBJ に書き出す",
             Self::ExportPly => "PLY に書き出す",
+            Self::ExportGltf => "glTF に書き出す",
+            Self::ExportGlb => "GLB に書き出す",
             Self::ExportGcode => "G-code に書き出す",
             Self::ExportThreeMf => "3MF に書き出す",
             Self::ExportStep => "STEP を保存",
@@ -97,6 +101,8 @@ impl FileTask {
             Self::ExportStl | Self::ImportMesh => "stl",
             Self::ExportObj => "obj",
             Self::ExportPly => "ply",
+            Self::ExportGltf => "gltf",
+            Self::ExportGlb => "glb",
             Self::ExportGcode => "gcode",
             Self::ExportThreeMf => "3mf",
             Self::ExportStep | Self::ImportStep => "step",
@@ -128,8 +134,10 @@ impl FileTask {
             Self::ExportStl => ".stl",
             Self::ExportObj => ".obj",
             Self::ExportPly => ".ply",
+            Self::ExportGltf => ".gltf",
+            Self::ExportGlb => ".glb",
             Self::SavePart | Self::LoadPart => ".morphpart",
-            Self::ImportMesh => ".stl / .obj / .3dm / .3mf",
+            Self::ImportMesh => ".stl / .obj / .3dm / .3mf / .gltf / .glb",
             Self::ExportStep | Self::ImportStep => ".step / .stp / .iges / .igs",
             Self::ExportGcode => ".gcode",
             Self::ExportThreeMf => ".3mf",
@@ -149,6 +157,8 @@ impl FileTask {
             Self::ExportStl
             | Self::ExportObj
             | Self::ExportPly
+            | Self::ExportGltf
+            | Self::ExportGlb
             | Self::ExportGcode
             | Self::ExportThreeMf
             | Self::ExportStep
@@ -1359,7 +1369,14 @@ mod directory_listing_tests {
                 Some(NodeKind::ExactStepImport)
             );
         }
-        for name in ["model.STL", "model.OBJ", "model.3mf", "model.3dm"] {
+        for name in [
+            "model.STL",
+            "model.OBJ",
+            "model.3mf",
+            "model.3dm",
+            "model.GLTF",
+            "model.glb",
+        ] {
             let p = Path::new(name);
             assert!(FileTask::ImportMesh.accepts(p));
             assert_eq!(FileTask::dropped_import_kind(p), Some(NodeKind::ImportMesh));

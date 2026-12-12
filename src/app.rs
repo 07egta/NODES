@@ -1134,6 +1134,8 @@ impl NodesApp {
                     FileTask::ExportStl
                     | FileTask::ExportObj
                     | FileTask::ExportPly
+                    | FileTask::ExportGltf
+                    | FileTask::ExportGlb
                     | FileTask::ExportThreeMf => {
                         let sources = self.stl_sources();
                         self.stl_export.finish_picker(&sources, &path);
@@ -2883,7 +2885,7 @@ impl NodesApp {
             ),
             _ => (
                 FileTask::ImportMesh,
-                "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
+                "STL・OBJ・3MF・3DM・glTF・GLB のメッシュを選びます。glTF は埋込バッファのみ、形状のみ読み込みます。",
             ),
         };
         let file = node.script.as_str();
