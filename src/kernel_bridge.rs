@@ -1235,27 +1235,102 @@ pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {
     brep(body, stop)
 }
 
-/// Sweep a closed planar profile along a rail, shaped by a second rail (Sweep2).
+/// A rail has exactly one end at the supplied section endpoint.
+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {
+    let first = dist(*points.first()?, endpoint) <= tol::ABS;
+    let last = dist(*points.last()?, endpoint) <= tol::ABS;
+    match (first, last) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
+/// Keep the legacy closed-section convention, but correct an unambiguously
+/// backwards rail whose other end lies on the starting section plane.
+fn sweep2_orient_to_plane(points: &mut [P3], plane: &Plane) {
+    if let (Some(first), Some(last)) = (points.first(), points.last())
+        && plane.height(v3(*first)).abs() > tol::ABS
+        && plane.height(v3(*last)).abs() <= tol::ABS
+    {
+        points.reverse();
+    }
+}
+
+/// Sweep an open planar section between two rails, or a legacy closed profile
+/// along a path with a second guide. The existing kernel fits sampled rails.
 pub fn sweep2(profile_curve: &Curve, rail: &Curve, rail2: &Curve, stop: Stop) -> R<BrepValue> {
-    let path = sample_curve(rail, 6, stop)?;
-    let second = sample_curve(rail2, 6, stop)?;
-    let tangent = match path.as_slice() {
-        [a, b, ..] => sub(*b, *a),
-        _ => return Err("レール曲線が短すぎます。".into()),
-    };
-    let (plane, lp) = profile(profile_curve, Some(tangent), stop)?;
-    let region = Region2 {
-        outer: lp,
-        holes: Vec::new(),
-    };
-    let path3: Vec<Vec3> = path.iter().map(|p| v3(*p)).collect();
+    let mut path = sample_curve(rail, 6, stop)?;
+    let mut second = sample_curve(rail2, 6, stop)?;
+    if path.len() < 2 || second.len() < 2 {
+        return Err("レール曲線が短すぎます。".into());
+    }
+    let (pieces, closed) = curve_pieces(profile_curve, stop)?;
+    let mut samples = sample_curve(profile_curve, 4, stop)?;
+    if closed {
+        let plane = fit_plane(&samples, Some(sub(path[1], path[0])))?;
+        sweep2_orient_to_plane(&mut path, &plane);
+        sweep2_orient_to_plane(&mut second, &plane);
+    } else {
+        let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+            return Err("断面曲線が空です。".into());
+        };
+        let (a, b) = (first.start(), last.end());
+        let direct = sweep2_direction(&path, a).zip(sweep2_direction(&second, b));
+        let swapped = sweep2_direction(&path, b).zip(sweep2_direction(&second, a));
+        let (reverse_path, reverse_second) = match (direct, swapped) {
+            (Some(pair), None) | (None, Some(pair)) => pair,
+            _ => return Err("断面の両端を別々のレールの端点に一致させてください。".into()),
+        };
+        if reverse_path {
+            path.reverse();
+        }
+        if reverse_second {
+            second.reverse();
+        }
+
+        // The guide kernel intersects planes normal to the primary path.
+        // Refuse unmatched terminal stations instead of silently using an
+        // interior point of the guide or projecting away a section endpoint.
+        let n = path.len();
+        let m = second.len();
+        for (p, q, t) in [
+            (path[0], second[0], sub(path[1], path[0])),
+            (path[n - 1], second[m - 1], sub(path[n - 1], path[n - 2])),
+        ] {
+            if dot(sub(q, p), t).abs() > tol::PLANAR * norm(t) {
+                return Err("レールの端点が経路に直交する同じ断面上にありません。".into());
+            }
+        }
+        // A two-point line is a valid section; fit_plane needs three samples.
+        // Its straight-section fallback uses the initial path direction.
+        if let [a, b] = samples.as_slice() {
+            samples.insert(1, scale(add(*a, *b), 0.5));
+        }
+    }
+
+    let tangent = sub(path[1], path[0]);
+    let path3: Vec<Vec3> = path.into_iter().map(v3).collect();
     let ctl = sk::SweepControl {
-        rails: vec![second.iter().map(|p| v3(*p)).collect()],
+        rails: vec![second.into_iter().map(v3).collect()],
         ..Default::default()
     };
-    let body = kernel("2 レールスイープ", stop, || {
-        sk::sweep_path_with(&plane, &region, &path3, &ctl)
-    })?;
+    let body = if closed {
+        let (plane, lp) = profile(profile_curve, Some(tangent), stop)?;
+        let region = Region2 {
+            outer: lp,
+            holes: Vec::new(),
+        };
+        kernel("2 レールスイープ", stop, || {
+            sk::sweep_path_with(&plane, &region, &path3, &ctl)
+        })?
+    } else {
+        let plane = fit_plane(&samples, Some(tangent))?;
+        let segs = pieces_to_segs(&plane, &pieces, false)?;
+        kernel("2 レールスイープ（面）", stop, || {
+            sk::sweep_sheet_points_with(&plane, &[segs], &path3, &ctl)
+        })?
+    };
     brep(body, stop)
 }
 
