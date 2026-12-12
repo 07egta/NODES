@@ -23,6 +23,7 @@ use solidcraft_geom::tspline::TSpline;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+mod limit;
 mod sculpt;
 pub use sculpt::{BrushAction, BrushEdit, Falloff};
 
@@ -204,6 +205,100 @@ impl Cage {
         };
         let faces = grid_faces(grid);
         Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), Some(grid), stop)
+    }
+
+    /// A flat cage of `cols × rows` quads on Z = 0, `w` wide along X and `d` deep along Y,
+    /// centred on the XY origin.
+    pub fn plane_cage(w: f64, d: f64, cols: usize, rows: usize, stop: Stop) -> R<Self> {
+        for (v, name) in [(w, "幅"), (d, "奥行")] {
+            if !(v.is_finite() && v > kb::tol::ABS && v <= kb::limits::MAX_COORDINATE) {
+                return Err(format!("{name}は 0 より大きい値にしてください。"));
+            }
+        }
+        if !(1..=64).contains(&cols) || !(1..=64).contains(&rows) {
+            return Err("平面の横と縦の分割数は 1〜64 にしてください。".into());
+        }
+        let mut v = Vec::with_capacity((cols + 1) * (rows + 1));
+        for j in 0..=rows {
+            for i in 0..=cols {
+                v.push([
+                    -w / 2. + w * i as f64 / cols as f64,
+                    -d / 2. + d * j as f64 / rows as f64,
+                    0.,
+                ]);
+            }
+        }
+        let at = |i: usize, j: usize| (j * (cols + 1) + i) as u32;
+        let mut faces = Vec::with_capacity(cols * rows);
+        for j in 0..rows {
+            for i in 0..cols {
+                faces.push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+            }
+        }
+        Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), None, stop)
+    }
+
+    /// A quadball: the six faces of a cube, each split into `segments × segments` quads and
+    /// projected onto a sphere of `radius`. Shared corners and edges are single points, so the
+    /// cage is closed with `6 n² + 2` points. The cube corners are the only extraordinary points.
+    pub fn quadball_cage(radius: f64, segments: usize, stop: Stop) -> R<Self> {
+        if !(radius.is_finite() && radius > kb::tol::ABS && radius <= kb::limits::MAX_COORDINATE) {
+            return Err("半径は 0 より大きい値にしてください。".into());
+        }
+        if !(2..=32).contains(&segments) {
+            return Err("球の面の分割数は 2〜32 にしてください。".into());
+        }
+        let n = segments as i64;
+        // Cube lattice points are integers in units of 1/n of the half-size, so they index exactly.
+        let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut v: Vec<P3> = Vec::new();
+        let mut lattice = |c: [i64; 3]| -> u32 {
+            *ids.entry(c).or_insert_with(|| {
+                let len = ((c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) as f64).sqrt();
+                let s = radius / len;
+                v.push([c[0] as f64 * s, c[1] as f64 * s, c[2] as f64 * s]);
+                (v.len() - 1) as u32
+            })
+        };
+        let mut faces: Vec<Vec<u32>> = Vec::with_capacity(6 * segments * segments);
+        for axis in 0..3 {
+            for sign in [-1i64, 1] {
+                let point = |a: i64, b: i64| {
+                    let mut c = [0i64; 3];
+                    c[axis] = sign * n;
+                    c[(axis + 1) % 3] = -n + 2 * a;
+                    c[(axis + 2) % 3] = -n + 2 * b;
+                    c
+                };
+                for i in 0..n {
+                    for j in 0..n {
+                        let corners = [
+                            point(i, j),
+                            point(i + 1, j),
+                            point(i + 1, j + 1),
+                            point(i, j + 1),
+                        ];
+                        let mut ring: Vec<u32> = corners.iter().map(|&c| lattice(c)).collect();
+                        // Wind every quad counter-clockwise seen from outside the cube.
+                        let e1 = [0, 1, 2].map(|k| corners[1][k] - corners[0][k]);
+                        let e2 = [0, 1, 2].map(|k| corners[3][k] - corners[0][k]);
+                        let nrm = [
+                            e1[1] * e2[2] - e1[2] * e2[1],
+                            e1[2] * e2[0] - e1[0] * e2[2],
+                            e1[0] * e2[1] - e1[1] * e2[0],
+                        ];
+                        let outward: i64 = (0..3)
+                            .map(|k| nrm[k] * corners.iter().map(|c| c[k]).sum::<i64>())
+                            .sum();
+                        if outward < 0 {
+                            ring.reverse();
+                        }
+                        faces.push(ring);
+                    }
+                }
+            }
+        }
+        Self::build(v, faces, BTreeSet::new(), BTreeMap::new(), None, stop)
     }
 
     pub fn vertices(&self) -> &[P3] {
@@ -409,6 +504,11 @@ impl Cage {
             kb_stop(stop)?;
             let p = point(v as u32);
             let es = vert_edges.get(v).map(Vec::as_slice).unwrap_or(&[]);
+            if es.is_empty() {
+                // An unused control vertex has no subdivision stencil.
+                new_vertices.push(p);
+                continue;
+            }
             // Track the three strongest incident tags; ties keep stable edge order.
             // The second tag blends smooth/dart -> crease; the third blends crease -> corner.
             let mut strongest = [(0., (0u32, 0u32)); 3];

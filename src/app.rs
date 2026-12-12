@@ -1134,6 +1134,8 @@ impl NodesApp {
                     FileTask::ExportStl
                     | FileTask::ExportObj
                     | FileTask::ExportPly
+                    | FileTask::ExportGltf
+                    | FileTask::ExportGlb
                     | FileTask::ExportThreeMf => {
                         let sources = self.stl_sources();
                         self.stl_export.finish_picker(&sources, &path);
@@ -2883,7 +2885,7 @@ impl NodesApp {
             ),
             _ => (
                 FileTask::ImportMesh,
-                "STL・OBJ・3MF（単純なメッシュのみ）・3DM のメッシュを選びます。ウィンドウへのドラッグでも読み込めます",
+                "STL・OBJ・3MF・3DM・glTF・GLB のメッシュを選びます。glTF は埋込バッファのみ、形状のみ読み込みます。",
             ),
         };
         let file = node.script.as_str();
@@ -3156,7 +3158,9 @@ impl NodesApp {
                         } else if let (Some(default), false) = (input.default, needs_link) {
                             let control = inspector_numeric_spec(&self.project.graph, &node, input);
                             let edit_spec = control.as_ref().unwrap_or(input);
-                            if let Some(n) = self.project.graph.node_mut(id) {
+                            if let Some(n) = self.project.graph.node_mut(id)
+                                && !display_color_parameter(ui, n, edit_spec, default)
+                            {
                                 inspector_numeric_parameter(ui, n, edit_spec, default);
                             }
                         } else if optional {
@@ -3406,7 +3410,12 @@ impl NodesApp {
                     return;
                 }
                 match evaluation.and_then(|e| e.outputs.get(&id)) {
-                    Some(Ok(tree)) => data_view::show_tree(ui, tree, "inspector", 240.),
+                    Some(Ok(tree)) => {
+                        if nodes::gh_display::is_color_output(node.kind) {
+                            show_display_colors(ui, tree);
+                        }
+                        data_view::show_tree(ui, tree, "inspector", 240.);
+                    }
                     Some(Err(e)) => {
                         ui.colored_label(theme::error(), e);
                     }
@@ -3477,6 +3486,7 @@ impl NodesApp {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
                             ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
                             ui.selectable_value(&mut self.preview_mode, 2, "表示中");
+                            self.viewport.gumball.toggle(ui);
                             if ui
                                 .small_button("全体")
                                 .on_hover_text("形を画面に収める · F")
@@ -3518,17 +3528,47 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
+                self.viewport.cage_overlay = if current {
+                    self.cage_edit
+                        .overlay(&self.project.graph, self.evaluation.as_ref())
+                } else {
+                    None
+                };
+                let gumball_current = current
+                    && self.viewport.gumball.enabled()
+                    && self.viewport.cage_overlay.is_none()
+                    && !self.suppress_history
+                    && !self.replaced_document_this_frame
+                    && self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                let candidate = if gumball_current && self.canvas.selected.len() == 1 {
+                    self.canvas.selected.iter().next().and_then(|&id| {
+                        items
+                            .as_ref()?
+                            .iter()
+                            .find(|item| item.node_id == id)
+                            .map(|item| {
+                                (
+                                    crate::viewport::gumball::Key {
+                                        id,
+                                        revision: self.revision,
+                                    },
+                                    &self.project.graph,
+                                    &item.tree,
+                                )
+                            })
+                    })
+                } else {
+                    None
+                };
+                self.viewport.gumball.sync(candidate);
+                self.viewport.gumball.controls(ui);
                 let fraction = if self.show_inspector { 0.48 } else { 0.90 };
                 let h = (ui.available_height() * fraction).max(48.);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if current {
-                        self.cage_edit
-                            .overlay(&self.project.graph, self.evaluation.as_ref())
-                    } else {
-                        None
-                    };
                     self.viewport.box_select_enabled = current;
                     self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
                         && !self.command_palette.open
@@ -3559,6 +3599,26 @@ impl NodesApp {
                         && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
                     {
                         self.canvas.select_only(id);
+                    }
+                    if let Some(commit) = self.viewport.gumball.take_commit()
+                        && gumball_current
+                        && commit.key.revision == self.revision
+                        && self.canvas.selected.len() == 1
+                        && self.canvas.selected.contains(&commit.key.id)
+                        && same_calculation(&self.edits.previous.graph, &self.project.graph)
+                    {
+                        let id = commit.key.id;
+                        match commit.apply(&mut self.project.graph) {
+                            Ok(Some(new_id)) => {
+                                self.canvas.select_only(new_id);
+                                if new_id != id {
+                                    self.preview_mode = 1;
+                                }
+                                self.notify("変換をグラフに追加しました。", false);
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.notify(error, true),
+                        }
                     }
                     if items.is_none() {
                         ui.painter().text(
@@ -4893,6 +4953,9 @@ impl eframe::App for NodesApp {
             self.right_panel(ctx);
         } else {
             self.sidebar_widths.hidden("workspace");
+            if self.viewport.gumball.enabled() {
+                self.viewport.gumball.suspend();
+            }
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -5284,6 +5347,82 @@ fn collect_export_trees(
             None => Err(format!("「{}」の計算結果がまだありません。", node.name)),
         })
         .collect()
+}
+
+/// Keep color-picker editing scoped to the explicit ARGB inputs. Separate RGB
+/// and alpha controls preserve hidden RGB even when alpha is zero.
+fn display_color_parameter(
+    ui: &mut egui::Ui,
+    node: &mut Node,
+    input: &InputSpec,
+    default: f64,
+) -> bool {
+    if !nodes::gh_display::is_argb_input(node.kind, input.key) {
+        return false;
+    }
+    let before = node.params.get(input.key).copied().unwrap_or(default);
+    let Ok([mut a, r, g, b]) = nodes::gh_display::decode_argb(before) else {
+        // Retain the normal numeric editor for an invalid legacy/draft value.
+        return false;
+    };
+    let mut rgb = [r, g, b];
+    let color = ui
+        .color_edit_button_srgb(&mut rgb)
+        .on_hover_text("RGB 色を選択");
+    let alpha = ui.add(egui::DragValue::new(&mut a).range(0..=255).prefix("A "));
+    if ui.small_button("↺").on_hover_text("既定値に戻す").clicked() {
+        node.params.remove(input.key);
+    } else if color.changed() || alpha.changed() {
+        let [r, g, b] = rgb;
+        node.params.insert(
+            input.key.into(),
+            nodes::gh_display::encode_argb([a, r, g, b]),
+        );
+    }
+    true
+}
+
+/// Display a bounded sample of explicit ARGB node output. Ordinary numbers are
+/// never interpreted as colors. A neutral checkerboard reveals transparency.
+fn show_display_colors(ui: &mut egui::Ui, tree: &Tree) {
+    const LIMIT: usize = 16;
+    ui.label(theme::small("色見本（ARGB・形状には未適用）"));
+    ui.horizontal_wrapped(|ui| {
+        for value in tree.branches.values().flatten().take(LIMIT) {
+            let Ok([a, r, g, b]) = value.number().and_then(nodes::gh_display::decode_argb) else {
+                continue;
+            };
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(26., 20.), egui::Sense::hover());
+            let mid = rect.center();
+            for (min, max, gray) in [
+                (rect.min, mid, 220),
+                (
+                    egui::pos2(mid.x, rect.min.y),
+                    egui::pos2(rect.max.x, mid.y),
+                    140,
+                ),
+                (
+                    egui::pos2(rect.min.x, mid.y),
+                    egui::pos2(mid.x, rect.max.y),
+                    140,
+                ),
+                (mid, rect.max, 220),
+            ] {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(min, max),
+                    0.,
+                    egui::Color32::from_gray(gray),
+                );
+            }
+            ui.painter()
+                .rect_filled(rect, 0., egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+            let _ = response.on_hover_text(format!("#{a:02X}{r:02X}{g:02X}{b:02X}  A={a}"));
+        }
+    });
+    if tree.item_count() > LIMIT {
+        ui.label(theme::small("先頭16色のみ表示"));
+    }
 }
 
 fn show_values_window_result(

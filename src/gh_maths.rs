@@ -10,8 +10,6 @@ use crate::model::{DataType, MAX_ITEMS, NodeKind as K, NodeSpec, Value, g, i, n}
 use crate::number_interpolation::lerp;
 use std::f64::consts::{E, PI};
 
-mod retained_product;
-
 const BIG: f64 = 1e12;
 /// Poles of secant / cosecant / cotangent are rejected within this distance of zero.
 const POLE: f64 = 4.0 * f64::EPSILON;
@@ -240,7 +238,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathDivideDomain2 => node_spec!(
             "2次元区間を等分割",
             "数値",
-            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。",
+            "U 区間と V 区間でできた長方形を、U 方向・V 方向に等分します。小区間ごとに 4 数値 [u0, u1, v0, v1] を、U 方向を先に進めて並べます。反転区間は方向を保ち、数値精度で分割できない場合はエラーにします。",
             "divide domain2 grid cells 2d domain 2次元区間 格子 等分割",
             DataType::Number,
             [
@@ -270,8 +268,8 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::MathMassAddition => node_spec!(
             "累積和",
             "数値",
-            "枝ごとに入力順の累積値を返します。空枝は空リスト。GrasshopperのPartial Results (Pr) に相当します。総和は「合計」を使用してください。",
-            "mass addition partial results running total cumulative sum 累積和 合計 途中経過",
+            "リストを先頭から足していった途中経過のリスト。最後の値が全体の合計です。",
+            "mass addition running total cumulative sum partial 累積和 合計 途中経過",
             DataType::Number,
             [g("values", "数値のリスト", DataType::Number)]
         ),
@@ -737,7 +735,8 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let s = checked_sine_for_reciprocal(v, "余接は sin が 0 になる角では未定義です。")?;
             number(v.cos() / s)
         }
-        K::MathGoldenRatio => number(scale_golden_ratio(x()?)),
+        // Form φ first so a subnormal result rounds only once.
+        K::MathGoldenRatio => number(x()? * ((1. + 5f64.sqrt()) * 0.5)),
         K::MathEpsilon => number(x()? * f64::EPSILON),
         K::MathNaturalE => number(x()? * E),
         K::MathRightTriangle => {
@@ -759,19 +758,34 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 return Err("分割数は 1〜64 の整数です。".into());
             }
             let (cu, cv) = (cu as usize, cv as usize);
-            let at = |from: f64, to: f64, step: usize, count: usize| {
-                lerp(from, to, step as f64 / count as f64)
+            // Compute each boundary once, preserving the original endpoints
+            // and signed direction. Never emit collapsed cells accidentally.
+            let bounds = |from: f64, to: f64, count: usize| -> Result<Vec<f64>, String> {
+                let mut edges = Vec::with_capacity(count + 1);
+                edges.push(from);
+                for step in 1..count {
+                    cancelled(stop)?;
+                    edges.push(lerp(from, to, step as f64 / count as f64));
+                }
+                edges.push(to);
+                if edges.iter().any(|x| !x.is_finite())
+                    || edges
+                        .windows(2)
+                        .any(|w| (from < to && w[0] >= w[1]) || (from > to && w[0] <= w[1]))
+                {
+                    return Err(
+                        "分割境界を数値精度で区別できません。分割数を減らしてください。".into(),
+                    );
+                }
+                Ok(edges)
             };
+            let u = bounds(u0, u1, cu)?;
+            let v = bounds(v0, v1, cv)?;
             let mut out = Vec::with_capacity(cu * cv * 4);
-            for row in 0..cv {
+            for vv in v.windows(2) {
                 cancelled(stop)?;
-                for col in 0..cu {
-                    out.extend([
-                        at(u0, u1, col, cu),
-                        at(u0, u1, col + 1, cu),
-                        at(v0, v1, row, cv),
-                        at(v0, v1, row + 1, cv),
-                    ]);
+                for uu in u.windows(2) {
+                    out.extend([uu[0], uu[1], vv[0], vv[1]]);
                 }
             }
             many(out)
@@ -786,23 +800,47 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
 
 // ---------------------------------------------------------------- list nodes
 
-fn scale_golden_ratio(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let ticks = bits & !(1_u64 << 63);
-    if (1..(1_u64 << 52)).contains(&ticks) {
-        // A nonzero subnormal is n*2^-1074. Its magnitude after scaling
-        // stays below 2^53 ticks, so this integer tick spacing also covers
-        // any result in the first normal binade. sqrt(5*n*n) is irrational;
-        // the ceiling after integer division rounds the exact value once.
-        let n = ticks as u128;
-        let rounded = (n + (5 * n * n).isqrt()).div_ceil(2);
-        return f64::from_bits((bits & (1_u64 << 63)) | rounded as u64);
-    }
-    x * ((1. + 5_f64.sqrt()) * 0.5)
-}
-
+/// Keep the normal multiplication path. When a nonzero prefix rounds to a
+/// subnormal or zero, keep its scale separately so a later factor can recover it.
 fn cumulative_products(list: &[Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
-    many(retained_product::prefixes(&numbers(list)?, stop)?)
+    let values = numbers(list)?;
+    if values.len() > MAX_ITEMS {
+        return Err("結果の個数が上限を超えました。".into());
+    }
+    let mut out = Vec::with_capacity(values.len());
+    let mut prefix: f64 = 1.;
+    let mut tiny = None;
+    for factor in values {
+        cancelled(stop)?;
+        let product = prefix * factor;
+        if factor != 0. && (tiny.is_some() || (prefix != 0. && product.abs() < f64::MIN_POSITIVE)) {
+            let (mut mantissa, mut exponent) =
+                tiny.unwrap_or_else(|| crate::math_nodes::binary_parts(prefix.abs()));
+            let (m, e) = crate::math_nodes::binary_parts(factor.abs());
+            mantissa *= m;
+            exponent += e; // Bounded by MAX_ITEMS finite f64 factors.
+            if mantissa >= 2. {
+                mantissa *= 0.5;
+                exponent += 1;
+            }
+            let magnitude = match exponent {
+                ..=-1076 => 0.,
+                -1075..=-1023 => {
+                    (mantissa * f64::MIN_POSITIVE)
+                        * f64::from_bits(((exponent + 2045) as u64) << 52)
+                }
+                -1022..=1023 => mantissa * f64::from_bits(((exponent + 1023) as u64) << 52),
+                _ => return Err("計算結果が大きすぎます。".into()),
+            };
+            prefix = magnitude.copysign(product);
+            tiny = (magnitude < f64::MIN_POSITIVE).then_some((mantissa, exponent));
+        } else {
+            prefix = product;
+            tiny = None; // An actual zero must never recover.
+        }
+        out.push(prefix);
+    }
+    many(out)
 }
 
 pub fn run_list(
@@ -1219,6 +1257,31 @@ mod tests {
         assert!(item(K::MathTriangle, &[0., 0., 0., 3., 4., 0.]).is_err());
         assert!(item(K::MathTriangle, &[60., 60., 60., 0., 0., 0.]).is_err());
         assert!(item(K::MathTriangle, &[100., 90., 0., 5., 0., 0.]).is_err());
+    }
+
+    #[test]
+    fn domain2_preserves_direction_and_rejects_unrepresentable_cells() {
+        assert_eq!(
+            item(K::MathDivideDomain2, &[2., 0., 4., 2., 2., 2.]),
+            Ok(vec![
+                2., 1., 4., 3., 1., 0., 4., 3., 2., 1., 3., 2., 1., 0., 3., 2.,
+            ])
+        );
+        let next = f64::from_bits(1_f64.to_bits() + 1);
+        for (a, b) in [(1., next), (next, 1.)] {
+            assert!(item(K::MathDivideDomain2, &[a, b, 0., 1., 2., 1.]).is_err());
+            assert_eq!(
+                item(K::MathDivideDomain2, &[a, b, 0., 1., 1., 1.]),
+                Ok(vec![a, b, 0., 1.])
+            );
+        }
+        assert_eq!(
+            item(K::MathDivideDomain2, &[1., 1., 0., 1., 2., 1.]),
+            Ok(vec![1., 1., 0., 1., 1., 1., 0., 1.])
+        );
+        for bad in [0., 1.5, 65., f64::NAN, f64::INFINITY] {
+            assert!(item(K::MathDivideDomain2, &[0., 1., 0., 1., bad, 1.]).is_err());
+        }
     }
 
     #[test]

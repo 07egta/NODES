@@ -9,11 +9,12 @@
 //! The 3D print helpers (build plate, fit check, volume, weight, overhang
 //! colouring) are in `print_info.rs`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use eframe::egui::{
     self, Align2, Color32, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, Vec2,
@@ -25,7 +26,11 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+pub(crate) mod gumball;
+mod pick_index;
 mod camera_navigation;
+#[path = "viewport_dimensions.rs"]
+mod dimensions;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
@@ -437,12 +442,14 @@ pub struct Viewport {
     /// Colour faces steeper than `overhang_limit_deg` in orange.
     pub overhang_preview: bool,
     pub overhang_limit_deg: f64,
+    dimension_axes: [bool; 3],
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
     pub cage_events: Vec<crate::cage_edit::CageEvent>,
+    pub(crate) gumball: gumball::Gumball,
     yaw: f64,
     pitch: f64,
     target: V3,
@@ -459,6 +466,8 @@ pub struct Viewport {
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
+    // One selection-index worker per viewport, including across projection replacements.
+    pick_build_busy: Arc<AtomicBool>,
     first_fit: bool,
     fit_requested: bool,
     selected_camera_request: Option<(BTreeSet<u64>, SelectedCameraAction)>,
@@ -492,9 +501,11 @@ impl Default for Viewport {
             custom_bed: [200.0; 3],
             overhang_preview: false,
             overhang_limit_deg: 45.0,
+            dimension_axes: [false; 3],
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
+            gumball: gumball::Gumball::default(),
             yaw: -PI / 3.0,
             pitch: 0.48,
             target: [0.0; 3],
@@ -508,6 +519,7 @@ impl Default for Viewport {
             scene: Scene::default(),
             generation: 0,
             projected: None,
+            pick_build_busy: Arc::new(AtomicBool::new(false)),
             first_fit: true,
             fit_requested: false,
             selected_camera_request: None,
@@ -721,6 +733,8 @@ struct PickPoint {
     node_id: u64,
 }
 
+type PickResult = Option<(u64, ElementKind)>;
+
 struct Projection {
     hash: u64,
     /// `true` when the solid surfaces are in `image`, not in `under`.
@@ -736,9 +750,12 @@ struct Projection {
     // triangle hits only for the painter mode; raster selection is O(1).
     raster_owners: Vec<u32>,
     raster_nodes: Vec<u64>,
-    triangles: Vec<PickTriangle>,
-    segments: Vec<PickSegment>,
-    points: Vec<PickPoint>,
+    triangles: Arc<Vec<PickTriangle>>,
+    segments: Arc<Vec<PickSegment>>,
+    points: Arc<Vec<PickPoint>>,
+    pick_indices: Arc<OnceLock<pick_index::PickIndices>>,
+    // Exact-position memo, including misses, scoped to this immutable projection.
+    last_pick: Cell<Option<(Pos2, PickResult)>>,
 }
 
 /// Which colour a surface triangle gets.
@@ -970,7 +987,7 @@ impl Viewport {
     }
 
     /// Keep the completed scene while another evaluation is pending. Camera
-    /// controls and picking remain live; the caller labels this as a previous result.
+    /// controls remain live, but old geometry cannot issue selection requests.
     pub fn show_previous(&mut self, ui: &mut egui::Ui) -> Option<u64> {
         self.show_snapshot(ui, None, false, false)
     }
@@ -1058,6 +1075,7 @@ impl Viewport {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
+            self.gumball.suspend();
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1072,10 +1090,18 @@ impl Viewport {
             self.fit_requested = false;
         }
 
+        let gumball_available = items.is_some()
+            && self.box_select_enabled
+            && self.cage_overlay.is_none()
+            && self.box_drag.is_none();
+        let interaction_camera = self.camera(rect);
+        let gumball_used =
+            self.gumball
+                .interact(ui, &response, interaction_camera, gumball_available);
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() {
+        if response.hovered() && !gumball_used {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1124,8 +1150,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        let box_available = focused
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !gumball_used;
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1168,7 +1197,7 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if let Some(overlay) = &self.cage_overlay {
+        if !gumball_used && let Some(overlay) = &self.cage_overlay {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -1217,8 +1246,14 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active => {
+            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active && !gumball_used => {
                 self.pan_by_screen(rect, delta)
+            }
+            Some(ui_polish::NavAction::Orbit)
+                if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
+            {
+                self.yaw -= f64::from(delta.x) * 0.008;
+                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
             }
             Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.orbit_by_screen(delta);
@@ -1226,7 +1261,7 @@ impl Viewport {
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() && !box_drag_active {
+        if self.auto_rotate && !response.dragged() && !box_drag_active && !gumball_used {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
@@ -1275,6 +1310,9 @@ impl Viewport {
                 scale: camera.scale,
             };
             overlay.paint(&painter, &view, dark);
+        }
+        if gumball_available {
+            self.gumball.paint(&painter, camera, rect);
         }
         // Later input in this frame can change the cursor and modifiers.
         let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
@@ -1359,6 +1397,13 @@ impl Viewport {
             muted,
         );
         self.paint_print_info(&painter, rect, dark, ink, muted);
+        if self.dimension_axes.iter().any(|&shown| shown)
+            && let Some(bounds) = self.model_box()
+        {
+            dimensions::paint(&painter, rect, bounds, self.dimension_axes, dark, |p| {
+                camera.project(p)
+            });
+        }
 
         if self.scene.bounds.is_none() {
             let center = rect.center();
@@ -1434,14 +1479,22 @@ impl Viewport {
         let key = pointer
             .filter(|_| {
                 items.is_some()
+                    && focused
+                    && self.box_select_enabled
                     && labels_enabled
                     && response.hovered()
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
+                    && !gumball_used
                     && self.cage_overlay.is_none()
             })
             .map(|p| ([p.x, p.y], projection_hash));
+        // Start the selection-only worker during pointer dwell, before the
+        // eventual hover probe. A moving/dragging pointer does not queue work.
+        if key.is_some() && !moving {
+            self.request_pick_index();
+        }
         match self
             .hover
             .step(now, key, moving, ui_polish::HOVER_LABEL_DELAY)
@@ -1519,7 +1572,9 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        // The app already rejects stale IDs; avoid even issuing a pick when
+        // displaying an adopted old result or processing a focus-loss batch.
+        if cage_used || gumball_used || !focused || !self.box_select_enabled || items.is_none() {
             return None;
         }
         if response.clicked()
@@ -1695,6 +1750,13 @@ impl Viewport {
                     ui.ctx().request_repaint();
                 }
             });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("寸法線")
+                .on_hover_text("表示中の形を囲む箱の大きさです。単位は mm です。");
+            for (axis, shown) in ["X", "Y", "Z"].into_iter().zip(&mut self.dimension_axes) {
+                ui.checkbox(shown, axis);
+            }
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label("ズーム速度");
             ui.add(
@@ -2470,14 +2532,29 @@ impl Viewport {
             over,
             raster_owners,
             raster_nodes,
-            triangles,
-            segments,
-            points,
+            triangles: Arc::new(triangles),
+            segments: Arc::new(segments),
+            points: Arc::new(points),
+            pick_indices: Arc::new(OnceLock::new()),
+            last_pick: Cell::new(None),
         }
     }
 
     fn pick(&self, point: Pos2) -> Option<u64> {
         self.element_at(point).map(|(node_id, _)| node_id)
+    }
+
+    fn request_pick_index(&self) {
+        if let Some(projection) = self.projected.as_ref() {
+            pick_index::request(
+                &self.pick_build_busy,
+                &projection.pick_indices,
+                projection.rect,
+                &projection.points,
+                &projection.segments,
+                &projection.triangles,
+            );
+        }
     }
 
     /// The node and the kind of element (point, edge or surface) under `point`.
@@ -2486,27 +2563,58 @@ impl Viewport {
         if !projection.rect.contains(point) {
             return None;
         }
-        // Points and curves are deliberately drawn on top of solid surfaces.
-        // Reverse their paint order, keeping the existing hit tolerance.
-        for p in projection.points.iter().rev() {
-            if p.p.distance(point) < 8.0 {
-                return Some((p.node_id, ElementKind::Point));
-            }
+        self.request_pick_index();
+        if let Some((at, result)) = projection.last_pick.get()
+            && at == point
+        {
+            return result;
         }
-        for segment in projection.segments.iter().rev() {
-            if segment_distance(point, segment.a, segment.b) < 6.0 {
-                return Some((segment.node_id, ElementKind::Curve));
-            }
+        let result = Self::element_at_projection(projection, point);
+        projection.last_pick.set(Some((point, result)));
+        result
+    }
+
+    fn element_at_projection(projection: &Projection, point: Pos2) -> PickResult {
+        let indices = projection.pick_indices.get();
+        // Points and curves are deliberately drawn on top of solid surfaces.
+        // Both paths keep the exact predicates and reverse paint priority.
+        let point_hit = indices.map_or_else(
+            || {
+                projection
+                    .points
+                    .iter()
+                    .rposition(|p| p.p.distance(point) < 8.0)
+            },
+            |index| index.point(point, &projection.points),
+        );
+        if let Some(i) = point_hit {
+            return Some((projection.points[i].node_id, ElementKind::Point));
+        }
+        let segment_hit = indices.map_or_else(
+            || {
+                projection
+                    .segments
+                    .iter()
+                    .rposition(|s| segment_distance(point, s.a, s.b) < 6.0)
+            },
+            |index| index.segment(point, &projection.segments),
+        );
+        if let Some(i) = segment_hit {
+            return Some((projection.segments[i].node_id, ElementKind::Curve));
         }
         if !projection.raster {
             // The fallback painter sorts surfaces back-to-front. The last
             // covering triangle is the topmost layer, even in wireframe mode.
-            return projection
-                .triangles
-                .iter()
-                .rev()
-                .find(|t| in_triangle(point, t.p))
-                .map(|t| (t.node_id, ElementKind::Face));
+            let triangle_hit = indices.map_or_else(
+                || {
+                    projection
+                        .triangles
+                        .iter()
+                        .rposition(|t| in_triangle(point, t.p))
+                },
+                |index| index.triangle(point, &projection.triangles),
+            );
+            return triangle_hit.map(|i| (projection.triangles[i].node_id, ElementKind::Face));
         }
 
         // Use the centre of the actual texture pixel under the pointer. This
@@ -4881,6 +4989,37 @@ mod rendering_tests {
         assert_eq!(viewport.pick(Pos2::new(20.0, 20.0)), Some(0));
         assert_eq!(viewport.pick(Pos2::new(95.0, 95.0)), None);
         assert_eq!(viewport.pick(Pos2::new(101.0, 20.0)), None);
+    }
+
+    #[test]
+    fn pick_memo_is_discarded_with_the_projection() {
+        let camera = camera(false);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let at = Pos2::new(50.0, 50.0);
+        let mut viewport = Viewport::default();
+        viewport.scene.points.push(WorldPoint {
+            p: [0.0; 3],
+            node_id: 11,
+            selected: false,
+        });
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 1));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(viewport.pick(at), Some(11));
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, Some((11, ElementKind::Point))))
+        );
+        viewport.scene.points[0].node_id = 22;
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 2));
+        assert_eq!(viewport.projected.as_ref().unwrap().last_pick.get(), None);
+        assert_eq!(viewport.pick(at), Some(22));
+        viewport.scene.points.clear();
+        viewport.projected = Some(viewport.project(camera, rect, 1.0, true, 3));
+        assert_eq!(viewport.pick(at), None);
+        assert_eq!(
+            viewport.projected.as_ref().unwrap().last_pick.get(),
+            Some((at, None))
+        );
     }
 
     #[test]

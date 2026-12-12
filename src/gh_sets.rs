@@ -27,6 +27,7 @@ const LIST_KINDS: &[K] = &[
     K::SetCrossA,
     K::SetCrossB,
     K::SetMatchLength,
+    K::SetMajority,
 ];
 
 const TREE_KINDS: &[K] = &[
@@ -71,6 +72,17 @@ macro_rules! node_spec {
 
 pub fn spec(kind: K) -> Option<&'static NodeSpec> {
     match kind {
+        K::SetMajority => node_spec!(
+            "3集合の多数決",
+            "A・B・C のうち 2 集合以上に含まれる数値または点を重複なく返します。各集合内の重複は 1 票として数え、A・B・C の初出順を保ちます。比較は厳密一致（+0 と -0 は同じ）です。",
+            "set majority three sets membership vote majority 3集合 多数決 共通 重複",
+            DataType::Any,
+            [
+                g("a", "集合 A", DataType::Any),
+                g("b", "集合 B", DataType::Any),
+                g("c", "集合 C", DataType::Any)
+            ]
+        ),
         K::SetWeave => node_spec!(
             "パターンで織り込む",
             "パターン（0 なら A、1 なら B）の順に、A と B から 1 つずつ取って 1 本のリストに並べます。パターンは繰り返し使い、片方が尽きたらもう片方だけを続けます。3 つ以上のリストは未対応です。",
@@ -529,6 +541,37 @@ pub fn run_list(
     let second: &[Value] = lists.get(1).copied().unwrap_or(&[]);
     let third: &[Value] = lists.get(2).copied().unwrap_or(&[]);
     match kind {
+        K::SetMajority => {
+            // Each source contributes at most one vote per distinct item.
+            // Preserve first-seen order, not BTreeMap's key order.
+            let mut votes: BTreeMap<[u64; 4], u8> = BTreeMap::new();
+            let mut first_seen = Vec::new();
+            for (source, items) in [first, second, third].into_iter().enumerate() {
+                for (index, item) in items.iter().enumerate() {
+                    if index.is_multiple_of(1024) {
+                        cancelled(stop)?;
+                    }
+                    let key = set_key(item)?;
+                    let vote = 1_u8 << source;
+                    match votes.entry(key) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            too_many(first_seen.len().saturating_add(1))?;
+                            entry.insert(vote);
+                            first_seen.push((key, item.clone()));
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut entry) => {
+                            *entry.get_mut() |= vote;
+                        }
+                    }
+                }
+            }
+            Ok(first_seen
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    (votes.get(&key).copied().unwrap_or(0).count_ones() >= 2).then_some(value)
+                })
+                .collect())
+        }
         K::SetWeave => weave(first, second, third, stop),
         K::SetDispatch => {
             if second.is_empty() {
@@ -646,13 +689,19 @@ pub fn run_list(
                 .ok_or("組み合わせが多すぎます。リストを短くしてください。")?;
             let mut out = Vec::with_capacity(total);
             if kind == K::SetCrossA {
-                for item in first {
+                for (index, item) in first.iter().enumerate() {
+                    if index.is_multiple_of(64) {
+                        cancelled(stop)?;
+                    }
                     for _ in second {
                         out.push(item.clone());
                     }
                 }
             } else {
-                for _ in first {
+                for (index, _) in first.iter().enumerate() {
+                    if index.is_multiple_of(64) {
+                        cancelled(stop)?;
+                    }
                     out.extend(second.iter().cloned());
                 }
             }
@@ -833,7 +882,7 @@ mod tests {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
             assert!(!(is_list_kind(*kind) && is_tree_kind(*kind)), "{kind:?}");
         }
-        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 19);
+        assert_eq!(LIST_KINDS.len() + TREE_KINDS.len(), 20);
         for kind in LIST_KINDS.iter().chain(TREE_KINDS) {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
@@ -971,6 +1020,49 @@ mod tests {
             list(K::SetMatchLength, &[&[], &a, &nums(&[0.])]),
             Ok(Vec::new())
         );
+    }
+
+    #[test]
+    fn set_majority_deduplicates_votes_and_preserves_first_occurrence() {
+        let a = nums(&[3., 1., 1., 2.]);
+        let b = nums(&[2., 4., 3., 3.]);
+        let c = nums(&[5., 4., 1.]);
+        assert_eq!(
+            list(K::SetMajority, &[&a, &b, &c]),
+            Ok(nums(&[3., 1., 2., 4.]))
+        );
+        // Repetitions within a single source are never counted as two votes.
+        assert_eq!(
+            list(K::SetMajority, &[&nums(&[7., 7.]), &[], &[]]),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            list(K::SetMajority, &[&[], &nums(&[2.]), &nums(&[2.])]),
+            Ok(nums(&[2.]))
+        );
+        assert_eq!(
+            list(K::SetMajority, &[&nums(&[-0.]), &nums(&[0.]), &[]]),
+            Ok(nums(&[-0.]))
+        );
+    }
+
+    #[test]
+    fn set_majority_handles_points_mixed_types_and_invalid_values() {
+        let point = pts(&[[1., 2., 3.]]);
+        let a = [nums(&[1.]), point.clone()].concat();
+        let b = [point.clone(), nums(&[9.])].concat();
+        let c = nums(&[1., 8.]);
+        assert_eq!(list(K::SetMajority, &[&a, &b, &c]), Ok(a));
+        assert!(list(K::SetMajority, &[&nums(&[f64::NAN]), &[], &[]]).is_err());
+    }
+
+    #[test]
+    fn set_cross_honours_cancellation() {
+        let values = nums(&[1., 2.]);
+        for kind in [K::SetCrossA, K::SetCrossB] {
+            assert!(run_list(kind, &[&values, &values], &|| true).is_err());
+            assert_eq!(list(kind, &[&[], &values]), Ok(Vec::new()));
+        }
     }
 
     #[test]

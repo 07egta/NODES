@@ -63,6 +63,7 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
         || crate::physics_nodes::is_list_kind(kind)
         || crate::gh_gaps2::is_list_kind(kind)
         || crate::gh_sets::is_list_kind(kind)
+        || crate::gh_display::is_list_kind(kind)
         || crate::gh_coordinates::is_list_kind(kind)
         || crate::gh_curve_surface::is_list_kind(kind)
         || crate::gh_maths::is_list_kind(kind)
@@ -143,7 +144,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ListItem | CullPattern | CullIndex | ReplaceItems | InsertItems if index == 1 => List,
         ReplaceItems | InsertItems if index == 2 => List,
         MemberIndex if index == 1 => List,
-        SetWeave | SetReplaceMembers => List,
+        SetWeave | SetReplaceMembers | SetMajority => List,
         SetSortByKeys
         | SetStack
         | SetSymmetricDifference

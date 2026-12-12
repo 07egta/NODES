@@ -35,15 +35,19 @@ pub enum OutputFormat {
     ThreeMf,
     Obj,
     Ply,
+    Gltf,
+    Glb,
 }
 
 impl OutputFormat {
-    pub const ALL: [OutputFormat; 5] = [
+    pub const ALL: [OutputFormat; 7] = [
         OutputFormat::StlBinary,
         OutputFormat::StlAscii,
         OutputFormat::ThreeMf,
         OutputFormat::Obj,
         OutputFormat::Ply,
+        OutputFormat::Gltf,
+        OutputFormat::Glb,
     ];
 
     pub fn extension(self) -> &'static str {
@@ -52,6 +56,8 @@ impl OutputFormat {
             Self::ThreeMf => "3mf",
             Self::Obj => "obj",
             Self::Ply => "ply",
+            Self::Gltf => "gltf",
+            Self::Glb => "glb",
         }
     }
 
@@ -62,6 +68,8 @@ impl OutputFormat {
             Self::ThreeMf => "3MF（試験的）",
             Self::Obj => "OBJ（3D ソフト用）",
             Self::Ply => "PLY（バイナリ・色つき可）",
+            Self::Gltf => "glTF 2.0（形状・埋込バッファ）",
+            Self::Glb => "GLB 2.0（形状・バイナリ）",
         }
     }
 }
@@ -1381,6 +1389,17 @@ fn write_file(
         }
         OutputFormat::Ply => {
             let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            persistence::atomic_write(path, |file| file.write_all(&bytes))?;
+            Ok(triangles)
+        }
+        OutputFormat::Gltf | OutputFormat::Glb => {
+            let triangles = ensure_writable(bodies)?;
+            let document = crate::gltf_io::Document::from_meshes(bodies, &|| false)?;
+            let bytes = if format == OutputFormat::Glb {
+                document.encode_glb()?
+            } else {
+                document.encode_gltf()?
+            };
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }

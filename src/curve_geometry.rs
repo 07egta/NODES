@@ -860,7 +860,8 @@ impl CurveGeometry {
         ])
     }
     pub fn tangent(&self, t: f64) -> R<Point3> {
-        let previous = self.derivatives(t)?[1];
+        // A tangent only needs the first derivative. Do not let an unrelated
+        // second-derivative overflow preempt the stable NURBS evaluation.
         if let Basis::Nurbs(curve) = self.basis.as_ref() {
             // Evaluate the tangent in local homogeneous coordinates. The native
             // right side deliberately matches the existing trimmed-knot convention.
@@ -873,7 +874,7 @@ impl CurveGeometry {
                 return unit(scaled);
             }
         }
-        unit(previous)
+        unit(self.derivatives(t)?[1])
     }
     pub fn curvature(&self, t: f64) -> R<f64> {
         let (d, dd) = match self.basis.as_ref() {
@@ -2297,6 +2298,27 @@ mod arc_inverse_tests {
 #[cfg(test)]
 mod curvature_tests {
     use super::*;
+
+    #[test]
+    fn tangent_does_not_require_a_finite_second_derivative() {
+        for width in [1.0, 1.0e-154, 1.0e-160] {
+            let basis = NurbsCurve::new(
+                2,
+                vec![[0., 0., 0.], [4., 3., 0.], [12., 0., 0.]],
+                vec![1.; 3],
+                vec![0., 0., 0., width, width, width],
+            )
+            .unwrap();
+            let curve = CurveGeometry::nurbs(basis);
+            let forward = curve.tangent(0.5).unwrap();
+            let backward = curve.reversed().tangent(0.5).unwrap();
+            assert!(norm(sub(forward, [1., 0., 0.])) < 1e-12);
+            assert!(norm(sub(backward, [-1., 0., 0.])) < 1e-12);
+        }
+        let stationary =
+            CurveGeometry::nurbs(NurbsCurve::bezier(vec![[0.; 3], [0.; 3], [1., 0., 0.]]).unwrap());
+        assert!(stationary.tangent(0.).is_err());
+    }
 
     #[test]
     fn rational_quadratic_curvature_is_translation_invariant() {
