@@ -41,8 +41,14 @@ fn expected_popup_rect(viewport: Rect, anchor: Rect, size: Vec2, preferred: Rect
     // Approximate egui Area's final position clamp for bounded test sizes.
     Rect::from_min_size(
         egui::pos2(
-            proposed.min.x.clamp(viewport.min.x, viewport.max.x - size.x),
-            proposed.min.y.clamp(viewport.min.y, viewport.max.y - size.y),
+            proposed
+                .min
+                .x
+                .clamp(viewport.min.x, viewport.max.x - size.x),
+            proposed
+                .min
+                .y
+                .clamp(viewport.min.y, viewport.max.y - size.y),
         ),
         size,
     )
@@ -77,7 +83,10 @@ mod tests {
         let size = egui::vec2(260., 145.);
         let popup = expected_popup_rect(vp, anchor, size, RectAlign::RIGHT_START);
         assert!(vp.contains_rect(popup));
-        assert!(popup.max.x <= anchor.min.x, "submenu must open left: {popup:?}");
+        assert!(
+            popup.max.x <= anchor.min.x,
+            "submenu must open left: {popup:?}"
+        );
         assert!(popup.max.y <= vp.max.y);
     }
 
@@ -122,7 +131,12 @@ mod tests {
     #[test]
     fn logical_dpi_scaling_preserves_viewport_fit() {
         for pixels_per_point in [1.0_f32, 1.25, 1.5, 2.0, 2.5] {
-            let vp = rect(-120., 30., 1280. / pixels_per_point, 800. / pixels_per_point);
+            let vp = rect(
+                -120.,
+                30.,
+                1280. / pixels_per_point,
+                800. / pixels_per_point,
+            );
             let size = egui::vec2(
                 (350. / pixels_per_point).min(menu_max_width(vp)),
                 140. / pixels_per_point,
