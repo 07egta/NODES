@@ -4252,7 +4252,7 @@ impl NodesApp {
                                     } else {
                                         ui.visuals().weak_text_color()
                                     };
-                                    ui.label(RichText::new(&row.keys).size(12.).color(color));
+                                    ui.label(RichText::new(row.keys.as_str()).size(12.).color(color));
                                     ui.vertical(|ui| {
                                         ui.label(RichText::new(&row.label_ja).size(12.))
                                             .on_hover_text(&row.keywords_en);

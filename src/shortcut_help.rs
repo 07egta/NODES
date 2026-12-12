@@ -40,10 +40,8 @@ pub fn rows() -> Vec<ShortcutHelpRow> {
     for (index, (keys, description)) in ui_polish::SHORTCUTS.iter().enumerate() {
         // Command aliases such as Delete / Backspace and F / Home represent
         // one action; avoid duplicating them as additional gesture rows.
-        let covered_by_command = match *keys {
-            "Ctrl+Z / Ctrl+Y" | "Delete / Backspace" | "F / Home" => true,
-            _ => false,
-        };
+        let covered_by_command =
+            matches!(*keys, "Ctrl+Z / Ctrl+Y" | "Delete / Backspace" | "F / Home");
         if covered_by_command {
             continue;
         }
