@@ -1054,19 +1054,34 @@ impl Viewport {
             };
             overlay.paint(&painter, &view, dark);
         }
-        // Later input in this frame can change the cursor and modifiers.
-        let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
-            ui.input(|i| {
-                i.events.iter().find_map(|event| match event {
-                    egui::Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        modifiers,
-                    } => Some((*pos, *modifiers)),
-                    _ => None,
+        // The raw release can precede another click in the same input batch.
+        // Only commit a uniquely attributable release, in the same local
+        // coordinate system as the captured press and the drawn rectangle.
+        let stopped = box_drag_active && response.drag_stopped_by(PointerButton::Primary);
+        let release_signal = stopped
+            || (box_drag_active
+                && ui.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::PointerButton {
+                                button: PointerButton::Primary,
+                                pressed: false,
+                                ..
+                            }
+                        )
+                    })
+                }));
+        let release = if stopped && !primary_down {
+            ui.input(|i| unique_box_release(&i.events))
+                .map(|(pos, modifiers)| {
+                    let pos = ui
+                        .ctx()
+                        .layer_transform_from_global(response.layer_id)
+                        .map_or(pos, |transform| transform * pos);
+                    (pos, modifiers)
                 })
-            })
+                .filter(|(pos, _)| pos.x.is_finite() && pos.y.is_finite())
         } else {
             None
         };
@@ -1074,6 +1089,7 @@ impl Viewport {
             let alt_held = release.map_or(alt, |(_, modifiers)| modifiers.alt);
             drag.cancelled |= !box_available
                 || !alt_held
+                || (release_signal && release.is_none())
                 || drag.geometry_hash != self.geometry_hash
                 || drag.camera != camera;
         }
@@ -1213,6 +1229,8 @@ impl Viewport {
             .filter(|_| {
                 items.is_some()
                     && labels_enabled
+                    && focused
+                    && !box_drag_active
                     && response.hovered()
                     && !response.dragged()
                     && !blocked
@@ -1297,7 +1315,7 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        if cage_used || box_drag_active {
             return None;
         }
         if response.clicked()
@@ -2981,6 +2999,27 @@ fn screen_geometry(scene: &Scene, camera: Camera) -> Vec<ScreenGeometry> {
         .collect()
 }
 
+/// A box drag owns one primary press; a new press or multiple releases in
+/// the same frame cannot be reliably matched to that ownership by egui.
+fn unique_box_release(events: &[egui::Event]) -> Option<(Pos2, egui::Modifiers)> {
+    let mut release = None;
+    for event in events {
+        if let egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        } = event
+        {
+            if *pressed || release.is_some() || !pos.x.is_finite() || !pos.y.is_finite() {
+                return None;
+            }
+            release = Some((*pos, *modifiers));
+        }
+    }
+    release
+}
+
 fn box_select_sense(start: Pos2, current: Pos2) -> BoxSelectSense {
     if current.x >= start.x {
         BoxSelectSense::Contains
@@ -3053,48 +3092,59 @@ fn screen_geometry_selected(shape: &ScreenGeometry, rect: Rect, sense: BoxSelect
                 rect.right_bottom(),
                 rect.left_bottom(),
             ];
-            shape
-                .triangles
-                .iter()
-                .any(|triangle| [a, b, c, d].iter().any(|p| in_triangle(*p, *triangle)))
+            shape.triangles.iter().any(|triangle| {
+                [a, b, c, d]
+                    .iter()
+                    .any(|p| box_triangle_contains(*p, *triangle))
+            })
         }
     }
 }
 
+// Widen before subtracting, so screen-space f32 coordinates are not
+// rounded again while computing orientation. No pixel-sized area tolerance:
+// marquee selection tests projected geometry, not a click's pick aperture.
+fn box_orientation(a: Pos2, b: Pos2, p: Pos2) -> f64 {
+    let x = f64::from(b.x) - f64::from(a.x);
+    let y = f64::from(b.y) - f64::from(a.y);
+    x * (f64::from(p.y) - f64::from(a.y)) - y * (f64::from(p.x) - f64::from(a.x))
+}
+
 fn segment_intersects_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
-    if rect.contains(a) || rect.contains(b) {
-        return true;
+    // Separating axes of a segment and an axis-aligned rectangle: X, Y,
+    // and the segment's normal. Closed boundaries count as intersections.
+    if a.x.max(b.x) < rect.min.x
+        || a.y.max(b.y) < rect.min.y
+        || a.x.min(b.x) > rect.max.x
+        || a.y.min(b.y) > rect.max.y
+    {
+        return false;
     }
-    let [p0, p1, p2, p3] = [
+    let sides = [
         rect.left_top(),
         rect.right_top(),
         rect.right_bottom(),
         rect.left_bottom(),
-    ];
-    [[p0, p1], [p1, p2], [p2, p3], [p3, p0]]
-        .iter()
-        .any(|edge| segments_intersect(a, b, edge[0], edge[1]))
+    ]
+    .map(|p| box_orientation(a, b, p));
+    sides.iter().any(|&s| s >= 0.0) && sides.iter().any(|&s| s <= 0.0)
 }
 
-fn segments_intersect(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
-    let orient = |p: Pos2, q: Pos2, r: Pos2| (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-    let on_segment = |p: Pos2, q: Pos2, r: Pos2| {
-        r.x >= p.x.min(q.x) && r.x <= p.x.max(q.x) && r.y >= p.y.min(q.y) && r.y <= p.y.max(q.y)
-    };
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    const EPS: f32 = 1.0e-5;
-    if ((o1 > EPS && o2 < -EPS) || (o1 < -EPS && o2 > EPS))
-        && ((o3 > EPS && o4 < -EPS) || (o3 < -EPS && o4 > EPS))
-    {
-        return true;
+fn box_triangle_contains(p: Pos2, v: [Pos2; 3]) -> bool {
+    let area = box_orientation(v[0], v[1], v[2]);
+    let sides = [
+        box_orientation(v[0], v[1], p),
+        box_orientation(v[1], v[2], p),
+        box_orientation(v[2], v[0], p),
+    ];
+    // Degenerate projected triangles have only their already-tested edges.
+    if area > 0.0 {
+        sides.iter().all(|&s| s >= 0.0)
+    } else if area < 0.0 {
+        sides.iter().all(|&s| s <= 0.0)
+    } else {
+        false
     }
-    (o1.abs() <= EPS && on_segment(a, b, c))
-        || (o2.abs() <= EPS && on_segment(a, b, d))
-        || (o3.abs() <= EPS && on_segment(c, d, a))
-        || (o4.abs() <= EPS && on_segment(c, d, b))
 }
 
 fn paint_box_selection(
@@ -4812,5 +4862,7 @@ mod scene_normals_tests {
 }
 
 #[cfg(test)]
+#[path = "viewport/interaction_boundary_tests.rs"]
+mod interaction_boundary_tests;
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
 mod grid_spacing_baseline_tests;
