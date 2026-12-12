@@ -775,9 +775,13 @@ struct Camera {
 }
 
 impl Camera {
+    fn min_eye_distance(self) -> f64 {
+        self.distance * MIN_EYE_DISTANCE_FRACTION
+    }
+
     /// Distance from the eye to `p`, clamped to stay positive.
     fn eye_distance(self, p: V3) -> f64 {
-        (self.distance - self.depth(p)).max(self.distance * MIN_EYE_DISTANCE_FRACTION)
+        (self.distance - self.depth(p)).max(self.min_eye_distance())
     }
 
     /// Screen scale for `p`: 1 in parallel projection, larger when closer.
@@ -802,11 +806,21 @@ impl Camera {
         dot(sub(p, self.target), self.eye)
     }
 
-    /// Larger is nearer. Linear in screen space for both projections, which
-    /// the z-buffer needs (see raster.rs).
+    /// Larger is nearer. Reciprocal depth is linear in screen space in the
+    /// ordinary perspective region; the clamped region has constant scale.
+    /// Continue the key affinely there, rather than giving every near face
+    /// the same key and hiding a closer face behind the first submitted one.
     fn key(self, p: V3) -> f64 {
         if self.perspective {
-            1.0 / self.eye_distance(p)
+            let distance = self.distance - self.depth(p);
+            let minimum = self.min_eye_distance();
+            if distance < minimum {
+                // Match both value and slope at the clamp boundary. This is
+                // still the existing clamped projection, not a new clip plane.
+                (2.0 - distance / minimum) / minimum
+            } else {
+                1.0 / distance
+            }
         } else {
             self.depth(p)
         }
@@ -5195,6 +5209,9 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod near_depth_tests;
 
 #[cfg(test)]
 #[path = "viewport/grid_spacing_baseline_tests.rs"]
