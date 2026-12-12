@@ -472,9 +472,9 @@ mod tests {
                     });
                 },
             );
-            let (_, recalculate) =
-                app.edits
-                    .finish(&app.project, down, false, &mut app.history);
+            let (_, recalculate) = app
+                .edits
+                .finish(&app.project, down, false, &mut app.history);
             assert!(
                 !recalculate,
                 "CAD-only deletion must not change graph calculation"
