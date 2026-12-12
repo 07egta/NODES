@@ -1,9 +1,9 @@
 //! Node adapters for the mathematical surface kernel. One output per node
 //! because the current graph schema has one output per node.
-use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve};
+use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, cross, norm, unit};
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
-use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
+use crate::surface_kernel::{ClosedSolid, ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
 
 pub mod brep_edges;
@@ -47,6 +47,10 @@ pub const KINDS: &[K] = &[
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
     K::SurfaceTranspose,
+    K::SurfaceFrameAt,
+    K::SurfaceClosestDistance,
+    K::SurfaceDomainBounds,
+    K::SurfacePrincipalDirection,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -134,6 +138,17 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("uv_mode", "UV領域 (0:正規化 1:元の節点)", 0., 0., 1.)
             ]
         ),
+        K::SurfaceFrameAt => spec!(
+            "曲面の局所座標系",
+            "UV点のX/Yで評価し、0:位置、1:単位法線、2:単位U接線、3:単位V接線、4:直交フレームY軸を選択。正規化UV。方向は点型で返します。極などの特異点では位置・定義可能な法線のみ。",
+            "surface frame at evaluate surface uv plane normal tangent 局所座標系",
+            Point,
+            [
+                S,
+                g("uv", "UV点", D::Point),
+                i("output", "出力", 0., 0., 4.)
+            ]
+        ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
             "方向 (0:法線 1:U接線 2:V接線) のXYZを点型で返します。接線は正規化UVに対する微分。",
@@ -164,10 +179,27 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfacePrincipalCurvatures => spec!(
             "主曲率",
-            "符号付き主曲率2値を昇順で返します。法線Su×Sv。外向き球の両曲率は-1/r。",
+            "符号付き主曲率2値。順序0は従来の符号付き昇順、1は絶対値の大きい順。法線Su×Sv、外向き球は-1/r。",
             "surface principal curvature k1 k2 曲率",
             Number,
-            [S, U, V]
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
+        ),
+        K::SurfacePrincipalDirection => spec!(
+            "主曲率の単位方向",
+            "主曲率に対応する2つの単位方向を点型で返します。順序0は符号付き昇順、1は絶対値降順。主曲率が等しい点では方向を定義できません。",
+            "principal curvature directions vectors eigenvectors 主曲率方向",
+            Point,
+            [
+                S,
+                U,
+                V,
+                i("order", "順序 (0:符号付き昇順 1:絶対値降順)", 0., 0., 1.)
+            ]
         ),
         K::SurfacePrincipalLines => spec!(
             "主曲率方向の表示",
@@ -204,6 +236,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             Point,
             [S, g("point", "点", D::Point)]
         ),
+        K::SurfaceClosestDistance => spec!(
+            "曲面までの最短距離",
+            "有限な支持曲面上の最近点までの距離。NURBSは既存の数値探索による候補距離で、大域最適保証なし。トリム付きB-repは未対応。",
+            "surface closest point distance projection 距離 最近点",
+            Number,
+            [S, g("point", "点", D::Point)]
+        ),
+        K::SurfaceDomainBounds => spec!(
+            "曲面のUV領域",
+            "U/Vの最小・最大を [Umin,Umax,Vmin,Vmax] で返します。0:評価用の正規化領域、1:非周期NURBSのネイティブノット領域（情報用）。",
+            "surface domain uv bounds native knot interval 曲面 領域",
+            Number,
+            [S, i("mode", "領域 (0:正規化 1:ネイティブ)", 0., 0., 1.)]
+        ),
         K::SurfaceInsertKnot => spec!(
             "曲面ノット挿入",
             "NURBSまたは平面に内部ノットを1個挿入。形状を保持し、制御点を増やします。",
@@ -224,7 +270,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
-            "UまたはVを固定した精密曲線。表示分割と独立したNURBSを保持。解析曲面の円弧パラメータは角度と異なります。",
+            "UまたはVを固定した精密曲線。軸は0/1、表示分割は4〜512の整数。球の極で一点に縮退する曲線はエラー。解析曲面の円弧パラメータは角度と異なります。",
             "iso curve isocurve surface 等値曲線",
             Curve,
             [
@@ -467,6 +513,74 @@ fn made(s: Surface, stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
 fn body(s: ClosedSolid) -> Vec<Value> {
     vec![Value::Solid(Arc::new(s))]
 }
+// Keep projection validation in the node adapter, not the geometry kernel.
+pub(crate) fn checked_closest_point(
+    s: &Surface,
+    target: [f64; 3],
+    stop: &dyn Fn() -> bool,
+) -> Result<[f64; 3], String> {
+    let p = s.closest_point_cancellable(target, stop)?;
+    if p.iter().any(|x| !x.is_finite()) {
+        return Err("最近点が有限の座標になりません。".into());
+    }
+    Ok(p)
+}
+
+fn principal_order(a: &[&Value]) -> Result<bool, String> {
+    match if a.len() > 3 { num(a, 3)? } else { 0. } {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err("主曲率の順序は0または1にしてください。".into()),
+    }
+}
+
+// The same permutation is used for signed curvature values and directions.
+// Equal absolute values retain signed ascending order deterministically.
+fn reverse_principal(order_by_magnitude: bool, principal: [f64; 2]) -> bool {
+    order_by_magnitude && principal[1].abs() > principal[0].abs()
+}
+
+fn domain_bounds(s: &Surface, mode: f64) -> Result<[[f64; 2]; 2], String> {
+    match mode {
+        0. => Ok(s.domain()),
+        1. => match s.exact_form()? {
+            ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => Ok([[ku[pu], ku[nu]], [kv[pv], kv[nv]]]),
+            _ => Ok(s.domain()),
+        },
+        _ => Err("領域モードは0または1にしてください。".into()),
+    }
+}
+
+fn frame_component(s: &Surface, uv: [f64; 3], mode: f64) -> Result<[f64; 3], String> {
+    let (u, v) = (uv[0], uv[1]);
+    match mode {
+        0. => Ok(s.evaluate(u, v)?.point),
+        // A sphere's pole has a well-defined normal even though its UV frame
+        // is singular. Preserve that distinction in the independent output.
+        1. => s.normal(u, v),
+        2. | 3. | 4. => {
+            let sample = s.evaluate(u, v)?;
+            // Do not invent a tangent frame at a collapsed parameter direction.
+            sample.normal()?;
+            let x = unit(sample.du)?;
+            match mode {
+                2. => Ok(x),
+                3. => unit(sample.dv),
+                _ => unit(cross(s.normal(u, v)?, x)),
+            }
+        }
+        _ => Err("局所座標系の出力は0〜4の整数にしてください。".into()),
+    }
+}
+
 pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     match kind {
@@ -493,6 +607,11 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 1)?,
             num(a, 2)?,
             if a.len() > 3 { num(a, 3)? } else { 0. },
+        )?)]),
+        K::SurfaceFrameAt => Ok(vec![Value::Point(frame_component(
+            surface(a)?,
+            point(a, 1)?,
+            num(a, 2)?,
         )?)]),
         K::SurfaceDirection => {
             let s = surface(a)?;
@@ -525,9 +644,24 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             let values = match kind {
                 K::SurfaceGaussianCurvature => vec![result.gaussian],
                 K::SurfaceMeanCurvature => vec![result.mean],
-                _ => result.principal.to_vec(),
+                _ => {
+                    let mut principal = result.principal;
+                    if reverse_principal(principal_order(a)?, principal) {
+                        principal.reverse();
+                    }
+                    principal.to_vec()
+                }
             };
             Ok(values.into_iter().map(Value::Number).collect())
+        }
+        K::SurfacePrincipalDirection => {
+            let order = principal_order(a)?;
+            let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
+            let mut directions = jet.principal_directions()?;
+            if order && reverse_principal(true, jet.curvature()?.principal) {
+                directions.reverse();
+            }
+            Ok(directions.into_iter().map(Value::Point).collect())
         }
         K::SurfacePrincipalLines => {
             let jet = surface(a)?.derivatives2(num(a, 1)?, num(a, 2)?, stop)?;
@@ -566,20 +700,47 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::SurfaceArea => Ok(vec![Value::Number(
             surface(a)?.area(num(a, 1)? as usize, stop)?,
         )]),
-        K::SurfaceClosestPoint => Ok(vec![Value::Point(
-            surface(a)?.closest_point_cancellable(point(a, 1)?, stop)?,
-        )]),
+        K::SurfaceClosestPoint => Ok(vec![Value::Point(checked_closest_point(
+            surface(a)?,
+            point(a, 1)?,
+            stop,
+        )?)]),
+        K::SurfaceClosestDistance => {
+            let target = point(a, 1)?;
+            let closest = checked_closest_point(surface(a)?, target, stop)?;
+            let distance = norm(std::array::from_fn(|i| target[i] - closest[i]));
+            if !distance.is_finite() {
+                return Err("最近点までの距離が有限値になりません。".into());
+            }
+            Ok(vec![Value::Number(distance)])
+        }
+        K::SurfaceDomainBounds => Ok(domain_bounds(surface(a)?, num(a, 1)?)?
+            .into_iter()
+            .flatten()
+            .map(Value::Number)
+            .collect()),
         K::SurfaceInsertKnot => made(
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,
         ),
         K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
-        K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
-            num(a, 1)? == 0.,
-            num(a, 2)?,
-            num(a, 3)? as usize,
-            stop,
-        )?))]),
+        K::SurfaceIsoCurve => {
+            let constant_u = match num(a, 1)? {
+                0. => true,
+                1. => false,
+                _ => return Err("固定軸は0 (U) または1 (V) にしてください。".into()),
+            };
+            let steps = num(a, 3)?;
+            if !(4. ..=512.).contains(&steps) || steps.fract() != 0. {
+                return Err("等値曲線の表示分割数は4〜512の整数にしてください。".into());
+            }
+            Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
+                constant_u,
+                num(a, 2)?,
+                steps as usize,
+                stop,
+            )?))])
+        }
         K::DivideSurface => {
             let s = surface(a)?;
             let segments = match if a.len() > 3 { num(a, 3)? } else { 0. } {
