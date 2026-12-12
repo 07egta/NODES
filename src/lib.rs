@@ -130,6 +130,7 @@ pub mod surface_orientation_outputs;
 
 pub mod pcb_enclosure;
 pub mod robot_clearance;
+pub mod work_plane;
 pub mod xpbd;
 
 pub mod scan_registration;
