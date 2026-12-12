@@ -7,6 +7,8 @@ use crate::model::{DataType, Graph, MAX_TOTAL_WEIGHT, NodeId, NodeKind, Tree, Va
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod structured_loop;
+
 pub const FUNCTION_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FUNCTION_BYTES: usize = cluster::MAX_PART_BYTES + 64 * 1024;
 pub const MAX_FUNCTION_OUTPUTS: usize = 32;
