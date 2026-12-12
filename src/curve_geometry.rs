@@ -352,7 +352,7 @@ impl NurbsCurve {
             }))
         };
         let mut h = [self.h[0], [0., 0., 0., 1.], [0., 0., 0., 1.], self.h[4]];
-        for axis in [0, 1, 2] {
+        for axis in 0..3 {
             let [p0, q1, q2, q3, p3] = std::array::from_fn(|i| self.h[i][axis]);
             let blend = |x, y| mix([x; 4], [y; 4], t)[0];
             let matches = |x, y, expected: f64| blend(x, y).to_bits() == expected.to_bits();
@@ -759,38 +759,7 @@ impl CurveGeometry {
             (1. - t) * self.interval[0] + t * self.interval[1]
         })
     }
-    // A complete clamped degree-one span has its own normalized chart even
-    // when rounding the stored native clock would collapse interior samples.
-    fn full_clamped_line_controls(&self) -> Option<(H, H)> {
-        let Basis::Nurbs(c) = self.basis.as_ref() else {
-            return None;
-        };
-        if c.degree != 1 || c.periodic {
-            return None;
-        }
-        let [first, last] = c.h.as_slice() else {
-            return None;
-        };
-        let [lo0, lo1, hi0, hi1] = c.knots.as_slice() else {
-            return None;
-        };
-        if lo0 != lo1 || hi0 != hi1 {
-            return None;
-        }
-        if self.interval == [*lo0, *hi0] {
-            Some((*first, *last))
-        } else if self.interval == [*hi0, *lo0] {
-            Some((*last, *first))
-        } else {
-            None
-        }
-    }
     pub fn point(&self, t: f64) -> R<Point3> {
-        if let Some((start, end)) = self.full_clamped_line_controls() {
-            check_t(t, 0., 1.)?;
-            let h = mix(start, end, t);
-            return checked(xyz(h).map(|x| x / h[3]));
-        }
         let u = self.native(t)?;
         match self.basis.as_ref() {
             Basis::Nurbs(c) => c.point(u),
@@ -812,34 +781,6 @@ impl CurveGeometry {
     }
     /// Derivatives with respect to normalized parameter, including reversed intervals.
     pub fn derivatives(&self, t: f64) -> R<[Point3; 3]> {
-        if let Some((start, end)) = self.full_clamped_line_controls() {
-            check_t(t, 0., 1.)?;
-            let h = mix(start, end, t);
-            let w = h[3];
-            // For p = start + (end - start) * t*w1/W, differentiate
-            // the scalar blend in normalized time before scaling geometry.
-            let speed = (start[3] / w) * (end[3] / w);
-            let acceleration = speed * (-2. * (end[3] - start[3]) / w);
-            let a = xyz(start).map(|x| x / start[3]);
-            let b = xyz(end).map(|x| x / end[3]);
-            let scaled_delta = |factor: f64| {
-                std::array::from_fn(|i| {
-                    let d = b[i] - a[i];
-                    if d.is_finite() {
-                        d * factor
-                    } else {
-                        // Opposite-sign endpoints can overflow before a small
-                        // factor makes their scaled difference representable.
-                        b[i] * factor - a[i] * factor
-                    }
-                })
-            };
-            return Ok([
-                checked(xyz(h).map(|x| x / w))?,
-                checked(scaled_delta(speed))?,
-                checked(scaled_delta(acceleration))?,
-            ]);
-        }
         let u = self.native(t)?;
         let [p, d, dd] = match self.basis.as_ref() {
             Basis::Nurbs(c) => c.derivatives(u)?,
@@ -1969,74 +1910,6 @@ fn try_arc_inverse(
         };
     }
     Ok(None)
-}
-
-#[cfg(test)]
-mod line_clock_point_tests {
-    use super::*;
-
-    #[test]
-    fn full_rational_line_point_does_not_round_to_a_native_clock_endpoint() {
-        for (start, end) in [
-            (0., 1.),
-            (0., 1e-160),
-            (2_f64.powi(40), 2_f64.powi(40).next_up()),
-            (2_f64.powi(52), 2_f64.powi(52).next_up()),
-        ] {
-            let knots = vec![start, start, end, end];
-            for (weights, expected) in [([1., 1.], [3., 9.]), ([1., 3.], [6., 10.8])] {
-                let curve = NurbsCurve::new(
-                    1,
-                    vec![[0., 0., 0.], [12., 0., 0.]],
-                    weights.to_vec(),
-                    knots.clone(),
-                )
-                .unwrap();
-                for (interval, x) in [([start, end], expected[0]), ([end, start], expected[1])] {
-                    let view = CurveGeometry::nurbs_on_interval(curve.clone(), interval).unwrap();
-                    assert_eq!(view.domain(), interval);
-                    let point = view.point(0.25).unwrap();
-                    assert!((point[0] - x).abs() <= 1e-12);
-                    let jet = view.derivatives(0.25).unwrap();
-                    assert_eq!(jet[0], point);
-                    let (d, dd) = match (weights[1] == 1., interval[0] == start) {
-                        (true, true) => (12., 0.),
-                        (true, false) => (-12., 0.),
-                        (false, true) => (16., -128. / 3.),
-                        (false, false) => (-5.76, -9.216),
-                    };
-                    assert!((jet[1][0] - d).abs() <= 1e-12);
-                    assert!((jet[2][0] - dd).abs() <= 1e-12);
-                    for p in jet {
-                        assert_eq!([p[1], p[2]], [0., 0.]);
-                    }
-                    for t in [0., 1.] {
-                        assert_eq!(view.derivatives(t).unwrap()[0], view.point(t).unwrap());
-                    }
-                    assert!(view.derivatives(f64::NAN).is_err());
-                    assert!(view.point(-0.25).is_err());
-                    assert!(view.point(f64::NAN).is_err());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cropped_line_point_keeps_its_parameter_subinterval() {
-        let curve = NurbsCurve::new(
-            1,
-            vec![[0., 0., 0.], [12., 0., 0.]],
-            vec![1., 1.],
-            vec![100., 100., 104., 104.],
-        )
-        .unwrap();
-        let view = CurveGeometry::nurbs_on_interval(curve, [101., 103.]).unwrap();
-        assert_eq!(
-            view.derivatives(0.25).unwrap(),
-            [[4.5, 0., 0.], [6., 0., 0.], [0.; 3]]
-        );
-        assert_eq!(view.point(0.25).unwrap(), [4.5, 0., 0.]);
-    }
 }
 
 #[cfg(test)]

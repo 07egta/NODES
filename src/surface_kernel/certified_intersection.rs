@@ -73,8 +73,6 @@ pub struct SearchReport {
     /// The union of these closed boxes contains every possible exact root.
     /// Pending boxes are retained even on cancellation or work exhaustion.
     pub unresolved: Vec<UnresolvedBox>,
-    /// Best observed numerical residual, optionally improved by bounded local
-    /// refinement. Not a root or intersection-topology certificate.
     pub best_sample: Option<NumericalSample>,
 }
 
@@ -221,190 +219,27 @@ fn strictly_separated(a: [I; 3], b: [I; 3]) -> bool {
     })
 }
 
-/// Evaluate both native charts independently; keep the residual and the
-/// Jacobian of their difference. Numerical samples are never root proofs.
-fn sample_at(
-    a: &NurbsSurface,
-    b: &NurbsSurface,
-    [u, v, s, t]: [f64; 4],
-) -> Option<(NumericalSample, [Point3; 4])> {
-    let (Ok(pa), Ok(pb)) = (a.evaluate_native(u, v), b.evaluate_native(s, t)) else {
-        return None;
-    };
-    let delta = super::sub(pa.point, pb.point);
-    let residual = delta[0].hypot(delta[1]).hypot(delta[2]);
-    if !residual.is_finite() {
-        return None;
-    }
-    Some((
-        NumericalSample {
-            uv_a: [u, v],
-            uv_b: [s, t],
-            point_a: pa.point,
-            point_b: pb.point,
-            residual,
-        },
-        [
-            pa.du,
-            pa.dv,
-            super::mul(pb.du, -1.0),
-            super::mul(pb.dv, -1.0),
-        ],
-    ))
-}
-
 fn record_sample(
     a: &NurbsSurface,
     b: &NurbsSurface,
     cell: ParameterBox,
     report: &mut SearchReport,
 ) {
-    if let Some((sample, _)) = sample_at(a, b, cell.midpoint())
-        && report
-            .best_sample
-            .is_none_or(|p| sample.residual < p.residual)
-    {
-        report.best_sample = Some(sample);
-    }
-}
-
-fn parameters(sample: NumericalSample) -> [f64; 4] {
-    [
-        sample.uv_a[0],
-        sample.uv_a[1],
-        sample.uv_b[0],
-        sample.uv_b[1],
-    ]
-}
-
-fn max_abs(v: Point3) -> f64 {
-    v.into_iter().map(f64::abs).fold(0.0, f64::max)
-}
-
-/// Project a Newton or coordinate step into the closed native domain,
-/// backtracking until independent evaluation actually improves the residual.
-/// No trial changes the certified interval cover.
-fn try_step(
-    a: &NurbsSurface,
-    b: &NurbsSurface,
-    domain: ParameterBox,
-    base: NumericalSample,
-    step: [f64; 4],
-    stop: &dyn Fn() -> bool,
-) -> Option<(NumericalSample, [Point3; 4])> {
-    let x = parameters(base);
-    let mut fraction = 1.0;
-    for _ in 0..8 {
-        if stop() {
-            return None;
-        }
-        let candidate = std::array::from_fn(|i| {
-            let [lo, hi] = domain.axes[i];
-            (x[i] + step[i] * fraction).clamp(lo, hi)
-        });
-        if candidate != x
-            && candidate.iter().all(|v| v.is_finite())
-            && let Some((sample, jac)) = sample_at(a, b, candidate)
-            && sample.residual < base.residual
-        {
-            return Some((sample, jac));
-        }
-        fraction *= 0.5;
-    }
-    None
-}
-
-/// Refine a single best seed, not every box: at most 24 iterations, each
-/// trying one 3-column Newton step and, if needed, four coordinate steps
-/// with at most eight backtracking evaluations each. Column and residual
-/// scaling avoid squaring world-coordinate magnitudes. Holding one chart
-/// coordinate fixed removes the underdetermined fourth Newton unknown.
-/// Near tangency, rank deficiency, or a constrained boundary, individual
-/// least-squares steps may still improve the sample. Failure is benign.
-fn refine_sample(
-    a: &NurbsSurface,
-    b: &NurbsSurface,
-    domain: ParameterBox,
-    seed: NumericalSample,
-    stop: &dyn Fn() -> bool,
-) -> NumericalSample {
-    if stop() || seed.residual == 0.0 {
-        return seed;
-    }
-    let Some((mut current, mut jac)) = sample_at(a, b, parameters(seed)) else {
-        return seed;
+    let [u, v, s, t] = cell.midpoint();
+    let (Ok(pa), Ok(pb)) = (a.evaluate_native(u, v), b.evaluate_native(s, t)) else {
+        return;
     };
-    if current.residual > seed.residual {
-        return seed;
-    }
-    for _ in 0..24 {
-        if stop() || current.residual == 0.0 {
-            break;
-        }
-        let delta = super::sub(current.point_b, current.point_a);
-        let residual_scale = max_abs(delta);
-        if residual_scale == 0.0 || !residual_scale.is_finite() {
-            break;
-        }
-        let rhs = delta.map(|v| v / residual_scale);
-        let scales = jac.map(max_abs);
-        let dirs: [Point3; 4] = std::array::from_fn(|i| {
-            if scales[i] > 0.0 {
-                jac[i].map(|v| v / scales[i])
-            } else {
-                [0.0; 3]
-            }
+    let delta = super::sub(pa.point, pb.point);
+    let residual = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if residual.is_finite() && report.best_sample.is_none_or(|p| residual < p.residual) {
+        report.best_sample = Some(NumericalSample {
+            uv_a: [u, v],
+            uv_b: [s, t],
+            point_a: pa.point,
+            point_b: pb.point,
+            residual,
         });
-        let scaled_step = |coefficient: f64, axis: usize| {
-            if coefficient == 0.0 {
-                0.0
-            } else {
-                coefficient * (residual_scale / scales[axis])
-            }
-        };
-
-        // Choose the most independent three normalized columns. Cramer's
-        // rule here is for a tiny, bounded, well-conditioned 3x3 system;
-        // reject the small determinant rather than amplify a singular solve.
-        let mut basis: Option<([usize; 3], f64)> = None;
-        for indices in [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]] {
-            let [i, j, k] = indices;
-            let det = super::dot(dirs[i], super::cross(dirs[j], dirs[k]));
-            if basis.is_none_or(|(_, best)| det.abs() > best.abs()) {
-                basis = Some((indices, det));
-            }
-        }
-        let mut next = None;
-        if let Some(([i, j, k], det)) = basis
-            && det.abs() > 1e-10
-        {
-            let mut step = [0.0; 4];
-            step[i] = scaled_step(super::dot(rhs, super::cross(dirs[j], dirs[k])) / det, i);
-            step[j] = scaled_step(super::dot(dirs[i], super::cross(rhs, dirs[k])) / det, j);
-            step[k] = scaled_step(super::dot(dirs[i], super::cross(dirs[j], rhs)) / det, k);
-            next = try_step(a, b, domain, current, step, stop);
-        }
-        if next.is_none() {
-            for (i, dir) in dirs.into_iter().enumerate() {
-                if scales[i] == 0.0 || stop() {
-                    continue;
-                }
-                let mut step = [0.0; 4];
-                step[i] = scaled_step(super::dot(rhs, dir) / super::dot(dir, dir), i);
-                if let Some(candidate) = try_step(a, b, domain, current, step, stop)
-                    && next.is_none_or(|(best, _)| candidate.0.residual < best.residual)
-                {
-                    next = Some(candidate);
-                }
-            }
-        }
-        let Some((sample, derivatives)) = next else {
-            break;
-        };
-        current = sample;
-        jac = derivatives;
     }
-    current
 }
 
 /// Split by largest relative extent; prefer an interior knot on that axis.
@@ -520,17 +355,6 @@ pub fn search(
             parameters: cell,
             reason,
         });
-    }
-    // Refinement is deliberately separate from exclusion. The box budget
-    // still bounds the certified search, and cancellation never loses a
-    // pending box. Only the diagnostic sample may change.
-    if !report
-        .unresolved
-        .iter()
-        .any(|b| b.reason == UnresolvedReason::Cancelled)
-        && let Some(seed) = report.best_sample
-    {
-        report.best_sample = Some(refine_sample(a, b, domain, seed, stop));
     }
     Ok(report)
 }
@@ -713,201 +537,6 @@ mod tests {
         let (lo, hi) = bounds[0].bounds();
         assert!(lo > 0.0 && hi < 1.0);
         assert!(lo <= 0.25 && hi >= 0.375);
-    }
-
-    // Force the search to stop with its original root midpoint as the
-    // only seed. Refinement must improve the diagnostic without discarding
-    // either pending half of the exact search cover.
-    fn one_box(a: &NurbsSurface, b: &NurbsSurface) -> SearchReport {
-        search(
-            a,
-            b,
-            SearchOptions {
-                max_boxes: 1,
-                ..Default::default()
-            },
-            &|| false,
-        )
-        .unwrap()
-    }
-
-    fn crossing(scale: f64, x: f64, y: f64, t: f64) -> (NurbsSurface, NurbsSurface) {
-        let a = NurbsSurface::bilinear(
-            [0., 0., 0.],
-            [0., scale, 0.],
-            [scale, 0., 0.],
-            [scale, scale, 0.],
-        )
-        .unwrap();
-        let p = |u: f64, v: f64| {
-            [
-                scale * (x + (u - 0.5) * 0.1),
-                scale * (y + (u - 0.5) * 0.1),
-                scale * (v - t),
-            ]
-        };
-        let b = NurbsSurface::bilinear(p(0., 0.), p(0., 1.), p(1., 0.), p(1., 1.)).unwrap();
-        (a, b)
-    }
-
-    #[test]
-    fn numerical_refinement_resolves_random_scaled_crossings_without_changing_cover() {
-        let mut state = 123_456_789_u32;
-        let mut random = || {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            f64::from(state) / 4_294_967_296.0
-        };
-        for _ in 0..512 {
-            let scale = 10.0_f64.powf(16.0 * random() - 8.0);
-            let (x, y, t) = (
-                0.25 + 0.5 * random(),
-                0.25 + 0.5 * random(),
-                0.1 + 0.8 * random(),
-            );
-            let (a, b) = crossing(scale, x, y, t);
-            let report = one_box(&a, &b);
-            assert_eq!(report.visited, 1);
-            assert_eq!(report.unresolved.len(), 2);
-            assert_covered(&report, [x, y, 0.5, t]);
-            let sample = report.best_sample.unwrap();
-            let baseline = sample_at(&a, &b, [0.5; 4]).unwrap().0.residual;
-            assert!(sample.residual <= baseline);
-            assert!(sample.residual <= scale * 1e-11, "{sample:?}");
-            assert!((sample.uv_b[1] - t).abs() <= 1e-10);
-            assert!(sample.point_b[2].abs() <= scale * 1e-11);
-        }
-    }
-
-    #[test]
-    fn numerical_refinement_handles_off_center_quadratic_tangency() {
-        let (u0, v0) = (0.375_f64, 0.625_f64);
-        let coeff = |x: f64| [x * x, x * x - x, (1.0 - x) * (1.0 - x)];
-        let mut points = Vec::new();
-        for (i, x) in coeff(u0).into_iter().enumerate() {
-            for (j, y) in coeff(v0).into_iter().enumerate() {
-                points.push([i as f64 * 0.5, j as f64 * 0.5, x + y]);
-            }
-        }
-        let k = vec![0., 0., 0., 1., 1., 1.];
-        let a = NurbsSurface::new(3, 3, 2, 2, k.clone(), k, points, vec![1.; 9]).unwrap();
-        let b = plane(0.);
-        let report = one_box(&a, &b);
-        assert_covered(&report, [u0, v0, u0, v0]);
-        let sample = report.best_sample.unwrap();
-        assert!(sample.residual <= 1e-10, "{sample:?}");
-        assert!((sample.uv_a[0] - u0).abs() <= 2e-5);
-        assert!((sample.uv_a[1] - v0).abs() <= 2e-5);
-    }
-
-    #[test]
-    fn numerical_refinement_handles_rank_deficiency_and_native_domains() {
-        let a = plane(0.);
-        let p = [0.25, 0.75, 0.0];
-        let b = NurbsSurface::new(
-            2,
-            2,
-            1,
-            1,
-            vec![2., 2., 5., 5.],
-            vec![-4., -4., -2., -2.],
-            vec![p; 4],
-            vec![1.; 4],
-        )
-        .unwrap();
-        let report = one_box(&a, &b);
-        assert_covered(&report, [p[0], p[1], 3.5, -3.0]);
-        let sample = report.best_sample.unwrap();
-        assert_eq!(sample.point_b, p);
-        assert!(sample.residual <= 1e-12);
-        assert!((2.0..=5.0).contains(&sample.uv_b[0]));
-        assert!((-4.0..=-2.0).contains(&sample.uv_b[1]));
-    }
-
-    #[test]
-    fn numerical_refinement_handles_small_patches_at_large_translation() {
-        let o = 268_435_456.0;
-        let s = 0.0625;
-        let p = |x: f64, y: f64, z: f64| [o + s * x, o + s * y, o + s * z];
-        let a = NurbsSurface::bilinear(p(0., 0., 0.), p(0., 1., 0.), p(1., 0., 0.), p(1., 1., 0.))
-            .unwrap();
-        let b = NurbsSurface::bilinear(
-            p(0.25, 0., -0.75),
-            p(0.25, 0., 0.25),
-            p(0.25, 1., -0.75),
-            p(0.25, 1., 0.25),
-        )
-        .unwrap();
-        let report = one_box(&a, &b);
-        assert_covered(&report, [0.25, 0.5, 0.5, 0.75]);
-        let sample = report.best_sample.unwrap();
-        assert!(sample.residual <= 1e-7, "{sample:?}");
-    }
-
-    #[test]
-    fn numerical_refinement_does_not_turn_disjoint_or_cancelled_into_a_root() {
-        let a = plane(0.);
-        let b = plane(0.001);
-        let report = one_box(&a, &b);
-        assert!(report.proven_disjoint());
-        assert!(report.best_sample.is_none());
-
-        let (a, b) = crossing(1., 0.25, 0.75, 0.25);
-        let checks = std::cell::Cell::new(0);
-        let report = search(&a, &b, Default::default(), &|| {
-            let count = checks.get();
-            checks.set(count + 1);
-            count >= 1
-        })
-        .unwrap();
-        assert_eq!(report.visited, 1);
-        assert_eq!(report.unresolved.len(), 2);
-        assert!(
-            report
-                .unresolved
-                .iter()
-                .all(|b| b.reason == UnresolvedReason::Cancelled)
-        );
-        assert_eq!(report.best_sample.unwrap().uv_a, [0.5; 2]);
-    }
-
-    #[test]
-    #[ignore = "manual timing; no wall-clock assertions"]
-    fn numerical_refinement_benchmark() {
-        use std::time::Instant;
-        let cases: Vec<_> = (0..4096)
-            .map(|i| {
-                let t = f64::from(i % 997) / 997.0;
-                crossing(1., 0.25 + t * 0.5, 0.75 - t * 0.5, 0.1 + t * 0.8)
-            })
-            .collect();
-        let now = Instant::now();
-        let seeds: Vec<_> = cases
-            .iter()
-            .map(|(a, b)| sample_at(a, b, [0.5; 4]).unwrap().0)
-            .collect();
-        let midpoint_time = now.elapsed();
-        let now = Instant::now();
-        let mut max_residual = 0.0_f64;
-        let mut success = 0;
-        for ((a, b), seed) in cases.iter().zip(seeds) {
-            let report = refine_sample(
-                a,
-                b,
-                ParameterBox {
-                    axes: [[0., 1.]; 4],
-                },
-                seed,
-                &|| false,
-            );
-            max_residual = max_residual.max(report.residual);
-            success += usize::from(report.residual <= 1e-11);
-        }
-        println!(
-            "cases={}, midpoint={midpoint_time:?}, refinement={:?}, success={success}, max_residual={max_residual:e}",
-            cases.len(),
-            now.elapsed()
-        );
-        assert_eq!(success, cases.len());
     }
 
     #[test]

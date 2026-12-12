@@ -101,8 +101,6 @@ pub struct BoolCase {
     pub detail: String,
     pub boolean_fallbacks: std::collections::BTreeMap<crate::BooleanStrategy, usize>,
     pub boolean_reports_truncated: bool,
-    /// Relative volume identity residuals, not a geometric distance certificate.
-    pub normalized_volume_residuals: Option<[f64; 2]>,
 }
 
 fn vol(b: &Option<Body>) -> crate::Result<f64> {
@@ -154,7 +152,6 @@ pub fn boolean_case(seed: u64) -> BoolCase {
         detail: String::new(),
         boolean_fallbacks: Default::default(),
         boolean_reports_truncated: false,
-        normalized_volume_residuals: None,
     };
     let fail = |c: &mut BoolCase, kind: &str, d: String| {
         c.outcome = kind.into();
@@ -195,14 +192,6 @@ pub fn boolean_case(seed: u64) -> BoolCase {
     let measured = (|| -> crate::Result<[f64; 5]> { Ok([vol(&Some(ba))?, vol(&Some(bb))?, vol(u)?, vol(i)?, vol(c)?]) })();
     match measured {
         Ok(volumes) => {
-            let scale = volumes[0].max(volumes[1]);
-            if scale.is_finite() && scale > 0.0 {
-                let [a, b, u, i, c] = volumes.map(|v| v / scale);
-                let residuals = [(u + i - a - b).abs(), (c - (a - i)).abs()];
-                if residuals.iter().all(|v| v.is_finite()) {
-                    case.normalized_volume_residuals = Some(residuals);
-                }
-            }
             if let Err(detail) = check_volume_identity(volumes) {
                 fail(&mut case, "identity", detail);
             }

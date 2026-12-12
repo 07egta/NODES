@@ -38,7 +38,6 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
-mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]

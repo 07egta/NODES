@@ -308,15 +308,7 @@ impl StockEnvelope {
                     // boundary's convex hull, regardless of loop orientation.
                     let origin = support.origin();
                     let (u, v) = (support.u_axis(), support.v_axis());
-                    if ![origin.x, origin.y, origin.z, u.x, u.y, u.z, v.x, v.y, v.z].into_iter().all(f64::is_finite) {
-                        return None;
-                    }
-                    // A cap built away from z = 0 picks up rounding in its
-                    // axes (e.g. v.z = 1.8e-15 for a cap at z = -2, #2078).
-                    // Accept only tilt at that rounding scale; the level is
-                    // used to select the near-tangent case, not to bound it.
-                    let scale = [origin.x, origin.y, origin.z, u.x, u.y, v.x, v.y].into_iter().fold(1., |m: f64, x| m.max(x.abs()));
-                    if u.z.abs().max(v.z.abs()) > 64. * f64::EPSILON * scale {
+                    if u.z != 0. || v.z != 0. || ![origin.x, origin.y, origin.z, u.x, u.y, v.x, v.y].into_iter().all(f64::is_finite) {
                         return None;
                     }
                     *out.cap_levels.get_mut(caps)? = origin.z;

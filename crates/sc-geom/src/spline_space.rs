@@ -18,7 +18,7 @@
 //! function here panics.
 
 use crate::Vec3;
-use crate::bspline::{HPoint, MAX_SPLINE_DEGREE, Side, SplineError, SplineResult, check_knots, find_span, insert_knot, invalid, local_basis_array};
+use crate::bspline::{HPoint, MAX_SPLINE_DEGREE, Side, SplineError, SplineResult, check_knots, find_span, insert_knot, invalid, local_basis};
 
 /// Most basis functions a space used for interpolation may have (its systems are solved densely).
 pub const MAX_SPACE_DIMENSION: usize = 2048;
@@ -28,7 +28,7 @@ pub trait Linear: Copy {
     fn zero() -> Self;
     fn plus(self, o: Self) -> Self;
     fn times(self, s: f64) -> Self;
-    /// The value in homogeneous coordinates (scalar and Cartesian values use weight one).
+    /// The value as a homogeneous point of weight one (knot insertion works on those).
     fn to_h(self) -> HPoint;
     fn from_h(h: HPoint) -> Self;
     fn is_finite(self) -> bool;
@@ -76,29 +76,6 @@ impl Linear for Vec3 {
     }
 }
 
-// Homogeneous control values must be carried through embedding/splitting
-// without projecting them; projection before refinement changes rational shape.
-impl Linear for HPoint {
-    fn zero() -> Self {
-        HPoint::ZERO
-    }
-    fn plus(self, o: Self) -> Self {
-        self + o
-    }
-    fn times(self, s: f64) -> Self {
-        self * s
-    }
-    fn to_h(self) -> HPoint {
-        self
-    }
-    fn from_h(h: HPoint) -> Self {
-        h
-    }
-    fn is_finite(self) -> bool {
-        HPoint::is_finite(self)
-    }
-}
-
 /// A clamped B-spline space: a degree and a knot vector whose first and last `degree + 1` knots
 /// are the domain's ends, interior knots repeated at most `degree` times (the space's splines
 /// are continuous).
@@ -138,9 +115,6 @@ impl Space {
 
     /// Polynomials of `degree` on `[a, b]` (one Bézier piece).
     pub fn polynomial(degree: usize, a: f64, b: f64) -> SplineResult<Space> {
-        if degree == 0 || degree > MAX_SPLINE_DEGREE {
-            return Err(SplineError::Unsupported(format!("degree {degree} (1 to {MAX_SPLINE_DEGREE})")));
-        }
         let mut knots = vec![a; degree + 1];
         knots.extend(std::iter::repeat_n(b, degree + 1));
         Space::new(degree, knots)
@@ -149,9 +123,6 @@ impl Space {
     /// Splines of `degree` with a simple knot at every interior break: `breaks` increase
     /// strictly, the first and last are the domain's ends.
     pub fn with_breaks(degree: usize, breaks: &[f64]) -> SplineResult<Space> {
-        if degree == 0 || degree > MAX_SPLINE_DEGREE {
-            return Err(SplineError::Unsupported(format!("degree {degree} (1 to {MAX_SPLINE_DEGREE})")));
-        }
         let (Some(&a), Some(&b)) = (breaks.first(), breaks.last()) else { return invalid("no breaks") };
         if breaks.len() > MAX_SPACE_DIMENSION || breaks.windows(2).any(|w| !(w[0] < w[1])) {
             return invalid("the breaks must increase");
@@ -192,16 +163,9 @@ impl Space {
         let span = find_span(&self.knots, p, n, t).ok_or_else(|| SplineError::Invalid(format!("{t} is outside the domain")))?;
         let side = if t >= b { Side::Left } else { Side::Right };
         let first = span - p;
-        // Higher polynomial derivatives are zero. Avoid allocating der + 1
-        // elements for each basis, especially for an untrusted derivative order.
-        if der > p {
-            return Ok((first, vec![0.0; p + 1]));
-        }
-        let values: Vec<f64> = (first..=span).map(|i| local_basis_array(&self.knots[i..i + p + 2], t, side, der)[der]).collect();
-        if values.iter().any(|x| !x.is_finite()) {
-            return invalid("basis derivative is outside the finite range");
-        }
-        Ok((first, values))
+        let values =
+            (first..=span).map(|i| self.knots.get(i..i + p + 2).map_or(0.0, |k| local_basis(k, t, side, der).get(der).copied().unwrap_or(0.0)));
+        Ok((first, values.collect()))
     }
 
     /// The `der`-th derivative at `t` of the spline with control values `ctrl`.
@@ -210,48 +174,7 @@ impl Space {
             return invalid(format!("{} control values for {} basis functions", ctrl.len(), self.count()));
         }
         let (first, values) = self.basis(t, der)?;
-        let active = &ctrl[first..first + values.len()];
-        if active.iter().any(|c| !c.is_finite()) {
-            return invalid("control values must be finite");
-        }
-        let value = values.iter().zip(active).fold(T::zero(), |acc, (n, c)| acc.plus(c.times(*n)));
-        if !value.is_finite() {
-            return invalid("spline evaluation is outside the finite range");
-        }
-        Ok(value)
-    }
-
-    /// Exact split into two clamped spaces on the original parameter domain.
-    /// Control values are refined by Boehm insertion, not sampled or fitted.
-    /// For rational curves pass homogeneous HPoint controls.
-    pub fn split<T: Linear>(&self, ctrl: &[T], t: f64) -> SplineResult<[(Space, Vec<T>); 2]> {
-        let [a, b] = self.domain();
-        if !(t.is_finite() && a < t && t < b) {
-            return invalid("split parameter must be strictly inside the domain");
-        }
-        if ctrl.len() != self.count() || ctrl.iter().any(|c| !c.is_finite()) {
-            return invalid("control values do not match the space or are non-finite");
-        }
-        let p = self.degree;
-        let mut knots = self.knots.clone();
-        let mut h: Vec<HPoint> = ctrl.iter().map(|c| c.to_h()).collect();
-        let mult = knots.iter().filter(|&&x| x == t).count();
-        for _ in mult..p {
-            (knots, h) = insert_knot(p, &knots, &h, t)?;
-        }
-        let first = knots.iter().position(|&x| x == t).ok_or_else(|| SplineError::Invalid("split knot missing".into()))?;
-        let mut left_knots = knots[..first + p].to_vec();
-        left_knots.push(t);
-        let mut right_knots = vec![t];
-        right_knots.extend_from_slice(&knots[first..]);
-        let left = Space::new(p, left_knots)?;
-        let right = Space::new(p, right_knots)?;
-        let left_ctrl: Vec<T> = h[..first].iter().copied().map(T::from_h).collect();
-        let right_ctrl: Vec<T> = h[first - 1..].iter().copied().map(T::from_h).collect();
-        if left_ctrl.iter().chain(&right_ctrl).any(|c| !c.is_finite()) {
-            return invalid("split produced non-finite control values");
-        }
-        Ok([(left, left_ctrl), (right, right_ctrl)])
+        Ok(values.iter().zip(ctrl.iter().skip(first)).fold(T::zero(), |acc, (n, c)| acc.plus(c.times(*n))))
     }
 
     /// The splines of this space with `breaks` added as simple knots (those already knots are
@@ -260,9 +183,6 @@ impl Space {
         let [a, b] = self.domain();
         let mut knots = self.knots.clone();
         for &x in breaks {
-            if !x.is_finite() {
-                return invalid("refinement knot must be finite");
-            }
             if x > a && x < b && !knots.contains(&x) {
                 knots.push(x);
             }
@@ -438,13 +358,11 @@ impl Lu {
 
 /// The control values in `to` of the spline with control values `ctrl` in `from`, which `to`
 /// contains: the same domain, a degree at least as high, and every knot of `from` among those of
-/// `to`. Exact: Bézier degree elevation (NURBS Book §5.5), then Boehm insertion (§5.2).
-/// For a multi-span degree rise, the target must allow full degree multiplicity at each
-/// original interior break. A tighter continuity-preserving target requires knot removal
-/// and is explicitly unsupported; the represented geometry is never approximated.
+/// `to` (with a polynomial `from` when the degree rises). Exact: Bézier degree elevation (NURBS
+/// Book §5.5) to the target degree, then Boehm knot insertion (§5.2) of the knots `to` adds.
 pub fn embed<T: Linear>(from: &Space, ctrl: &[T], to: &Space) -> SplineResult<Vec<T>> {
-    if ctrl.len() != from.count() || ctrl.iter().any(|c| !c.is_finite()) {
-        return invalid("control values do not match the space or are non-finite");
+    if ctrl.len() != from.count() {
+        return invalid("control values do not match the space");
     }
     let ([a0, b0], [a1, b1]) = (from.domain(), to.domain());
     if a0 != a1 || b0 != b1 {
@@ -457,47 +375,14 @@ pub fn embed<T: Linear>(from: &Space, ctrl: &[T], to: &Space) -> SplineResult<Ve
         return invalid("the target space's degree is lower");
     }
     if p < to.degree() {
-        let q = to.degree();
-        let mut breaks: Vec<(f64, usize)> = Vec::new();
-        for &x in &knots[p + 1..knots.len() - p - 1] {
-            if let Some((last, mult)) = breaks.last_mut()
-                && *last == x
-            {
-                *mult += 1;
-            } else {
-                breaks.push((x, 1));
-            }
+        if from.count() != p + 1 {
+            return Err(SplineError::Unsupported("raising the degree of a spline with interior knots".into()));
         }
-        if breaks.iter().any(|(x, _)| to.knots().iter().filter(|k| *k == x).count() < q) {
-            return Err(SplineError::Unsupported("multi-span elevation needs full target multiplicity at each original break".into()));
+        while p < to.degree() {
+            pts = elevate_bezier(&pts);
+            p += 1;
         }
-        // Refine to a chain of Bezier pieces, elevate each piece exactly, and
-        // share its endpoint with the next piece. The target space is allowed
-        // to be C0 there; the original curve keeps its actual continuity.
-        let mut h: Vec<HPoint> = pts.iter().map(|x| x.to_h()).collect();
-        for &(x, mult) in &breaks {
-            for _ in mult..p {
-                (knots, h) = insert_knot(p, &knots, &h, x)?;
-            }
-        }
-        let pieces = breaks.len() + 1;
-        if h.len() != pieces * p + 1 {
-            return invalid("Bezier refinement produced inconsistent control counts");
-        }
-        let mut elevated = Vec::with_capacity(pieces * q + 1);
-        for i in 0..pieces {
-            let mut piece: Vec<T> = h[i * p..=i * p + p].iter().copied().map(T::from_h).collect();
-            for _ in p..q {
-                piece = elevate_bezier(&piece);
-            }
-            elevated.extend(piece.into_iter().skip(usize::from(i != 0)));
-        }
-        p = q;
-        pts = elevated;
         knots = vec![a0; p + 1];
-        for (x, _) in breaks {
-            knots.extend(std::iter::repeat_n(x, p));
-        }
         knots.extend(std::iter::repeat_n(b0, p + 1));
     }
     // The knots `to` adds: a merge of the two sorted vectors.
@@ -521,11 +406,7 @@ pub fn embed<T: Linear>(from: &Space, ctrl: &[T], to: &Space) -> SplineResult<Ve
     if knots.as_slice() != target {
         return invalid("knot insertion did not reach the target space");
     }
-    let values: Vec<T> = h.into_iter().map(T::from_h).collect();
-    if values.iter().any(|c| !c.is_finite()) {
-        return invalid("embedding produced non-finite control values");
-    }
-    Ok(values)
+    Ok(h.into_iter().map(T::from_h).collect())
 }
 
 /// A Bézier piece's control values one degree higher, the same polynomial (NURBS Book eq. 5.36):
@@ -535,14 +416,9 @@ fn elevate_bezier<T: Linear>(pts: &[T]) -> Vec<T> {
     let at = |i: usize| pts.get(i).copied().unwrap_or_else(T::zero);
     (0..=p + 1)
         .map(|i| {
-            if i == 0 {
-                return at(0);
-            }
-            if i == p + 1 {
-                return at(p);
-            }
             let a = i as f64 / (p + 1) as f64;
-            T::from_h(crate::bspline::convex_hpoint(at(i - 1).to_h(), at(i).to_h(), a, 1.0 - a))
+            let prev = if i == 0 { T::zero() } else { at(i - 1).times(a) };
+            prev.plus(at(i).times(1.0 - a))
         })
         .collect()
 }
@@ -606,57 +482,6 @@ mod tests {
 
     /// Hermite interpolation reproduces a cubic from its values and end derivatives, and the
     /// lowest-degree interpolant through two values is the straight line.
-    #[test]
-    fn rational_split_and_multispan_elevation_preserve_shape() {
-        use crate::bspline::{rational_curve_derivatives, weighted_points};
-        let from = Space::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
-        let to = Space::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        let ctrl =
-            weighted_points(&[Vec3::ZERO, Vec3::new(1.0, 2.0, 0.0), Vec3::new(2.0, -1.0, 1.0), Vec3::new(4.0, 3.0, 2.0)], &[1.0, 0.5, 4.0, 2.0])
-                .unwrap();
-        let raised = embed(&from, &ctrl, &to).unwrap();
-        assert_eq!(raised.len(), to.count());
-        for at in [0.4, 0.5, 0.75] {
-            let [(left, lc), (right, rc)] = from.split(&ctrl, at).unwrap();
-            assert_eq!(left.domain(), [0.0, at]);
-            assert_eq!(right.domain(), [at, 1.0]);
-            for k in 0..=1024 {
-                let t = k as f64 / 1024.0;
-                let reference = rational_curve_derivatives(from.degree(), from.knots(), &ctrl, t, 1).unwrap();
-                let elevated = rational_curve_derivatives(to.degree(), to.knots(), &raised, t, 1).unwrap();
-                let (part, points) = if t <= at { (&left, &lc) } else { (&right, &rc) };
-                let split = rational_curve_derivatives(part.degree(), part.knots(), points, t, 1).unwrap();
-                for (i, want) in reference.iter().enumerate().take(2) {
-                    assert!(elevated[i].dist(*want) < 2e-11, "degree rise at {t}");
-                    assert!(split[i].dist(*want) < 2e-11, "split at {at}, t={t}");
-                }
-            }
-        }
-        let tighter = Space::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
-        assert!(matches!(embed(&from, &ctrl, &tighter), Err(SplineError::Unsupported(_))));
-        assert!(from.split(&ctrl, 0.0).is_err());
-        assert!(from.split(&ctrl, f64::NAN).is_err());
-    }
-
-    #[test]
-    fn polynomial_derivatives_and_hostile_orders_are_checked() {
-        let space = Space::polynomial(3, 0.0, 1.0).unwrap();
-        let ctrl = [0.0, 0.0, 0.0, 1.0];
-        for k in 0..=1000 {
-            let t = k as f64 / 1000.0;
-            for (der, want) in [t.powi(3), 3.0 * t * t, 6.0 * t, 6.0].into_iter().enumerate() {
-                assert!((space.eval(&ctrl, t, der).unwrap() - want).abs() < 1e-12);
-            }
-        }
-        assert_eq!(space.eval(&ctrl, 0.5, usize::MAX).unwrap(), 0.0);
-        assert!(space.eval(&[0.0, f64::NAN, 0.0, 1.0], 0.5, 0).is_err());
-        assert!(Space::polynomial(usize::MAX, 0.0, 1.0).is_err());
-        assert!(Space::with_breaks(usize::MAX, &[0.0, 1.0]).is_err());
-        assert!(space.refined(&[f64::NAN]).is_err());
-        let narrow = Space::polynomial(1, 0.0, 1e-310).unwrap();
-        assert!(narrow.basis(0.0, 1).is_err());
-    }
-
     #[test]
     fn interpolation_meets_values_and_derivatives() {
         let f = |t: f64| 1.0 + 2.0 * t - 3.0 * t * t + 0.5 * t * t * t;

@@ -914,12 +914,34 @@ pub fn curvature_comb(c: &Curve, count: usize, scale_mm: f64, stop: Stop) -> R<V
     Ok(out)
 }
 
-mod curve_offset;
-
-/// Offset a planar curve: analytic lines and verified circular conics retain their
-/// rational representation. Other smooth curves use a bounded, sampled NURBS fit.
+/// Offset a planar curve in its plane by `distance` (positive: outward for a closed
+/// counter-clockwise curve), through the kernel's exact planar offset of the profile.
 pub fn offset_curve(c: &Curve, distance: f64, stop: Stop) -> R<Curve> {
-    curve_offset::run(c, distance, stop)
+    if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
+        return Err("オフセット距離が無効です。".into());
+    }
+    let g = geometry(c)?;
+    let samples = kb::sample_curve(c, 8, stop)?;
+    let plane = kb::fit_plane(&samples, Some([0., 0., 1.]))?;
+    let normal = p3(plane.normal());
+    let count = (samples.len() * 2).clamp(64, 2048);
+    let closed = g.closed()?;
+    let mut pts = Vec::with_capacity(count);
+    for i in 0..count {
+        stopped(stop)?;
+        let t = if closed {
+            i as f64 / count as f64
+        } else {
+            i as f64 / (count - 1) as f64
+        };
+        let (p, tangent, _) = frame(&g, t)?;
+        let side = unit(cross(tangent, normal)).ok_or("曲線が平面上にありません。")?;
+        pts.push(add(p, scale(side, distance)));
+    }
+    if closed && let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+    fit_points(&pts, stop)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1266,14 +1288,12 @@ pub struct MassProperties {
 
 /// Surface area for the ExactArea node: planar faces whose borders are read as straight lines
 /// and circular arcs under a machine-scale bound derived from the body size and face plane
-/// origin are summed analytically, as are cylinder patches whose control net proves a straight
-/// axial extrusion of one circular arc and whose trims unroll to straight lines. Any other body
-/// keeps the existing tessellated measurement.
+/// origin are summed analytically; any other body keeps the existing tessellated measurement.
 /// Centroid and volume continue to use [`mass_properties`] unchanged.
 pub fn exact_area(b: &BrepValue, stop: Stop) -> R<f64> {
     stopped(stop)?;
     if !b.body().is_mesh()
-        && let Some(area) = b.body().certified_area(stop)
+        && let Some(area) = b.body().certified_planar_area(stop)
     {
         stopped(stop)?;
         if area.is_finite() && area >= 0.0 {
@@ -1364,12 +1384,34 @@ pub fn stitch_surfaces(a: &BrepValue, b: &BrepValue, tolerance: f64, stop: Stop)
     brep(body, stop)
 }
 
-mod heal_workflow;
-pub use heal_workflow::{HealReport, HealState, preview_brep_heal};
-
-/// Run the same conservative, non-mutating repair used by the report node.
+/// Weld the open (naked) edges of one B-rep: vertices and edges that lie within `tolerance`
+/// of each other become shared (SolidCraft `stitch` over the one body). A closed body is
+/// returned as it is. An error says why when nothing could be welded.
 pub fn heal_brep(b: &BrepValue, tolerance: f64, stop: Stop) -> R<BrepValue> {
-    preview_brep_heal(b, tolerance, stop).map(|(candidate, _)| candidate)
+    stopped(stop)?;
+    if b.body().is_mesh() {
+        return Err("メッシュではなく厳密 B-rep を接続してください。".into());
+    }
+    if b.face_count() > 512 {
+        return Err("修復する面は512面以下にしてください。".into());
+    }
+    let tolerance = edit_tolerance(tolerance, tol::ABS)?;
+    if b.is_closed() {
+        return Ok(b.clone());
+    }
+    let before = kb::boundary_edges(b.preview()).len();
+    let body = kernel("開いた稜線の溶接", stop, || {
+        sk::stitch(&[b.body()], tolerance)
+    })?;
+    let healed = brep(body, stop)?;
+    let after = kb::boundary_edges(healed.preview()).len();
+    if healed.is_closed() || after < before {
+        Ok(healed)
+    } else {
+        Err(format!(
+            "許容差 {tolerance} mm 以内で溶接できる開いた稜線がありませんでした（開いた稜線 {before} 本）。許容差を大きくするか、隙間の大きさを確認してください。"
+        ))
+    }
 }
 
 pub fn offset_selected_surface(

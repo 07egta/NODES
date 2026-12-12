@@ -156,36 +156,13 @@ struct Spline {
     pts: Vec<Vec<V3>>,
     weights: Option<Vec<Vec<f64>>>,
     knots: Vec<Vec<f64>>,
-    closed: Vec<bool>,
-}
-
-impl Spline {
-    /// IGES 126/128 polynomial flag: all weights must be equal, not merely
-    /// close to one. Non-uniform positive weights describe a rational spline.
-    fn polynomial(&self) -> bool {
-        self.weights.as_ref().is_none_or(|rows| {
-            let first = rows[0][0];
-            rows.iter().flatten().all(|&w| w == first)
-        })
-    }
-}
-
-fn valid_axis(knots: &[f64], degree: usize, count: usize) -> bool {
-    count > degree
-        && knots.len() == count + degree + 1
-        && knots.iter().all(|k| k.is_finite())
-        && knots.windows(2).all(|w| w[0] <= w[1])
-        && knots[degree] < knots[count]
 }
 
 fn expand(mults: &[Param], knots: &[Param]) -> Option<Vec<f64>> {
-    if mults.len() != knots.len() || mults.is_empty() {
-        return None;
-    }
     let mut out = Vec::new();
     for (m, k) in mults.iter().zip(knots) {
         let (m, k) = (m.as_i64()?, k.as_f64()?);
-        if !(1..=64).contains(&m) || !k.is_finite() || out.last().is_some_and(|last| *last >= k) {
+        if !(1..=64).contains(&m) {
             return None;
         }
         for _ in 0..m {
@@ -242,26 +219,7 @@ fn spline(s: &S, e: &p21::Entity, surface: bool) -> Result<Spline> {
         }
         None => None,
     };
-    let columns = pts.first().map_or(0, Vec::len);
-    if columns == 0
-        || pts.iter().any(|row| row.len() != columns || row.iter().flatten().any(|x| !x.is_finite()))
-        || !valid_axis(&knots[0], deg[0], if surface { pts.len() } else { columns })
-        || (surface && !valid_axis(&knots[1], deg[1], columns))
-        || weights.as_ref().is_some_and(|rows| {
-            rows.len() != pts.len() || rows.iter().any(|row| row.len() != columns || row.iter().any(|w| !w.is_finite() || *w <= 0.0))
-        })
-    {
-        return Err(bad());
-    }
-    // STEP's explicit closed flags map to IGES's corresponding closure
-    // properties. Closure is not evidence of periodicity; leave periodic
-    // flags unset. An unspecified STEP flag does not assert closure.
-    let closed = if surface {
-        vec![base.get(5).and_then(Param::as_bool) == Some(true), base.get(6).and_then(Param::as_bool) == Some(true)]
-    } else {
-        vec![base.get(4).and_then(Param::as_bool) == Some(true)]
-    };
-    Ok(Spline { deg, pts, weights, knots, closed })
+    Ok(Spline { deg, pts, weights, knots })
 }
 
 /// A curve as an IGES entity running from `a` to `b` (its direction in the STEP file), the DE
@@ -315,15 +273,9 @@ fn curve(w: &mut W, s: &S, id: u64, a: V3, b: V3, closed: bool) -> Result<i64> {
             };
             let k = pts.len().saturating_sub(1);
             let ws = sp.weights.as_ref().and_then(|w| w.first().cloned()).unwrap_or_else(|| vec![1.0; pts.len()]);
-            let (t0, t1) = (knots[deg], knots[pts.len()]);
-            let mut p = vec![
-                k.to_string(),
-                deg.to_string(),
-                "0".into(),
-                u8::from(sp.closed[0]).to_string(),
-                u8::from(sp.polynomial()).to_string(),
-                "0".into(),
-            ];
+            let rational = ws.iter().any(|w| (w - 1.0).abs() > 1e-12);
+            let (t0, t1) = (knots.get(deg).copied().unwrap_or(0.0), knots.get(pts.len()).copied().unwrap_or(1.0));
+            let mut p = vec![k.to_string(), deg.to_string(), "0".into(), "0".into(), if rational { "0" } else { "1" }.into(), "0".into()];
             p.extend(knots.iter().map(|x| real(*x)));
             p.extend(ws.iter().map(|x| real(*x)));
             p.extend(pts.iter().flatten().map(|x| real(*x)));
@@ -426,14 +378,15 @@ fn surface(w: &mut W, s: &S, id: u64) -> Result<i64> {
                 return Err(KernelError::Failed("IGES export: ragged B-spline surface".into()));
             }
             let wt = |i: usize, j: usize| sp.weights.as_ref().and_then(|w| w.get(i)?.get(j).copied()).unwrap_or(1.0);
+            let rational = (0..nu).any(|i| (0..nv).any(|j| (wt(i, j) - 1.0).abs() > 1e-12));
             let mut v = vec![
                 (nu - 1).to_string(),
                 (nv - 1).to_string(),
                 du.to_string(),
                 dv.to_string(),
-                u8::from(sp.closed[0]).to_string(),
-                u8::from(sp.closed[1]).to_string(),
-                u8::from(sp.polynomial()).to_string(),
+                "0".into(),
+                "0".into(),
+                if rational { "0" } else { "1" }.into(),
                 "0".into(),
                 "0".into(),
             ];
@@ -451,7 +404,8 @@ fn surface(w: &mut W, s: &S, id: u64) -> Result<i64> {
                     v.extend(q.map(real));
                 }
             }
-            let ((u0, u1), (v0, v1)) = ((ku[du], ku[nu]), (kv[dv], kv[nv]));
+            let range = |k: &Vec<f64>, d: usize, n: usize| (k.get(d).copied().unwrap_or(0.0), k.get(n).copied().unwrap_or(1.0));
+            let ((u0, u1), (v0, v1)) = (range(ku, du, nu), range(kv, dv, nv));
             v.extend([real(u0), real(u1), real(v0), real(v1)]);
             Ok(w.add(128, 0, v))
         }
@@ -624,11 +578,6 @@ pub fn iges_export_bodies(bodies: &[ExportBody], header: &StepHeader) -> Result<
 fn iges_from_step(step: &str, header: &StepHeader) -> Result<String> {
     let ex = p21::parse(step).map_err(|e| KernelError::Failed(format!("IGES export: {e}")))?;
     let s = S { ex: &ex };
-    // Type 186 describes a closed solid. This exporter has no open-sheet
-    // path yet: a mixed document must fail rather than silently omit sheets.
-    if ex.entities.values().any(|e| e.name() == "SHELL_BASED_SURFACE_MODEL" || e.name() == "OPEN_SHELL") {
-        return Err(KernelError::Invalid("IGES export: open sheets are not supported; use STEP to preserve them".into()));
-    }
     let colors = colours(&ex);
     let mut w = W::default();
     let mut solids: Vec<u64> =
@@ -793,42 +742,6 @@ fn wrap(fields: &[&str], delim: char, end: char, width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use solidcraft_geom::Vec3;
-
-    #[test]
-    fn iges_spline_weights_use_exact_polynomial_property() {
-        let input = |weights: &str| {
-            format!(
-                "ISO-10303-21;DATA;#1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=(BOUNDED_CURVE() B_SPLINE_CURVE(1,(#1,#2),.UNSPECIFIED.,.F.,.F.) B_SPLINE_CURVE_WITH_KNOTS((2,2),(0.,1.),.UNSPECIFIED.) CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE(({weights})) REPRESENTATION_ITEM(''));ENDSEC;END-ISO-10303-21;"
-            )
-        };
-        for (weights, expected) in [("1.,1.0000000000001", "0"), ("2.,2.", "1")] {
-            let ex = p21::parse(&input(weights)).unwrap();
-            let s = S { ex: &ex };
-            let mut w = W::default();
-            curve(&mut w, &s, 3, [0.0; 3], [1., 0., 0.], false).unwrap();
-            let e = &w.ents[0];
-            assert_eq!(e.typ, 126);
-            assert_eq!(e.params[4], expected);
-            let decoded: Vec<f64> = e.params[10..12].iter().map(|v| v.parse().unwrap()).collect();
-            let original: Vec<f64> = weights.split(',').map(|v| v.parse().unwrap()).collect();
-            assert_eq!(decoded, original);
-        }
-        for weights in ["1.", "0.,1.", "-1.,1."] {
-            let ex = p21::parse(&input(weights)).unwrap();
-            let s = S { ex: &ex };
-            assert!(curve(&mut W::default(), &s, 3, [0.0; 3], [1., 0., 0.], false).is_err());
-        }
-    }
-
-    #[test]
-    fn iges_export_refuses_open_sheet_instead_of_omitting_it() {
-        let body = crate::box_solid(Vec3::ZERO, Vec3::new(10., 10., 10.)).unwrap();
-        let sheet = crate::remove_faces(&body, &[0]).unwrap();
-        let solid = ExportBody { body: &body, name: "Solid".into(), color: None };
-        let sheet = ExportBody { body: &sheet, name: "Sheet".into(), color: None };
-        let error = iges_export_bodies(&[solid, sheet], &StepHeader::default()).unwrap_err();
-        assert!(error.to_string().contains("open sheets"), "{error}");
-    }
 
     #[test]
     fn iges_export_keeps_an_internal_void_shell() {

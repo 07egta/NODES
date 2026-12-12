@@ -73,10 +73,9 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 ## 既知の制限
 
-- カーネル単体テストの一部は SolidCraft リポジトリの `tests/step-conformance/` と
-  `tests/step-regressions/` を参照します。NODES ではこれらを gzip 圧縮して `tests/` に追跡し、
-  出典・ライセンス・非圧縮 SHA-256 を [STEP_FIXTURES.md](../tests/STEP_FIXTURES.md) に記録しました。
-  フィクスチャ欠落によるコンパイル失敗は解消しています。既知の失敗テストと CI 有効化は別 PR で扱います。
+- `crates/sc-kernel/src/step_in/tests.rs` などカーネル単体テストの一部は SolidCraft リポジトリの
+  `tests/step-conformance/` を参照するため、NODES 内で `cargo test -p solidcraft-kernel` は通りません。
+  NODES 側の検証は `tests/nurbs_kernel.rs` で行います。
 
 - 2026-11-29 (GRASSHOPPER EXPANSION Ω11): `crates/sc-kernel/src/nodes_topology.rs` と公開モジュール宣言を追加。元の面・トリム複製、位相IDによる頂点・稜線番号・隣接面・シェル閉鎖。既存履歴再構築を再利用。既存演算・依存関係・ライセンスは変更なし。
 
