@@ -10,7 +10,6 @@ use crate::{node_icons, theme, ui_polish};
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, RichText, Sense};
 use nodes::model::{DataType, Graph, NodeId, NodeKind};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 /// Most suggestions shown for the selected node.
 pub const SUGGESTION_LIMIT: usize = 6;
@@ -24,19 +23,6 @@ const SUGGESTION_WIDTH: f32 = 380.;
 const BUTTON_W: f32 = 74.;
 const BUTTON_H: f32 = 66.;
 const ICON: f32 = 26.;
-
-// Keep at least one complete tile in each horizontal strip when there is room.
-// Dimensions are egui logical points, not physical pixels.
-fn shelf_widths(available: f32) -> (f32, f32) {
-    const GAP: f32 = 24.;
-    let preferred = (available * 0.34).min(SUGGESTION_WIDTH);
-    let reserved = if available >= BUTTON_W * 2. + GAP {
-        preferred.clamp(BUTTON_W, available - GAP - BUTTON_W)
-    } else {
-        preferred
-    };
-    ((available - reserved - GAP).max(0.), reserved)
-}
 
 /// Broad browsing filters for the library. The shelf and saved graphs keep the
 /// original node categories and identifiers.
@@ -155,31 +141,20 @@ pub fn group_by_category(kinds: &[NodeKind]) -> Vec<(&'static str, Vec<NodeKind>
     groups
 }
 
-// The built-in node catalog is immutable for the lifetime of the process.
-// Do not regroup and inspect every registered kind on every pointer frame.
-fn library_kinds() -> &'static [NodeKind] {
-    static LIBRARY: OnceLock<Vec<NodeKind>> = OnceLock::new();
-    LIBRARY.get_or_init(NodeKind::library)
-}
-
-fn library_groups() -> &'static [(&'static str, Vec<NodeKind>)] {
-    type CategoryGroup = (&'static str, Vec<NodeKind>);
-    static GROUPS: OnceLock<Vec<CategoryGroup>> = OnceLock::new();
-    GROUPS.get_or_init(|| group_by_category(library_kinds()))
-}
-
 /// Category names in library order (first appearance in `NodeKind::all()`).
 pub fn categories() -> Vec<&'static str> {
-    library_groups().iter().map(|(name, _)| *name).collect()
+    group_by_category(&NodeKind::library())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Every node of one category, in library order.
 pub fn kinds_in(category: &str) -> Vec<NodeKind> {
-    library_groups()
-        .iter()
-        .find(|(name, _)| *name == category)
-        .map(|(_, kinds)| kinds.clone())
-        .unwrap_or_default()
+    NodeKind::library()
+        .into_iter()
+        .filter(|kind| kind.spec().category == category)
+        .collect()
 }
 
 /// True when the first input of `kind` can take a value of type `source`.
@@ -191,8 +166,7 @@ pub fn first_input_accepts(kind: NodeKind, source: DataType) -> bool {
 }
 
 /// Recommendations never alter the category or favourite tabs. With a selected
-/// output, offer nodes with any compatible input, just like wire-drop search.
-/// Without one, do not fill
+/// output, only compatible first ports are offered. Without one, do not fill
 /// empty history with unrelated nodes unless the user chose a task workspace.
 fn suggestions(
     output: Option<DataType>,
@@ -203,7 +177,7 @@ fn suggestions(
     limit: usize,
 ) -> Vec<NodeKind> {
     let in_task = |kind: &&NodeKind| purpose.is_some_and(|p| LibraryPurpose::of(**kind) == p);
-    let library = library_kinds();
+    let library = NodeKind::library();
     let task = library.iter().filter(in_task);
     let fallback = library.iter().filter(|_| output.is_some());
     let mut picks = Vec::new();
@@ -222,9 +196,7 @@ fn suggestions(
         if kind.is_library_alias() {
             continue;
         }
-        if !picks.contains(&kind)
-            && output.is_none_or(|source| ui_polish::accepts_from(kind, source))
-        {
+        if !picks.contains(&kind) && output.is_none_or(|source| first_input_accepts(kind, source)) {
             picks.push(kind);
         }
     }
@@ -429,22 +401,18 @@ pub fn recent_from_saved(saved: &[NodeKind]) -> ui_polish::Recent {
     recent
 }
 
-/// Adds `kind` just right of `source` and connects to its first compatible input.
-/// The ordinary category-button auto-connect policy still checks the first input
-/// in the app; explicit recommendations can target later compatible sockets.
+/// Adds `kind` just right of `source` and connects `source` to the first input of `kind`.
 pub fn add_suggested(graph: &mut Graph, source: NodeId, kind: NodeKind) -> Result<NodeId, String> {
     let source_node = graph.node(source).ok_or("接続元が見つかりません。")?;
     let at = [
         source_node.position[0] + 280.,
         source_node.position[1] + 40.,
     ];
-    let output = source_node.kind.spec().output;
-    let input = ui_polish::first_compatible_input(kind, output)
-        .ok_or("接続できる入力が見つかりません。")?;
+    let input = kind.spec().inputs.first().ok_or("入力が見つかりません。")?;
     let next_id = graph.next_id;
     let original_len = graph.nodes.len();
     let id = graph.add(kind, at)?;
-    if let Err(error) = graph.connect(source, id, input) {
+    if let Err(error) = graph.connect(source, id, input.key) {
         // Graph::add appends one node; Graph::connect rolls back a failed edge.
         // Restore the allocator as well so a rejected suggestion is not an edit.
         graph.nodes.truncate(original_len);
@@ -644,7 +612,8 @@ impl Shelf {
                     // Reserve a separate region even when recommendations are
                     // disabled, so ordinary shelf buttons do not jump.
                     let available = ui.available_width();
-                    let (width, reserved) = shelf_widths(available);
+                    let reserved = (available * 0.34).min(SUGGESTION_WIDTH);
+                    let width = (available - reserved - 24.).max(0.);
                     egui::ScrollArea::horizontal()
                         .id_salt(("shelf_tools", self.tab))
                         .max_width(width)
@@ -690,7 +659,7 @@ impl Shelf {
                                     self.button_row(
                                         ui,
                                         &picks,
-                                        selected,
+                                        selected.map(|(source, _)| source),
                                         &mut action,
                                         &mut toggled,
                                     );
@@ -761,21 +730,15 @@ impl Shelf {
         &mut self,
         ui: &mut egui::Ui,
         kinds: &[NodeKind],
-        from: Option<(NodeId, DataType)>,
+        from: Option<NodeId>,
         action: &mut Option<ShelfAction>,
         toggled: &mut Option<NodeKind>,
     ) {
         ui.horizontal(|ui| {
             for &kind in kinds {
                 let response = ui
-                    .push_id((from.map(|(id, _)| id), kind as usize), |ui| {
-                        icon_button(
-                            ui,
-                            kind,
-                            self.is_favorite(kind),
-                            from.map(|(_, output)| output),
-                            toggled,
-                        )
+                    .push_id((from, kind as usize), |ui| {
+                        icon_button(ui, kind, self.is_favorite(kind), toggled)
                     })
                     .inner;
                 if response.drag_started_by(egui::PointerButton::Primary) {
@@ -783,7 +746,7 @@ impl Shelf {
                 }
                 if response.clicked() && action.is_none() {
                     *action = Some(match from {
-                        Some((source, _)) => ShelfAction::Suggest(source, kind),
+                        Some(source) => ShelfAction::Suggest(source, kind),
                         None => ShelfAction::Add(kind),
                     });
                 }
@@ -792,88 +755,47 @@ impl Shelf {
     }
 }
 
-fn shelf_label_job(label: &str, width: f32) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::simple(
-        label.to_owned(),
-        FontId::proportional(10.5),
-        theme::ink(),
-        width,
-    );
-    // Long Japanese names and unbroken English names must not spill into
-    // adjacent cards. Preserve the complete name in the hover details.
-    job.wrap.max_rows = 2;
-    job.wrap.break_anywhere = true;
-    job
-}
-
 /// One icon button: the icon, the Japanese name under it, a ★ mark when it is a favourite.
 /// Hover shows the description and the inputs → output. The right-click menu toggles ★.
 fn icon_button(
     ui: &mut egui::Ui,
     kind: NodeKind,
     favorite: bool,
-    source_type: Option<DataType>,
     toggled: &mut Option<NodeKind>,
 ) -> egui::Response {
     let spec = kind.spec();
     let color = theme::category_color(spec.category);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(BUTTON_W, BUTTON_H), Sense::click_and_drag());
-    // Keep widget allocation/interaction for stable scrolling and drag IDs,
-    // but do not construct icons and text for fully clipped shelf cards.
-    if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() || response.has_focus() {
-            theme::teal().gamma_multiply(0.2)
-        } else {
-            theme::card_bg()
-        };
-        let painter = ui.painter();
-        painter.rect_filled(rect, 8, fill);
-        let icon = Rect::from_center_size(
-            rect.center_top() + egui::vec2(0., 17.),
-            egui::vec2(ICON, ICON),
+    let fill = if response.hovered() {
+        theme::teal().gamma_multiply(0.2)
+    } else {
+        theme::card_bg()
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8, fill);
+    let icon = Rect::from_center_size(
+        rect.center_top() + egui::vec2(0., 17.),
+        egui::vec2(ICON, ICON),
+    );
+    node_icons::paint(painter, icon, kind, spec.category, color);
+    let name = painter.layout(
+        spec.label.to_owned(),
+        FontId::proportional(10.5),
+        theme::ink(),
+        BUTTON_W - 6.,
+    );
+    painter.galley(rect.left_top() + egui::vec2(3., 32.), name, theme::ink());
+    if favorite {
+        painter.text(
+            rect.right_top() + egui::vec2(-9., 9.),
+            Align2::CENTER_CENTER,
+            "★",
+            FontId::proportional(10.),
+            theme::teal(),
         );
-        node_icons::paint(painter, icon, kind, spec.category, color);
-        let label_rect = Rect::from_min_max(
-            rect.left_top() + egui::vec2(3., 32.),
-            rect.right_bottom() - egui::vec2(3., 2.),
-        );
-        let name = painter.layout_job(shelf_label_job(spec.label, label_rect.width()));
-        painter
-            .with_clip_rect(label_rect)
-            .galley(label_rect.min, name, theme::ink());
-        if favorite {
-            painter.text(
-                rect.right_top() + egui::vec2(-9., 9.),
-                Align2::CENTER_CENTER,
-                "★",
-                FontId::proportional(10.),
-                theme::teal(),
-            );
-        }
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect.shrink(1.),
-                8,
-                egui::Stroke::new(1.5_f32, theme::teal()),
-                egui::StrokeKind::Inside,
-            );
-        }
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), spec.label)
-    });
-    let response = response.on_hover_ui(|ui| {
-        ui.strong(spec.label);
-        ui.label(spec.description);
-        ui.label(describe_io(kind));
-        if let Some(source) = source_type
-            && let Some(key) = ui_polish::first_compatible_input(kind, source)
-            && let Some(port) = spec.inputs.iter().find(|input| input.key == key)
-        {
-            ui.label(format!("接続先: {} ({})", port.label, port.kind.label()));
-        }
-    });
+    let response = response.on_hover_text(format!("{}\n{}", spec.description, describe_io(kind)));
     response.context_menu(|ui| {
         let text = if favorite {
             "★ お気に入りから外す"
@@ -1281,13 +1203,13 @@ mod tests {
     }
 
     #[test]
-    fn suggestions_only_offer_nodes_with_a_compatible_input() {
+    fn suggestions_only_offer_nodes_whose_first_input_takes_the_type() {
         let numbers = suggestions(Some(DataType::Number), &[], &[], &[], None, usize::MAX);
         assert!(!numbers.is_empty());
         assert!(
             numbers
                 .iter()
-                .all(|k| ui_polish::accepts_from(*k, DataType::Number))
+                .all(|k| first_input_accepts(*k, DataType::Number))
         );
         assert!(!numbers.contains(&NodeKind::Output));
 
@@ -1432,114 +1354,6 @@ mod tests {
         assert_eq!(node.kind, NodeKind::Add);
         assert_eq!(node.inputs.get("a"), Some(&source));
         graph.validate().unwrap();
-    }
-
-    #[test]
-    fn explicit_suggestion_connects_the_first_compatible_later_socket() {
-        let mut graph = Graph::default();
-        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
-        // A normal category click still does not implicitly connect Number to Move.
-        assert!(!first_input_accepts(NodeKind::Move, DataType::Number));
-        let picks = suggestions(Some(DataType::Number), &[NodeKind::Move], &[], &[], None, 1);
-        assert_eq!(picks, [NodeKind::Move]);
-        let target = add_suggested(&mut graph, source, picks[0]).unwrap();
-        let inputs = &graph.node(target).unwrap().inputs;
-        assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs.get("x"), Some(&source));
-        assert!(!inputs.contains_key("geometry"));
-        graph.validate().unwrap();
-    }
-
-    #[test]
-    fn shelf_widths_keep_complete_tiles_when_space_permits() {
-        for available in [172., 180., 200., 320., 1000., 2000.] {
-            let (tools, suggestions) = shelf_widths(available);
-            assert!(tools >= BUTTON_W && suggestions >= BUTTON_W);
-            assert!(suggestions <= SUGGESTION_WIDTH);
-            assert!((tools + suggestions + 24. - available).abs() < 0.01);
-        }
-        let (tools, suggestions) = shelf_widths(50.);
-        assert!(tools >= 0. && suggestions >= 0.);
-    }
-
-    #[test]
-    fn cached_shelf_catalog_preserves_public_order_and_membership() {
-        let expected = group_by_category(&NodeKind::library());
-        assert_eq!(
-            categories(),
-            expected.iter().map(|(name, _)| *name).collect::<Vec<_>>()
-        );
-        for (name, kinds) in expected {
-            assert_eq!(kinds_in(name), kinds);
-        }
-        assert!(kinds_in("存在しないカテゴリ").is_empty());
-    }
-
-    #[test]
-    fn shelf_icon_accepts_keyboard_activation_after_focus() {
-        let ctx = egui::Context::default();
-        theme::configure(&ctx, theme::Mode::Melt);
-        let frame = |events: Vec<egui::Event>, request_focus: bool| {
-            let mut state = (false, false);
-            let mut toggled = None;
-            let _ = ctx.run(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
-                    events,
-                    ..Default::default()
-                },
-                |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        let response = icon_button(ui, NodeKind::Move, false, None, &mut toggled);
-                        if request_focus {
-                            response.request_focus();
-                        }
-                        state = (response.has_focus(), response.clicked());
-                    });
-                },
-            );
-            state
-        };
-        frame(vec![], true);
-        assert_eq!(frame(vec![], false), (true, false));
-        assert_eq!(
-            frame(
-                vec![egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: Some(egui::Key::Enter),
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                false,
-            ),
-            (true, true)
-        );
-    }
-
-    #[test]
-    fn long_japanese_and_english_shelf_labels_are_bounded_at_high_dpi() {
-        let ctx = egui::Context::default();
-        theme::configure(&ctx, theme::Mode::Melt);
-        for dpr in [1., 1.5, 2., 3.] {
-            let mut raw = egui::RawInput::default();
-            raw.viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .unwrap()
-                .native_pixels_per_point = Some(dpr);
-            let _ = ctx.run(raw, |ctx| {
-                let painter = ctx.layer_painter(egui::LayerId::background());
-                for label in [
-                    "非常に長い日本語ノードの名前を省略して表示するための回帰テスト",
-                    "ExtremelyLongUnbrokenGrasshopperComponentNameForTheShelf",
-                ] {
-                    let galley = painter.layout_job(shelf_label_job(label, BUTTON_W - 6.));
-                    assert!(!galley.rows.is_empty());
-                    assert!(galley.rows.len() <= 2, "{label}: dpr={dpr}");
-                    assert!(galley.size().x <= BUTTON_W - 5., "{label}: dpr={dpr}");
-                }
-            });
-        }
     }
 
     #[test]

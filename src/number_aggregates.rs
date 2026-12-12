@@ -108,56 +108,6 @@ fn rounded(words: &Magnitude, remainder: u64, divisor: u64, negative: bool) -> R
     ))
 }
 
-/// Fixed-size running state, shared between final and cumulative sums.
-struct Accumulator {
-    positive: Magnitude,
-    negative: Magnitude,
-}
-
-impl Accumulator {
-    fn new() -> Self {
-        Self {
-            positive: [0; LIMBS],
-            negative: [0; LIMBS],
-        }
-    }
-
-    fn add(&mut self, value: f64) -> Result<(), String> {
-        if !value.is_finite() {
-            return Err("有限の数値だけを集計できます。".into());
-        }
-        let bits = value.to_bits();
-        let exponent = ((bits >> 52) & 0x7ff) as usize;
-        let significand = (bits & FRACTION) | if exponent == 0 { 0 } else { 1_u64 << 52 };
-        let shift = exponent.saturating_sub(1);
-        add_shifted(
-            if value.is_sign_negative() {
-                &mut self.negative
-            } else {
-                &mut self.positive
-            },
-            significand,
-            shift,
-        )
-    }
-
-    fn value(&self, divisor: u64) -> Result<f64, String> {
-        let (mut magnitude, smaller, is_negative) =
-            match self.positive.iter().rev().cmp(self.negative.iter().rev()) {
-                Ordering::Equal => return Ok(0.0),
-                Ordering::Greater => (self.positive, &self.negative, false),
-                Ordering::Less => (self.negative, &self.positive, true),
-            };
-        subtract(&mut magnitude, smaller);
-        let remainder = if divisor == 1 {
-            0
-        } else {
-            divide(&mut magnitude, divisor)
-        };
-        rounded(&magnitude, remainder, divisor, is_negative)
-    }
-}
-
 /// Return exact_sum(data) / divisor, rounded once to nearest, ties to even.
 /// Use divisor=1 for a sum and divisor=data.len() for a nonempty mean.
 /// Exact cancellation returns +0; a negative nonzero mean may round to -0.
@@ -173,35 +123,47 @@ pub(crate) fn sum_divided(
         .ok()
         .filter(|n| *n != 0)
         .ok_or("集計の除数は正の整数が必要です。")?;
-    let mut sum = Accumulator::new();
-    for &value in data {
+    let mut positive = [0; LIMBS];
+    let mut negative = [0; LIMBS];
+    for value in data {
         if stop() {
             return Err("計算をキャンセルしました。".into());
         }
-        sum.add(value)?;
+        if !value.is_finite() {
+            return Err("有限の数値だけを集計できます。".into());
+        }
+        let bits = value.to_bits();
+        let exponent = ((bits >> 52) & 0x7ff) as usize;
+        let significand = (bits & FRACTION) | if exponent == 0 { 0 } else { 1_u64 << 52 };
+        let shift = exponent.saturating_sub(1);
+        add_shifted(
+            if value.is_sign_negative() {
+                &mut negative
+            } else {
+                &mut positive
+            },
+            significand,
+            shift,
+        )?;
     }
     if stop() {
         return Err("計算をキャンセルしました。".into());
     }
-    sum.value(divisor)
-}
-
-/// Report each prefix rounded once, retaining exact state for later prefixes.
-/// The aggregate benchmark includes this file by path and does not call it.
-#[allow(dead_code)]
-/// A non-finite output prefix is an error even if later terms would cancel it.
-pub(crate) fn prefix_sums(data: &[f64], stop: &dyn Fn() -> bool) -> Result<Vec<f64>, String> {
-    let mut sum = Accumulator::new();
-    let mut result = Vec::with_capacity(data.len());
-    for &value in data {
-        if stop() {
-            return Err("計算をキャンセルしました。".into());
+    let (mut magnitude, is_negative) = match positive.iter().rev().cmp(negative.iter().rev()) {
+        Ordering::Equal => return Ok(0.0),
+        Ordering::Greater => {
+            subtract(&mut positive, &negative);
+            (positive, false)
         }
-        sum.add(value)?;
-        result.push(sum.value(1)?);
-    }
-    if stop() {
-        return Err("計算をキャンセルしました。".into());
-    }
-    Ok(result)
+        Ordering::Less => {
+            subtract(&mut negative, &positive);
+            (negative, true)
+        }
+    };
+    let remainder = if divisor == 1 {
+        0
+    } else {
+        divide(&mut magnitude, divisor)
+    };
+    rounded(&magnitude, remainder, divisor, is_negative)
 }

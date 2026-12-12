@@ -741,22 +741,13 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if !c.closed && c.points.first() != c.points.last() {
                 return Err("閉じた曲線を接続してください。".into());
             }
-            // Use a nearby origin before multiplying; translating a loop must
-            // not cancel its local area or change the degeneracy tolerance.
-            let origin = v[0];
             let mut twice_area = 0.;
-            let mut lo = [0.0_f64; 2];
-            let mut hi = [0.0_f64; 2];
+            let mut scale: f64 = 0.;
             for (k, p) in v.iter().enumerate() {
-                let p = sub(*p, origin);
-                let q = sub(v[(k + 1) % v.len()], origin);
+                let q = v[(k + 1) % v.len()];
                 twice_area += p[0] * q[1] - q[0] * p[1];
-                for axis in 0..2 {
-                    lo[axis] = lo[axis].min(p[axis]);
-                    hi[axis] = hi[axis].max(p[axis]);
-                }
+                scale = scale.max(p[0].abs()).max(p[1].abs());
             }
-            let scale = (hi[0] - lo[0]).max(hi[1] - lo[1]);
             let limit = 1e-12 * scale * scale;
             number(if twice_area > limit {
                 1.
@@ -890,9 +881,6 @@ fn circle_circle(a: &[&Value]) -> Result<Vec<Value>, String> {
     }
     let (dx, dy) = (pb[0] - pa[0], pb[1] - pa[1]);
     let d = dx.hypot(dy);
-    if !d.is_finite() || !ra.is_finite() || !rb.is_finite() {
-        return Err("円の中心間距離または半径が有限ではありません。".into());
-    }
     if d == 0. {
         return if ra == rb {
             Err("2 つの円が同じです。".into())
@@ -905,29 +893,21 @@ fn circle_circle(a: &[&Value]) -> Result<Vec<Value>, String> {
     let mut sides = [d, ra, rb];
     sides.sort_by(|a, b| b.total_cmp(a));
     let [long, mid, short] = sides;
-    let delta = long - mid;
-    let gap = short - delta;
+    let gap = short - (long - mid);
     if gap < 0. {
         return Ok(Vec::new());
     }
-    // Factor Heron's formula into a dimensionless large factor and a
-    // dimensional geometric mean of the small factors. This avoids both
-    // squaring large radii and dividing a tiny radius by a huge distance
-    // before taking its square root. Keep the unscaled gap for contact.
-    let small = gap.sqrt() * short.sqrt() * (1. + delta / short).sqrt();
-    let factor = 0.5 * (1. + mid / long + short / long).sqrt() * (1. + (mid - short) / long).sqrt();
-    let h = if d >= long * 0.5 {
-        small * ((long / d) * factor)
-    } else {
-        long * ((small / d) * factor)
-    };
-    // Project the chord centre without forming squared lengths or a
-    // potentially overflowing sum. The difference d-rb is retained when
-    // a small circle lies near the circumference of a much larger one.
+    // Both small factors are at most 2*d for an intersecting pair.
+    // Dividing separately avoids underflow when equal circles are very close.
+    let h = (long + (mid + short)).sqrt()
+        * (long + (mid - short)).sqrt()
+        * (gap / d).sqrt()
+        * ((short + (long - mid)) / d).sqrt()
+        * 0.5;
     let along = if d >= rb * 0.5 {
-        ((d - rb) / d) * (d * 0.5 + rb * 0.5) + (ra / d) * (ra * 0.5)
+        ((d - rb) * (d + rb) + ra * ra) / (2. * d)
     } else {
-        d * 0.5 + ((ra - rb) / d) * (ra * 0.5 + rb * 0.5)
+        d * 0.5 + ((ra - rb) / d) * ((ra + rb) * 0.5)
     };
     let (ux, uy) = (dx / d, dy / d);
     let base = [pa[0] + ux * along, pa[1] + uy * along, pa[2]];
@@ -1572,52 +1552,6 @@ mod tests {
                 assert_eq!(z, 7.);
                 assert!((x.hypot(y) - ra).abs() < 1e-9);
                 assert!(((x - d).hypot(y) - rb).abs() < 1e-9);
-            }
-        }
-    }
-
-    #[test]
-    fn circle_intersection_extreme_scale_and_contact() {
-        let hits = |d, ra, rb| {
-            item(
-                K::CurveCircleCircleXy,
-                &[
-                    Value::Point([0., 0., 0.]),
-                    Value::Number(ra),
-                    Value::Point([d, 0., 0.]),
-                    Value::Number(rb),
-                ],
-            )
-        };
-        // Center coordinates are part of the public point contract (|x| <= 1e9).
-        for exponent in (-990..=27).step_by(5) {
-            let s = 2.0_f64.powi(exponent);
-            let points = hits(6. * s, 5. * s, 5. * s).unwrap();
-            assert_eq!(points.len(), 2);
-            for hit in points {
-                let Value::Point([x, y, z]) = hit else {
-                    panic!("expected an intersection point");
-                };
-                assert!((x / s - 3.).abs() < 1e-12);
-                assert!((y.abs() / s - 4.).abs() < 1e-12);
-                assert_eq!(z, 0.);
-                assert!((x.hypot(y) / (5. * s) - 1.).abs() < 1e-12);
-                assert!(((x - 6. * s).hypot(y) / (5. * s) - 1.).abs() < 1e-12);
-            }
-            assert_eq!(hits(2. * s, s, s).unwrap().len(), 1);
-            assert_eq!(hits(s, 2. * s, s).unwrap().len(), 1);
-            assert!(hits(3. * s, s, s).unwrap().is_empty());
-            assert!(hits(0.5 * s, 2. * s, s).unwrap().is_empty());
-        }
-        for (d, ra, rb) in [(1e9, 1e-9, 1e9), (1e-9, 5e8, 5e8), (1e9, 1e9, 5e8)] {
-            let points = hits(d, ra, rb).unwrap();
-            assert_eq!(points.len(), 2);
-            for hit in points {
-                let Value::Point([x, y, _]) = hit else {
-                    panic!("expected an intersection point");
-                };
-                assert!((x.hypot(y) / ra - 1.).abs() < 1e-12);
-                assert!(((x - d).hypot(y) / rb - 1.).abs() < 1e-12);
             }
         }
     }

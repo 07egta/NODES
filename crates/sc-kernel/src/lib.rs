@@ -38,7 +38,6 @@ mod continuity;
 mod coplanar;
 mod corner_g2;
 mod curveblend;
-mod cylindrical_area;
 mod delete_face;
 mod distance;
 #[cfg(test)]
@@ -121,7 +120,6 @@ mod prism_local;
 mod prism_measure;
 pub mod profile;
 pub mod provenance;
-mod radial_bound;
 mod record;
 mod seam_faces;
 mod sew;
@@ -195,7 +193,7 @@ pub use matchsurf::{match_surface, seam_continuity};
 pub use measure::{BodyMeasure, MassMeasure, measure, measure_mass, measure_volume};
 pub use mesh_convert::convert_prismatic_mesh;
 pub use meshbody::{MAX_TRIANGLES, mesh_body};
-pub use native::{decode_native_body, encode_native_body, from_portable_brep, native_preview_mesh};
+pub use native::{decode_native_body, encode_native_body, native_preview_mesh};
 pub use offset::{offset_solid_faces, with_same_surface};
 pub use ops::{
     BoolOp, boolean, can_join_all_touching_faces, can_join_touching_faces, compound_disjoint_extrusions, half_space, is_planar, join_apart,
@@ -205,8 +203,6 @@ pub use planar_body::{
     MAX_PLANAR_EDGES, MAX_PLANAR_FACES, MAX_PLANAR_LOOP, MAX_PLANAR_LOOPS, MAX_PLANAR_VERTICES, PlanarBodyCoedge, PlanarBodyEdge, PlanarBodyFace,
     PlanarBodyInput, planar_body,
 };
-#[cfg(test)]
-mod portable_brep_tests;
 pub use polybool::{faceted_boolean, planar_boolean};
 pub use polyhedron::{HalfSpace, convex_polyhedron, draft, offset_faces, shell, shell_convex_by_face_indices};
 pub use prism::{PLANAR_FIT_TOL, extrude_planar_regions, planar_regions_boolean};

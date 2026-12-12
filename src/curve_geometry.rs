@@ -352,7 +352,7 @@ impl NurbsCurve {
             }))
         };
         let mut h = [self.h[0], [0., 0., 0., 1.], [0., 0., 0., 1.], self.h[4]];
-        for axis in [0, 1, 2] {
+        for axis in 0..3 {
             let [p0, q1, q2, q3, p3] = std::array::from_fn(|i| self.h[i][axis]);
             let blend = |x, y| mix([x; 4], [y; 4], t)[0];
             let matches = |x, y, expected: f64| blend(x, y).to_bits() == expected.to_bits();
@@ -515,67 +515,11 @@ fn exact_reparam_sum(a: f64, b: f64) -> Option<f64> {
     (residual == 0.).then_some(s)
 }
 
-// Exact odd significand and power-of-two exponent of finite binary64,
-// including subnormals. Composing two values uses at most 106 mantissa bits.
-fn reparam_dyadic_parts(x: f64) -> Option<(bool, u64, i32)> {
-    if !x.is_finite() || x == 0. {
-        return None;
-    }
-    let bits = x.to_bits();
-    let exp = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & ((1_u64 << 52) - 1);
-    let (mantissa, exponent) = if exp == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | (1_u64 << 52), exp - 1075)
-    };
-    let shift = mantissa.trailing_zeros();
-    Some((bits >> 63 != 0, mantissa >> shift, exponent + shift as i32))
-}
-
-struct ExactReparamDivisor {
-    span: f64,
-    mantissa: u64,
-    exponent: i32,
-    power_of_two_scale: Option<f64>,
-}
-
-impl ExactReparamDivisor {
-    fn new(span: f64) -> Option<Self> {
-        let (negative, mantissa, exponent) = reparam_dyadic_parts(span)?;
-        if negative {
-            return None;
-        }
-        // Keep the previous inexpensive path for the ordinary normal
-        // power-of-two reciprocal; the integer proof handles other spans.
-        let scale = (mantissa == 1).then(|| 1. / span);
-        let power_of_two_scale = scale.filter(|s| s.is_normal());
-        Some(Self {
-            span,
-            mantissa,
-            exponent,
-            power_of_two_scale,
-        })
-    }
-
-    fn quotient(&self, offset: f64) -> Option<f64> {
-        if offset == 0. {
-            return Some(offset);
-        }
-        if let Some(scale) = self.power_of_two_scale {
-            let quotient = offset * scale;
-            return (quotient.is_finite() && quotient / scale == offset).then_some(quotient);
-        }
-        let quotient = offset / self.span;
-        let (an, am, ae) = reparam_dyadic_parts(offset)?;
-        let (bn, bm, be) = reparam_dyadic_parts(quotient)?;
-        // Prove q * span == offset without using a rounded floating product
-        // or a floating residual that could underflow to zero.
-        (an == bn
-            && u128::from(am) == u128::from(bm) * u128::from(self.mantissa)
-            && ae == be + self.exponent)
-            .then_some(quotient)
-    }
+// Used only with a positive normal power of two. Inverse scaling detects
+// rounding at the subnormal boundary without artificially closing knot gaps.
+fn exact_reparam_scale(x: f64, scale: f64) -> Option<f64> {
+    let y = x * scale;
+    (y.is_finite() && y / scale == x).then_some(y)
 }
 
 impl CurveGeometry {
@@ -759,38 +703,7 @@ impl CurveGeometry {
             (1. - t) * self.interval[0] + t * self.interval[1]
         })
     }
-    // A complete clamped degree-one span has its own normalized chart even
-    // when rounding the stored native clock would collapse interior samples.
-    fn full_clamped_line_controls(&self) -> Option<(H, H)> {
-        let Basis::Nurbs(c) = self.basis.as_ref() else {
-            return None;
-        };
-        if c.degree != 1 || c.periodic {
-            return None;
-        }
-        let [first, last] = c.h.as_slice() else {
-            return None;
-        };
-        let [lo0, lo1, hi0, hi1] = c.knots.as_slice() else {
-            return None;
-        };
-        if lo0 != lo1 || hi0 != hi1 {
-            return None;
-        }
-        if self.interval == [*lo0, *hi0] {
-            Some((*first, *last))
-        } else if self.interval == [*hi0, *lo0] {
-            Some((*last, *first))
-        } else {
-            None
-        }
-    }
     pub fn point(&self, t: f64) -> R<Point3> {
-        if let Some((start, end)) = self.full_clamped_line_controls() {
-            check_t(t, 0., 1.)?;
-            let h = mix(start, end, t);
-            return checked(xyz(h).map(|x| x / h[3]));
-        }
         let u = self.native(t)?;
         match self.basis.as_ref() {
             Basis::Nurbs(c) => c.point(u),
@@ -812,34 +725,6 @@ impl CurveGeometry {
     }
     /// Derivatives with respect to normalized parameter, including reversed intervals.
     pub fn derivatives(&self, t: f64) -> R<[Point3; 3]> {
-        if let Some((start, end)) = self.full_clamped_line_controls() {
-            check_t(t, 0., 1.)?;
-            let h = mix(start, end, t);
-            let w = h[3];
-            // For p = start + (end - start) * t*w1/W, differentiate
-            // the scalar blend in normalized time before scaling geometry.
-            let speed = (start[3] / w) * (end[3] / w);
-            let acceleration = speed * (-2. * (end[3] - start[3]) / w);
-            let a = xyz(start).map(|x| x / start[3]);
-            let b = xyz(end).map(|x| x / end[3]);
-            let scaled_delta = |factor: f64| {
-                std::array::from_fn(|i| {
-                    let d = b[i] - a[i];
-                    if d.is_finite() {
-                        d * factor
-                    } else {
-                        // Opposite-sign endpoints can overflow before a small
-                        // factor makes their scaled difference representable.
-                        b[i] * factor - a[i] * factor
-                    }
-                })
-            };
-            return Ok([
-                checked(xyz(h).map(|x| x / w))?,
-                checked(scaled_delta(speed))?,
-                checked(scaled_delta(acceleration))?,
-            ]);
-        }
         let u = self.native(t)?;
         let [p, d, dd] = match self.basis.as_ref() {
             Basis::Nurbs(c) => c.derivatives(u)?,
@@ -1166,11 +1051,18 @@ impl CurveGeometry {
             old.iter().map(|&k| if k == lo { 0. } else { 1. }).collect()
         } else {
             let span = exact_reparam_sum(hi, -lo).ok_or(REFUSED)?;
-            let divisor = ExactReparamDivisor::new(span).ok_or(REFUSED)?;
+            let scale = 1. / span;
+            if !scale.is_normal()
+                || scale <= 0.
+                || scale.to_bits() & ((1_u64 << 52) - 1) != 0
+                || exact_reparam_scale(span, scale) != Some(1.)
+            {
+                return Err(REFUSED.into());
+            }
             old.iter()
                 .map(|&k| {
                     let shifted = exact_reparam_sum(k, -lo).ok_or(REFUSED)?;
-                    divisor.quotient(shifted).ok_or(REFUSED)
+                    exact_reparam_scale(shifted, scale).ok_or(REFUSED)
                 })
                 .collect::<Result<_, _>>()?
         };
@@ -1784,10 +1676,6 @@ impl CurveGeometry {
         if !finite(p) {
             return Err("点の座標が無効です。".into());
         }
-        if self.has_resolution_limited_quadratic_clock() {
-            stopped(cancel)?;
-            return Err("ノット区間が狭すぎて最近点の精度を確認できません。".into());
-        }
         if let Some(curve) = self.as_nurbs().filter(|curve| curve.degree() == 1) {
             return self.closest_linear_parameter(curve, p, cancel);
         }
@@ -1969,74 +1857,6 @@ fn try_arc_inverse(
         };
     }
     Ok(None)
-}
-
-#[cfg(test)]
-mod line_clock_point_tests {
-    use super::*;
-
-    #[test]
-    fn full_rational_line_point_does_not_round_to_a_native_clock_endpoint() {
-        for (start, end) in [
-            (0., 1.),
-            (0., 1e-160),
-            (2_f64.powi(40), 2_f64.powi(40).next_up()),
-            (2_f64.powi(52), 2_f64.powi(52).next_up()),
-        ] {
-            let knots = vec![start, start, end, end];
-            for (weights, expected) in [([1., 1.], [3., 9.]), ([1., 3.], [6., 10.8])] {
-                let curve = NurbsCurve::new(
-                    1,
-                    vec![[0., 0., 0.], [12., 0., 0.]],
-                    weights.to_vec(),
-                    knots.clone(),
-                )
-                .unwrap();
-                for (interval, x) in [([start, end], expected[0]), ([end, start], expected[1])] {
-                    let view = CurveGeometry::nurbs_on_interval(curve.clone(), interval).unwrap();
-                    assert_eq!(view.domain(), interval);
-                    let point = view.point(0.25).unwrap();
-                    assert!((point[0] - x).abs() <= 1e-12);
-                    let jet = view.derivatives(0.25).unwrap();
-                    assert_eq!(jet[0], point);
-                    let (d, dd) = match (weights[1] == 1., interval[0] == start) {
-                        (true, true) => (12., 0.),
-                        (true, false) => (-12., 0.),
-                        (false, true) => (16., -128. / 3.),
-                        (false, false) => (-5.76, -9.216),
-                    };
-                    assert!((jet[1][0] - d).abs() <= 1e-12);
-                    assert!((jet[2][0] - dd).abs() <= 1e-12);
-                    for p in jet {
-                        assert_eq!([p[1], p[2]], [0., 0.]);
-                    }
-                    for t in [0., 1.] {
-                        assert_eq!(view.derivatives(t).unwrap()[0], view.point(t).unwrap());
-                    }
-                    assert!(view.derivatives(f64::NAN).is_err());
-                    assert!(view.point(-0.25).is_err());
-                    assert!(view.point(f64::NAN).is_err());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cropped_line_point_keeps_its_parameter_subinterval() {
-        let curve = NurbsCurve::new(
-            1,
-            vec![[0., 0., 0.], [12., 0., 0.]],
-            vec![1., 1.],
-            vec![100., 100., 104., 104.],
-        )
-        .unwrap();
-        let view = CurveGeometry::nurbs_on_interval(curve, [101., 103.]).unwrap();
-        assert_eq!(
-            view.derivatives(0.25).unwrap(),
-            [[4.5, 0., 0.], [6., 0., 0.], [0.; 3]]
-        );
-        assert_eq!(view.point(0.25).unwrap(), [4.5, 0., 0.]);
-    }
 }
 
 #[cfg(test)]
@@ -2320,69 +2140,4 @@ fn accepted_short_clock_uses_scalar_certificate_but_honors_optional_cancellation
         ordinary.length_value(&|| false).unwrap().to_bits(),
         ordinary.length_table(&|| false).unwrap().total().to_bits()
     );
-}
-
-#[cfg(test)]
-mod narrow_quadratic_closest_tests {
-    use super::*;
-
-    #[test]
-    fn closest_query_refuses_unresolvable_quadratic_knot_clocks() {
-        let make = |lo, hi| {
-            NurbsCurve::new(
-                2,
-                vec![[0., 0., 0.], [4., 3., 0.], [12., 0., 0.]],
-                vec![1., 3., 1.],
-                vec![lo, lo, lo, hi, hi, hi],
-            )
-            .unwrap()
-        };
-        let query = [3., 27. / 14., 0.];
-        let normal = CurveGeometry::nurbs(make(0., 1.));
-        for (curve, expected) in [(normal.clone(), 0.25), (normal.reversed(), 0.75)] {
-            let t = curve.closest_parameter(query, &|| false).unwrap();
-            assert!((t - expected).abs() <= 1e-9);
-            assert!(norm(sub(curve.point(t).unwrap(), query)) <= 1e-8);
-        }
-
-        let lo = 2_f64.powi(52);
-        let hi = lo.next_up();
-        let narrow = CurveGeometry::nurbs(make(lo, hi));
-        let trimmed =
-            CurveGeometry::nurbs_on_interval(make(lo, lo + 128.), [hi, hi.next_up()]).unwrap();
-        for curve in [
-            narrow.clone(),
-            narrow.reversed(),
-            trimmed.clone(),
-            trimmed.reversed(),
-        ] {
-            assert_eq!(
-                curve.closest_parameter(query, &|| false).unwrap_err(),
-                "ノット区間が狭すぎて最近点の精度を確認できません。"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod exact_reparam_divisor_tests {
-    use super::ExactReparamDivisor;
-
-    #[test]
-    fn quotient_requires_exact_dyadic_identity() {
-        let three = ExactReparamDivisor::new(3.).unwrap();
-        assert_eq!(three.quotient(-1.5), Some(-0.5));
-        assert_eq!(three.quotient(0.75), Some(0.25));
-        assert_eq!(three.quotient(1.), None);
-        assert_eq!(three.quotient(f64::INFINITY), None);
-        assert!(ExactReparamDivisor::new(0.).is_none());
-        assert!(ExactReparamDivisor::new(-3.).is_none());
-        let tiny = f64::from_bits(1);
-        let two = ExactReparamDivisor::new(2.).unwrap();
-        assert_eq!(two.quotient(tiny), None);
-        assert_eq!(two.quotient(2. * tiny), Some(tiny));
-        let half = ExactReparamDivisor::new(0.5).unwrap();
-        assert_eq!(half.quotient(f64::MAX), None);
-        assert_eq!(half.quotient(-0.).unwrap().to_bits(), (-0_f64).to_bits());
-    }
 }

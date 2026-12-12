@@ -108,7 +108,7 @@ pub fn failed_input(
 }
 
 /// Follows failed inputs upstream until a node whose own inputs are all fine: the root cause.
-/// A malformed dependency cycle has no root; in that case keep the hovered node.
+/// Bounded, so a malformed graph cannot loop.
 pub fn root_cause(
     graph: &Graph,
     is_failed: &dyn Fn(NodeId) -> bool,
@@ -116,25 +116,8 @@ pub fn root_cause(
     start: NodeId,
 ) -> NodeId {
     let mut current = start;
-    let mut by_id = None;
-    for step in 0..graph.nodes.len() {
-        // Shallow tooltips need no allocation. Deep walks must not linearly rescan the
-        // entire graph at each hop.
-        let node = if step < 32 {
-            graph.node(current)
-        } else {
-            by_id
-                .get_or_insert_with(|| {
-                    let mut index = BTreeMap::new();
-                    for node in &graph.nodes {
-                        index.entry(node.id).or_insert(node);
-                    }
-                    index
-                })
-                .get(&current)
-                .copied()
-        };
-        let Some(node) = node else {
+    for _ in 0..256 {
+        let Some(node) = graph.node(current) else {
             return current;
         };
         match failed_input(graph, node, is_failed, remote_inputs) {
@@ -142,13 +125,7 @@ pub fn root_cause(
             _ => return current,
         }
     }
-    // After as many hops as there are nodes, a remaining in-graph ID was already
-    // visited. A missing source still produces the same dangling-source fallback.
-    if graph.node(current).is_some() {
-        start
-    } else {
-        current
-    }
+    current
 }
 
 /// Root errors are red; blocked downstream nodes use the muted theme token.
@@ -594,57 +571,6 @@ mod tests {
         assert_eq!(root_cause(&graph, &only_c, &BTreeMap::new(), c), c);
     }
 
-    fn long_failure_chain(hops: NodeId) -> (Graph, NodeId, NodeId) {
-        let mut graph = Graph::default();
-        let root = graph.add(NodeKind::Divide, [0., 0.]).unwrap();
-        graph.node_mut(root).unwrap().name = "実際の原因".into();
-        graph.node_mut(root).unwrap().params.insert("b".into(), 0.);
-        let first = graph.add(NodeKind::Reroute, [1., 0.]).unwrap();
-        let prototype = graph.node(first).unwrap().clone();
-        graph.nodes.pop();
-        let mut upstream = root;
-        for hop in 1..=hops {
-            let mut node = prototype.clone();
-            // Sparse IDs keep this fixture independent of Vec indices.
-            node.id = hop * 3;
-            node.position = [hop as f32, 0.];
-            node.inputs.insert("value".into(), upstream);
-            upstream = node.id;
-            graph.nodes.push(node);
-        }
-        graph.next_id = upstream + 1;
-        graph.nodes.reverse();
-        graph.validate().unwrap();
-        (graph, root, upstream)
-    }
-
-    #[test]
-    fn root_cause_reaches_the_real_evaluator_error_beyond_256_hops() {
-        let (graph, root, end) = long_failure_chain(260);
-        let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| evaluation.outputs.get(&id).is_some_and(Result::is_err);
-        assert!(graph.nodes.iter().all(|node| failed(node.id)));
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
-    }
-
-    #[test]
-    fn root_cause_walk_is_bounded_on_large_chains_and_malformed_cycles() {
-        let (mut graph, root, end) = long_failure_chain(8_192);
-        let lookups = std::cell::Cell::new(0);
-        let failed = |_| {
-            lookups.set(lookups.get() + 1);
-            true
-        };
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), root);
-        assert_eq!(lookups.get(), 8_192);
-
-        graph.node_mut(root).unwrap().inputs.insert("a".into(), end);
-        assert!(graph.validate().is_err());
-        lookups.set(0);
-        assert_eq!(root_cause(&graph, &failed, &BTreeMap::new(), end), end);
-        assert_eq!(lookups.get(), graph.nodes.len());
-    }
-
     #[test]
     fn failed_input_ignores_inactive_and_undeclared_edges() {
         let mut graph = Graph::default();
@@ -723,37 +649,6 @@ mod tests {
             Some(source)
         );
         assert_eq!(root_cause(&graph, &failed, &remote, downstream), source);
-    }
-
-    #[test]
-    fn a_deep_chain_preserves_the_live_remote_root_and_clears_on_recovery() {
-        let (mut graph, source, _, receiver, mut end) = remote_failure_graph();
-        graph.node_mut(source).unwrap().name = "実際の原因".into();
-        for i in 0..260 {
-            let next = graph
-                .add(NodeKind::Reroute, [800. + 8. * i as f32, 0.])
-                .unwrap();
-            graph.connect(end, next, "value").unwrap();
-            end = next;
-        }
-        let view = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| view.outputs.get(&id).is_some_and(Result::is_err);
-        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
-        assert!(failed(end));
-        assert_eq!(remote.get(&receiver), Some(&source));
-        assert_eq!(root_cause(&graph, &failed, &remote, end), source);
-
-        graph
-            .node_mut(source)
-            .unwrap()
-            .params
-            .insert("b".into(), 2.);
-        let recovered = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
-        let failed = |id| recovered.outputs.get(&id).is_some_and(Result::is_err);
-        let remote = nodes::remote_nodes::failed_live_inputs(&graph, &failed);
-        assert!(recovered.outputs.get(&end).is_some_and(Result::is_ok));
-        assert!(!failed(end));
-        assert!(remote.is_empty());
     }
 
     #[test]

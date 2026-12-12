@@ -96,8 +96,6 @@ fn publish_bytes(
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let directory = parent.join(basename);
-        // Only the Unix-only mode call needs a mutable builder.
-        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut dirs = fs::DirBuilder::new();
         #[cfg(unix)]
         {
