@@ -1135,4 +1135,51 @@ mod atomic_save_regression {
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
         fs::remove_dir_all(directory).unwrap();
     }
+
+    #[test]
+    fn storage_full_after_partial_staging_write_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-storage-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write(&destination, |file| {
+            file.write_all(b"partial replacement bytes")?;
+            file.flush()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected ENOSPC",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pre_publish_failure_removes_staging_and_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-pre-publish-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write_after_staging(
+            &destination,
+            |file| file.write_all(b"fully staged replacement"),
+            || Err("injected publication permission failure".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
