@@ -345,8 +345,75 @@ pub fn trim_by_plane(b: &BrepValue, height: f64, keep_above: bool, stop: Stop) -
     }
 }
 
-/// Hollow a solid with curved faces: the face to open is taken away and the sheet left is
-/// thickened inward (`thicken`, exact for planes and cylinders, fitted within 0.01 mm otherwise).
+/// Shell uses positive thickness inward (the original convention), negative outward.
+fn shell_thickness(thickness: f64) -> R<f64> {
+    positive("厚みの絶対値", thickness.abs())?;
+    Ok(thickness)
+}
+
+/// The offset kernel already detects local folds and unsupported corner joins. Keep its
+/// diagnostic intact and add operation-specific advice; cancellation is not a geometry error.
+fn thickness_refusal(message: String) -> String {
+    if message == kb::STOPPED {
+        return message;
+    }
+    let advice = if message.contains("fold the face over") || message.contains("curvature") {
+        "局所曲率に対して厚みが大きすぎます。厚みを減らすか、方向を反転してください。"
+    } else if message.contains("inside corner") || message.contains("gap does not close flat") {
+        "角部でオフセット面を接合できません。厚みの方向や開口面を変更してください。"
+    } else {
+        "厚み、オフセット方向、境界の接続を確認してください。"
+    };
+    format!("{message} {advice}")
+}
+
+/// Reuse the kernel's existing planar-loop check. This is not a global surface/surface
+/// intersection certificate, and does not replace the shared offset validation.
+fn check_thickness_loops(what: &str, body: &Body, stop: Stop) -> R<()> {
+    let crossed = kernel(what, stop, || body.crossed_face_loops())?;
+    if crossed != 0 {
+        return Err(format!(
+            "{what}: 結果に自己交差した平面ループが {crossed} 個あります。厚みを減らしてください。"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn shell_checked_result(what: &str, body: Body, stop: Stop) -> R<BrepValue> {
+    check_thickness_loops(what, &body, stop)?;
+    kb::solid_result(what, body, stop)
+}
+
+/// Construct only the requested remaining sheet, then delegate both the offset and its
+/// boundary walls to Thicken. Do not reinterpret an index as a spatial face pick.
+fn shell_thickened_sheet(
+    b: &BrepValue,
+    faces: &[usize],
+    thickness: f64,
+    stop: Stop,
+) -> R<BrepValue> {
+    stopped(stop)?;
+    if b.body().shell_count() != 1 {
+        return Err("シェル: 曲面・外向き経路は単一の閉じたシェルが必要です。".into());
+    }
+    let sheet = kernel("シェル（面を外す）", stop, || {
+        sk::remove_faces(b.body(), faces)
+    })?;
+    let sheet_is_closed = kernel("シェル（残した面の検証）", stop, || {
+        Ok(kb::has_closed_brep_topology(&sheet))
+    })?;
+    if sheet.face_count() != b.face_count() - faces.len() || sheet_is_closed {
+        return Err("シェル: 指定した面を外した開いたシートを確認できません。".into());
+    }
+    let solid = kernel("シェル（厚みづけ）", stop, || {
+        sk::thicken(&sheet, -thickness, false)
+    })
+    .map_err(thickness_refusal)?;
+    shell_checked_result("シェル", solid, stop)
+}
+
+/// Hollow a solid with curved faces by removing exactly the selected native face and
+/// thickening the remaining sheet inward.
 pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R<BrepValue> {
     let t = positive("厚み", thickness)?;
     kb::require_closed_brep("シェル", b, stop)?;
@@ -356,22 +423,17 @@ pub fn shell_curved(b: &BrepValue, thickness: f64, open: usize, stop: Stop) -> R
             b.face_count().saturating_sub(1)
         ));
     }
-    let sheet = kernel("シェル（面を外す）", stop, || {
-        sk::remove_faces(b.body(), &[open])
-    })?;
-    let solid = kernel("シェル（厚みづけ）", stop, || {
-        sk::thicken(&sheet, -t, false)
-    })?;
-    kb::solid_result("シェル", solid, stop)
+    if b.face_count() == 1 {
+        return Err("シェル: 少なくとも1面を残してください。".into());
+    }
+    shell_thickened_sheet(b, &[open], t, stop)
 }
 
-/// Hollow a closed solid while opening several faces (a box with top and bottom open, a tube,
-/// a channel). The listed faces are removed and the walls are built inward. Planar convex solids
-/// take the kernel's exact multi-opening shell; other solids fall back to removing the faces and
-/// thickening the remaining sheet inward (exact for planes and cylinders, fitted within 0.01 mm
-/// otherwise).
+/// Open the listed faces of a closed solid. Positive thickness retains the existing
+/// inward planar shell path; negative thickness thickens the remaining sheet outward
+/// with the kernel's existing boundary and corner joins (not a sharp-miter guarantee).
 pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -> R<BrepValue> {
-    let t = positive("厚み", thickness)?;
+    let t = shell_thickness(thickness)?;
     kb::require_closed_brep("複数面シェル", b, stop)?;
     if faces.is_empty() {
         return Err("複数面シェル: 開ける面番号を 1 つ以上指定してください。".into());
@@ -399,10 +461,16 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
             count.saturating_sub(1)
         ));
     }
+    if faces.len() == count {
+        return Err("複数面シェル: 少なくとも1面を残してください。".into());
+    }
+    if t < 0.0 {
+        return shell_thickened_sheet(b, faces, t, stop);
+    }
     match kernel("複数面シェル", stop, || {
         sk::shell_convex_by_face_indices(b.body(), faces, t)
     }) {
-        Ok(body) => kb::solid_result("複数面シェル", body, stop),
+        Ok(body) => shell_checked_result("複数面シェル", body, stop),
         Err(e) if e == kb::STOPPED => Err(e),
         Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
             Err("複数面シェル: この厚みでは指定した面に開口が残りません。厚みを減らすか、開ける面を変えてください。".into())
@@ -410,18 +478,13 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
         Err(e) if e.contains("indexed shell did not cut the cavity") => {
             Err("複数面シェル: 空洞を切り抜けませんでした。厚みや指定した面を確認してください。".into())
         }
-        Err(planar) => {
-            // Curved solids: take the open faces away and thicken the rest inward.
-            let fallback = kernel("複数面シェル（面を外す）", stop, || {
-                sk::remove_faces(b.body(), faces)
-            })
-            .and_then(|sheet| {
-                kernel("複数面シェル（厚みづけ）", stop, || {
-                    sk::thicken(&sheet, -t, false)
-                })
-            })
-            .and_then(|solid| kb::solid_result("複数面シェル", solid, stop));
-            match fallback {
+        Err(planar) if planar.contains("bodies with curved faces")
+            || planar.contains("shell and draft of non-convex bodies")
+            || planar.contains("cannot open only part of a coplanar support") =>
+        {
+            // Only an unsupported planar route may fall back. A failed cavity construction
+            // or internal error must not become a different apparently successful operation.
+            match shell_thickened_sheet(b, faces, t, stop) {
                 Ok(result) => Ok(result),
                 Err(e) if e == kb::STOPPED => Err(e),
                 Err(curved) => Err(format!(
@@ -429,6 +492,7 @@ pub fn shell_faces(b: &BrepValue, thickness: f64, faces: &[usize], stop: Stop) -
                 )),
             }
         }
+        Err(e) => Err(thickness_refusal(e)),
     }
 }
 
@@ -607,43 +671,24 @@ fn workers() -> usize {
         .clamp(1, 8)
 }
 
-/// Transformed copies of a body, meshed in parallel: one batch per core, the cancel flag
-/// checked between batches (a kernel call itself cannot be interrupted).
+mod preview_batch;
+
+/// Transformed copies of a body, meshed with a bounded, ordered shape dispatcher.
+/// The caller's cancellation predicate stays on the evaluation thread. Workers
+/// see its mirrored flag between existing kernel calls; native triangulation
+/// already in progress is not forcibly interrupted.
 pub fn transformed_copies(
     b: &BrepValue,
     mats: &[[[f64; 4]; 4]],
     what: &str,
     stop: Stop,
 ) -> R<Vec<BrepValue>> {
-    let never = || false;
-    let mut out = Vec::with_capacity(mats.len());
-    for batch in mats.chunks(workers()) {
-        stopped(stop)?;
-        let results: Vec<R<BrepValue>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch
-                .iter()
-                .map(|m| {
-                    let never = &never;
-                    scope.spawn(move || {
-                        let body = kernel(what, never, || sk::transform_matrix(b.body(), *m))?;
-                        brep(body, never)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        Err(format!("{what}: 計算中に内部エラーが起きました。"))
-                    })
-                })
-                .collect()
-        });
-        for r in results {
-            out.push(r?);
-        }
-    }
-    Ok(out)
+    preview_batch::run(mats.len(), workers(), what, stop, |index, cancelled| {
+        let body = kernel(what, cancelled, || {
+            sk::transform_matrix(b.body(), mats[index])
+        })?;
+        brep(body, cancelled)
+    })
 }
 
 /// A round pipe of `radius` along a rail: an exact circle at the rail's start, swept.
@@ -1104,7 +1149,11 @@ pub fn thicken(b: &BrepValue, thickness: f64, both: bool, stop: Stop) -> R<BrepV
     }
     let body = kernel("厚みをつける", stop, || {
         sk::thicken(b.body(), thickness, both)
-    })?;
+    })
+    .map_err(thickness_refusal)?;
+    check_thickness_loops("厚みをつける", &body, stop)?;
+    // Preserve the native-closure contract for very thin bodies whose display mesh
+    // may not resolve the separation between the two sides.
     kb::brep_solid("厚みをつける", body, stop)
 }
 
@@ -2470,7 +2519,7 @@ mod shell_faces_tests {
         assert!(err.contains("面番号 99"), "{err}");
         assert!(err.contains("0〜5"), "{err}");
 
-        for thickness in [0., -2.] {
+        for thickness in [0., f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let err = shell_faces(&b, thickness, &[bottom, top], &|| false).unwrap_err();
             assert!(err.contains("厚み"), "{err}");
         }
@@ -2481,6 +2530,110 @@ mod shell_faces_tests {
         );
         assert_eq!(b.face_count(), before_faces);
         assert_eq!(b.volume().unwrap(), before_volume);
+        let all: Vec<_> = (0..b.face_count()).collect();
+        for thickness in [2., -2.] {
+            let err = shell_faces(&b, thickness, &all, &|| false).unwrap_err();
+            assert!(err.contains("少なくとも1面"), "{err}");
+        }
+    }
+
+    #[test]
+    fn signed_shell_thickness_keeps_the_selected_native_wall() {
+        let b = box_value(Vec3::ZERO, Vec3::new(20., 20., 20.));
+        let (_, top) = cap_indices(&b);
+        let openings: Vec<_> = (0..b.face_count()).filter(|i| *i != top).collect();
+        for (thickness, lo, hi) in [(2., 18., 20.), (-2., 20., 22.), (-0.05, 20., 20.05)] {
+            let out = shell_faces(&b, thickness, &openings, &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            let volume = out.volume().unwrap();
+            let expected = 400. * thickness.abs();
+            assert!((volume - expected).abs() < 1e-5, "{volume} != {expected}");
+            let faces = out.body().faces(1e-3).unwrap();
+            let mut levels: Vec<_> = faces
+                .iter()
+                .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1. - 1e-9))
+                .map(|f| f.centroid.z)
+                .collect();
+            levels.sort_by(f64::total_cmp);
+            assert_eq!(levels.len(), 2);
+            assert!((levels[0] - lo).abs() < 1e-6, "{levels:?}");
+            assert!((levels[1] - hi).abs() < 1e-6, "{levels:?}");
+        }
+        assert_eq!(b.face_count(), 6);
+        assert!((b.volume().unwrap() - 8000.).abs() < 1e-6);
+        assert_eq!(
+            shell_faces(&b, -2., &openings, &|| true).unwrap_err(),
+            kb::STOPPED
+        );
+    }
+
+    #[test]
+    fn single_open_shell_preserves_the_requested_cap() {
+        let b = box_value(Vec3::ZERO, Vec3::new(20., 20., 20.));
+        let (bottom, top) = cap_indices(&b);
+        for face in [bottom, top, usize::MAX] {
+            let out = kb::shell(&b, 2., Some(face), &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            assert!((out.volume().unwrap() - 3392.).abs() < 1e-5);
+            // Away from the wall and the bottom/top, the cavity is empty.
+            assert!(!out.body().contains(Vec3::new(10., 10., 10.)));
+            let closed_cap_z = if face == bottom { 19. } else { 1. };
+            let open_cap_z = if face == bottom { 1. } else { 19. };
+            assert!(out.body().contains(Vec3::new(10., 10., closed_cap_z)));
+            assert!(!out.body().contains(Vec3::new(10., 10., open_cap_z)));
+        }
+    }
+
+    #[test]
+    fn shell_curvature_collapse_is_not_a_closed_tube() {
+        let b = kb::brep(
+            sk::cylinder(Vec3::ZERO, Vec3::Z, 20., 40.).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        let (bottom, top) = cap_indices(&b);
+        let err = shell_faces(&b, 21., &[bottom, top], &|| false).unwrap_err();
+        assert!(
+            err.contains("fold the face over") || err.contains("局所曲率"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn thicken_planar_sheet_preserves_total_thickness_and_direction() {
+        use solidcraft_geom::{Loop2, Region2, Vec2};
+        let region = Region2 {
+            outer: Loop2::polygon(&[
+                Vec2::new(0., 0.),
+                Vec2::new(20., 0.),
+                Vec2::new(20., 20.),
+                Vec2::new(0., 20.),
+            ]),
+            holes: Vec::new(),
+        };
+        let sheet = kb::brep(sk::patch_region(&Plane::XY, &region).unwrap(), &|| false).unwrap();
+        for (t, both, lo, hi) in [
+            (0.05, false, 0., 0.05),
+            (-2., false, -2., 0.),
+            (2., true, -1., 1.),
+        ] {
+            let out = thicken(&sheet, t, both, &|| false).unwrap();
+            assert!(out.native_is_closed() && out.is_closed());
+            let faces = out.body().faces(1e-3).unwrap();
+            let mut z: Vec<_> = faces
+                .iter()
+                .filter(|f| f.plane_normal.is_some_and(|n| n.z.abs() > 1. - 1e-9))
+                .map(|f| f.centroid.z)
+                .collect();
+            z.sort_by(f64::total_cmp);
+            assert_eq!(z.len(), 2);
+            assert!(
+                (z[0] - lo).abs() < 1e-6 && (z[1] - hi).abs() < 1e-6,
+                "{z:?}"
+            );
+            assert!((out.volume().unwrap() - 400. * t.abs()).abs() < 1e-5);
+        }
+        assert!(!sheet.native_is_closed());
     }
 }
 

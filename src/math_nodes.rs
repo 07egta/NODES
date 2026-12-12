@@ -1,5 +1,7 @@
 //! Independent mathematical nodes. SPDX-License-Identifier: MIT OR Apache-2.0
 //! Existing single-output graph transports vectors as Point and domains as two Number values.
+pub(crate) mod batch;
+
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
 use std::collections::BTreeSet;
@@ -2031,16 +2033,22 @@ pub fn run_item(
         }
         GhRange => {
             let (s, e) = (x()?, y()?);
-            let steps = num(a, 2)? as usize;
-            if !(1..=512).contains(&steps) {
-                return Err("分割数は 1〜512。".into());
+            let steps = crate::engine::generation_count(num(a, 2)?, MAX_ITEMS - 1)?;
+            if steps == 0 {
+                return Err("分割数は 1 以上です。".into());
             }
-            let mut out = Vec::with_capacity(steps + 1);
+            let mut out = crate::engine::generation_buffer(steps + 1)?;
             for j in 0..=steps {
-                cancelled(stop)?;
-                out.push(lerp(s, e, j as f64 / steps as f64));
+                if j % 256 == 0 {
+                    cancelled(stop)?;
+                }
+                let value = lerp(s, e, j as f64 / steps as f64);
+                if !value.is_finite() {
+                    return Err("生成した数値が有限でないか、個数が上限を超えています。".into());
+                }
+                out.push(Value::Number(value));
             }
-            return values(out);
+            return Ok(out);
         }
         ConstructDomain => return values(vec![x()?, y()?]),
         GraphMapper => mapper(
@@ -2445,5 +2453,27 @@ mod tests {
             run(RandomNormal, &a).unwrap(),
             run(RandomNormal, &a).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod generation_regressions {
+    use super::*;
+
+    #[test]
+    fn gh_range_large_reversed_and_count_boundary() {
+        let s = Value::Number(7.);
+        let e = Value::Number(-3.);
+        let n = Value::Number((MAX_ITEMS - 1) as f64);
+        let out = run_item(NodeKind::GhRange, &[&s, &e, &n], &|| false).unwrap();
+        assert_eq!(out.len(), MAX_ITEMS);
+        for (i, value) in out.iter().enumerate() {
+            assert_eq!(
+                *value,
+                Value::Number(lerp(7., -3., i as f64 / (MAX_ITEMS - 1) as f64))
+            );
+        }
+        let invalid = Value::Number(MAX_ITEMS as f64);
+        assert!(run_item(NodeKind::GhRange, &[&s, &e, &invalid], &|| false).is_err());
     }
 }
