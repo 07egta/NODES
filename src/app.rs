@@ -3477,6 +3477,36 @@ impl NodesApp {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
                             ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
                             ui.selectable_value(&mut self.preview_mode, 2, "表示中");
+                            // Node preview flags affect the "表示中" filter, not the
+                            // explicit selected-node or final-output inspection modes.
+                            // Reuse the same Ctrl+Q action for mixed multi-selection.
+                            if self.preview_mode == 2 {
+                                let show_selected = self.canvas.selected.iter().any(|id| {
+                                    self.project
+                                        .graph
+                                        .node(*id)
+                                        .is_some_and(|node| !node.preview)
+                                });
+                                let label = if self.canvas.selected.is_empty() {
+                                    "ノードを選択"
+                                } else if show_selected {
+                                    "選択を表示"
+                                } else {
+                                    "選択を隠す"
+                                };
+                                if ui
+                                    .add_enabled(
+                                        !self.canvas.selected.is_empty(),
+                                        egui::Button::new(label),
+                                    )
+                                    .on_hover_text(
+                                        "選択した各ノードの表示だけを変更 · 計算結果と配線は保持",
+                                    )
+                                    .clicked()
+                                {
+                                    self.toggle_preview_selected();
+                                }
+                            }
                             if ui
                                 .small_button("全体")
                                 .on_hover_text("形を画面に収める · F")
