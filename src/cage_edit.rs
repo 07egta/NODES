@@ -10,6 +10,9 @@ use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId, NodeKind, Value};
 use nodes::subd::{BrushAction, BrushEdit, Cage, EditOp, Falloff, edits_text, parse_edits};
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+mod edge_loop;
 
 type V3 = [f64; 3];
 
@@ -53,6 +56,37 @@ pub struct View<'a> {
 
 fn mid(a: V3, b: V3) -> V3 {
     [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2., (a[2] + b[2]) / 2.]
+}
+
+// egui reports the most recent pointer position and frame modifiers separately
+// from the click. A release followed by more input may differ from both.
+fn pick_click(response: &Response, fallback_add: bool) -> Option<(Pos2, bool)> {
+    if response.clicked_by(egui::PointerButton::Primary) {
+        let to_local = response.ctx.layer_transform_from_global(response.layer_id);
+        let release = response.ctx.input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                } => {
+                    let pos = to_local.map_or(*pos, |transform| transform * *pos);
+                    response
+                        .interact_rect
+                        .contains(pos)
+                        .then_some((pos, modifiers.shift || modifiers.command || modifiers.ctrl))
+                }
+                _ => None,
+            })
+        });
+        if release.is_some() {
+            return release;
+        }
+    }
+    response
+        .interact_pointer_pos()
+        .map(|pos| (pos, fallback_add))
 }
 
 impl CageOverlay {
@@ -185,13 +219,10 @@ impl CageOverlay {
             used = true;
         }
         if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
+            && let Some((at, add)) = pick_click(response, shift || ctrl)
         {
             match self.pick(at, view) {
-                Some(index) => events.push(CageEvent::Pick {
-                    index,
-                    add: shift || ctrl,
-                }),
+                Some(index) => events.push(CageEvent::Pick { index, add }),
                 None => events.push(CageEvent::Clear),
             }
             used = true;
@@ -204,8 +235,13 @@ impl CageOverlay {
 #[derive(Default)]
 pub struct CageEdit {
     node: Option<NodeId>,
+    source: Option<NodeId>,
+    wait_primary_release: bool,
+    block_viewport_input: bool,
+    reselect: bool,
     mode: Mode,
     selected: BTreeSet<usize>,
+    keyboard_ime_focus: Option<egui::Id>,
     symmetry: Option<u8>,
     offset: V3,
     dragging: bool,
@@ -219,15 +255,132 @@ pub struct CageEdit {
     message: Option<String>,
 }
 
-fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
+fn output_cage_slot(
+    evaluation: Option<&Evaluation>,
+    id: NodeId,
+) -> Option<(&[u32], usize, &Arc<Cage>)> {
     let tree = evaluation?.outputs.get(&id)?.as_ref().ok()?;
-    tree.branches.values().flatten().find_map(|v| match v {
-        Value::Cage(c) => Some(c.as_ref().clone()),
-        _ => None,
+    tree.branches.iter().find_map(|(path, items)| {
+        items
+            .iter()
+            .enumerate()
+            .find_map(|(index, value)| match value {
+                Value::Cage(cage) => Some((path.as_slice(), index, cage)),
+                _ => None,
+            })
     })
 }
 
+fn output_cage_ref(evaluation: Option<&Evaluation>, id: NodeId) -> Option<&Cage> {
+    output_cage_slot(evaluation, id).map(|(_, _, cage)| cage.as_ref())
+}
+
+fn output_cage(evaluation: Option<&Evaluation>, id: NodeId) -> Option<Cage> {
+    output_cage_ref(evaluation, id).cloned()
+}
+
+// A real pointer click remains useful when an IME is handing off focus.
+fn cage_mode_or_loop_click(response: &Response, block_keyboard: bool) -> bool {
+    response.clicked_by(egui::PointerButton::Primary) || (response.clicked() && !block_keyboard)
+}
+
 impl CageEdit {
+    /// Preedit can be delivered before a later Enter frame. Tie that
+    /// composing state to its focus target; a subsequent pointer or keyboard
+    /// focus transfer must not disable the newly selected control.
+    fn cage_keyboard_blocked(&mut self, ctx: &egui::Context) -> bool {
+        let focus = ctx.memory(|memory| memory.focused());
+        ctx.input(|input| {
+            if self.keyboard_ime_focus != focus || !input.raw.focused {
+                self.keyboard_ime_focus = None;
+            }
+            let mut block = self.keyboard_ime_focus.is_some();
+            for event in &input.events {
+                let egui::Event::Ime(event) = event else {
+                    continue;
+                };
+                // Even an ending event can be paired with its confirmation key.
+                block = true;
+                match event {
+                    egui::ImeEvent::Enabled => {}
+                    egui::ImeEvent::Preedit(text) => {
+                        self.keyboard_ime_focus = if input.raw.focused && !text.is_empty() {
+                            focus
+                        } else {
+                            None
+                        };
+                    }
+                    egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                        self.keyboard_ime_focus = None;
+                    }
+                }
+            }
+            block
+        })
+    }
+
+    /// Called once per accepted evaluation, before it replaces the old one.
+    pub fn reconcile_evaluation(
+        &mut self,
+        graph: &Graph,
+        previous: Option<&Evaluation>,
+        next: &Evaluation,
+        primary_busy: bool,
+    ) {
+        let Some(id) = self.node else { return };
+        let source = graph
+            .node(id)
+            .and_then(|node| node.inputs.get("cage"))
+            .copied();
+        let before = output_cage_slot(previous, id);
+        let after = output_cage_slot(Some(next), id);
+        let same_binding = self.source == source;
+        let same_slot = match (before, after) {
+            (Some((old_path, old_index, old)), Some((new_path, new_index, new))) => {
+                old_path == new_path
+                    && old_index == new_index
+                    && (Arc::ptr_eq(old, new)
+                        || (old.vertices().len() == new.vertices().len()
+                            && old.faces() == new.faces()))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let new_reference = match (before, after) {
+            (Some((_, _, old)), Some((_, _, new))) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        self.source = source;
+        let lost_selection_space = !same_binding || !same_slot;
+        if lost_selection_space {
+            self.reselect |= !self.selected.is_empty() || self.dragging;
+            self.selected.clear();
+        }
+        // Keep existing selection on point-only changes, but an in-flight pick
+        // still belongs to the pose that was visible under the original press.
+        let pending_pose_change = !lost_selection_space
+            && !self.wait_primary_release
+            && !self.dragging
+            && primary_busy
+            && new_reference
+            && matches!((before, after), (Some((_, _, old)), Some((_, _, new)))
+                if old.vertices() != new.vertices());
+        // The stale preview omits cage events, so the old drag may not have
+        // received its release even when the result reuses the same cage.
+        if lost_selection_space || self.dragging || pending_pose_change {
+            self.dragging = false;
+            self.offset = [0.; 3];
+            self.wait_primary_release |= primary_busy;
+        }
+    }
+
+    /// Drop the release frame too, including pointer input coalesced with acceptance.
+    pub fn begin_viewport_frame(&mut self, primary_down: bool) {
+        self.block_viewport_input = self.wait_primary_release;
+        self.wait_primary_release &= primary_down;
+    }
+
     /// The overlay for the viewport, when a ケージ編集 node is being edited and has a result.
     pub fn overlay(
         &mut self,
@@ -257,6 +410,24 @@ impl CageEdit {
             moving,
             offset: self.offset,
         })
+    }
+
+    /// Selection only: no graph edit, recalculation, or undo entry is created.
+    fn select_edge_loop(&mut self, cage: &Cage) {
+        if self.mode != Mode::Edge || self.dragging || self.selected.len() != 1 {
+            return;
+        }
+        let Some(seed) = self.selected.first().copied() else {
+            return;
+        };
+        let edges = cage.edges();
+        if seed >= edges.len() {
+            return;
+        }
+        let result = edge_loop::expand(cage.faces(), &edges, seed);
+        if result.contains(&seed) {
+            self.selected = result;
+        }
     }
 
     fn moving_points(&self, cage: &Cage) -> BTreeSet<usize> {
@@ -319,9 +490,13 @@ impl CageEdit {
         graph: &mut Graph,
         evaluation: Option<&Evaluation>,
     ) {
+        if self.block_viewport_input {
+            return;
+        }
         for e in events {
             match e {
                 CageEvent::Pick { index, add } => {
+                    self.reselect = false;
                     if !add {
                         self.selected.clear();
                         self.selected.insert(index);
@@ -350,6 +525,48 @@ impl CageEdit {
         }
     }
 
+    // Explain the disabled action in the panel itself: a tooltip alone is not
+    // reachable from a keyboard while the button is disabled.
+    fn edge_loop_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        evaluation: Option<&Evaluation>,
+        id: NodeId,
+        block_keyboard: bool,
+    ) -> Response {
+        let seed_ready = self.selected.len() == 1 && !self.dragging;
+        // Avoid cloning or looking up an output that cannot be acted on.
+        let cage = seed_ready
+            .then(|| output_cage_ref(evaluation, id))
+            .flatten();
+        let reason = if self.dragging {
+            Some("ドラッグを終えると選べます。")
+        } else if self.selected.len() != 1 {
+            Some("辺を1本だけ選んでください。")
+        } else if cage.is_none() {
+            Some("編集できるケージがありません。上流の出力を確認してください。")
+        } else {
+            None
+        };
+        ui.push_id("cage_edge_loop_control", |ui| {
+            let response = ui
+                .add_enabled(cage.is_some(), egui::Button::new("辺ループを選択"))
+                .on_hover_text(
+                    "選んだ1辺から、分岐せずにつながる辺をまとめて選びます。形は変わりません。",
+                );
+            if let Some(reason) = reason {
+                ui.add(egui::Label::new(theme::small(reason)).wrap());
+            }
+            if cage_mode_or_loop_click(&response, block_keyboard)
+                && let Some(cage) = cage
+            {
+                self.select_edge_loop(cage);
+            }
+            response
+        })
+        .inner
+    }
+
     /// Inspector panel for a ケージ編集 node.
     pub fn panel(
         &mut self,
@@ -365,6 +582,10 @@ impl CageEdit {
             if ui.button("ビューポートで編集を始める").clicked() {
                 *self = CageEdit {
                     node: Some(id),
+                    source: graph
+                        .node(id)
+                        .and_then(|node| node.inputs.get("cage"))
+                        .copied(),
                     extrude: 10.,
                     scale: 1.2,
                     brush_radius: 20.,
@@ -381,6 +602,7 @@ impl CageEdit {
         let cage = output_cage(evaluation, id);
         let tspline = cage.as_ref().is_some_and(|cage| cage.tspline().is_some());
         let standard = cage.is_some() && !tspline;
+        let block_keyboard = self.cage_keyboard_blocked(ui.ctx());
         if self.extrude == 0. {
             self.extrude = 10.;
         }
@@ -389,13 +611,28 @@ impl CageEdit {
         }
         ui.horizontal(|ui| {
             for (m, label) in [(Mode::Vertex, "点"), (Mode::Edge, "辺"), (Mode::Face, "面")] {
-                if ui.selectable_label(self.mode == m, label).clicked() && self.mode != m {
-                    self.mode = m;
-                    self.selected.clear();
+                let mode = ui.selectable_label(self.mode == m, label);
+                if cage_mode_or_loop_click(&mode, block_keyboard) {
+                    // After a pointer pick, Tab continues from this mode rather
+                    // than restarting an unrelated editor's focus order.
+                    if mode.clicked_by(egui::PointerButton::Primary) {
+                        mode.request_focus();
+                    }
+                    if self.mode != m {
+                        self.mode = m;
+                        self.selected.clear();
+                    }
                 }
             }
-            if ui.button("編集を終える").clicked() {
+            if cage_mode_or_loop_click(&ui.button("編集を終える"), block_keyboard) {
                 self.node = None;
+            }
+        });
+        // Keep the first edge-only action next to the pick mode, ahead of
+        // symmetry and geometry-changing tools in both display and Tab order.
+        ui.push_id("cage_first_edge_action", |ui| {
+            if self.node == Some(id) && self.mode == Mode::Edge {
+                self.edge_loop_control(ui, evaluation, id, block_keyboard);
             }
         });
         ui.horizontal(|ui| {
@@ -415,6 +652,11 @@ impl CageEdit {
             "選択: {} 個。クリックで選択、Shift＋クリックで追加、Ctrl＋ドラッグで移動。",
             self.selected.len()
         )));
+        if self.reselect {
+            ui.label(theme::small(
+                "ケージ構成が変わりました。選び直してください。",
+            ));
+        }
         ui.horizontal(|ui| {
             for k in 0..3 {
                 ui.add(
@@ -668,6 +910,261 @@ mod operation_tests {
             self.ctx.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 800.))),
+mod pick_tests {
+    use super::*;
+
+    fn cage_result(id: NodeId, path: Vec<u32>, cage: Arc<Cage>) -> Evaluation {
+        use nodes::model::Tree;
+        let mut result = Evaluation::default();
+        let mut tree = Tree::default();
+        tree.branches.insert(path, vec![Value::Cage(cage)]);
+        result.outputs.insert(id, Ok(tree));
+        result
+    }
+
+    #[test]
+    fn replacing_cylinder_segments_drops_a_still_in_range_seed_and_queued_release() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let old = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let new = Arc::new(Cage::cylinder_cage(8., 20., 4, 5, 0.2, &|| false).unwrap());
+        assert_eq!(old.edges()[7], (3, 4));
+        assert_eq!(new.edges()[7], (3, 7));
+        let before = cage_result(id, vec![0], old);
+        let after = cage_result(id, vec![0], new);
+        let unchanged = graph.clone();
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            dragging: true,
+            offset: [6., 0., 0.],
+            ..Default::default()
+        };
+        edit.reconcile_evaluation(&graph, Some(&before), &after, true);
+        assert!(edit.selected.is_empty() && edit.reselect && !edit.dragging);
+        assert_eq!(edit.offset, [0.; 3]);
+
+        // The old physical press is still held. Its eventual release must not pick
+        // the new cage or commit the old pending Move.
+        edit.begin_viewport_frame(true);
+        edit.handle(
+            vec![CageEvent::Drag([2., 0., 0.])],
+            &mut graph,
+            Some(&after),
+        );
+        edit.begin_viewport_frame(false);
+        edit.handle(
+            vec![
+                CageEvent::DragEnd,
+                CageEvent::Pick {
+                    index: 7,
+                    add: false,
+                },
+            ],
+            &mut graph,
+            Some(&after),
+        );
+        assert!(edit.selected.is_empty());
+        assert_eq!(graph, unchanged);
+        edit.begin_viewport_frame(false);
+        edit.handle(
+            vec![CageEvent::Pick {
+                index: 7,
+                add: false,
+            }],
+            &mut graph,
+            Some(&after),
+        );
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.reselect);
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn accepted_coordinate_change_keeps_edge_indices_but_new_path_or_source_does_not() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let alternate = graph.add(NodeKind::SubdCylinderCage, [0., 120.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let old = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let new = Arc::new(Cage::cylinder_cage(12., 26., 8, 5, 0.3, &|| false).unwrap());
+        assert_ne!(old.vertices(), new.vertices());
+        assert_eq!(old.faces(), new.faces());
+        let before = cage_result(id, vec![0], old);
+        let after = cage_result(id, vec![0], Arc::clone(&new));
+        let shifted = cage_result(id, vec![1], new);
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            ..Default::default()
+        };
+        edit.reconcile_evaluation(&graph, Some(&before), &after, false);
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.reselect);
+        edit.reconcile_evaluation(&graph, Some(&after), &shifted, false);
+        assert!(edit.selected.is_empty() && edit.reselect);
+
+        edit.selected.insert(7);
+        graph.connect(alternate, id, "cage").unwrap();
+        edit.reconcile_evaluation(&graph, Some(&shifted), &shifted, false);
+        assert!(edit.selected.is_empty());
+
+        edit.selected.insert(7);
+        let no_cage = Evaluation::default();
+        edit.reconcile_evaluation(&graph, Some(&shifted), &no_cage, true);
+        edit.begin_viewport_frame(false);
+        assert!(edit.selected.is_empty() && edit.block_viewport_input);
+        edit.begin_viewport_frame(false);
+        assert!(!edit.block_viewport_input);
+    }
+
+    #[test]
+    fn cached_cage_acceptance_retires_the_drag_whose_release_arrived_while_stale() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::SubdCylinderCage, [0., 0.]).unwrap();
+        let id = graph.add(NodeKind::SubdCageEdit, [180., 0.]).unwrap();
+        graph.connect(source, id, "cage").unwrap();
+        let cage = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let unchanged = graph.clone();
+        let before = cage_result(id, vec![0], Arc::clone(&cage));
+        let cached = cage_result(id, vec![0], cage);
+        let mut edit = CageEdit {
+            node: Some(id),
+            source: Some(source),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([7]),
+            dragging: true,
+            offset: [34., 0., 0.],
+            ..Default::default()
+        };
+        // The stale preview did not deliver DragEnd before accepting the cache hit.
+        edit.reconcile_evaluation(&graph, Some(&before), &cached, false);
+        assert_eq!(edit.selected, BTreeSet::from([7]));
+        assert!(!edit.dragging);
+        assert_eq!(edit.offset, [0.; 3]);
+        assert_eq!(graph, unchanged);
+
+        edit.begin_viewport_frame(true);
+        edit.handle(
+            vec![CageEvent::Drag([22., 0., 0.]), CageEvent::DragEnd],
+            &mut graph,
+            Some(&cached),
+        );
+        let edits = parse_edits(&graph.node(id).unwrap().script).unwrap();
+        assert!(matches!(
+            edits.as_slice(),
+            [EditOp::Move { verts, d, .. }] if verts.as_slice() == [3, 4] && *d == [22., 0., 0.]
+        ));
+    }
+
+    #[test]
+    fn disabled_edge_loop_guidance_is_visible_without_hover_at_native_scale() {
+        for (dragging, selected, words) in [
+            (true, BTreeSet::from([0]), "ドラッグを終えると選べます。"),
+            (false, BTreeSet::new(), "辺を1本だけ選んでください。"),
+            (false, BTreeSet::from([0, 1]), "辺を1本だけ選んでください。"),
+            (
+                false,
+                BTreeSet::from([0]),
+                "編集できるケージがありません。上流の出力を確認してください。",
+            ),
+        ] {
+            for dpi in [1.0, 1.5, 2.0] {
+                let ctx = egui::Context::default();
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert(
+                    "forms-guidance-test-jp".into(),
+                    egui::FontData::from_static(include_bytes!("../assets/MorphletJP.ttf")).into(),
+                );
+                fonts
+                    .families
+                    .get_mut(&egui::FontFamily::Proportional)
+                    .unwrap()
+                    .push("forms-guidance-test-jp".into());
+                ctx.set_fonts(fonts);
+                let mut edit = CageEdit {
+                    mode: Mode::Edge,
+                    dragging,
+                    selected: selected.clone(),
+                    ..Default::default()
+                };
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(192., 200.),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let output = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(!edit.edge_loop_control(ui, None, 0, false).enabled());
+                    });
+                });
+                let label = output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::Text(text) if text.galley.text() == words => {
+                            Some(text.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .expect("disabled reason must be painted without hover");
+                assert!(
+                    label.width() > 1. && label.max.x <= 190.,
+                    "reason must wrap in narrow Inspector"
+                );
+                assert!((output.pixels_per_point - dpi).abs() < f32::EPSILON);
+                assert_eq!(edit.selected, selected);
+            }
+        }
+    }
+
+    #[test]
+    fn focused_edge_loop_command_runs_once_without_mutating_graph() {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::SubdCageEdit, [0., 0.]).unwrap();
+        let unchanged = graph.clone();
+        let cage = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+        let seed = cage.edges().iter().position(|&e| e == (8, 9)).unwrap();
+        let evaluation = cage_result(id, vec![0], cage);
+        let ctx = egui::Context::default();
+        let mut edit = CageEdit {
+            node: Some(id),
+            mode: Mode::Edge,
+            selected: BTreeSet::from([seed]),
+            ..Default::default()
+        };
+        let mut action_id = None;
+        for frame in 0..3 {
+            let events = if frame == 1 {
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(192., 200.),
+                    )),
                     events,
                     ..Default::default()
                 },
@@ -783,5 +1280,425 @@ mod operation_tests {
             assert_eq!(parse_edits(p.script()).unwrap().len(), 1);
             assert!(p.cage.apply_edits(p.script(), &|| false).is_ok());
         }
+                        let response = edit.edge_loop_control(ui, Some(&evaluation), id, false);
+                        if frame == 0 {
+                            assert!(response.enabled());
+                            action_id = Some(response.id);
+                            response.request_focus();
+                        } else {
+                            assert_eq!(action_id, Some(response.id));
+                            assert_eq!(response.clicked(), frame == 1);
+                        }
+                    });
+                },
+            );
+        }
+        assert_eq!(edit.selected.len(), 8);
+        assert_eq!(graph, unchanged);
+    }
+
+    #[test]
+    fn full_inspector_tab_reaches_edge_loop_before_transform_tools() {
+        fn caption(paint: &egui::FullOutput, label: &str) -> Pos2 {
+            paint
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect(label)
+        }
+
+        for dpi in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "forms-tab-test-jp".into(),
+                egui::FontData::from_static(include_bytes!("../assets/MorphletJP.ttf")).into(),
+            );
+            fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap()
+                .push("forms-tab-test-jp".into());
+            ctx.set_fonts(fonts);
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::SubdCageEdit, [0., 0.]).unwrap();
+            let graph_before = graph.clone();
+            let cage = Arc::new(Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap());
+            let seed = cage.edges().iter().position(|&e| e == (8, 9)).unwrap();
+            let evaluation = cage_result(id, vec![0], cage);
+            let mut edit = CageEdit {
+                node: Some(id),
+                mode: Mode::Edge,
+                selected: BTreeSet::from([seed]),
+                ..Default::default()
+            };
+            let frame = |edit: &mut CageEdit, graph: &mut Graph, events: Vec<egui::Event>| {
+                let plain_tab = events.iter().any(|event| {
+                    matches!(event, egui::Event::Key {
+                        key: egui::Key::Tab,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none())
+                });
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(310., 580.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                raw.viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                ctx.run(raw, |ctx| {
+                    // NodesApp only opens its global palette for Tab without
+                    // keyboard focus. Confirm focus exists at frame entry too.
+                    if plain_tab {
+                        assert!(ctx.wants_keyboard_input());
+                    }
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        edit.panel(ui, graph, id, Some(&evaluation));
+                    });
+                })
+            };
+            let key = |key, pressed| egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let start = frame(&mut edit, &mut graph, vec![]);
+            let edge = caption(&start, "辺");
+            let action = caption(&start, "辺ループを選択");
+            let finish = caption(&start, "編集を終える");
+            let symmetry = caption(&start, "対称");
+            assert!(
+                action.y < symmetry.y,
+                "edge loop belongs above the geometry controls"
+            );
+            // Physical pointer input on the already selected pick mode is a safe
+            // focus start; no programmatic request_focus is used.
+            let _ = frame(&mut edit, &mut graph, vec![egui::Event::PointerMoved(edge)]);
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut edit,
+                    &mut graph,
+                    vec![egui::Event::PointerButton {
+                        pos: edge,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+            let focus_rect = || {
+                ctx.memory(|m| m.focused())
+                    .and_then(|id| ctx.read_response(id))
+                    .map(|r| r.rect)
+            };
+            assert!(
+                focus_rect().is_some_and(|r| r.contains(edge)),
+                "edge mode must be keyboard focus start"
+            );
+            let mut tabs = 0;
+            for i in 1..=3 {
+                for pressed in [true, false] {
+                    let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Tab, pressed)]);
+                }
+                let _ = frame(&mut edit, &mut graph, vec![]);
+                assert_eq!(
+                    edit.selected,
+                    BTreeSet::from([seed]),
+                    "Tab cannot execute the form action"
+                );
+                assert_eq!(edit.mode, Mode::Edge);
+                assert_eq!(edit.node, Some(id));
+                assert_eq!(graph, graph_before);
+                if focus_rect().is_some_and(|r| r.contains(action)) {
+                    tabs = i;
+                    break;
+                }
+            }
+            assert_eq!(
+                tabs, 3,
+                "after Edge, Tab visits Face and End editing, then Edge loop"
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut edit,
+                    &mut graph,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    }],
+                );
+            }
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            assert!(
+                focus_rect().is_some_and(|r| r.contains(finish)),
+                "Shift+Tab must reach previous control"
+            );
+            assert_eq!(edit.node, Some(id), "Focus navigation cannot end editing");
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Tab, pressed)]);
+            }
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            assert!(focus_rect().is_some_and(|r| r.contains(action)));
+            assert_eq!(edit.selected, BTreeSet::from([seed]));
+
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("かな".into()))],
+            );
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, pressed)]);
+            }
+            assert_eq!(
+                edit.selected,
+                BTreeSet::from([seed]),
+                "an IME conversion Enter may arrive separately from Preedit"
+            );
+            assert_eq!(graph, graph_before);
+
+            for ime_event in [
+                egui::ImeEvent::Preedit("かな".into()),
+                egui::ImeEvent::Commit("辺".into()),
+            ] {
+                let _ = frame(
+                    &mut edit,
+                    &mut graph,
+                    vec![egui::Event::Ime(ime_event), key(egui::Key::Enter, true)],
+                );
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, false)]);
+                assert_eq!(
+                    edit.selected,
+                    BTreeSet::from([seed]),
+                    "IME confirmation isn't an edge loop command"
+                );
+                assert_eq!(edit.node, Some(id));
+                assert_eq!(graph, graph_before);
+            }
+
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, pressed)]);
+            }
+            assert_eq!(edit.selected.len(), 8);
+            assert_eq!(graph, graph_before);
+
+            // No broad event-frame suppression: the same IME notifications
+            // must not prevent an explicit pointer click on the action.
+            edit.handle(
+                vec![CageEvent::Pick {
+                    index: seed,
+                    add: false,
+                }],
+                &mut graph,
+                Some(&evaluation),
+            );
+            let paint = frame(&mut edit, &mut graph, vec![]);
+            let action = caption(&paint, "辺ループを選択");
+            let edge = caption(&paint, "辺");
+            let point = caption(&paint, "点");
+            let pointer = |actor, pressed| egui::Event::PointerButton {
+                pos: actor,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![egui::Event::PointerMoved(action)],
+            );
+            let _ = frame(&mut edit, &mut graph, vec![pointer(action, true)]);
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("あ".into())),
+                    pointer(action, false),
+                ],
+            );
+            assert_eq!(
+                edit.selected.len(),
+                8,
+                "explicit pointer activation must still work"
+            );
+            assert_eq!(graph, graph_before);
+
+            // Start from a real mouse choice again, then change pick mode via
+            // reverse keyboard traversal. The selection is mode-specific.
+            let _ = frame(&mut edit, &mut graph, vec![egui::Event::PointerMoved(edge)]);
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![pointer(edge, pressed)]);
+            }
+            assert_eq!(
+                edit.selected.len(),
+                8,
+                "reselecting the same mode preserves edges"
+            );
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut edit,
+                    &mut graph,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    }],
+                );
+            }
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            assert!(focus_rect().is_some_and(|r| r.contains(point)));
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("点".into())),
+                    key(egui::Key::Enter, true),
+                ],
+            );
+            let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, false)]);
+            assert_eq!(edit.mode, Mode::Edge);
+            assert_eq!(edit.selected.len(), 8);
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, pressed)]);
+            }
+            assert_eq!(edit.mode, Mode::Vertex);
+            assert!(edit.selected.is_empty());
+            assert_eq!(graph, graph_before);
+
+            // An old Point composition cannot disable Edge after a deliberate
+            // mouse focus transfer, even with no Commit/Disabled from the text.
+            let _ = frame(
+                &mut edit,
+                &mut graph,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit("候補".into()))],
+            );
+            assert!(edit.keyboard_ime_focus.is_some());
+            let _ = frame(&mut edit, &mut graph, vec![egui::Event::PointerMoved(edge)]);
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![pointer(edge, pressed)]);
+            }
+            assert_eq!(edit.mode, Mode::Edge);
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            assert!(edit.keyboard_ime_focus.is_none());
+            for pressed in [true, false] {
+                let _ = frame(
+                    &mut edit,
+                    &mut graph,
+                    vec![egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    }],
+                );
+            }
+            let _ = frame(&mut edit, &mut graph, vec![]);
+            assert!(focus_rect().is_some_and(|r| r.contains(point)));
+            for pressed in [true, false] {
+                let _ = frame(&mut edit, &mut graph, vec![key(egui::Key::Enter, pressed)]);
+            }
+            assert_eq!(
+                edit.mode,
+                Mode::Vertex,
+                "clean keyboard action works after old focus retires"
+            );
+            assert_eq!(graph, graph_before);
+        }
+    }
+
+    #[test]
+    fn edge_loop_expands_one_ring_without_editing_the_cylinder_cage() {
+        let cage = Cage::cylinder_cage(8., 20., 8, 5, 0.2, &|| false).unwrap();
+        let original_vertices = cage.vertices().to_vec();
+        let original_faces = cage.faces().to_vec();
+        let edges = cage.edges();
+        let seed = edges.iter().position(|&e| e == (8, 9)).unwrap();
+        let mut ui = CageEdit {
+            mode: Mode::Edge,
+            selected: BTreeSet::from([seed]),
+            ..CageEdit::default()
+        };
+        ui.dragging = true;
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected, BTreeSet::from([seed]));
+        ui.dragging = false;
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected.len(), 8);
+        assert_eq!(ui.moving_points(&cage), (8..16).collect());
+        assert_eq!(cage.vertices(), original_vertices);
+        assert_eq!(cage.faces(), original_faces);
+        let selected = ui.selected.clone();
+        ui.select_edge_loop(&cage);
+        assert_eq!(ui.selected, selected);
+    }
+
+    #[test]
+    fn cage_click_uses_release_position_and_modifiers_not_later_frame_input() {
+        let a = egui::pos2(30., 35.);
+        let b = egui::pos2(85., 85.);
+        let click = |pos: Pos2, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let ctx = egui::Context::default();
+        let mut picked = None;
+        for events in [
+            vec![],
+            vec![egui::Event::PointerMoved(a)],
+            vec![click(a, true)],
+            vec![click(a, false), egui::Event::PointerMoved(b)],
+        ] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(500., 500.),
+                    )),
+                    events,
+                    modifiers: egui::Modifiers::NONE,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (_, response) = ui.allocate_exact_size(
+                            egui::vec2(120., 120.),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if response.clicked() {
+                            picked = pick_click(&response, false);
+                        }
+                    });
+                },
+            );
+        }
+        assert_eq!(picked, Some((a, true)));
     }
 }

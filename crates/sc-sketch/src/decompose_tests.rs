@@ -9,7 +9,23 @@ use crate::construct::switch;
 use crate::model::{Constraint, ConstraintKind, CurveKind, Sketch};
 use crate::solver::{SolveReport, solve};
 
-use crate::tests::Lcg;
+/// Deterministic generator for constraint geometry fixtures, independent of test order.
+struct Lcg(u64);
+
+impl Lcg {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 11) as f64) * (1.0 / (1_u64 << 53) as f64)
+    }
+
+    fn range(&mut self, min: f64, max: f64) -> f64 {
+        min + (max - min) * self.unit()
+    }
+
+    fn sign(&mut self) -> f64 {
+        if self.range(0., 1.) < 0.5 { -1. } else { 1. }
+    }
+}
 
 fn known(sk: &Sketch) -> Vec<Option<Vec2>> {
     sk.locked_points().iter().zip(&sk.points).map(|(l, p)| l.then_some(p.pos)).collect()
@@ -597,7 +613,8 @@ fn a_floated_pose_that_breaks_a_relation_is_left_to_the_solver() {
     let mut rng = Lcg(3);
     for _ in 0..20 {
         let case = sample(&mut rng, &mut linkage);
-        let out = crate::tests::seed_of(&case.sk);
+        let out =
+            crate::construct::seed(&case.sk, &case.sk.locked_points(), None, true, &crate::solver::points_on_curves(&case.sk), &mut Budget::full());
         assert!(out.pos[4..7].iter().all(Option::is_none), "{out:?}");
     }
 }
@@ -1015,7 +1032,7 @@ fn gap_counter() {
         families.push((
             format!("bracket {datum:?}"),
             Box::new(move |r: &mut Lcg| {
-                let scale = if r.next() < 0.5 { 1.0 } else { 10.0 };
+                let scale = if r.unit() < 0.5 { 1.0 } else { 10.0 };
                 bracket(r, datum, scale)
             }),
         ));
