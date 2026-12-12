@@ -1,3 +1,4 @@
+use crate::canvas_menu_placement;
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -1386,6 +1387,7 @@ impl GraphCanvas {
         let menu_at = self.menu_at;
         let has_selection = !self.selected.is_empty();
         response.context_menu(|ui| {
+            canvas_menu_placement::constrain_menu(ui);
             if ui.button("ここにノードを追加").clicked() {
                 out.add_at = Some(menu_at);
                 ui.close();
@@ -1562,6 +1564,7 @@ impl GraphCanvas {
                                 Sense::click(),
                             );
                             hit.context_menu(|ui| {
+                                canvas_menu_placement::constrain_menu(ui);
                                 if ui.button("値のプローブを固定").clicked() {
                                     self.probe_source = Some(*from);
                                     ui.close();
@@ -1940,6 +1943,7 @@ impl GraphCanvas {
                 n.kind.spec().description
             ));
             hr.context_menu(|ui| {
+                canvas_menu_placement::constrain_menu(ui);
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
                     ui.close();
@@ -2127,6 +2131,7 @@ impl GraphCanvas {
                     // Right-click menu, like Grasshopper's parameter menu.
                     let mut cut = false;
                     pr.context_menu(|ui| {
+                        canvas_menu_placement::constrain_menu(ui);
                         cut = port_menu(ui, &mut p.graph.nodes[*node_index], spec.key, linked);
                     });
                     if cut {
@@ -2357,6 +2362,7 @@ impl GraphCanvas {
                     });
                 }
                 popup.show(|ui| {
+                    canvas_menu_placement::constrain_menu(ui);
                     if ui.button("値のプローブを固定").clicked() {
                         self.probe_source = Some(n.id);
                         ui.close();
@@ -2820,6 +2826,7 @@ impl GraphCanvas {
                 }
             }
             lr.context_menu(|ui| {
+                canvas_menu_placement::constrain_menu(ui);
                 if let Some(g) = p.graph.groups.get_mut(gi) {
                     ui.label(theme::small("グループ名"));
                     if ui.text_edit_singleline(&mut g.name).changed()
@@ -2969,6 +2976,7 @@ impl GraphCanvas {
                 }
             }
             r.context_menu(|ui| {
+                canvas_menu_placement::constrain_menu(ui);
                 if ui.button("編集").clicked() {
                     self.editing_note = Some(ni);
                     self.note_focus = true;
