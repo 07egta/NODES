@@ -80,7 +80,9 @@ impl History {
     /// consumers that need to compare the old and restored graphs).
     pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
         let mut previous = self.undo.pop()?;
-        previous.cad_scene.preserve_id_high_water(&project.cad_scene);
+        previous
+            .cad_scene
+            .preserve_id_high_water(&project.cad_scene);
         self.redo.push(std::mem::replace(project, previous));
         self.redo.tip.as_ref()
     }

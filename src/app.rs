@@ -3116,19 +3116,24 @@ impl NodesApp {
                                 if self.project.cad_scene.objects().is_empty() {
                                     ui.label("参照できる独立 CAD オブジェクトがありません。");
                                 }
-                                egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-                                    for object in self.project.cad_scene.objects() {
-                                        let name = &object.metadata().name;
-                                        let name = if name.is_empty() {
-                                            "名称なし"
-                                        } else {
-                                            name.as_str()
-                                        };
-                                        if ui.button(format!("#{} {name}", object.id().0)).clicked() {
-                                            cad_selection = Some((input.key, object.id()));
+                                egui::ScrollArea::vertical()
+                                    .max_height(260.)
+                                    .show(ui, |ui| {
+                                        for object in self.project.cad_scene.objects() {
+                                            let name = &object.metadata().name;
+                                            let name = if name.is_empty() {
+                                                "名称なし"
+                                            } else {
+                                                name.as_str()
+                                            };
+                                            if ui
+                                                .button(format!("#{} {name}", object.id().0))
+                                                .clicked()
+                                            {
+                                                cad_selection = Some((input.key, object.id()));
+                                            }
                                         }
-                                    }
-                                });
+                                    });
                                 if cad_selection.is_some() || ui.button("取消").clicked() {
                                     ui.close();
                                 }
