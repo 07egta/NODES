@@ -1,0 +1,101 @@
+{
+  "api_version": 1,
+  "edits": [
+    {
+      "op": "add",
+      "alias": "a",
+      "kind": "quaternion_coefficients",
+      "position": [
+        50,
+        50
+      ]
+    },
+    {
+      "op": "add",
+      "alias": "b",
+      "kind": "quaternion_yaw_pitch_roll",
+      "position": [
+        50,
+        250
+      ]
+    },
+    {
+      "op": "set",
+      "node": "b",
+      "input": "yaw",
+      "value": 90
+    },
+    {
+      "op": "add",
+      "alias": "half",
+      "kind": "quaternion_slerp",
+      "position": [
+        350,
+        140
+      ]
+    },
+    {
+      "op": "connect",
+      "from": "a",
+      "to": "half",
+      "input": "a"
+    },
+    {
+      "op": "connect",
+      "from": "b",
+      "to": "half",
+      "input": "b"
+    },
+    {
+      "op": "add",
+      "alias": "point",
+      "kind": "point",
+      "position": [
+        350,
+        350
+      ]
+    },
+    {
+      "op": "set",
+      "node": "point",
+      "input": "x",
+      "value": 10
+    },
+    {
+      "op": "add",
+      "alias": "rotated",
+      "kind": "quaternion_rotate_points",
+      "position": [
+        650,
+        200
+      ]
+    },
+    {
+      "op": "connect",
+      "from": "half",
+      "to": "rotated",
+      "input": "q"
+    },
+    {
+      "op": "connect",
+      "from": "point",
+      "to": "rotated",
+      "input": "points"
+    },
+    {
+      "op": "add",
+      "alias": "angles",
+      "kind": "quaternion_to_yaw_pitch_roll",
+      "position": [
+        650,
+        50
+      ]
+    },
+    {
+      "op": "connect",
+      "from": "half",
+      "to": "angles",
+      "input": "q"
+    }
+  ]
+}
