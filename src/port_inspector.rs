@@ -1,6 +1,7 @@
 //! Separate experimental viewer; does not enter the normal editor/history/save paths.
 use eframe::egui::{self, Color32, RichText};
-use nodes::model::{NodeId, Tree, Value};
+use nodes::engine::NodeTiming;
+use nodes::model::{DataType, NodeId, Tree, Value};
 use nodes::multi_port::{PortEvaluator, PortProject, PortRef, declared_outputs};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,18 +17,82 @@ const MAX_TARGETS: usize = 6;
 const PREVIEW: usize = 6;
 type Summaries = BTreeMap<PortRef, Preview>;
 const BRANCHES: usize = 4;
+// A session keeps bounded text only, never the evaluator's geometry or trees.
+// Charge every branch, path component and leaf against the shared budget.
+const DETAIL_CELLS: usize = 32_768;
+const DETAIL_PAGE: usize = 50;
 const CANCELLED: &str = "計算を停止しました。途中の結果は表示しません。";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputState {
+    Missing,
+    Ready,
+    Empty,
+    Error,
+}
+impl OutputState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "未計算",
+            Self::Ready => "計算済み",
+            Self::Empty => "空の結果",
+            Self::Error => "エラー",
+        }
+    }
+}
+
+struct DetailTree {
+    cells: usize,
+    branches: Vec<(String, Vec<String>)>,
+}
 
 struct Preview {
     headline: String,
     paths: Vec<String>,
+    state: OutputState,
+    kinds: Vec<DataType>,
+    timing: Option<NodeTiming>,
+    detail: Option<DetailTree>,
 }
 impl Preview {
     fn message(headline: String) -> Self {
         Self {
             headline,
             paths: Vec::new(),
+            state: OutputState::Missing,
+            kinds: Vec::new(),
+            timing: None,
+            detail: None,
         }
+    }
+
+    fn metadata(&self, declared: DataType) -> String {
+        let actual = if self.kinds.is_empty() {
+            "値なし / 不明".into()
+        } else {
+            self.kinds
+                .iter()
+                .map(|kind| kind.label())
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        let time = self.timing.map_or_else(
+            || "未取得".into(),
+            |t| {
+                format!(
+                    "{:.3} ms ({})",
+                    t.elapsed_ms,
+                    if t.cached { "再利用" } else { "処理" }
+                )
+            },
+        );
+        format!(
+            "登録型: {} · 実データ型: {}\n状態: {} · 端子結果の処理時間: {}",
+            declared.label(),
+            actual,
+            self.state.label(),
+            time
+        )
     }
 }
 
@@ -46,6 +111,7 @@ struct Receiver {
 struct Row {
     endpoint: PortRef,
     port_label: &'static str,
+    declared_kind: DataType,
     title: String,
     receivers: Vec<Receiver>,
     total_receivers: usize,
@@ -99,6 +165,9 @@ struct Inspector {
     focused_node: Option<NodeId>,
     filter_error: Option<&'static str>,
     focus_action: Option<FocusAction>,
+    detail_endpoint: Option<PortRef>,
+    detail_branch: usize,
+    detail_page: usize,
 }
 fn clip(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(100).collect()
@@ -119,6 +188,9 @@ impl Inspector {
             focused_node: None,
             filter_error: None,
             focus_action: None,
+            detail_endpoint: None,
+            detail_branch: 0,
+            detail_page: 0,
         }
     }
 
@@ -160,18 +232,19 @@ impl Inspector {
                         &mut unwired
                     };
                     if bucket.len() < MAX_ROWS {
-                        bucket.push((n, out.label, endpoint, total));
+                        bucket.push((n, out.label, out.kind, endpoint, total));
                     }
                 }
             }
             let mut selected = BTreeMap::new();
-            for (n, port_label, endpoint, total_receivers) in
+            for (n, port_label, declared_kind, endpoint, total_receivers) in
                 wired.into_iter().chain(unwired).take(MAX_ROWS)
             {
                 selected.insert(endpoint, rows.len());
                 rows.push(Row {
                     endpoint,
                     port_label,
+                    declared_kind,
                     title: format!(
                         "{} #{} · {} [{}]",
                         clip(&n.name),
@@ -271,6 +344,12 @@ impl Inspector {
         let (rows, total, wired) = Self::collect_rows(Some(doc.as_ref()), requested);
         let visible: std::collections::BTreeSet<_> = rows.iter().map(|r| r.endpoint).collect();
         self.published.retain(|id, _| visible.contains(id));
+        if self
+            .detail_endpoint
+            .is_some_and(|id| !visible.contains(&id))
+        {
+            self.detail_endpoint = None;
+        }
         self.trace = self.trace.take().filter(|trace| {
             rows.iter().any(|row| {
                 row.endpoint == trace.from
@@ -347,19 +426,23 @@ impl Inspector {
                         if cancel() || e.cancelled {
                             return Err(CANCELLED.into());
                         }
-                        Ok(ids
-                            .into_iter()
-                            .map(|id| {
-                                let summary = match e.outputs.get(&id) {
-                                    Some(Ok(tree)) => describe(tree),
-                                    Some(Err(e)) => {
-                                        Preview::message(format!("エラー: {}", clip(e)))
-                                    }
-                                    _ => Preview::message("結果がありません".into()),
-                                };
-                                (id, summary)
-                            })
-                            .collect())
+                        let mut remaining = DETAIL_CELLS;
+                        let mut next = BTreeMap::new();
+                        for id in ids {
+                            if cancel() {
+                                return Err(CANCELLED.into());
+                            }
+                            let summary = summarize_port(
+                                e.outputs.get(&id),
+                                e.timings.get(&id).copied(),
+                                &mut remaining,
+                            );
+                            next.insert(id, summary);
+                        }
+                        if cancel() {
+                            return Err(CANCELLED.into());
+                        }
+                        Ok(next)
                     });
                 let _ = tx.send(result);
                 ctx.request_repaint();
@@ -391,11 +474,225 @@ impl Inspector {
             Err(mpsc::TryRecvError::Empty) => return,
         };
         self.results = Some(result.map(|next| {
+            // Prioritize new detail pages; old headline/type/timing stay visible
+            // even if their optional detail text must be released.
+            let mut remaining = DETAIL_CELLS.saturating_sub(detail_cost(&next));
+            for previous in self.published.values_mut() {
+                if let Some(detail) = &previous.detail {
+                    if detail.cells <= remaining {
+                        remaining -= detail.cells;
+                    } else {
+                        previous.detail = None;
+                    }
+                }
+            }
             self.published.extend(next);
         }));
         self.job = None;
     }
+
+    fn open_detail(&mut self, endpoint: PortRef) {
+        self.detail_endpoint = Some(endpoint);
+        self.detail_branch = 0;
+        self.detail_page = 0;
+    }
+
+    fn show_detail(&mut self, ctx: &egui::Context) {
+        let Some(endpoint) = self.detail_endpoint else {
+            return;
+        };
+        let Some(row) = self.rows.iter().find(|row| row.endpoint == endpoint) else {
+            self.detail_endpoint = None;
+            return;
+        };
+        let mut open = true;
+        let mut branch = self.detail_branch;
+        let mut page = self.detail_page;
+        egui::Window::new("出力の詳細")
+            .id(egui::Id::new("port_observation_detail"))
+            .open(&mut open)
+            .default_width(380.)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(row.heading()).strong());
+                if self
+                    .job
+                    .as_ref()
+                    .is_some_and(|job| job.requested.contains(&endpoint))
+                {
+                    ui.label(format!("登録型: {}", row.declared_kind.label()));
+                    ui.label("計算中");
+                    return;
+                }
+                let Some(result) = self.published.get(&endpoint) else {
+                    ui.label(format!("登録型: {}", row.declared_kind.label()));
+                    ui.label("未計算");
+                    return;
+                };
+                ui.label(result.metadata(row.declared_kind));
+                ui.label("時間は観測 API の処理・取得時間です。共有演算の合計時間ではありません。");
+                ui.label(&result.headline);
+                if let Some(detail) = &result.detail {
+                    let count = detail.branches.len();
+                    if count == 0 {
+                        ui.label("枝はありません。");
+                        return;
+                    }
+                    branch = branch.min(count - 1);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(branch > 0, egui::Button::new("前の枝"))
+                            .clicked()
+                        {
+                            branch -= 1;
+                            page = 0;
+                        }
+                        let mut number = branch + 1;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut number)
+                                    .range(1..=count)
+                                    .prefix("枝 ")
+                                    .suffix(format!(" / {count}")),
+                            )
+                            .changed()
+                        {
+                            branch = number - 1;
+                            page = 0;
+                        }
+                        if ui
+                            .add_enabled(branch + 1 < count, egui::Button::new("次の枝"))
+                            .clicked()
+                        {
+                            branch += 1;
+                            page = 0;
+                        }
+                    });
+                    let (path, values) = &detail.branches[branch];
+                    ui.label(format!("{} · {} 個", path, values.len()));
+                    let pages = values.len().div_ceil(DETAIL_PAGE).max(1);
+                    page = page.min(pages - 1);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(page > 0, egui::Button::new("前の値"))
+                            .clicked()
+                        {
+                            page -= 1;
+                        }
+                        let mut number = page + 1;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut number)
+                                    .range(1..=pages)
+                                    .prefix("値のページ ")
+                                    .suffix(format!(" / {pages}")),
+                            )
+                            .changed()
+                        {
+                            page = number - 1;
+                        }
+                        if ui
+                            .add_enabled(page + 1 < pages, egui::Button::new("次の値"))
+                            .clicked()
+                        {
+                            page += 1;
+                        }
+                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("port_observation_values")
+                        .max_height(260.)
+                        .show(ui, |ui| {
+                            if values.is_empty() {
+                                ui.label("空枝（0 個）");
+                            }
+                            for index in detail_range(values.len(), page) {
+                                ui.label(format!("[{index}] {}", values[index]));
+                            }
+                        });
+                } else if matches!(result.state, OutputState::Ready | OutputState::Empty) {
+                    ui.label("詳細ページは保持上限のため省略。短いプレビューのみ表示します。");
+                    for path in &result.paths {
+                        ui.label(path);
+                    }
+                }
+            });
+        self.detail_branch = branch;
+        self.detail_page = page;
+        if !open {
+            self.detail_endpoint = None;
+        }
+    }
 }
+
+fn detail_range(count: usize, page: usize) -> std::ops::Range<usize> {
+    let start = page.saturating_mul(DETAIL_PAGE).min(count);
+    start..start.saturating_add(DETAIL_PAGE).min(count)
+}
+
+fn detail_cost(summaries: &Summaries) -> usize {
+    summaries
+        .values()
+        .filter_map(|preview| preview.detail.as_ref())
+        .fold(0usize, |total, detail| total.saturating_add(detail.cells))
+}
+
+fn detail_value(value: &Value) -> String {
+    match value {
+        Value::Number(n) => preview_number(*n),
+        Value::Point(p) => format!(
+            "({}, {}, {})",
+            preview_number(p[0]),
+            preview_number(p[1]),
+            preview_number(p[2])
+        ),
+        _ => value.kind().label().into(),
+    }
+}
+
+fn summarize_port(
+    output: Option<&Result<Tree, String>>,
+    timing: Option<NodeTiming>,
+    remaining: &mut usize,
+) -> Preview {
+    let mut preview = match output {
+        Some(Ok(tree)) => {
+            let mut preview = describe(tree);
+            let cells = tree.branches.iter().fold(0usize, |total, (path, values)| {
+                total
+                    .saturating_add(1)
+                    .saturating_add(path.len())
+                    .saturating_add(values.len())
+            });
+            if cells <= *remaining {
+                *remaining -= cells;
+                preview.detail = Some(DetailTree {
+                    cells,
+                    branches: tree
+                        .branches
+                        .iter()
+                        .map(|(path, values)| {
+                            (
+                                nodes::data_tree::path_text(path),
+                                values.iter().map(detail_value).collect(),
+                            )
+                        })
+                        .collect(),
+                });
+            }
+            preview
+        }
+        Some(Err(error)) => {
+            let mut preview = Preview::message(format!("エラー: {}", clip(error)));
+            preview.state = OutputState::Error;
+            preview
+        }
+        None => Preview::message("結果がありません".into()),
+    };
+    if output.is_some() {
+        preview.timing = timing.filter(|t| t.elapsed_ms.is_finite() && t.elapsed_ms >= 0.);
+    }
+    preview
+}
+
 fn preview_number(n: f64) -> String {
     let magnitude = n.abs();
     if magnitude != 0.0 && !(1e-6..1e10).contains(&magnitude) {
@@ -440,9 +737,25 @@ fn describe(tree: &Tree) -> Preview {
     if tree.branches.len() > BRANCHES {
         paths.push(format!("ほか {} 枝", tree.branches.len() - BRANCHES));
     }
+    let items = tree.item_count();
+    let mut kinds = Vec::new();
+    for value in tree.branches.values().flatten() {
+        let kind = value.kind();
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
     Preview {
-        headline: format!("{} 枝 · {} 個", tree.branches.len(), tree.item_count()),
+        headline: format!("{} 枝 · {} 個", tree.branches.len(), items),
         paths,
+        state: if items == 0 {
+            OutputState::Empty
+        } else {
+            OutputState::Ready
+        },
+        kinds,
+        timing: None,
+        detail: None,
     }
 }
 impl eframe::App for Inspector {
@@ -605,11 +918,57 @@ impl eframe::App for Inspector {
             }
             let mut requested = None;
             let mut receiver_page = None;
+            let mut detail_requested = None;
+            let mut jump_to = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
+                let errors = self
+                    .published
+                    .values()
+                    .filter(|result| result.state == OutputState::Error)
+                    .count();
+                if errors > 0 {
+                    ui.collapsing(format!("確認済み出力の問題 ({errors} 件)"), |ui| {
+                        for (endpoint, result) in &self.published {
+                            if result.state == OutputState::Error
+                                && ui
+                                    .button(format!(
+                                        "#{} [{}] · {}",
+                                        endpoint.node, endpoint.port, result.headline
+                                    ))
+                                    .clicked()
+                            {
+                                jump_to = Some(*endpoint);
+                                detail_requested = Some(*endpoint);
+                            }
+                        }
+                    });
+                }
                 for row in &self.rows {
                     ui.push_id((row.endpoint.node, row.endpoint.port), |ui| {
                         ui.group(|ui| {
-                            ui.label(RichText::new(row.heading()).strong());
+                            let heading = ui.label(RichText::new(row.heading()).strong());
+                            if jump_to == Some(row.endpoint) {
+                                heading.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            let _ = heading.on_hover_text(
+                                self.published.get(&row.endpoint).map_or_else(
+                                    || {
+                                        let state = if self.job.as_ref().is_some_and(|job| {
+                                            job.requested.contains(&row.endpoint)
+                                        }) {
+                                            "計算中"
+                                        } else {
+                                            "未計算"
+                                        };
+                                        format!(
+                                            "登録型: {} · 状態: {}",
+                                            row.declared_kind.label(),
+                                            state
+                                        )
+                                    },
+                                    |result| result.metadata(row.declared_kind),
+                                ),
+                            );
                             ui.add(egui::Label::new(&row.title).truncate())
                                 .on_hover_text(&row.title);
                             if row.total_receivers == 0 {
@@ -696,7 +1055,13 @@ impl eframe::App for Inspector {
                             if pending {
                                 ui.label("計算中");
                             } else if let Some(result) = self.published.get(&row.endpoint) {
-                                ui.label(RichText::new(&result.headline).strong());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(&result.headline).strong())
+                                        .on_hover_text(result.metadata(row.declared_kind));
+                                    if ui.small_button("詳細").clicked() {
+                                        detail_requested = Some(row.endpoint);
+                                    }
+                                });
                                 for path in &result.paths {
                                     ui.label(path);
                                 }
@@ -712,7 +1077,11 @@ impl eframe::App for Inspector {
             if let Some(id) = requested {
                 self.start(ctx, vec![id]);
             }
+            if let Some(endpoint) = detail_requested {
+                self.open_detail(endpoint);
+            }
         });
+        self.show_detail(ctx);
     }
 }
 struct Opening {
@@ -1497,6 +1866,215 @@ mod inspector_tests {
                 matches!(out.branches.values().flatten().next(), Some(Value::Number(x)) if *x == expected)
             );
         }
+    }
+
+    #[test]
+    fn port_observation_reads_exact_endpoints_without_evaluating_or_saving() {
+        use nodes::model::NodeKind;
+        use nodes::multi_port::{X_PORT, Y_PORT, Z_PORT};
+
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        graph
+            .bake_node(
+                node,
+                &Tree {
+                    branches: BTreeMap::from([
+                        (vec![2, 3], vec![Value::Point([2., -7., 19.])]),
+                        (vec![5], vec![]),
+                        (vec![9], vec![Value::Point([11., 13., -5.])]),
+                    ]),
+                },
+            )
+            .unwrap();
+        let doc = PortProject::from_legacy(Project::new("端子の観測", graph)).unwrap();
+        let before = doc.encode().unwrap();
+        let [x, y, z] = [X_PORT, Y_PORT, Z_PORT].map(|port| PortRef { node, port });
+        let evaluation = PortEvaluator::default()
+            .evaluate_safe(&doc, &[z, x], &|| false)
+            .unwrap();
+        assert!(!evaluation.cancelled);
+        let mut remaining = DETAIL_CELLS;
+        for (endpoint, expected) in [(x, ["2", "11"]), (z, ["19", "-5"])] {
+            let observed = summarize_port(
+                evaluation.outputs.get(&endpoint),
+                evaluation.timings.get(&endpoint).copied(),
+                &mut remaining,
+            );
+            assert_eq!(observed.state, OutputState::Ready);
+            assert_eq!(observed.kinds, vec![DataType::Number]);
+            assert!(observed.timing.is_some());
+            assert_eq!(observed.headline, "3 枝 · 2 個");
+            let detail = observed.detail.unwrap();
+            assert_eq!(
+                detail.branches[0],
+                (String::from("{2;3}"), vec![String::from(expected[0])])
+            );
+            assert_eq!(
+                detail.branches[1],
+                (String::from("{5}"), Vec::<String>::new())
+            );
+            assert_eq!(
+                detail.branches[2],
+                (String::from("{9}"), vec![String::from(expected[1])])
+            );
+        }
+        let absent = summarize_port(evaluation.outputs.get(&y), None, &mut remaining);
+        assert_eq!(absent.state, OutputState::Missing);
+        assert!(absent.timing.is_none() && absent.detail.is_none());
+        assert_eq!(doc.encode().unwrap(), before);
+    }
+
+    #[test]
+    fn detail_budget_paginates_ten_thousand_values_and_keeps_empty_branches() {
+        let tree = Ok(Tree {
+            branches: BTreeMap::from([
+                (
+                    vec![1, 4],
+                    (0..10_000).map(|n| Value::Number(f64::from(n))).collect(),
+                ),
+                (vec![9], vec![]),
+            ]),
+        });
+        let mut remaining = DETAIL_CELLS;
+        let first = summarize_port(Some(&tree), None, &mut remaining);
+        assert_eq!(first.headline, "2 枝 · 10000 個");
+        let detail = first.detail.unwrap();
+        assert_eq!(detail.cells, 10_005);
+        assert_eq!(detail.branches[0].0, "{1;4}");
+        let values = &detail.branches[0].1;
+        assert_eq!(detail_range(values.len(), 199), 9950..10_000);
+        assert_eq!(values[9999], "9999");
+        assert_eq!(
+            detail.branches[1],
+            (String::from("{9}"), Vec::<String>::new())
+        );
+        assert!(
+            summarize_port(Some(&tree), None, &mut remaining)
+                .detail
+                .is_some()
+        );
+        assert!(
+            summarize_port(Some(&tree), None, &mut remaining)
+                .detail
+                .is_some()
+        );
+        let omitted = summarize_port(Some(&tree), None, &mut remaining);
+        assert!(omitted.detail.is_none());
+        assert_eq!(omitted.headline, first.headline);
+        assert_eq!(omitted.state, OutputState::Ready);
+        assert_eq!(detail_range(0, usize::MAX), 0..0);
+    }
+
+    #[test]
+    fn repeated_publication_caps_details_and_preserves_other_endpoint_summaries() {
+        let tree = Ok(Tree {
+            branches: BTreeMap::from([(vec![0], vec![Value::Number(7.); 10_000])]),
+        });
+        let endpoints = [1, 2, 3, 4].map(|node| PortRef { node, port: 1 });
+        let mut inspector = Inspector::new(Err("fixture".into()));
+        for endpoint in endpoints {
+            let (tx, result) = mpsc::sync_channel(1);
+            let mut remaining = DETAIL_CELLS;
+            let preview = summarize_port(Some(&tree), None, &mut remaining);
+            inspector.job = Some(Job {
+                requested: vec![endpoint],
+                cancel: Arc::new(AtomicBool::new(false)),
+                result,
+            });
+            tx.send(Ok(BTreeMap::from([(endpoint, preview)]))).unwrap();
+            inspector.poll_job();
+            assert!(detail_cost(&inspector.published) <= DETAIL_CELLS);
+            assert!(inspector.published[&endpoint].detail.is_some());
+        }
+        assert_eq!(inspector.published.len(), 4);
+        assert_eq!(
+            inspector
+                .published
+                .values()
+                .filter(|preview| preview.detail.is_some())
+                .count(),
+            3
+        );
+        for preview in inspector.published.values() {
+            assert_eq!(preview.headline, "1 枝 · 10000 個");
+            assert_eq!(preview.kinds, vec![DataType::Number]);
+        }
+    }
+
+    #[test]
+    fn detail_window_keeps_endpoint_identity_and_does_not_start_a_job() {
+        let mut graph = Graph::default();
+        let node = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+        let doc = PortProject::from_legacy(Project::new("detail", graph)).unwrap();
+        let before = doc.encode().unwrap();
+        let mut view = Inspector::new(Ok(doc));
+        let x = PortRef { node, port: 1 };
+        let z = PortRef { node, port: 3 };
+        let ok = Ok(Tree::single(Value::Number(2.)));
+        let err = Err("fixture Z failure".into());
+        let mut remaining = DETAIL_CELLS;
+        view.published
+            .insert(x, summarize_port(Some(&ok), None, &mut remaining));
+        view.published
+            .insert(z, summarize_port(Some(&err), None, &mut remaining));
+        view.open_detail(z);
+        let ctx = egui::Context::default();
+        let render = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960., 720.),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(render(), |ctx| view.show_detail(ctx));
+        let frame = ctx.run(render(), |ctx| view.show_detail(ctx));
+        let heading = format!("出力 Z [3] · #{node}");
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, &heading).is_some())
+        );
+        assert!(
+            frame
+                .shapes
+                .iter()
+                .any(|s| find(&s.shape, "エラー: fixture Z failure").is_some())
+        );
+        assert_eq!(view.detail_endpoint, Some(z));
+        assert!(view.job.is_none());
+        assert_eq!(view.document.as_ref().unwrap().encode().unwrap(), before);
+    }
+
+    #[test]
+    fn error_missing_empty_and_timing_are_not_conflated() {
+        let mut remaining = DETAIL_CELLS;
+        let error = Err("bad input".to_owned());
+        let timing = NodeTiming {
+            elapsed_ms: 3.25,
+            cached: true,
+        };
+        let failed = summarize_port(Some(&error), Some(timing), &mut remaining);
+        assert_eq!(failed.state, OutputState::Error);
+        assert_eq!(failed.timing, Some(timing));
+        assert!(failed.metadata(DataType::Any).contains("3.250 ms (再利用)"));
+        assert!(failed.detail.is_none());
+        let missing = summarize_port(None, Some(timing), &mut remaining);
+        assert_eq!(missing.state, OutputState::Missing);
+        assert!(missing.timing.is_none());
+        let empty = Ok(Tree {
+            branches: BTreeMap::from([(vec![5], vec![])]),
+        });
+        let invalid_time = NodeTiming {
+            elapsed_ms: f64::NAN,
+            cached: false,
+        };
+        let observed = summarize_port(Some(&empty), Some(invalid_time), &mut remaining);
+        assert_eq!(observed.state, OutputState::Empty);
+        assert!(observed.timing.is_none());
+        assert_eq!(observed.headline, "1 枝 · 0 個");
+        assert_eq!(observed.detail.unwrap().branches.len(), 1);
     }
 
     #[test]

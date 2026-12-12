@@ -1,0 +1,750 @@
+[
+  {
+    "number": 1297,
+    "patches": [
+      {
+        "path": "tests/surface_curvature_analytic_fixture_dec08.rs",
+        "chars": 6185,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 151,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn dot(a: P, b: P) -> f64 {",
+          "+fn value(surface: Surface) -> Value {",
+          "+fn call(k: K, surface: &Value, params: &[f64]) -> Result<Vec<Value>, String> {",
+          "+fn curvatures(surface: &Value, u: f64, v: f64, scale: f64, k: [f64; 2]) {",
+          "+fn line_axes(surface: &Value, u: f64, v: f64, center: P, half: f64) -> [P; 2] {",
+          "+fn umbilic_nodes_return_scalars_but_do_not_invent_principal_lines() {",
+          "+fn cylinder_lines_follow_circumferential_and_axial_directions() {",
+          "+fn off_center_saddle_curvature_and_lines_match_closed_form_in_both_orientations() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1298,
+    "patches": [
+      {
+        "path": "tests/patch_boundary_contract_dec08.rs",
+        "chars": 9044,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 262,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn curve(points: Vec<[f64; 3]>, closed: bool) -> Value {",
+          "+fn segment_gap(p: Vec3, a: Vec3, b: Vec3) -> f64 {",
+          "+fn vec3(p: [f64; 3]) -> Vec3 {",
+          "+fn tilted_boundary_sheet_preserves_area_and_rim_in_both_directions() {",
+          "+fn planar_node_refuses_open_and_nonplanar_boundaries() {",
+          "+fn rim(side: usize, t: f64) -> Vec3 {",
+          "+fn stations(side: usize, ts: &[f64]) -> Result<Vec<Station>, String> {",
+          "+fn spec(points: &[Vec3]) -> FillSpec<'_> {",
+          "+fn sampled_gap(s: &NurbsSurface, target: Vec3) -> f64 {",
+          "+fn general_fill_rereads_boundary_and_interior_samples_from_final_surface() {",
+          "+fn over_budget_constraints_are_refused_before_boundary_sampling() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1299,
+    "patches": [
+      {
+        "path": "src/kernel_bridge.rs",
+        "chars": 4996,
+        "hunks": [
+          {
+            "old_start": 1187,
+            "old_count": 27,
+            "new_start": 1187,
+            "new_count": 106,
+            "context": "pub fn sweep1(profile_curve: &Curve, rail: &Curve, stop: Stop) -> R<BrepValue> {"
+          }
+        ],
+        "symbols": [
+          "+fn sweep2_direction(points: &[P3], endpoint: P3) -> Option<bool> {",
+          "+fn sweep2_orient_to_plane(points: &mut [P3], plane: &Plane) {"
+        ]
+      },
+      {
+        "path": "tests/sweep2_rail_correspondence.rs",
+        "chars": 4939,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 143,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn poly(points: &[[f64; 3]], closed: bool) -> Curve {",
+          "+fn rail_error(body: &BrepValue, start: Vec3, end: Vec3) -> f64 {",
+          "+fn check_trapezoid(body: &BrepValue) {",
+          "+fn open_section_matches_both_rails_in_either_direction() {",
+          "+fn open_section_with_unequal_nonuniform_rail_parameters() {",
+          "+fn open_section_rejects_unmatched_endpoint_or_end_station() {",
+          "+fn legacy_closed_profile_with_reversed_rails_stays_solid() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1300,
+    "patches": [
+      {
+        "path": "tests/loft_section_oracle.rs",
+        "chars": 10466,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 285,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn polyline(points: Vec<[f64; 3]>, closed: bool) -> Curve {",
+          "+fn quadratic_line(z: f64) -> Curve {",
+          "+fn rectangle(z: f64, shift: usize, reverse: bool) -> Curve {",
+          "+fn circle(z: f64, seam: f64, sweep: f64) -> Curve {",
+          "+fn loft_sheet(curves: [Curve; 3]) -> Brep {",
+          "+fn basis(knots: &[f64], count: usize, fraction: f64) -> Vec<f64> {",
+          "+fn sample(surface: &Surface, u: f64, v: f64) -> [f64; 3] {",
+          "+fn xy_error(a: [f64; 3], b: [f64; 3]) -> f64 {",
+          "+fn surfaces(brep: &Brep) -> Vec<&Surface> {",
+          "+fn record(name: &str, section: &[f64; 3], pairing: f64, limit: f64) {",
+          "+fn open_sections_reverse_and_different_nurbs_control_counts() {",
+          "+fn closed_sections_align_seams_and_winding() {",
+          "+fn circular_sections_report_native_curve_fitting_error() {",
+          "+fn solid_loft_of_shifted_rectangles_preserves_prism_volume() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1301,
+    "patches": [
+      {
+        "path": "tests/omega_kernel07_solid_edit.rs",
+        "chars": 9633,
+        "hunks": [
+          {
+            "old_start": 178,
+            "old_count": 3,
+            "new_start": 178,
+            "new_count": 216,
+            "context": "mod delete_face_multi_shell {"
+          }
+        ],
+        "symbols": [
+          "+mod single_open_surface_offset {",
+          "+    fn near(actual: f64, expected: f64, tol: f64) {",
+          "+    fn open_face(body: &Body) {",
+          "+    fn mapped_corners(source: &Body, result: &Body, map: impl Fn(Vec3) -> Vec3) {",
+          "+    fn planar_offset_signed_distance_and_reversed_normal() {",
+          "+    fn cylindrical_offset_radius_sign_and_local_collapse() {",
+          "+    fn saddle() -> Body {",
+          "+    fn fitted_carrier(body: &Body) -> NurbsSurface {",
+          "+    fn saddle_offset_matches_independent_signed_normal_samples() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1302,
+    "patches": [
+      {
+        "path": "src/lib.rs",
+        "chars": 206,
+        "hunks": [
+          {
+            "old_start": 50,
+            "old_count": 6,
+            "new_start": 50,
+            "new_count": 7,
+            "context": "pub mod mesh_geometry_checks;"
+          }
+        ],
+        "symbols": [
+          "+pub mod mesh_topology_view;"
+        ]
+      },
+      {
+        "path": "src/mesh_topology_view.rs",
+        "chars": 6068,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 159,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+pub struct TopologyVertexId(pub usize);",
+          "+pub enum EdgeClass {",
+          "+pub struct MeshTopologyView {",
+          "+fn edge(a: TopologyVertexId, b: TopologyVertexId) -> TopologyEdge {",
+          "+fn face_edges([a, b, c]: [TopologyVertexId; 3]) -> [TopologyEdge; 3] {",
+          "+    pub fn build(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Self, String> {",
+          "+    pub fn points(&self) -> &[[f64; 3]] {",
+          "+    pub fn topology_id(&self, mesh_vertex_index: usize) -> Option<TopologyVertexId> {",
+          "+    pub fn mesh_vertex_indices(&self, id: TopologyVertexId) -> Option<&[usize]> {",
+          "+    pub fn face_vertices(&self, face_index: usize) -> Option<[TopologyVertexId; 3]> {",
+          "+    pub fn vertex_faces(&self, id: TopologyVertexId) -> Option<&[usize]> {",
+          "+    pub fn edges(&self) -> impl Iterator<Item = (TopologyEdge, &[usize])> + '_ {",
+          "+    pub fn edge_faces(&self, a: TopologyVertexId, b: TopologyVertexId) -> Option<&[usize]> {",
+          "+    pub fn edge_class(&self, a: TopologyVertexId, b: TopologyVertexId) -> Option<EdgeClass> {",
+          "+    pub fn face_neighbours("
+        ]
+      },
+      {
+        "path": "tests/mesh_topology_index_contract.rs",
+        "chars": 7150,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 184,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn seam() -> Mesh {",
+          "+fn numbers(ids: &[usize]) -> Vec<Value> {",
+          "+fn raw_query(kind: K, mesh: &Value, a: f64, b: f64) -> Vec<Value> {",
+          "+fn raw_edges(kind: K, mesh: &Value) -> Vec<[[f64; 3]; 2]> {",
+          "+fn split_seam_distinguishes_both_index_spaces_without_editing_mesh() {",
+          "+fn split_seam_has_six_raw_edges_but_five_topology_edges() {",
+          "+fn nonmanifold_edge_returns_sorted_faces_and_excludes_point_only_contact() {",
+          "+fn tetrahedron_has_no_boundary_and_all_other_faces_are_neighbours() {",
+          "+fn invalid_inputs_and_cancellation_do_not_create_repaired_meshes() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1303,
+    "patches": [
+      {
+        "path": "src/mesh_fabrication.rs",
+        "chars": 2036,
+        "hunks": [
+          {
+            "old_start": 401,
+            "old_count": 6,
+            "new_start": 401,
+            "new_count": 10,
+            "context": "pub fn smooth("
+          },
+          {
+            "old_start": 414,
+            "old_count": 10,
+            "new_start": 418,
+            "new_count": 13,
+            "context": "pub fn smooth("
+          },
+          {
+            "old_start": 429,
+            "old_count": 7,
+            "new_start": 436,
+            "new_count": 7,
+            "context": "pub fn smooth("
+          },
+          {
+            "old_start": 1032,
+            "old_count": 7,
+            "new_start": 1039,
+            "new_count": 13,
+            "context": "pub fn run_item("
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/mesh_smoothing_fixtures.rs",
+        "chars": 7792,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 245,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn go() -> bool {",
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn fan() -> Mesh {",
+          "+fn octahedron() -> Mesh {",
+          "+fn same_topology(original: &Mesh, result: &Mesh) {",
+          "+fn fixed_bits(original: &Mesh, result: &Mesh, indices: &[usize]) {",
+          "+fn volume(m: &Mesh) -> f64 {",
+          "+fn open_fan_boundary_and_isolated_vertex_are_bitwise_fixed() {",
+          "+fn closed_octahedron_has_analytic_shrinkage_not_exact_volume_preservation() {",
+          "+fn no_op_settings_preserve_all_bits_and_invalid_settings_fail() {",
+          "+fn node_rejects_non_integer_or_out_of_range_iterations() {",
+          "+fn checkerboard_grid(side: u32) -> Mesh {",
+          "+fn medium_grid_twenty_iterations_match_interior_fourier_mode() {",
+          "+fn benchmark_laplacian_grid() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1304,
+    "patches": [
+      {
+        "path": "tests/trimmed_face_uv_query_dec08.rs",
+        "chars": 12584,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 348,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+enum Location {",
+          "+struct Chart {",
+          "+    fn from_surface(surface: &Surface) -> Self {",
+          "+    fn world(self, uv: Vec2) -> Vec3 {",
+          "+    fn uv(self, world: Vec3) -> Vec2 {",
+          "+struct QueryFixture {",
+          "+    fn from_snapshot(snapshot: &BrepSnapshot) -> Self {",
+          "+    fn locate(&self, uv: Vec2) -> Location {",
+          "+fn authored(reverse: bool, holes_first: bool) -> Brep {",
+          "+fn cases() -> [([f64; 2], Location); 20] {",
+          "+fn authored_uv_regions_ignore_wire_order_and_orientation() {",
+          "+fn authored_uv_boundary_band_precedes_parity_on_both_sides() {",
+          "+fn native_patch_snapshot_preserves_trimmed_regions_without_mesh() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1305,
+    "patches": [
+      {
+        "path": "tests/mesh_plane_section_analytic_fixtures.rs",
+        "chars": 8625,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 251,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {",
+          "+fn slice(mesh: &Mesh, z: f64, normal: [f64; 3]) -> Vec<Arc<Curve>> {",
+          "+fn prism(polygon: &[[f64; 2]], heights: &[f64]) -> Mesh {",
+          "+fn square() -> [[f64; 2]; 4] {",
+          "+fn regular_polygon(count: u32, radius: f64, center_x: f64) -> Vec<[f64; 2]> {",
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn on_edge(p: [f64; 3], a: [f64; 2], b: [f64; 2]) -> bool {",
+          "+fn assert_ring(curve: &Curve, polygon: &[[f64; 2]], z: f64, perimeter: f64, area: f64) {",
+          "+fn assert_segment(curves: &[Arc<Curve>], a: [f64; 3], b: [f64; 3]) {",
+          "+fn transverse_triangle_returns_analytic_endpoints_in_both_directions() {",
+          "+fn shared_plane_edge_with_faces_on_opposite_sides_is_not_duplicated() {",
+          "+fn cube_midsection_is_one_closed_square_under_normal_and_face_reversal() {",
+          "+fn cylinder_mesh_parallel_contours_match_polygon_not_ideal_circle() {",
+          "+fn disconnected_cube_and_cylinder_produce_two_independent_closed_loops() {",
+          "+fn fully_coplanar_triangle_retains_legacy_empty_section_policy() {",
+          "+fn cylinder_slice_through_shared_middle_ring_has_no_duplicates_or_gaps() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1306,
+    "patches": [
+      {
+        "path": ".github/workflows/mesh-decimation-contract.yml",
+        "chars": 2352,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 62,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "docs/development/MESH_DECIMATION_QEM.md",
+        "chars": 5019,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 88,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/gh_params_mesh.rs",
+        "chars": 2408,
+        "hunks": [
+          {
+            "old_start": 13,
+            "old_count": 6,
+            "new_start": 13,
+            "new_count": 8,
+            "context": "use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};"
+          },
+          {
+            "old_start": 425,
+            "old_count": 12,
+            "new_start": 427,
+            "new_count": 14,
+            "context": "pub fn spec(kind: K) -> Option<&'static NodeSpec> {"
+          },
+          {
+            "old_start": 1733,
+            "old_count": 7,
+            "new_start": 1737,
+            "new_count": 26,
+            "context": "pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va"
+          }
+        ],
+        "symbols": [
+          "+mod decimation;"
+        ]
+      },
+      {
+        "path": "src/gh_params_mesh/decimation.rs",
+        "chars": 17491,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 517,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+struct Quadric([f64; 10]);",
+          "+    fn plane(n: Vec3, p: Vec3) -> Self {",
+          "+    fn sum(self, other: Self) -> Self {",
+          "+    fn at(self, p: Vec3) -> f64 {",
+          "+    fn parameter(self, a: Vec3, b: Vec3) -> f64 {",
+          "+struct Candidate {",
+          "+    fn cmp(&self, other: &Self) -> Ordering {",
+          "+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {",
+          "+    fn eq(&self, other: &Self) -> bool {",
+          "+fn normal(points: [Vec3; 3]) -> Option<Vec3> {",
+          "+fn array(p: Vec3) -> [f64; 3] {",
+          "+fn sorted(mut face: [usize; 3]) -> [usize; 3] {",
+          "+struct State {",
+          "+    fn new(mesh: &Mesh, stop: &dyn Fn() -> bool) -> Result<Self, String> {",
+          "+    fn neighbours(&self, v: usize) -> BTreeSet<usize> {",
+          "+    fn offer(&mut self, u: usize, v: usize) {",
+          "+    fn collapse(&mut self, candidate: Candidate) -> bool {",
+          "+    fn simplify(&mut self, target: usize, stop: &dyn Fn() -> bool) -> Result<(), String> {",
+          "+    fn output(self) -> Result<Mesh, String> {",
+          "+struct Surface {"
+        ]
+      },
+      {
+        "path": "tests/mesh_decimation_contract.rs",
+        "chars": 10129,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 300,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn run(mesh: &Mesh, cell: f64, target: f64, tolerance: f64) -> Result<Mesh, String> {",
+          "+fn grid(n: u32, hole: bool) -> Mesh {",
+          "+fn corners(mesh: &Mesh, t: [u32; 3]) -> [Vec3; 3] {",
+          "+fn area(mesh: &Mesh) -> f64 {",
+          "+fn boundary(mesh: &Mesh) -> BTreeSet<Edge> {",
+          "+fn distance(p: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {",
+          "+fn sampled_error(a: &Mesh, b: &Mesh) -> (f64, f64) {",
+          "+fn sphere() -> Mesh {",
+          "+fn same_count_grid_comparison_and_exact_outline() {",
+          "+fn hole_and_closed_sphere_preserve_winding() {",
+          "+fn invalid_and_unreachable_requests_are_not_silent() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1307,
+    "patches": [
+      {
+        "path": "docs/development/MESH_UV_ORACLES_20261208.md",
+        "chars": 6571,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 98,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "tests/fixtures/mesh_uv_projection_oracles.rs",
+        "chars": 9091,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 286,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn mesh(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> Arc<Mesh> {",
+          "+fn near(actual: f64, expected: f64) {",
+          "+fn near_uv(actual: Uv, expected: Uv) {",
+          "+fn twice_area([a, b, c]: [Uv; 3]) -> f64 {",
+          "+fn assert_packed(layout: UvLayout, positive: bool) {",
+          "+fn planar_signed_coordinates_and_reordered_winding() {",
+          "+fn cylinder(split: bool) -> Arc<Mesh> {",
+          "+fn assert_cylinder_corners(layout: &UvLayout) {",
+          "+fn welded_cylinder_one_cut_preserves_original_vertex_correspondence() {",
+          "+fn already_split_cylinder_exports_distinct_vertex_uvs_without_welding() {",
+          "+fn sphere_both_poles_and_equatorial_corner_order() {",
+          "+fn cylinder_rejects_axis_crossing_edge() {",
+          "+fn sphere_rejects_center_crossing_edge() {",
+          "+fn near_antipodal_cylinder_does_not_cross_axis() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1308,
+    "patches": [
+      {
+        "path": "src/implicit.rs",
+        "chars": 3014,
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_count": 5,
+            "new_start": 1,
+            "new_count": 5,
+            "context": ""
+          },
+          {
+            "old_start": 291,
+            "old_count": 6,
+            "new_start": 291,
+            "new_count": 61,
+            "context": "pub fn box_sdf(p: [f64; 3], half: [f64; 3]) -> f64 {"
+          }
+        ],
+        "symbols": [
+          "+pub fn cylinder_sdf(p: [f64; 3], radius: f64, half_height: f64) -> f64 {",
+          "+pub fn torus_sdf(p: [f64; 3], major_radius: f64, minor_radius: f64) -> f64 {",
+          "+pub fn capsule_sdf(p: [f64; 3], radius: f64, half_segment: f64) -> f64 {"
+        ]
+      },
+      {
+        "path": "tests/primitive_sdf_regressions.rs",
+        "chars": 4408,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 139,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn assert_distance(actual: f64, expected: f64) {",
+          "+fn existing_sphere_and_box_sign_and_distance_contracts() {",
+          "+fn capped_cylinder_side_cap_and_rim_have_euclidean_distances() {",
+          "+fn ring_torus_has_a_hole_and_a_circular_tube() {",
+          "+fn capsule_has_a_cylindrical_body_and_hemispherical_ends() {",
+          "+fn primitive_distances_scale_without_squaring_overflow_or_underflow() {",
+          "+fn new_primitives_do_not_mask_invalid_parameters_or_coordinates() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1309,
+    "patches": [
+      {
+        "path": "docs/development/QUAD_REMESH_QUALITY_AUDIT_1054.md",
+        "chars": 8777,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 65,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "scripts/quad_remesh_quality_oracle.mjs",
+        "chars": 12075,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 245,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  },
+  {
+    "number": 1310,
+    "patches": [
+      {
+        "path": "docs/development/POINT_CLOUD_LOCAL_NORMALS.md",
+        "chars": 3522,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 57,
+            "context": ""
+          }
+        ],
+        "symbols": []
+      },
+      {
+        "path": "src/point_cloud.rs",
+        "chars": 1105,
+        "hunks": [
+          {
+            "old_start": 4,
+            "old_count": 6,
+            "new_start": 4,
+            "new_count": 8,
+            "context": "use std::cmp::Ordering;"
+          },
+          {
+            "old_start": 590,
+            "old_count": 8,
+            "new_start": 592,
+            "new_count": 9,
+            "context": "pub fn fit_plane(points: &[Point], stop: &dyn Fn() -> bool) -> Result<PlaneFit,"
+          },
+          {
+            "old_start": 610,
+            "old_count": 7,
+            "new_start": 613,
+            "new_count": 7,
+            "context": "pub fn estimate_normals("
+          }
+        ],
+        "symbols": [
+          "+mod local_normals;"
+        ]
+      },
+      {
+        "path": "src/point_cloud/local_normals.rs",
+        "chars": 5187,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 143,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn dot(a: Point, b: Point) -> f64 {",
+          "+fn sub(a: Point, b: Point) -> Point {",
+          "+fn median(values: &mut [f64]) -> f64 {",
+          "+fn weighted_plane(points: &[Point], weights: &[f64]) -> Option<(Point, Point)> {",
+          "+pub(super) fn estimate(local: &[Point], stop: &dyn Fn() -> bool) -> Result<Point, String> {"
+        ]
+      },
+      {
+        "path": "tests/point_cloud_normal_regressions.rs",
+        "chars": 6059,
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_count": 0,
+            "new_start": 1,
+            "new_count": 174,
+            "context": ""
+          }
+        ],
+        "symbols": [
+          "+fn unit(p: Point) -> Point {",
+          "+fn angle(a: Point, b: Point) -> f64 {",
+          "+fn grid(curved: bool, nonuniform: bool, outliers: bool) -> (Vec<Point>, Vec<Point>) {",
+          "+fn sphere(n: usize) -> Vec<Point> {",
+          "+fn baseline(points: &[Point], k: usize) -> Vec<Point> {",
+          "+fn errors(normals: &[Point], truth: &[Point]) -> (f64, f64) {",
+          "+fn compare(label: &str, points: &[Point], truth: &[Point]) -> ((f64, f64), (f64, f64)) {",
+          "+fn analytic_plane_and_density() {",
+          "+fn analytic_sphere_and_plane_contamination() {",
+          "+fn scale_translation_small_support_and_degeneracy() {"
+        ]
+      }
+    ],
+    "note": "PR file patch retrieved separately from metadata; verify head stability before using it."
+  }
+]

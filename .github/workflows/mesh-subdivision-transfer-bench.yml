@@ -1,0 +1,89 @@
+name: Mesh subdivision transfer benchmark
+on:
+  push:
+    branches: [develop/mesh-subdivision-transfer-20261208]
+permissions:
+  contents: read
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b6e148016e1a7a6c5827b76f21647addb8bc2685
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Linux desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libx11-dev libxi-dev libxrandr-dev libxcursor-dev libgl1-mesa-dev
+      - name: Verify exact revisions and use identical fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C baseline rev-parse HEAD)" = "b6e148016e1a7a6c5827b76f21647addb8bc2685"
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          rustc --version --verbose
+          cargo --version
+          cp candidate/examples/mesh_subdivision_transfer_bench.rs baseline/examples/
+          cmp baseline/examples/mesh_subdivision_transfer_bench.rs candidate/examples/mesh_subdivision_transfer_bench.rs
+      - name: Measure starting main
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd baseline
+          cargo run --release --locked --example mesh_subdivision_transfer_bench > ../baseline.csv
+          cat ../baseline.csv
+      - name: Measure exact head and run regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd candidate
+          cargo run --release --locked --example mesh_subdivision_transfer_bench > ../candidate.csv
+          cat ../candidate.csv
+          cargo test --release --locked --test mesh_subdivision_transfer
+      - name: Compare geometry signatures and report changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import csv
+          with open("baseline.csv", newline="") as f:
+              base = list(csv.DictReader(f))
+          with open("candidate.csv", newline="") as f:
+              head = list(csv.DictReader(f))
+          assert len(base) == len(head) == 5
+          for b, h in zip(base, head):
+              for k in ("n", "levels", "fanout", "vertices", "triangles", "digest"):
+                  assert b[k] == h[k], (k, b, h)
+              print(f"n={b['n']} levels={b['levels']} fanout={b['fanout']} digest={b['digest']}")
+              for k in ("p50_ms", "p95_ms", "peak_delta_bytes"):
+                  print(f"  {k}: {b[k]} -> {h[k]} (delta {float(h[k])-float(b[k]):.6f})")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && hashFiles('baseline.csv', 'candidate.csv') != ''
+        with:
+          name: mesh-transfer-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            baseline.csv
+            candidate.csv
+          retention-days: 14
