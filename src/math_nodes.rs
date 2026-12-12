@@ -4,6 +4,7 @@ pub(crate) mod batch;
 
 use crate::engine::{cancelled, num};
 use crate::model::{DataType, MAX_ITEMS, NodeKind, NodeSpec, Value, g, i, n};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::f64::consts::{E, PI, TAU};
 
@@ -50,6 +51,31 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 description: "正の無限大方向の整数。",
                 keywords: "ceil ceiling",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        Truncate => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "ゼロ方向へ切り詰め",
+                category: "数値",
+                description: "小数部分を除去し、ゼロ方向へ切り詰める。",
+                keywords: "truncate trunc fix integer part",
+                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        RoundToMultiple => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "指定刻みへ丸め",
+                category: "数値",
+                description: "正の有限な刻みの最も近い倍数へ丸める。中間値はゼロから遠い側。刻みが表現精度より細かい場合は入力値を保持。",
+                keywords: "round multiple quantize quantum snap",
+                inputs: &[
+                    n("x", "値", 0.0, -1e12, 1e12, 0.01),
+                    n("step", "刻み", 1.0, 0.0, 1e12, 0.01),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1955,6 +1981,118 @@ pub fn run_list(
     }
 }
 
+/// Exact dyadic representation of a positive finite binary64 value:
+/// significand * 2^exponent. Subnormals use the same -1074 quantum.
+fn positive_dyadic(value: f64) -> (u64, i32) {
+    let bits = value.to_bits();
+    let exponent_bits = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    if exponent_bits == 0 {
+        (fraction, -1074)
+    } else {
+        ((1_u64 << 52) | fraction, exponent_bits - 1075)
+    }
+}
+
+/// Compare two nonnegative dyadic rationals without first rounding either one.
+/// When their top bit positions agree, the alignment shift is bounded by the
+/// difference in significand widths (at most 127), so u128 is sufficient.
+fn compare_dyadic(left: u128, left_exponent: i32, right: u128, right_exponent: i32) -> Ordering {
+    if left == 0 {
+        return if right == 0 {
+            Ordering::Equal
+        } else {
+            Ordering::Less
+        };
+    }
+    if right == 0 {
+        return Ordering::Greater;
+    }
+    let left_top = (128 - left.leading_zeros()) as i32 + left_exponent;
+    let right_top = (128 - right.leading_zeros()) as i32 + right_exponent;
+    match left_top.cmp(&right_top) {
+        Ordering::Equal if left_exponent > right_exponent => {
+            let shift = (left_exponent - right_exponent) as u32;
+            debug_assert!(shift < 128);
+            (left << shift).cmp(&right)
+        }
+        Ordering::Equal if right_exponent > left_exponent => {
+            let shift = (right_exponent - left_exponent) as u32;
+            debug_assert!(shift < 128);
+            left.cmp(&(right << shift))
+        }
+        Ordering::Equal => left.cmp(&right),
+        order => order,
+    }
+}
+
+/// Round x to the nearest integer multiple of a positive step. The quotient is
+/// only used to seed a candidate integer; exact dyadic comparisons correct its
+/// floor and decide the midpoint, so division rounding cannot move a tie.
+/// Indices above 2^53 are already finer than binary64 can distinguish at x:
+/// the nearest multiple rounds back to x. No epsilon is added to decimal inputs.
+fn round_to_multiple(x: f64, step: f64) -> Result<f64, String> {
+    if !x.is_finite() || !step.is_finite() || step <= 0.0 {
+        return Err("値は有限で、刻みは正の有限値である必要があります。".into());
+    }
+    if x == 0.0 {
+        return Ok(x);
+    }
+
+    let magnitude = x.abs();
+    let quotient = magnitude / step;
+    if !quotient.is_finite() || quotient >= 9_007_199_254_740_992.0 {
+        return Ok(x);
+    }
+
+    let (x_significand, x_exponent) = positive_dyadic(magnitude);
+    let (step_significand, step_exponent) = positive_dyadic(step);
+    let mut lower = quotient.floor() as u64;
+
+    // Correct a possible one-integer error from the rounded division.
+    let lower_product = (lower as u128) * (step_significand as u128);
+    if compare_dyadic(
+        x_significand as u128,
+        x_exponent,
+        lower_product,
+        step_exponent,
+    ) == Ordering::Less
+    {
+        lower = lower
+            .checked_sub(1)
+            .ok_or_else(|| "刻みへの丸めで整数境界を解決できません。".to_owned())?;
+    } else {
+        let upper = lower + 1;
+        let upper_product = (upper as u128) * (step_significand as u128);
+        if compare_dyadic(
+            x_significand as u128,
+            x_exponent,
+            upper_product,
+            step_exponent,
+        ) != Ordering::Less
+        {
+            lower = upper;
+        }
+    }
+
+    // Compare 2*x with (2*lower+1)*step. Equality is an exact midpoint;
+    // selecting the upper magnitude implements ties away from zero.
+    let twice_x = 2 * (x_significand as u128);
+    let midpoint_product = (2 * (lower as u128) + 1) * (step_significand as u128);
+    let rounded_index =
+        if compare_dyadic(twice_x, x_exponent, midpoint_product, step_exponent) == Ordering::Less {
+            lower
+        } else {
+            lower + 1
+        };
+
+    let rounded = (rounded_index as f64) * step;
+    if !rounded.is_finite() {
+        return Err("指定刻みへの丸め結果が有限範囲を超えています。".into());
+    }
+    Ok(rounded.copysign(x))
+}
+
 pub fn run_item(
     kind: NodeKind,
     a: &[&Value],
@@ -1971,6 +2109,8 @@ pub fn run_item(
         Round => x()?.round(),
         Floor => x()?.floor(),
         Ceiling => x()?.ceil(),
+        Truncate => x()?.trunc(),
+        RoundToMultiple => round_to_multiple(x()?, y()?)?,
         Exponential => x()?.exp(),
         Sinh => x()?.sinh(),
         Cosh => x()?.cosh(),

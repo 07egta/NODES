@@ -1055,6 +1055,9 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Scalar numeric rounding, appended to preserve existing serialized identities.
+    Truncate,
+    RoundToMultiple,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1944,6 +1947,8 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::Truncate,
+            Self::RoundToMultiple,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
