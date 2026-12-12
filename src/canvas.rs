@@ -1097,11 +1097,11 @@ impl GraphCanvas {
             let preset = ui_polish::nav_preset();
             let (scroll, command, pinch) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers.command, i.zoom_delta()));
-            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan {
-                if scroll.length() > 0.1 {
-                    p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
-                    p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
-                }
+            if ui_polish::scroll_action(preset, command) == ui_polish::NavAction::Pan
+                && scroll.length() > 0.1
+            {
+                p.pan[0] = (p.pan[0] + scroll.x).clamp(-1.0e7, 1.0e7);
+                p.pan[1] = (p.pan[1] + scroll.y).clamp(-1.0e7, 1.0e7);
             }
             zoom_pointer(p, rect, pointer, preset, scroll.y, pinch);
         }
