@@ -248,3 +248,33 @@ fn both_graph_nodes_roundtrip_and_recompute_independently() {
         }
     }
 }
+
+#[test]
+fn affine_plane_gains_a_smooth_interior_while_the_boundary_is_pinned() {
+    use nodes::surface_kernel::{PlaneSurface, Surface};
+    let s = Surface::from_plane(
+        PlaneSurface::new([1., -3., 2.], [20., 4., -7.], [0., 26., 8.]).unwrap(),
+    );
+    let m = motion(60., 3);
+    let out = s.soft_move(0.46, 0.51, m, &|| false).unwrap();
+    assert_eq!(out.control_net().unwrap().dimensions, [8, 8]);
+    displacement(
+        s.evaluate(0.46, 0.51).unwrap().point,
+        out.evaluate(0.46, 0.51).unwrap().point,
+        m.delta,
+    );
+    for (u, v) in [(0., 0.33), (1., 0.77), (0.8, 1.), (0.13, 0.)] {
+        let a = s.derivatives2(u, v, &|| false).unwrap();
+        let b = out.derivatives2(u, v, &|| false).unwrap();
+        for (x, y) in [
+            (a.first.point, b.first.point),
+            (a.first.du, b.first.du),
+            (a.first.dv, b.first.dv),
+            (a.duu, b.duu),
+            (a.duv, b.duv),
+            (a.dvv, b.dvv),
+        ] {
+            displacement(x, y, [0.; 3]);
+        }
+    }
+}

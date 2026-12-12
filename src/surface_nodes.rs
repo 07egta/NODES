@@ -83,7 +83,7 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::SurfaceSoftMove => spec!(
             "曲面のソフト移動",
-            "正規化 UV の点を指定量だけ移動。制御格子に沿って減衰します。固定層は 0 で自由、1 で外周、2 で接平面、3 で曲率まで保持。閉じた U 継ぎ目は保護します。",
+            "NURBS または平面上の正規化 UV の点を指定量だけ移動。平面は8×8の制御格子に変換。格子に沿って減衰します。固定層は 0 で自由、1 で外周、2 で接平面、3 で曲率まで保持。閉じた U 継ぎ目は保護します。",
             "soft move edit surface falloff nurbs ソフト変形 制御点 固定",
             Surface,
             [

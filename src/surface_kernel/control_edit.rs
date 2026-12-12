@@ -246,6 +246,44 @@ impl Surface {
     }
 
     pub fn soft_move(&self, u: f64, v: f64, motion: SoftMove, stop: &dyn Fn() -> bool) -> R<Self> {
+        check_cancel(stop)?;
+        if let Geometry::Plane(plane) = &self.0 {
+            // Linear precision: Greville coordinates reproduce the affine UV
+            // map of the original plane exactly in real arithmetic. Quartic
+            // splines with dyadic knots give dyadic abscissae and leave two
+            // interior rows even with all three boundary layers fixed.
+            let knots = vec![0., 0., 0., 0., 0., 0.25, 0.5, 0.75, 1., 1., 1., 1., 1.];
+            let axis = (0..8)
+                .map(|i| knots[i + 1..=i + 4].iter().sum::<f64>() * 0.25)
+                .collect::<Vec<_>>();
+            let mut points = Vec::with_capacity(64);
+            for &x in &axis {
+                for &y in &axis {
+                    points.push(plane.evaluate(x, y)?.point);
+                }
+            }
+            let spline = NurbsSurface::new(8, 8, 4, 4, knots.clone(), knots, points, vec![1.; 64])?;
+            let edited = spline.soft_move(u, v, motion, stop)?;
+            if motion.delta == [0.; 3] {
+                return Ok(self.clone());
+            }
+            let before = plane.evaluate(u, v)?.point;
+            let after = edited.evaluate(u, v)?.point;
+            let target = translated(before, motion.delta)?;
+            for axis in 0..3 {
+                let scale = plane.origin[axis]
+                    .abs()
+                    .max(plane.u[axis].abs())
+                    .max(plane.v[axis].abs())
+                    .max(target[axis].abs());
+                if (after[axis] - target[axis]).abs()
+                    > 128. * f64::EPSILON * scale + 1e-9 * motion.delta[axis].abs()
+                {
+                    return fail("平面の変形を指定精度で表現できません。");
+                }
+            }
+            return Ok(Self::nurbs(edited));
+        }
         Ok(Self::nurbs(
             self.editable_nurbs()?.soft_move(u, v, motion, stop)?,
         ))
