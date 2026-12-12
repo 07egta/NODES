@@ -7269,6 +7269,10 @@ mod inspector_name_tests {
 }
 
 #[cfg(test)]
+#[path = "graph_find_tests.rs"]
+mod graph_find_tests;
+
+#[cfg(test)]
 #[path = "live_preview_tests.rs"]
 mod live_preview_tests;
 
