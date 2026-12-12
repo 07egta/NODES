@@ -1,5 +1,4 @@
 //! Dual-era local stdio MCP endpoint for an isolated CAD workspace.
-//! Local MCP 2026-07-28 transaction endpoint for an isolated CAD workspace.
 //! The operator, not the model, selects the project and launch permissions.
 use nodes::engine::Evaluation;
 use nodes::graph_api;
@@ -780,7 +779,6 @@ fn available(name: &str, permissions: Permissions) -> bool {
     match name {
         "agent_catalog" | "agent_status" | "agent_graph" | "agent_node" | "agent_evaluate"
         | "agent_errors" | "agent_geometry" | "nodes_preview" => true,
-        | "agent_errors" | "agent_geometry" => true,
         "agent_edit" => permissions.edit,
         "agent_export_3mf" => permissions.export,
         _ => false,
@@ -821,7 +819,6 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
         return json!({"jsonrpc":"2.0","id":id,"error":{
             "code":-32022,"message":"Unsupported protocol version",
             "data":{"supported":SUPPORTED,"requested":version}
-            "data":{"supported":[VERSION],"requested":version}
         }});
     }
     if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
@@ -832,7 +829,6 @@ fn dispatch(workspace: &mut Workspace, message: &Value, budget: &Budget) -> Valu
             id,
             json!({
                 "supportedVersions":SUPPORTED,"capabilities":{"tools":{}},
-                "supportedVersions":[VERSION],"capabilities":{"tools":{}},
                 "instructions":"Call agent_status for an explicit workspace handle. Edits are process-local and never save the source."
             }),
         ),
@@ -999,18 +995,6 @@ fn write_response(response: &Value) -> io::Result<()> {
         let id = if valid_id(&id) { id } else { Value::Null };
         bytes = serde_json::to_vec(&rpc_error(id, 1003, "response exceeds size limit"))
             .map_err(io::Error::other)?;
-struct Job {
-    message: Value,
-    budget: Budget,
-}
-
-fn write_response(response: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec(response).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RESPONSE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "response too large",
-        ));
     }
     let mut out = io::stdout().lock();
     out.write_all(&bytes)?;
@@ -1033,10 +1017,6 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "oversized or unterminated request",
-        if count > MAX_LINE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "request too large",
             ));
         }
         let message: Value = match serde_json::from_slice(&line) {
@@ -1064,13 +1044,6 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 && message.get("params").is_none_or(Value::is_object)
             {
                 session = Session::LegacyReady;
-                // A transaction that already crossed its commit point is complete.
-                let _ = current.cancelled.compare_exchange(
-                    RUNNING,
-                    CANCELLED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                );
             }
             // Notifications never receive a response.
             continue;
@@ -1143,7 +1116,6 @@ fn read_requests(active: &Mutex<Option<Active>>, sender: mpsc::SyncSender<Job>) 
                 budget,
                 legacy,
             })
-            .send(Job { message, budget })
             .map_err(|_| io::Error::other("workspace stopped"))?;
     }
 }
@@ -1169,9 +1141,6 @@ fn serve(mut workspace: Workspace) -> io::Result<()> {
         } else {
             dispatch(&mut workspace, &job.message, &job.budget)
         };
-    let reader = std::thread::spawn(move || read_requests(&reader_active, sender));
-    for job in receiver {
-        let response = dispatch(&mut workspace, &job.message, &job.budget);
         // Finish the reply and release the active slot under the same lock so
         // sequential clients do not observe a false busy result.
         let mut slot = active
@@ -1345,7 +1314,6 @@ mod tests {
         assert_eq!(response["result"]["supportedVersions"][0], VERSION);
         let response = dispatch(&mut ws, &rpc("tools/list", json!({})), &budget);
         assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 8);
-        assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 7);
         let forbidden = rpc(
             "tools/call",
             json!({"name":"agent_edit","arguments":edit(0,box_edit())}),

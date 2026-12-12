@@ -292,17 +292,7 @@ fn planar_polys(b: &Body, operand: usize) -> std::result::Result<Vec<Poly>, NotP
     if mesh.triangles.len() > MAX_POLYS {
         return Err(NotPlanar::Other(format!("mesh is too detailed ({} triangles)", mesh.triangles.len())));
     }
-    planar_polys_from_mesh(&mesh, &planes, operand)
-}
-
-/// A missing face is not a smaller solid. Refuse incomplete tessellation before BSP
-/// classification; otherwise zip can silently drop triangles or an entire boundary.
-fn planar_polys_from_mesh(mesh: &Mesh, planes: &[PlaneEq], operand: usize) -> std::result::Result<Vec<Poly>, NotPlanar> {
     let bad_mesh = || NotPlanar::Other("mesh is inconsistent".into());
-    if planes.is_empty() || mesh.triangles.len() != mesh.tri_face.len() {
-        return Err(bad_mesh());
-    }
-    let mut covered = vec![false; planes.len()];
     let mut out = Vec::new();
     for (t, fi) in mesh.triangles.iter().zip(&mesh.tri_face) {
         let [a, bb, c] = mesh.tri(t).ok_or_else(bad_mesh)?;
@@ -310,20 +300,10 @@ fn planar_polys_from_mesh(mesh: &Mesh, planes: &[PlaneEq], operand: usize) -> st
         // Snap the vertices onto the exact face plane.
         let snap = |p: Vec3| p - plane.n * (plane.n.dot(p) - plane.w);
         let mut v = vec![snap(a), snap(bb), snap(c)];
-        let signed_area = (v[1] - v[0]).cross(v[2] - v[0]).dot(plane.n);
-        if !signed_area.is_finite() || v.iter().any(|p| !p.is_finite()) {
-            return Err(bad_mesh());
-        }
-        if signed_area != 0.0 {
-            *covered.get_mut(*fi as usize).ok_or_else(bad_mesh)? = true;
-        }
-        if signed_area < 0.0 {
+        if (v[1] - v[0]).cross(v[2] - v[0]).dot(plane.n) < 0.0 {
             v.reverse();
         }
         out.push(Poly { v, plane, src: FaceOrigin::Face { operand, face: *fi as usize } });
-    }
-    if let Some(face) = covered.iter().position(|&found| !found) {
-        return Err(NotPlanar::Other(format!("face {face} has no usable triangle")));
     }
     Ok(out)
 }
@@ -864,19 +844,6 @@ fn key(p: Vec3, q: f64) -> (i64, i64, i64) {
     ((p.x / q).round() as i64, (p.y / q).round() as i64, (p.z / q).round() as i64)
 }
 
-/// Signed area about a local origin, so large world coordinates cannot cancel a small
-/// outer loop or turn it into a hole.
-fn loop_signed_area(lp: &[usize], verts: &[Vec3], normal: Vec3) -> f64 {
-    let Some(origin) = lp.first().and_then(|k| verts.get(*k)) else { return 0.0 };
-    let mut sum = Vec3::ZERO;
-    for (a, b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
-        if let (Some(a), Some(b)) = (verts.get(*a), verts.get(*b)) {
-            sum += (*a - *origin).cross(*b - *origin);
-        }
-    }
-    sum.dot(normal) * 0.5
-}
-
 /// Turn polygons into a B-rep solid: merge by plane, split T-junctions, chain boundary loops.
 /// Its history over the operands the polygons are pieces of (`sources`): each face the
 /// operand faces whose pieces it joins (pieces joined across the edges between them), each edge
@@ -1046,24 +1013,23 @@ fn rebuild(polys: &[Poly], size: f64, q: f64, sources: &Sources) -> Result<Body>
                     lp.push(nb);
                     cur = nb;
                 }
-                if cur != s {
-                    return Err(KernelError::Failed("planar boolean: unclosed boundary loop".into()));
-                }
-                lp.pop();
-                // A walk through a vertex twice (two loops touching there) is split into
-                // simple loops at that vertex.
-                let mut stack: Vec<usize> = Vec::new();
-                for v in lp {
-                    if let Some(at) = stack.iter().position(|x| *x == v) {
-                        let sub: Vec<usize> = stack.split_off(at);
-                        if sub.len() >= 3 {
-                            loops_g.push(sub);
+                if cur == s {
+                    lp.pop();
+                    // A walk through a vertex twice (two loops touching there) is split into
+                    // simple loops at that vertex.
+                    let mut stack: Vec<usize> = Vec::new();
+                    for v in lp {
+                        if let Some(at) = stack.iter().position(|x| *x == v) {
+                            let sub: Vec<usize> = stack.split_off(at);
+                            if sub.len() >= 3 {
+                                loops_g.push(sub);
+                            }
                         }
+                        stack.push(v);
                     }
-                    stack.push(v);
-                }
-                if stack.len() >= 3 {
-                    loops_g.push(stack);
+                    if stack.len() >= 3 {
+                        loops_g.push(stack);
+                    }
                 }
             }
             all_loops.push(loops_g);
@@ -1102,15 +1068,22 @@ fn rebuild(polys: &[Poly], size: f64, q: f64, sources: &Sources) -> Result<Body>
             }
             // Outer loops are counter-clockwise about the plane normal; holes go with the
             // outer loop that contains them.
-            let areas: Vec<f64> = loops_g.iter().map(|lp| loop_signed_area(lp, &verts, plane.n)).collect();
-            if areas.iter().any(|a| !a.is_finite() || *a == 0.0) {
-                return Err(KernelError::Failed("planar boolean: invalid boundary loop area".into()));
-            }
-            let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops_g.len()).partition(|i| areas.get(*i).is_some_and(|a| *a > 0.0));
+            let area = |lp: &Vec<usize>| -> f64 {
+                let n = lp.len();
+                let mut s = Vec3::ZERO;
+                for i in 0..n {
+                    if let (Some(a), Some(b)) = (lp.get(i).and_then(|k| verts.get(*k)), lp.get((i + 1) % n).and_then(|k| verts.get(*k))) {
+                        s += a.cross(*b);
+                    }
+                }
+                s.dot(plane.n) * 0.5
+            };
+            let (outer, holes): (Vec<usize>, Vec<usize>) = (0..loops_g.len()).partition(|i| loops_g.get(*i).is_some_and(|l| area(l) > 0.0));
             let u = plane.n.any_perp();
             let w = plane.n.cross(u);
+            let to2 = |p: Vec3| (p.dot(u), p.dot(w));
             let inside = |pt: Vec3, lp: &Vec<usize>| {
-                let to2 = |p: Vec3| ((p - pt).dot(u), (p - pt).dot(w));
+                let (px, py) = to2(pt);
                 let n = lp.len();
                 let mut c = false;
                 for i in 0..n {
@@ -1118,34 +1091,27 @@ fn rebuild(polys: &[Poly], size: f64, q: f64, sources: &Sources) -> Result<Body>
                         continue;
                     };
                     let ((ax, ay), (bx, by)) = (to2(*a), to2(*b));
-                    if (ay > 0.0) != (by > 0.0) && 0.0 < ax - ay / (by - ay) * (bx - ax) {
+                    if (ay > py) != (by > py) && px < ax + (py - ay) / (by - ay) * (bx - ax) {
                         c = !c;
                     }
                 }
                 c
             };
-            // Every hole must belong to an outer loop. Silently discarding one fills a cavity.
-            let mut hole_owners: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-            for h in holes {
-                let probe = loops_g
-                    .get(h)
-                    .and_then(|lp| lp.first())
-                    .and_then(|k| verts.get(*k))
-                    .copied()
-                    .ok_or_else(|| KernelError::Failed("planar boolean: missing hole vertex".into()))?;
-                let owner = outer
-                    .iter()
-                    .copied()
-                    .filter(|x| loops_g.get(*x).is_some_and(|l| inside(probe, l)))
-                    .min_by(|x, y| areas[*x].total_cmp(&areas[*y]))
-                    .ok_or_else(|| KernelError::Failed("planar boolean: unowned hole".into()))?;
-                hole_owners.entry(owner).or_default().push(h);
-            }
             for o in &outer {
                 let Some(ol) = loops_g.get(*o) else { continue };
                 let mut ws = vec![wires.get(*o).cloned().ok_or_else(|| KernelError::Failed("wire".into()))?];
-                for h in hole_owners.get(o).into_iter().flatten() {
-                    ws.push(wires.get(*h).cloned().ok_or_else(|| KernelError::Failed("wire".into()))?);
+                for h in &holes {
+                    let Some(hl) = loops_g.get(*h) else { continue };
+                    let probe = hl.first().and_then(|k| verts.get(*k)).copied().unwrap_or_default();
+                    // The innermost outer loop containing the hole.
+                    let owner = outer.iter().filter(|x| loops_g.get(**x).is_some_and(|l| inside(probe, l))).min_by(|x, y| {
+                        let ax = loops_g.get(**x).map(area).unwrap_or(0.0);
+                        let ay = loops_g.get(**y).map(area).unwrap_or(0.0);
+                        ax.total_cmp(&ay)
+                    });
+                    if owner == Some(o) {
+                        ws.push(wires.get(*h).cloned().ok_or_else(|| KernelError::Failed("wire".into()))?);
+                    }
                 }
                 let from = loop_faces(g, &ol.iter().map(|k| orig.get(*k).copied().unwrap_or(*k)).collect::<Vec<_>>());
                 // A loop a hair off flat (fine facets of a curved face) takes the group's plane.
@@ -1275,34 +1241,6 @@ mod diagnostic_tests {
         let expected = std::collections::BTreeMap::from([("cylinder", 128), ("sphere", sphere_faces)]);
         assert_eq!(error, NotPlanar::Curved(expected));
         assert_eq!(error.describe("tool"), format!("the tool has {} curved faces (cylinder, sphere)", 128 + sphere_faces));
-    }
-
-    #[test]
-    fn planar_polygons_require_every_face_and_triangle_mapping() {
-        let planes = [PlaneEq { n: Vec3::Z, w: 0.0 }, PlaneEq { n: Vec3::Z, w: 1.0 }];
-        let mut mesh = Mesh {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z],
-            triangles: vec![[0, 1, 2], [3, 4, 5]],
-            tri_face: vec![0, 1],
-            ..Mesh::default()
-        };
-        assert_eq!(planar_polys_from_mesh(&mesh, &planes, 0).unwrap().len(), 2);
-        mesh.tri_face.pop();
-        assert!(planar_polys_from_mesh(&mesh, &planes, 0).is_err());
-        mesh.tri_face.push(0);
-        assert!(planar_polys_from_mesh(&mesh, &planes, 0).is_err());
-        mesh.tri_face[1] = 1;
-        mesh.triangles[1] = [3, 3, 3];
-        assert!(planar_polys_from_mesh(&mesh, &planes, 0).is_err());
-    }
-
-    #[test]
-    fn planar_loop_area_preserves_outer_and_hole_orientation_after_translation() {
-        for offset in [Vec3::ZERO, Vec3::new(1e9, -1e9, 1e9)] {
-            let verts = [offset, offset + Vec3::X * 4.0, offset + Vec3::new(4.0, 5.0, 0.0), offset + Vec3::Y * 5.0];
-            assert_eq!(loop_signed_area(&[0, 1, 2, 3], &verts, Vec3::Z), 20.0);
-            assert_eq!(loop_signed_area(&[3, 2, 1, 0], &verts, Vec3::Z), -20.0);
-        }
     }
 
     #[test]

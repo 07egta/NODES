@@ -1,7 +1,6 @@
 //! Explicit migrations for independently published development graph schemas.
 //! A conflicting connection is rejected, never silently replaced.
-use crate::model::{Graph, NodeId, NodeKind};
-use std::collections::BTreeMap;
+use crate::model::Graph;
 
 pub fn normalize_legacy_inputs(graph: &mut Graph) -> Result<(), String> {
     normalize(graph, 0)
@@ -22,9 +21,27 @@ fn normalize(graph: &mut Graph, depth: usize) -> Result<(), String> {
             crate::data_tree::MatchMode::from_number(value)?;
             node.params.remove(crate::data_tree::MATCH_PARAM);
         }
-        normalize_links(node.kind, node.id, &mut node.inputs, "旧入力")?;
-        if let Some(baked) = &mut node.baked {
-            normalize_links(node.kind, node.id, &mut baked.inputs, "固定された旧入力")?;
+        let aliases: Vec<_> = node
+            .inputs
+            .keys()
+            .filter(|key| node.kind.canonical_input_key(key) != key.as_str())
+            .cloned()
+            .collect();
+        for alias in aliases {
+            let canonical = node.kind.canonical_input_key(&alias).to_owned();
+            let source = node.inputs[&alias];
+            if node
+                .inputs
+                .get(&canonical)
+                .is_some_and(|&existing| existing != source)
+            {
+                return Err(format!(
+                    "ノード {} の旧入力「{}」と入力「{}」の接続が競合しています。元のファイルは変更していません。",
+                    node.id, alias, canonical
+                ));
+            }
+            node.inputs.remove(&alias);
+            node.inputs.insert(canonical, source);
         }
         let transform_aliases: Vec<_> = node
             .params
@@ -62,44 +79,7 @@ fn normalize(graph: &mut Graph, depth: usize) -> Result<(), String> {
             if let Some(node) = definition.graph.node(port.node) {
                 port.key = node.kind.canonical_input_key(&port.key).to_owned();
             }
-            for target in &mut port.additional_targets {
-                if let Some(node) = definition.graph.node(target.node) {
-                    target.key = node.kind.canonical_input_key(&target.key).to_owned();
-                }
-            }
         }
-    }
-    Ok(())
-}
-
-/// The same alias may occur in both live and frozen restoration maps. A
-/// duplicate referring to the same source is harmless; conflicting sources
-/// must never be selected by map ordering.
-fn normalize_links(
-    kind: NodeKind,
-    id: NodeId,
-    links: &mut BTreeMap<String, NodeId>,
-    label: &str,
-) -> Result<(), String> {
-    let aliases: Vec<_> = links
-        .keys()
-        .filter(|key| kind.canonical_input_key(key) != key.as_str())
-        .cloned()
-        .collect();
-    for alias in aliases {
-        let canonical = kind.canonical_input_key(&alias).to_owned();
-        let source = links[&alias];
-        if links
-            .get(&canonical)
-            .is_some_and(|&existing| existing != source)
-        {
-            return Err(format!(
-                "ノード {} の{}「{}」と入力「{}」の接続が競合しています。元のファイルは変更していません。",
-                id, label, alias, canonical
-            ));
-        }
-        links.remove(&alias);
-        links.insert(canonical, source);
     }
     Ok(())
 }

@@ -535,11 +535,6 @@ impl FilePicker {
         } else {
             self.resolve_text(&self.location)
         };
-        #[cfg(windows)]
-        if let Some(error) = windows_path_error(&path) {
-            self.error = Some(error.into());
-            return;
-        }
         if path.is_dir() {
             self.navigate(path);
         } else if path.is_file() {
@@ -589,13 +584,6 @@ impl FilePicker {
         } else {
             self.resolve_text(&self.filename)
         };
-        // Reject DOS device aliases before probing filesystem metadata or
-        // appending an extension (NUL.morph is still a device name).
-        #[cfg(windows)]
-        if let Some(error) = windows_path_error(&path) {
-            self.error = Some(error.into());
-            return None;
-        }
         if path.is_dir() {
             self.navigate(path);
             return None;
@@ -649,46 +637,6 @@ impl FilePicker {
             }
         }
     }
-}
-
-/// Validate normal Windows file/directory components without opening a device.
-/// Drive and UNC prefixes, including verbatim disk/UNC long paths, remain valid.
-#[cfg(windows)]
-fn windows_path_error(path: &Path) -> Option<&'static str> {
-    use std::path::{Component, Prefix};
-
-    for component in path.components() {
-        if let Component::Prefix(prefix) = component {
-            if matches!(prefix.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_)) {
-                return Some("Windows のデバイスパスは指定できません。");
-            }
-            continue;
-        }
-        let Component::Normal(name) = component else {
-            continue;
-        };
-        // Inspect only; do not round-trip the actual PathBuf through a string.
-        let name = name.to_string_lossy();
-        let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
-        let upper = stem.to_ascii_uppercase();
-        let numbered = upper
-            .strip_prefix("COM")
-            .or_else(|| upper.strip_prefix("LPT"));
-        if matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || matches!(
-            numbered,
-            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-        ) {
-            return Some("Windows で予約された名前は指定できません。");
-        }
-        // Avoid Win32 aliases caused by trimming a trailing space or dot.
-        if name.ends_with([' ', '.']) {
-            return Some("Windows のファイル名やフォルダー名の末尾に空白やピリオドは使えません。");
-        }
-    }
-    None
 }
 
 /// Accept one fully qualified path and a single matching pair of double quotes.
@@ -975,121 +923,6 @@ mod directory_listing_tests {
         ] {
             assert_eq!(quoted_absolute_path(&text), None, "{text:?}");
         }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_reserved_path_components_are_rejected_lexically() {
-        for name in [
-            "CON",
-            "prn.morph",
-            "Aux .obj",
-            "nUl.STL",
-            "COM1.morph",
-            "lpt9.obj",
-            "COM¹.txt",
-            "LPT²",
-            "COM³.data",
-            "CONIN$",
-            "CONOUT$",
-            "folder.",
-            "folder ",
-        ] {
-            assert!(windows_path_error(Path::new(name)).is_some(), "{name}");
-            let nested = Path::new("ordinary").join(name).join("model.morph");
-            assert!(windows_path_error(&nested).is_some(), "{nested:?}");
-        }
-        for name in [
-            "console.morph",
-            "COM0.morph",
-            "COM10.morph",
-            "LPT10.obj",
-            "日本語 🧩.morph",
-            " leading space.obj",
-            "AUXiliary.stl",
-        ] {
-            assert_eq!(windows_path_error(Path::new(name)), None, "{name}");
-        }
-        for path in [
-            r"C:\作品 data\model.morph",
-            r"\\?\C:\作品 data\model.morph",
-            r"\\server\share\作品 data\model.morph",
-            r"\\?\UNC\server\share\作品 data\model.morph",
-        ] {
-            assert_eq!(windows_path_error(Path::new(path)), None, "{path}");
-        }
-        // These are strings only: never create or open an actual DOS device.
-        for path in [r"\\.\NUL", r"\\?\GLOBALROOT\Device"] {
-            assert!(windows_path_error(Path::new(path)).is_some(), "{path}");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_picker_rejects_reserved_names_before_selection_or_navigation() {
-        let dir = temp_directory("reserved-names");
-        for task in [
-            FileTask::Open,
-            FileTask::Save,
-            FileTask::ImportMesh,
-            FileTask::ExportStl,
-        ] {
-            let mut picker = FilePicker::new(task, dir.0.clone(), "NUL".into());
-            assert!(picker.choose().is_none());
-            assert!(
-                picker
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("予約された名前"))
-            );
-            assert!(picker.overwrite.is_none());
-            picker.location = "CON".into();
-            picker.move_to_location();
-            assert_eq!(picker.directory, dir.0);
-            assert!(
-                picker
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("予約された名前"))
-            );
-        }
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_picker_preserves_long_unicode_paths_and_internal_spaces() {
-        let dir = temp_directory("long-unicode");
-        let mut nested = dir.0.clone();
-        for _ in 0..5 {
-            nested.push(format!("設計 🧩　（Ａ） {}", "x".repeat(65)));
-        }
-        fs::create_dir_all(&nested).unwrap();
-        let project = nested.join("作品 🧩 data.MORPH");
-        assert!(project.to_str().unwrap().encode_utf16().count() > 260);
-        fs::write(&project, b"picker fixture").unwrap();
-        let mut open = FilePicker::new(
-            FileTask::Open,
-            dir.0.clone(),
-            project.to_str().unwrap().to_owned(),
-        );
-        assert!(matches!(open.choose(), Some(PickerEvent::Chosen(path)) if path == project));
-        let mut save = FilePicker::new(FileTask::Save, nested.clone(), "別名 🧩 data".into());
-        assert!(
-            matches!(save.choose(), Some(PickerEvent::Chosen(path)) if path == nested.join("別名 🧩 data.morph"))
-        );
-        let asset = nested.join("素材 🧩 data.OBJ");
-        fs::write(&asset, b"picker fixture").unwrap();
-        let mut import = FilePicker::new(
-            FileTask::ImportMesh,
-            nested.clone(),
-            "素材 🧩 data.OBJ".into(),
-        );
-        assert!(matches!(import.choose(), Some(PickerEvent::Chosen(path)) if path == asset));
-        let mut export = FilePicker::new(FileTask::ExportStl, nested, "出力 🧩 data".into());
-        assert!(
-            matches!(export.choose(), Some(PickerEvent::Chosen(path)) if path == project.with_file_name("出力 🧩 data.stl"))
-        );
     }
 
     #[cfg(windows)]

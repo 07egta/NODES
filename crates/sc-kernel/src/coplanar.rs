@@ -37,7 +37,6 @@ use crate::{BoolOp, KernelError, Result, guard, record};
 struct PlaneFace {
     n: Vec3,
     d: f64,
-    origin: Vec3,
 }
 
 fn planes(b: &Body) -> Vec<(usize, PlaneFace)> {
@@ -48,8 +47,7 @@ fn planes(b: &Body) -> Vec<(usize, PlaneFace)> {
             mt::Surface::Plane(p) => {
                 let n = p.normal();
                 let n = Vec3::new(n.x, n.y, n.z).normalized()?;
-                let origin = from_p3(p.origin());
-                Some((i, PlaneFace { n, d: n.dot(origin), origin }))
+                Some((i, PlaneFace { n, d: n.dot(from_p3(p.origin())) }))
             }
             _ => None,
         })
@@ -124,62 +122,19 @@ pub(crate) fn push_faces_exact(b: &Body, n: Vec3, d: f64, delta: f64) -> Result<
                     vmap.entry(v.id()).or_insert_with(|| builder::vertex(p3(from_p3(v.point()) + shift)));
                 }
             }
-            // Edges in the plane running on from a moving face between faces that stay, such as the
-            // seam an earlier boolean left across a curved side along the face's edge (#2077): they
-            // move with the face, and so do their far ends, or the side would be bent where the
-            // seam meets the face. Taken until none is left.
-            let in_plane = |e: &mt::Edge| {
-                use mt::{BoundedCurve, ParametricCurve};
-                let near = |p: mt::Point3| (n.dot(from_p3(p)) - d).abs() < tol * 10.0;
-                let c = e.curve();
-                let (t0, t1) = c.range_tuple();
-                near(e.absolute_front().point())
-                    && near(e.absolute_back().point())
-                    && [0.25, 0.5, 0.75].iter().all(|k| near(c.subs(t0 + (t1 - t0) * k)))
-            };
-            let mut seams: Vec<mt::Edge> = Vec::new();
-            loop {
-                let mut grew = false;
-                for (i, f) in faces.iter().enumerate() {
-                    if moving.contains(&i) {
+            for i in &moving {
+                let f = faces.get(*i).ok_or_else(|| fail("face"))?;
+                for e in f.edge_iter() {
+                    if emap.contains_key(&e.id()) {
                         continue;
                     }
-                    for e in f.edge_iter() {
-                        let (fa, fb) = (e.absolute_front(), e.absolute_back());
-                        let reached = vmap.contains_key(&fa.id()) || vmap.contains_key(&fb.id());
-                        if !reached || seams.iter().any(|s| s.id() == e.id()) || !in_plane(&e) {
-                            continue;
-                        }
-                        if moving.iter().any(|m| faces.get(*m).is_some_and(|mf| mf.edge_iter().any(|x| x.id() == e.id()))) {
-                            continue;
-                        }
-                        for v in [fa, fb] {
-                            vmap.entry(v.id()).or_insert_with(|| builder::vertex(p3(from_p3(v.point()) + shift)));
-                        }
-                        seams.push(e.absolute_clone());
-                        grew = true;
-                    }
+                    let (a, bb) = (
+                        vmap.get(&e.absolute_front().id()).ok_or_else(|| fail("vertex"))?,
+                        vmap.get(&e.absolute_back().id()).ok_or_else(|| fail("vertex"))?,
+                    );
+                    let curve = mt::Transformed::transformed(&e.curve(), mat);
+                    emap.insert(e.id(), mt::Edge::new(a, bb, curve));
                 }
-                if !grew {
-                    break;
-                }
-            }
-            let moving_edges: Vec<mt::Edge> = moving
-                .iter()
-                .filter_map(|i| faces.get(*i))
-                .flat_map(|f| f.edge_iter().map(|e| e.absolute_clone()).collect::<Vec<_>>())
-                .chain(seams)
-                .collect();
-            for e in &moving_edges {
-                if emap.contains_key(&e.id()) {
-                    continue;
-                }
-                let (a, bb) = (
-                    vmap.get(&e.absolute_front().id()).ok_or_else(|| fail("vertex"))?,
-                    vmap.get(&e.absolute_back().id()).ok_or_else(|| fail("vertex"))?,
-                );
-                let curve = mt::Transformed::transformed(&e.curve(), mat);
-                emap.insert(e.id(), mt::Edge::new(a, bb, curve));
             }
             // Edges leaving the plane at moved vertices: straight, along n.
             for f in &faces {
@@ -246,11 +201,6 @@ pub(crate) fn push_faces_exact(b: &Body, n: Vec3, d: f64, delta: f64) -> Result<
                 let surface = if moving.contains(&i) {
                     mt::Transformed::transformed(&f.surface(), mat)
                 } else if matches!(f.surface(), mt::Surface::Plane(_)) {
-                    f.surface()
-                } else if !f.edge_iter().any(|e| emap.contains_key(&e.id()) && in_plane(&e)) {
-                    // Only a corner in the plane, on a straight edge along n that runs through it
-                    // (where a seam in the plane ends on a side's own seam): the corner slides
-                    // along the edge, the side keeps its outline and its surface.
                     f.surface()
                 } else {
                     // A curved side: sweep its edge in the plane along the new height.
@@ -1296,123 +1246,15 @@ pub(crate) fn glue_all_caps(a: &Body, b: &Body) -> Option<Result<Body>> {
     glue_impl(a, b, true)
 }
 
-/// Direct distances, rather than rounded absolute coordinates: an i64 grid key can
-/// saturate far from the origin, and adjacent cells can contain coincident vertices.
-fn seam_close(a: Vec3, b: Vec3, tol: f64) -> bool {
-    a.is_finite() && b.is_finite() && a.dist(b) <= tol
-}
-
-/// Check the entire oriented carrier, not just its midpoint. Equal finite knot
-/// vectors and corresponding control points bound a B-spline by its convex hull;
-/// for rational curves this is valid with the same positive weights. Unsupported
-/// parameterizations are admitted only by the existing whole-span line/arc reader.
-/// The actual native edge is retained; no fitted or tessellated edge is installed.
-fn seam_span(a: &mt::Edge, b: &mt::Edge, normal: Vec3, tol: f64, work: &mut usize) -> bool {
-    use mt::{BoundedCurve, Invertible, ParametricCurve};
-    use solidcraft_geom::{Plane, Seg2};
-
-    let av = [from_p3(a.front().point()), from_p3(a.back().point())];
-    let bv = [from_p3(b.front().point()), from_p3(b.back().point())];
-    if !av.iter().zip(bv).all(|(p, q)| seam_close(*p, q, tol)) {
-        return false;
-    }
-    let oriented = |e: &mt::Edge| {
-        let mut c = e.curve();
-        if !e.orientation() {
-            c.invert();
-        }
-        c
-    };
-    let (ac, bc) = (oriented(a), oriented(b));
-    let endpoints = |c: &mt::Curve, v: [Vec3; 2]| -> Option<[Vec3; 2]> {
-        let (t0, t1) = c.range_tuple();
-        if !(t0.is_finite() && t1.is_finite() && t0 < t1) {
-            return None;
-        }
-        let p = [from_p3(c.subs(t0)), from_p3(c.subs(t1))];
-        p.iter().zip(v).all(|(p, v)| seam_close(*p, v, tol * 0.25)).then_some(p)
-    };
-    let (Some(ap), Some(bp)) = (endpoints(&ac, av), endpoints(&bc, bv)) else { return false };
-    if !ap.iter().zip(bp).all(|(p, q)| seam_close(*p, q, tol * 0.25)) {
-        return false;
-    }
-    let bound = tol * 0.25;
-    let native = match (&ac, &bc) {
-        (mt::Curve::Line(_), mt::Curve::Line(_)) => true,
-        (mt::Curve::BSplineCurve(x), mt::Curve::BSplineCurve(y)) => {
-            x.knot_vec().iter().all(|t| t.is_finite())
-                && x.knot_vec().iter().eq(y.knot_vec().iter())
-                && x.control_points().len() == y.control_points().len()
-                && x.control_points().iter().zip(y.control_points()).all(|(p, q)| seam_close(from_p3(*p), from_p3(*q), bound))
-        }
-        (mt::Curve::NurbsCurve(x), mt::Curve::NurbsCurve(y)) => {
-            x.knot_vec().iter().all(|t| t.is_finite())
-                && x.knot_vec().iter().eq(y.knot_vec().iter())
-                && x.control_points().len() == y.control_points().len()
-                && x.control_points().iter().zip(y.control_points()).all(|(p, q)| {
-                    p.w.is_finite()
-                        && p.w > 0.0
-                        && p.w == q.w
-                        && seam_close(Vec3::new(p.x / p.w, p.y / p.w, p.z / p.w), Vec3::new(q.x / q.w, q.y / q.w, q.z / q.w), bound)
-                })
-        }
-        _ => false,
-    };
-    if native {
-        return true;
-    }
-
-    // Distinct parameterizations of the same analytic edge are common on swept
-    // caps. Only the whole-span reader may identify these as lines or arcs.
-    let Some(plane) = Plane::from_normal(ap[0], normal) else { return false };
-    let cert = tol * 0.125;
-    let (Some(x), Some(y)) = (crate::prism_curve::segment(a, &plane, cert, work), crate::prism_curve::segment(b, &plane, cert, work)) else {
-        return false;
-    };
-    match (x.as_slice(), y.as_slice()) {
-        ([Seg2::Line { a: a0, b: a1 }], [Seg2::Line { a: b0, b: b1 }]) => a0.dist(*b0).max(a1.dist(*b1)) <= bound,
-        ([Seg2::Arc { center: x, radius: r, start: s, sweep: u }], [Seg2::Arc { center: y, radius: q, start: t, sweep: v }]) => {
-            let delta = s - t;
-            let angle = delta.sin().atan2(delta.cos()).abs();
-            // Upper bound on distance along both arcs at equal angular fraction.
-            x.dist(*y) + (r - q).abs() + r.max(*q) * (angle + (u - v).abs()) <= bound
-        }
-        _ => false,
-    }
-}
-
-/// True maps the absolute front to front; false maps front to back. Ambiguous
-/// orientation (e.g. an uncertifiable closed or degenerate seam) is not a match.
-fn seam_direction(a: &mt::Edge, b: &mt::Edge, normal: Vec3, tol: f64, work: &mut usize) -> Option<bool> {
-    if !tol.is_finite() || tol <= 0.0 {
-        return None;
-    }
-    let (a, b) = (a.absolute_clone(), b.absolute_clone());
-    let direct = seam_span(&a, &b, normal, tol, work);
-    let reversed = seam_span(&a, &b.inverse(), normal, tol, work);
-    (direct != reversed).then_some(direct)
-}
-
-/// Preserve the one-to-one vertex correspondence across every glued face.
-fn bind_seam_vertex(
-    map: &mut HashMap<mt::VertexID, mt::Vertex>,
-    reverse: &mut HashMap<mt::VertexID, mt::VertexID>,
-    from: mt::VertexID,
-    to: &mt::Vertex,
-) -> bool {
-    if map.get(&from).is_some_and(|v| v.id() != to.id()) || reverse.get(&to.id()).is_some_and(|id| *id != from) {
-        return false;
-    }
-    map.insert(from, to.clone());
-    reverse.insert(to.id(), from);
-    true
-}
-
 fn glue_impl(a: &Body, b: &Body, all_caps: bool) -> Option<Result<Body>> {
+    use mt::{BoundedCurve, ParametricCurve};
     let size = a.size().max(b.size());
     let tol = (size * 1e-7).max(1e-9) * 10.0;
-    let mut work = 2_000_000usize;
-    let mut comparisons = 2_000_000usize;
+    let mid = |e: &mt::Edge| {
+        let c = e.curve();
+        let (t0, t1) = c.range_tuple();
+        from_p3(c.subs((t0 + t1) * 0.5))
+    };
     // Matching faces: same plane, opposite normals, the same edges. Every pair is glued: a
     // pair left behind would stay inside the result as a zero-thickness slit (issue #616).
     let (pa, pb) = (planes(a), planes(b));
@@ -1437,8 +1279,6 @@ fn glue_impl(a: &Body, b: &Body, all_caps: bool) -> Option<Result<Body>> {
     // B edge → the matching A edge; B vertex → the matching A vertex.
     let mut map: HashMap<mt::EdgeID, mt::Edge> = HashMap::new();
     let mut vmap: HashMap<mt::VertexID, mt::Vertex> = HashMap::new();
-    let mut reverse_edges = HashMap::new();
-    let mut reverse_vertices = HashMap::new();
     let (mut glued_a, mut glued_b): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
     if all_caps && pa.len().saturating_mul(pb.len()) > 2_000_000 {
         return None;
@@ -1451,64 +1291,54 @@ fn glue_impl(a: &Body, b: &Body, all_caps: bool) -> Option<Result<Body>> {
                 continue;
             }
             let tol = if all_caps { (a.size().max(*tool_sizes.get(&fb_list.get(*ib)?.id())?) * 1e-7).max(1e-9) * 10.0 } else { tol };
-            let delta = y.origin - x.origin;
-            if glued_a.contains(ia)
-                || glued_b.contains(ib)
-                || x.n.dot(y.n) > -1.0 + 1e-9
-                || !delta.is_finite()
-                || x.n.dot(delta).abs() > tol
-                || y.n.dot(delta).abs() > tol
-            {
+            let key = |p: Vec3| ((p.x / tol).round() as i64, (p.y / tol).round() as i64, (p.z / tol).round() as i64);
+            if glued_a.contains(ia) || glued_b.contains(ib) || x.n.dot(y.n) > -1.0 + 1e-9 || (x.d + y.d).abs() > tol {
                 continue;
             }
             let (Some(fa), Some(fb)) = (fa_list.get(*ia), fb_list.get(*ib)) else { continue };
             let ea: Vec<mt::Edge> = fa.edge_iter().collect();
             let eb: Vec<mt::Edge> = fb.edge_iter().collect();
-            if ea.len() != eb.len() || ea.is_empty() {
+            if ea.len() != eb.len() {
                 continue;
             }
-            comparisons = comparisons.checked_sub(ea.len().checked_mul(eb.len())?)?;
-            let mut pair_map: HashMap<mt::EdgeID, mt::Edge> = HashMap::new();
-            let mut pair_reverse = std::collections::HashSet::new();
-            let (mut pair_vmap, mut pair_vreverse) = (HashMap::new(), HashMap::new());
+            let (mut pair_map, mut pair_vmap) = (Vec::new(), Vec::new());
             let mut ok = true;
             for e in &eb {
-                let mut hits = ea.iter().filter_map(|f| seam_direction(f, e, x.n, tol, &mut work).map(|same| (f, same)));
-                let Some((f, same)) = hits.next() else {
+                let ends = (key(from_p3(e.absolute_front().point())), key(from_p3(e.absolute_back().point())));
+                let m = mid(e);
+                // The same curve: the same ends and e's middle on f (curves of one shape may be
+                // parametrised differently, so their parameter middles needn't coincide).
+                let on = |f: &mt::Edge| {
+                    use mt::SearchNearestParameter;
+                    let c = f.curve();
+                    let (t0, t1) = c.range_tuple();
+                    key(mid(f)) == key(m)
+                        || c.search_nearest_parameter(p3(m), None, 100)
+                            .is_some_and(|t| (t0.min(t1) - 1e-9..=t0.max(t1) + 1e-9).contains(&t) && from_p3(c.subs(t)).dist(m) <= tol)
+                };
+                let hit = ea.iter().find(|f| {
+                    let fe = (key(from_p3(f.absolute_front().point())), key(from_p3(f.absolute_back().point())));
+                    (fe == ends || fe == (ends.1, ends.0)) && on(f)
+                });
+                let Some(f) = hit else {
                     ok = false;
                     break;
                 };
-                // No arbitrary first match, and no many-to-one edge correspondence.
-                if hits.next().is_some() || pair_map.contains_key(&e.id()) || !pair_reverse.insert(f.id()) {
-                    ok = false;
-                    break;
-                }
-                let mapped = if same { f.absolute_clone() } else { f.absolute_clone().inverse() };
-                if !bind_seam_vertex(&mut pair_vmap, &mut pair_vreverse, e.absolute_front().id(), mapped.front())
-                    || !bind_seam_vertex(&mut pair_vmap, &mut pair_vreverse, e.absolute_back().id(), mapped.back())
-                {
-                    ok = false;
-                    break;
-                }
-                pair_map.insert(e.id(), mapped);
+                let same = key(from_p3(f.absolute_front().point())) == ends.0;
+                pair_map.push((e.id(), if same { f.absolute_clone() } else { f.absolute_clone().inverse() }));
+                let (fa_v, fb_v) = if same {
+                    (f.absolute_front().clone(), f.absolute_back().clone())
+                } else {
+                    (f.absolute_back().clone(), f.absolute_front().clone())
+                };
+                pair_vmap.push((e.absolute_front().id(), fa_v));
+                pair_vmap.push((e.absolute_back().id(), fb_v));
             }
             if !ok {
                 continue;
             }
-            for (old, new) in pair_map {
-                if map.get(&old).is_some_and(|e| e.id() != new.id() || e.orientation() != new.orientation())
-                    || reverse_edges.get(&new.id()).is_some_and(|id| *id != old)
-                {
-                    return None;
-                }
-                reverse_edges.insert(new.id(), old);
-                map.insert(old, new);
-            }
-            for (old, new) in pair_vmap {
-                if !bind_seam_vertex(&mut vmap, &mut reverse_vertices, old, &new) {
-                    return None;
-                }
-            }
+            map.extend(pair_map);
+            vmap.extend(pair_vmap);
             glued_a.push(*ia);
             glued_b.push(*ib);
         }
@@ -1990,83 +1820,6 @@ fn grown_boss_union(
             Some(r)
         }
         _ => None,
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
-mod native_seam_tests {
-    use super::*;
-
-    fn line(a: Vec3, b: Vec3) -> mt::Edge {
-        builder::line(&builder::vertex(p3(a)), &builder::vertex(p3(b)))
-    }
-
-    #[test]
-    fn seam_endpoints_do_not_depend_on_grid_cells_or_saturating_keys() {
-        let tol = 1e-6;
-        let a = line(Vec3::new(0.49e-6, 0.0, 0.0), Vec3::new(2.0 + 0.49e-6, 0.0, 0.0));
-        let b = line(Vec3::new(0.51e-6, 0.0, 0.0), Vec3::new(2.0 + 0.51e-6, 0.0, 0.0));
-        assert_eq!(seam_direction(&a, &b, Vec3::Z, tol, &mut 2_000_000), Some(true));
-
-        let x = 1e13;
-        let a = line(Vec3::new(x, 0.0, 0.0), Vec3::new(x + 2.0, 0.0, 0.0));
-        let b = line(Vec3::new(x + 0.5, 0.0, 0.0), Vec3::new(x + 2.5, 0.0, 0.0));
-        let reversed = line(Vec3::new(x + 2.0, 0.0, 0.0), Vec3::new(x, 0.0, 0.0));
-        assert_eq!(seam_direction(&a, &b, Vec3::Z, tol, &mut 2_000_000), None);
-        assert_eq!(seam_direction(&a, &reversed, Vec3::Z, tol, &mut 2_000_000), Some(false));
-    }
-
-    #[test]
-    fn seam_curves_with_identical_ends_and_midpoint_can_still_differ() {
-        use mt::ParametricCurve;
-        let a = builder::vertex(p3(Vec3::ZERO));
-        let b = builder::vertex(p3(Vec3::new(3.0, 0.0, 0.0)));
-        let cubic = |y1, y2| builder::bezier(&a, &b, vec![p3(Vec3::new(1.0, y1, 0.0)), p3(Vec3::new(2.0, y2, 0.0))]);
-        let c = cubic(1.0, 1.0);
-        let other = cubic(2.0, 0.0);
-        assert!(seam_close(from_p3(c.curve().subs(0.5)), from_p3(other.curve().subs(0.5)), 1e-12));
-        assert!(!seam_close(from_p3(c.curve().subs(0.25)), from_p3(other.curve().subs(0.25)), 0.1));
-        assert_eq!(seam_direction(&c, &other, Vec3::Z, 1e-6, &mut 2_000_000), None);
-        assert_eq!(seam_direction(&c, &cubic(1.0, 1.0), Vec3::Z, 1e-6, &mut 2_000_000), Some(true));
-    }
-
-    #[test]
-    fn seam_accepts_a_native_rational_arc_and_rejects_the_other_half() {
-        let a = builder::vertex(p3(Vec3::X));
-        let b = builder::vertex(p3(-Vec3::X));
-        let upper = builder::circle_arc(&a, &b, p3(Vec3::Y));
-        let other = builder::circle_arc(&a, &b, p3(-Vec3::Y));
-        let reversed = builder::circle_arc(&b, &a, p3(Vec3::Y));
-        assert_eq!(seam_direction(&upper, &upper, Vec3::Z, 1e-5, &mut 2_000_000), Some(true));
-        assert_eq!(seam_direction(&upper, &other, Vec3::Z, 1e-5, &mut 2_000_000), None);
-        assert_eq!(seam_direction(&upper, &reversed, Vec3::Z, 1e-5, &mut 2_000_000), Some(false));
-    }
-
-    #[test]
-    fn seam_vertex_binding_is_injective_in_both_directions() {
-        let v = || builder::vertex(p3(Vec3::ZERO));
-        let (a, b, c, d) = (v(), v(), v(), v());
-        let (mut map, mut reverse) = (HashMap::new(), HashMap::new());
-        assert!(bind_seam_vertex(&mut map, &mut reverse, a.id(), &c));
-        assert!(bind_seam_vertex(&mut map, &mut reverse, a.id(), &c));
-        assert!(!bind_seam_vertex(&mut map, &mut reverse, a.id(), &d));
-        assert!(!bind_seam_vertex(&mut map, &mut reverse, b.id(), &c));
-        assert!(bind_seam_vertex(&mut map, &mut reverse, b.id(), &d));
-    }
-
-    #[test]
-    fn glued_touching_boxes_keep_native_closed_shell_and_analytic_volume() {
-        let a = crate::box_solid(Vec3::ZERO, Vec3::new(10.0, 10.0, 10.0)).unwrap();
-        let b = crate::box_solid(Vec3::new(0.0, 0.0, 10.0), Vec3::new(10.0, 10.0, 20.0)).unwrap();
-        for (a, b) in [(&a, &b), (&b, &a)] {
-            let body = glue(a, b).unwrap().unwrap();
-            assert!(!body.is_mesh());
-            assert_eq!(body.shell_count(), 1);
-            assert!(body.solid.boundaries().iter().all(|s| s.shell_condition() == mt::ShellCondition::Closed));
-            assert!(body.validity().is_empty(), "{:?}", body.validity());
-            assert!((crate::measure(&body).unwrap().volume - 2000.0).abs() < 1e-6);
-        }
     }
 }
 

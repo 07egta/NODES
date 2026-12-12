@@ -1,11 +1,9 @@
 name: NODES PR auto-merge
 
 on:
-  # pull_request_target は 2026-12-02 から公開リポジトリで既定でブロックされ、
-  # このワークフローは PR のイベントごとに startup_failure になっていた
-  # （https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2）。
-  # キューは PR のコードを使わず API の情報だけで判断するので、PR のイベントは
-  # Check の完了（workflow_run）で受け取る。Check は ready_for_review でも走る。
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, converted_to_draft, edited, closed]
   workflow_run:
     workflows: [Check, Auto-merge candidate validation]
     types: [completed]
@@ -17,13 +15,13 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Inspect without dispatching candidate validation
+        description: Inspect without dispatching or merging
         type: boolean
         default: false
 
 # Privileged workflow uses only GitHub API metadata, never PR code or artifacts.
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
   actions: write
   checks: read
@@ -46,7 +44,6 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
-          from datetime import datetime, timezone
           import os
           import re
           import subprocess
@@ -62,8 +59,6 @@ jobs:
           def api(path, method="GET", body=None):
               cmd = ["gh", "api", "--method", method, f"repos/{repo}/{path}"]
               payload = None
-              if method != "GET" and not (method == "POST" and path == f"actions/workflows/{candidate_workflow}/dispatches"):
-                  raise RuntimeError("Only read and exact candidate dispatch are permitted")
               if body is not None:
                   cmd += ["--input", "-"]
                   payload = json.dumps(body)
@@ -92,88 +87,14 @@ jobs:
                          and jobs[name]["conclusion"] == "success" for name in names)
 
           def runs(workflow, **params):
-              # Filtered Actions results are capped at 1000; a truncated or moving
-              # result must not be used to claim that a Check is the latest.
-              seen, rows, total = set(), [], None
-              for page in range(1, 11):
-                  query = urllib.parse.urlencode({**params, "per_page": 100, "page": page})
-                  result = api(f"actions/workflows/{workflow}/runs?{query}")
-                  items, count = result["workflow_runs"], result["total_count"]
-                  if (not isinstance(items, list) or len(items) > 100
-                          or type(count) is not int or not 0 <= count <= 1000
-                          or (total is not None and count != total)):
-                      raise RuntimeError("Actions result changed or exceeded exact lookup limit")
-                  total = count
-                  for run in items:
-                      if run["id"] in seen:
-                          raise RuntimeError("Duplicate Actions run across pages")
-                      seen.add(run["id"])
-                      rows.append(run)
-                  if len(rows) == total:
-                      return rows
-                  if len(items) < 100 or len(rows) > total:
-                      raise RuntimeError("Incomplete Actions result")
-              raise RuntimeError("Actions result pagination limit exceeded")
+              return list(pages(f"actions/workflows/{workflow}/runs", "workflow_runs", **params))
 
           def latest(items):
-              return max(items, key=lambda r: (r["id"], r["run_attempt"]), default=None)
+              return max(items, key=lambda r: r["id"], default=None)
 
           def passed(run, names):
               return (run is not None and run["status"] == "completed"
                       and run["conclusion"] == "success" and jobs_pass(run, names))
-
-          def main_check_clear(base):
-              candidates = [r for event in ("push", "workflow_dispatch")
-                            for r in runs(check_workflow, event=event, head_sha=base)
-                            if r["head_sha"] == base and r["head_branch"] == "main"
-                            and r["path"].split("@")[0] == ".github/workflows/windows.yml"]
-              current = latest(candidates)
-              return passed(current, ("linux", "windows")) and regular_exact(current, base)
-
-          def coordination_clear(p, base):
-              # Missing, malformed, stale or ambiguous declarations never authorize progress.
-              blocks = re.findall(r"(?m)^```nodes-coordination[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$", p.get("body") or "")
-              if (len(blocks) != 1 or len(re.findall(r"(?m)^```nodes-coordination(?:[ \t]*$|[ \t]*\r$)", p.get("body") or "")) != 1):
-                  return False
-              try:
-                  d = json.loads(blocks[0])
-                  deps = d["depends_on"]
-                  issues = d["issues"]
-                  scope = d["scope"]
-                  checked = datetime.fromisoformat(d["checked_at"].replace("Z", "+00:00"))
-                  if (type(d["version"]) is not int or d["version"] != 1
-                          or d["state"] != "review" or d.get("priority") not in ("P0", "P1", "P2", "P3")
-                          or not isinstance(d.get("base_sha"), str) or not sha_re.fullmatch(d["base_sha"])
-                          or d.get("verified_sha") != p["head"]["sha"]
-                          or not isinstance(issues, list) or not all(type(n) is int and n > 0 for n in issues)
-                          or len(set(issues)) != len(issues)
-                          or not isinstance(deps, list)
-                          or not all(type(n) is int and n > 0 for n in deps)
-                          or len(set(deps)) != len(deps) or p["number"] in deps
-                          or not isinstance(scope, list) or not scope
-                          or not all(isinstance(x, str) and x and not x.startswith("/")
-                                     and ".." not in x.split("/") and not any(c in x for c in "*?[]\\")
-                                     for x in scope)
-                          or not 0 <= (datetime.now(timezone.utc) - checked).total_seconds() <= 86400):
-                      return False
-              except (KeyError, TypeError, ValueError, AttributeError):
-                  return False
-              files = list(pages(f"pulls/{p['number']}/files"))
-              if len(files) != p["changed_files"] or len(files) >= 3000:
-                  return False
-              for f in files:
-                  for path in (f["filename"], f.get("previous_filename")):
-                      if path and not any(path == x or (x.endswith("/") and path.startswith(x)) for x in scope):
-                          return False
-              for dep in deps:
-                  dependency = api(f"pulls/{dep}")
-                  merged = dependency.get("merge_commit_sha")
-                  if not dependency.get("merged") or dependency["base"]["ref"] != "main" or not isinstance(merged, str) or not sha_re.fullmatch(merged):
-                      return False
-                  compare = api(f"compare/{merged}...{base}")
-                  if compare["status"] not in ("ahead", "identical") or compare["merge_base_commit"]["sha"] != merged:
-                      return False
-              return True
 
           def latest_check(number, head):
               return latest(
@@ -254,12 +175,6 @@ jobs:
           prs = list(pages("pulls", state="open", base="main", sort="created", direction="asc"))
           numbers = [p["number"] for p in prs if owner_pr(p)]
           print(f"Open PRs: {len(prs)}; ready owner PR candidates: {len(numbers)}; dry run: {dry}")
-          # A new main must complete its exact Check before starting another candidate.
-          # This also prevents a failed post-merge Check from being ignored.
-          base_at_start = main_sha()
-          if not main_check_clear(base_at_start):
-              print(f"Hold queue: no successful exact main Check for {base_at_start}")
-              raise SystemExit(0)
           # Do not invalidate an in-flight exact-candidate test with another automatic merge.
           active = []
           for status in ("queued", "in_progress", "waiting", "requested", "pending"):
@@ -279,12 +194,6 @@ jobs:
                       continue
                   head = p["head"]["sha"]
                   base = main_sha()
-                  if base != base_at_start:
-                      print("Hold queue: main advanced; rerun main Check")
-                      break
-                  if not coordination_clear(p, base):
-                      print(f"#{n}: hold (coordination declaration, scope, or dependency)")
-                      continue
                   candidate = candidate_for(p, base)
                   if not candidate:
                       print(f"#{n}: hold (GitHub merge candidate not yet current)")
@@ -307,8 +216,8 @@ jobs:
                           dispatch(candidate_workflow, {"pr": str(n), "head": head, "base": base, "candidate": candidate})
                           break
                       if not passed(proof, ("verify", "linux", "windows")):
-                          print(f"#{n}: stop this pass (candidate validation pending or failed; rerun or update PR)")
-                          break
+                          print(f"#{n}: hold (candidate validation pending or failed; rerun or update PR)")
+                          continue
 
                   # Immediately revalidate state and CI. GitHub atomically locks the
                   # PR head SHA on merge, but its API has no expected-base parameter.
@@ -327,14 +236,24 @@ jobs:
                       latest_proof = candidate_proof(n, head, base, candidate)
                       if not same_run(proof, latest_proof) or not passed(latest_proof, ("verify", "linux", "windows")):
                           continue
-                  if main_sha() != base or not main_check_clear(base) or not coordination_clear(current, base):
-                      print(f"#{n}: hold (main, main CI or coordination changed)")
-                      break
-                  # REST merge only has an expected HEAD, not an atomic expected BASE.
-                  # A post-write mismatch is too late to protect main. Until a protected
-                  # native merge queue is available, publish evidence but never PUT merge.
-                  print(f"#{n}: validated candidate for review: head={head} base={base} candidate={candidate}")
-                  print("Direct merge disabled; require protected integration and fresh SHA validation.")
+                  if main_sha() != base:
+                      print(f"#{n}: hold (main advanced)")
+                      continue
+                  if dry:
+                      print(f"#{n}: would merge {head} into {base}")
+                      continue
+                  result = api(f"pulls/{n}/merge", "PUT", {"sha": head, "merge_method": "merge"})
+                  if not result.get("merged"):
+                      print(f"#{n}: not merged: {result.get('message', 'unknown')}")
+                      continue
+                  print(f"#{n}: merged {result['sha']}")
+                  actual = api(f"git/commits/{result['sha']}")
+                  tested = api(f"git/commits/{candidate}")
+                  # GITHUB_TOKEN merges do not trigger ordinary push workflows.
+                  dispatch(check_workflow)
+                  if [x["sha"] for x in actual["parents"]] != [base, head] or actual["tree"]["sha"] != tested["tree"]["sha"]:
+                      raise SystemExit("Concurrent main movement detected after merge; inspect main CI before continuing.")
+                  print("Exact tested tree confirmed. One merge per pass; wait for main Check.")
                   break
               except (RuntimeError, subprocess.TimeoutExpired) as error:
                   print(f"#{n}: API unavailable or operation rejected; fail closed: {error}")

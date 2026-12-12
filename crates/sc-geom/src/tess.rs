@@ -322,40 +322,20 @@ fn nurbs_derivs(degree: [usize; 2], knots: &[Vec<f64>; 2], count: [usize; 2], ct
     }
     let (su, sv) = (span_of(&knots[0], pu, nu, u), span_of(&knots[1], pv, nv, v));
     let (bu, bv) = (basis_ders(&knots[0], su, pu, u)?, basis_ders(&knots[1], sv, pv, v)?);
-    // Revolved profiles use their own evaluator. Here, weighting local positions
-    // avoids subtracting large nearly equal world terms to recover a small partial.
-    let at = |a, b| ctrl.get((sv + b - pv) * nu + su + a - pu);
-    let h = at(0, 0)?;
-    let origin = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
-    let evaluate = |origin: [f64; 3]| {
-        let (mut s, mut s_u, mut s_v) = ([0.0; 4], [0.0; 4], [0.0; 4]);
-        for (b, (nv0, nv1)) in bv[0].iter().zip(&bv[1]).take(pv + 1).enumerate() {
-            for (a, (nu0, nu1)) in bu[0].iter().zip(&bu[1]).take(pu + 1).enumerate() {
-                let mut c = *at(a, b)?;
-                for d in 0..3 {
-                    c[d] -= origin[d] * c[3];
-                }
-                for d in 0..4 {
-                    s[d] += nu0 * nv0 * c[d];
-                    s_u[d] += nu1 * nv0 * c[d];
-                    s_v[d] += nu0 * nv1 * c[d];
-                }
+    let (mut s, mut s_u, mut s_v) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+    for (b, (nv0, nv1)) in bv[0].iter().zip(&bv[1]).take(pv + 1).enumerate() {
+        for (a, (nu0, nu1)) in bu[0].iter().zip(&bu[1]).take(pu + 1).enumerate() {
+            let c = ctrl.get((sv + b - pv) * nu + su + a - pu)?;
+            for d in 0..4 {
+                s[d] += nu0 * nv0 * c[d];
+                s_u[d] += nu1 * nv0 * c[d];
+                s_v[d] += nu0 * nv1 * c[d];
             }
         }
-        let (p, du) = rational(s, s_u)?;
-        let (_, dv) = rational(s, s_v)?;
-        let p = p + Vec3::from(origin);
-        p.is_finite().then_some((p, du, dv))
-    };
-    if origin != [0.0; 3]
-        && origin.iter().all(|x| x.is_finite())
-        && let Some(result) = evaluate(origin)
-    {
-        return Some(result);
     }
-    // The projected origin may be unavailable or outside a representable local
-    // range for raw homogeneous data; retain the original evaluation in that case.
-    evaluate([0.0; 3])
+    let (p, du) = rational(s, s_u)?;
+    let (_, dv) = rational(s, s_v)?;
+    Some((p, du, dv))
 }
 
 /// The knot span used at `t`: the last non-empty span starting at or before `t`, clamped to

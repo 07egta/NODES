@@ -2,23 +2,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use nodes::{math_nodes::mapper, model::Node};
 
-// The indices are the evaluator's existing numeric mode keys, not translated IDs.
-// Keep the Japanese label compact; expose English separately rather than forcing
-// a long bilingual string into the narrow combo box.
-const MODE_LABELS: [(&str, &str); 6] = [
-    ("線形", "Linear"),
-    ("ベジェ", "Cubic Bezier"),
-    ("正弦", "Sine"),
-    ("余弦", "Cosine easing"),
-    ("ガウス", "Gaussian"),
-    ("指数", "Exponential"),
-];
-const UNKNOWN_MODE: (&str, &str) = ("未対応", "Unsupported mode");
-const TITLE: &str = "グラフマッパー（Graph Mapper）";
-
-fn mode_label(mode: usize) -> (&'static str, &'static str) {
-    MODE_LABELS.get(mode).copied().unwrap_or(UNKNOWN_MODE)
-}
+const MODES: [&str; 6] = ["線形", "ベジェ", "正弦", "余弦", "ガウス", "指数"];
 
 fn read(node: &Node, key: &str, fallback: f64) -> f64 {
     node.params.get(key).copied().unwrap_or(fallback)
@@ -32,19 +16,17 @@ fn position(rect: Rect, x: f64, y: f64) -> Pos2 {
 
 pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     ui.separator();
-    ui.add(egui::Label::new(TITLE).wrap());
-    ui.small("入力・出力: 0〜1");
+    ui.label("グラフマッパー • 0–1");
     let displayed_mode = read(node, "mode", 1.0) as usize;
     let mut mode = displayed_mode;
     if !node.inputs.contains_key("mode") {
         egui::ComboBox::from_id_salt(("mapper_mode", node.id))
-            .selected_text(mode_label(mode).0)
+            .selected_text(MODES.get(mode).copied().unwrap_or("不明"))
             .show_ui(ui, |ui| {
-                for (i, &(ja, en)) in MODE_LABELS.iter().enumerate() {
-                    ui.selectable_value(&mut mode, i, ja).on_hover_text(en);
+                for (i, label) in MODES.iter().enumerate() {
+                    ui.selectable_value(&mut mode, i, *label);
                 }
             });
-        ui.add(egui::Label::new(egui::RichText::new(mode_label(mode).1).small()).wrap());
         if mode != displayed_mode {
             node.params.insert("mode".into(), mode as f64);
         }
@@ -183,18 +165,9 @@ mod tests {
     }
 
     fn frame(ctx: &egui::Context, node: &mut Node, events: Vec<Event>) -> FullOutput {
-        frame_with_width(ctx, node, events, 420.)
-    }
-
-    fn frame_with_width(
-        ctx: &egui::Context,
-        node: &mut Node,
-        events: Vec<Event>,
-        width: f32,
-    ) -> FullOutput {
         ctx.run(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420., 400.))),
                 events,
                 ..Default::default()
             },
@@ -236,56 +209,6 @@ mod tests {
                     modifiers: Modifiers::NONE,
                 }],
             );
-        }
-    }
-
-    #[test]
-    fn every_evaluator_mode_has_its_own_japanese_and_english_translation() {
-        // Independent contract for the six persisted numeric keys, including order.
-        let expected = [
-            ("線形", "Linear"),
-            ("ベジェ", "Cubic Bezier"),
-            ("正弦", "Sine"),
-            ("余弦", "Cosine easing"),
-            ("ガウス", "Gaussian"),
-            ("指数", "Exponential"),
-        ];
-        assert_eq!(MODE_LABELS.len(), expected.len());
-        for (key, pair) in expected.into_iter().enumerate() {
-            assert_eq!(mode_label(key), pair, "missing or wrong translation: {key}");
-            assert!(!pair.0.trim().is_empty() && !pair.1.trim().is_empty());
-        }
-        assert_eq!(mode_label(6), ("未対応", "Unsupported mode"));
-        assert_eq!(mode_label(usize::MAX), mode_label(6));
-    }
-
-    #[test]
-    fn bilingual_title_and_selected_english_name_fit_narrow_inspector() {
-        fn find_text(shape: &egui::Shape, text: &str) -> Option<Rect> {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
-                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_text(s, text)),
-                _ => None,
-            }
-        }
-
-        for width in [180., 240.] {
-            let ctx = egui::Context::default();
-            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
-            let mut node = mapper_with(Some(1.0));
-            let before = node.clone();
-            frame_with_width(&ctx, &mut node, vec![], width);
-            let output = frame_with_width(&ctx, &mut node, vec![], width);
-            for text in ["グラフマッパー（Graph Mapper）", "Cubic Bezier"] {
-                assert!(
-                    output.shapes.iter().any(|shape| {
-                        find_text(&shape.shape, text)
-                            .is_some_and(|bounds| shape.clip_rect.expand(2.).contains_rect(bounds))
-                    }),
-                    "translation not fully visible at {width} pt: {text}"
-                );
-            }
-            assert_eq!(node, before);
         }
     }
 

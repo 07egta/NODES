@@ -309,22 +309,18 @@ fn part_of(a: &[&Value], at: usize) -> Result<usize, String> {
     }
 }
 
-/// Validated right-handed orthonormal frame for plane component adapters.
-/// The legacy graph still exposes individual Point parts, not a native Plane value.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlaneFrame {
+/// An orthonormal plane frame.
+#[derive(Clone, Copy)]
+struct Frame {
     origin: V3,
     x: V3,
     y: V3,
     z: V3,
 }
 
-impl PlaneFrame {
+impl Frame {
     /// Origin plus X and Y guide directions; Y is made perpendicular to X.
-    pub fn from_axes(origin: [f64; 3], x: [f64; 3], y: [f64; 3]) -> Result<Self, String> {
-        if origin.iter().any(|v| !v.is_finite()) {
-            return Err("平面の原点は有限の数値にしてください。".into());
-        }
+    fn new(origin: V3, x: V3, y: V3) -> Result<Self, String> {
         let x = unit(x)?;
         let guide = unit(y)?;
         let normal = cross(x, guide);
@@ -334,29 +330,6 @@ impl PlaneFrame {
         let z = unit(normal)?;
         let y = unit(cross(z, x))?;
         Ok(Self { origin, x, y, z })
-    }
-
-    /// Use the same axis convention as the legacy Plane From Normal node.
-    pub fn from_normal(origin: [f64; 3], normal: [f64; 3]) -> Result<Self, String> {
-        if origin.iter().any(|v| !v.is_finite()) {
-            return Err("平面の原点は有限の数値にしてください。".into());
-        }
-        let z = unit(normal)?;
-        let side = cross([0., 0., 1.], z);
-        let (x, y) = if length(side) <= 1e-9 {
-            // Project the world X guide into the plane near either Z pole.
-            let y = unit(cross(z, [1., 0., 0.]))?;
-            (unit(cross(y, z))?, y)
-        } else {
-            let x = unit(side)?;
-            (x, unit(cross(z, x))?)
-        };
-        Ok(Self { origin, x, y, z })
-    }
-
-    /// Origin, X, Y and Z in the public Deconstruct Plane order.
-    pub fn parts(self) -> [[f64; 3]; 4] {
-        [self.origin, self.x, self.y, self.z]
     }
 
     fn part(self, part: usize) -> Result<Vec<Value>, String> {
@@ -369,18 +342,8 @@ impl PlaneFrame {
     }
 }
 
-fn frame_args(a: &[&Value]) -> Result<PlaneFrame, String> {
-    PlaneFrame::from_axes(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)
-}
-
-/// All four parts of the existing plane representation, computed from one frame.
-pub(crate) fn deconstruct_plane_parts(a: &[&Value]) -> Result<[Value; 4], String> {
-    let f = frame_args(a)?;
-    let parts = [f.origin, f.x, f.y, f.z];
-    if parts.iter().any(|&p| !finite_point(p)) {
-        return Err("計算結果が大きすぎます。".into());
-    }
-    Ok(parts.map(Value::Point))
+fn frame_args(a: &[&Value]) -> Result<Frame, String> {
+    Frame::new(pt(a, 0)?, pt(a, 1)?, pt(a, 2)?)
 }
 
 fn points_of(list: &[Value]) -> Result<Vec<V3>, String> {
@@ -400,54 +363,21 @@ fn setting(lists: &[&[Value]], index: usize) -> Result<f64, String> {
         .number()
 }
 
-/// Counterclockwise sweep from a to b around the normal, in [0, 2π).
+/// Smallest angle sweep from a to b around the unit normal, in [0, 2π).
 fn signed_angle(a: V3, b: V3, normal: V3) -> Result<f64, String> {
-    // Rescale by an exact power of two instead of unitizing each input:
-    // rounding unrelated components independently can erase a small angle.
-    // Retain the existing minimum direction magnitude.
-    let direction = |v: V3| -> Result<V3, String> {
-        let m = v.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
-        if !v.iter().all(|x| x.is_finite()) || m <= TINY {
-            return Err("長さ 0 のベクトルは使えません。".into());
-        }
-        let power = f64::from_bits(m.to_bits() & 0x7ff0_0000_0000_0000);
-        Ok(v.map(|x| x / power))
-    };
-    // Recover the low product bits in a nearly cancelling determinant.
-    // This is local to the projected angle; shared vector kernels are unchanged.
-    let det = |a: f64, b: f64, c: f64, d: f64| {
-        let q = c * d;
-        a.mul_add(b, -q) + (-c).mul_add(d, q)
-    };
-    let precise_cross = |a: V3, b: V3| {
-        [
-            det(a[1], b[2], a[2], b[1]),
-            det(a[2], b[0], a[0], b[2]),
-            det(a[0], b[1], a[1], b[0]),
-        ]
-    };
-    let n = direction(normal)?;
-    let n_len = length(n);
+    let n = unit(normal)?;
     let flat = |v: V3| -> Result<V3, String> {
-        let v = direction(v)?;
-        // n × v is a 90-degree rotation of the planar projection, times |n|.
-        // It avoids subtracting the normal component from the original vector.
-        let on = precise_cross(n, v);
-        if length(on) <= 1e-9 * n_len * length(v) {
+        let u = unit(v)?;
+        let on = sub(u, scale(n, dot(u, n)));
+        if length(on) <= 1e-9 {
             return Err("ベクトルが法線と平行で、平面上に角度がありません。".into());
         }
-        Ok(on)
+        unit(on)
     };
     let (u, v) = (flat(a)?, flat(b)?);
-    let angle = (dot(n, precise_cross(u, v)) / n_len).atan2(dot(u, v));
-    let tau = std::f64::consts::TAU;
+    let angle = dot(n, cross(u, v)).atan2(dot(u, v));
     Ok(if angle < 0. {
-        // A negative angle smaller than half an ULP at tau can round to
-        // tau itself. Saturate to the largest representable value below tau
-        // to retain clockwise orientation and the documented half-open range.
-        (angle + tau).min(f64::from_bits(tau.to_bits() - 1))
-    } else if angle == 0. {
-        0.
+        angle + std::f64::consts::TAU
     } else {
         angle
     })
@@ -488,14 +418,34 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let t = dot(n, sub(o, p)) / slope;
             point(add(p, scale(d, t)))
         }
-        K::PlaneFromNormal => PlaneFrame::from_normal(pt(a, 0)?, pt(a, 1)?)?.part(part_of(a, 2)?),
+        K::PlaneFromNormal => {
+            let z = unit(pt(a, 1)?)?;
+            let side = cross([0., 0., 1.], z);
+            let (x, y) = if length(side) <= 1e-9 {
+                // Use world X as a guide, not the final axis: a near-Z normal
+                // can still have a nonzero X component. Rebuild X from Y and Z
+                // so the emitted parts describe the same right-handed plane.
+                let y = unit(cross(z, [1., 0., 0.]))?;
+                (unit(cross(y, z))?, y)
+            } else {
+                let x = unit(side)?;
+                (x, unit(cross(z, x))?)
+            };
+            Frame {
+                origin: pt(a, 0)?,
+                x,
+                y,
+                z,
+            }
+            .part(part_of(a, 2)?)
+        }
         K::PlaneOffsetNormal => {
             let f = frame_args(a)?;
             point(add(f.origin, scale(f.z, num(a, 3)?)))
         }
         K::PlaneFlip => {
             let f = frame_args(a)?;
-            PlaneFrame {
+            Frame {
                 origin: f.origin,
                 x: f.x,
                 y: scale(f.y, -1.),
@@ -512,7 +462,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             if length(y) <= 1e-9 * length(to_p).max(1.) {
                 return Err("点が直線の上にあり、平面が決まりません。".into());
             }
-            PlaneFrame::from_axes(origin, x, y)?.part(part_of(a, 3)?)
+            Frame::new(origin, x, y)?.part(part_of(a, 3)?)
         }
         K::PlaneSignedDistance => {
             let n = unit(pt(a, 2)?)?;
@@ -584,7 +534,7 @@ fn orient(v: V3) -> V3 {
     if v[big] < 0. { scale(v, -1.) } else { v }
 }
 
-fn fit_plane(points: &[V3], stop: &dyn Fn() -> bool) -> Result<PlaneFrame, String> {
+fn fit_plane(points: &[V3], stop: &dyn Fn() -> bool) -> Result<Frame, String> {
     if points.len() < 3 {
         return Err("平面を決めるには 3 点以上が必要です。".into());
     }
@@ -631,7 +581,7 @@ fn fit_plane(points: &[V3], stop: &dyn Fn() -> bool) -> Result<PlaneFrame, Strin
     let z = unit(orient(column(2)))?;
     let y = unit(cross(z, x))?;
     let z = unit(cross(x, y))?;
-    Ok(PlaneFrame {
+    Ok(Frame {
         origin: centre,
         x,
         y,
@@ -739,27 +689,19 @@ pub fn run_list(
             if !count.is_finite() || count < 1. {
                 return Err("個数は 1 以上にしてください。".into());
             }
-            let mut order: Vec<(bool, f64, usize)> = points
+            let mut order: Vec<(f64, usize)> = points
                 .iter()
                 .enumerate()
                 .map(|(k, p)| {
                     let d = sub(*p, target);
-                    let squared = dot(d, d);
-                    // Retain the ordinary squared comparison, but use a stable
-                    // length below its normal range, where distinct distances
-                    // can round to the same subnormal value (or to zero).
-                    if squared < f64::MIN_POSITIVE {
-                        (false, d[0].hypot(d[1]).hypot(d[2]), k)
-                    } else {
-                        (true, squared, k)
-                    }
+                    (dot(d, d), k)
                 })
                 .collect();
-            order.sort_by(|p, q| p.0.cmp(&q.0).then(p.1.total_cmp(&q.1)).then(p.2.cmp(&q.2)));
+            order.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
             Ok(order
                 .into_iter()
                 .take(count as usize)
-                .filter_map(|(_, _, k)| points.get(k).map(|p| Value::Point(*p)))
+                .filter_map(|(_, k)| points.get(k).map(|p| Value::Point(*p)))
                 .collect())
         }
         K::PointGroups => group_points(&points_of(list)?, setting(lists, 1)?, stop),
@@ -890,46 +832,6 @@ mod tests {
         near(p(hit([1., 0., -3.])), [2., 1., 1.]);
         near(p(hit([0., 0., 2.])), [1., 1., 1.]);
         assert!(hit([1., 0., 0.]).is_err());
-    }
-
-    #[test]
-    fn plane_frame_contract_preserves_axes_and_legacy_parts() {
-        let origin = [4., -2., 6.];
-        let frame = PlaneFrame::from_axes(origin, [5., 0., 0.], [3., 7., 0.]).unwrap();
-        let [o, x, y, z] = frame.parts();
-        assert_eq!(o, origin);
-        near(x, [1., 0., 0.]);
-        near(y, [0., 1., 0.]);
-        near(z, [0., 0., 1.]);
-        for normal in [[0., 0., 1.], [0., 0., -1.], [1., 2., 3.]] {
-            let parts = PlaneFrame::from_normal(origin, normal).unwrap().parts();
-            for (index, expected) in parts.into_iter().enumerate() {
-                let legacy = p(items(
-                    K::PlaneFromNormal,
-                    &mixed(&[origin, normal], &[index as f64]),
-                ));
-                near(legacy, expected);
-            }
-            let [o, x, y, z] = parts;
-            assert_eq!(o, origin);
-            near(cross(x, y), z);
-            assert!(dot(x, y).abs() < 1e-12);
-            assert!((length(z) - 1.).abs() < 1e-12);
-        }
-    }
-
-    #[test]
-    fn plane_frame_rejects_nonfinite_and_degenerate_directions() {
-        let o = [0.; 3];
-        let x = [1., 0., 0.];
-        let y = [0., 1., 0.];
-        assert!(PlaneFrame::from_axes(o, x, x).is_err());
-        assert!(PlaneFrame::from_axes(o, o, y).is_err());
-        assert!(PlaneFrame::from_axes(o, x, [f64::NAN, 1., 0.]).is_err());
-        assert!(PlaneFrame::from_axes([f64::INFINITY, 0., 0.], x, y).is_err());
-        assert!(PlaneFrame::from_normal(o, o).is_err());
-        assert!(PlaneFrame::from_normal(o, [0., 0., f64::INFINITY]).is_err());
-        assert!(PlaneFrame::from_normal([f64::NAN, 0., 0.], y).is_err());
     }
 
     #[test]

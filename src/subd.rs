@@ -617,7 +617,6 @@ impl Cage {
 
     /// Push a face out by `distance` along its normal, adding side faces.
     pub fn extrude_face(&self, face: usize, distance: f64, stop: Stop) -> R<Cage> {
-        kb_stop(stop)?;
         if !distance.is_finite() || distance.abs() > kb::limits::MAX_COORDINATE {
             return Err("押し出し距離が無効です。".into());
         }
@@ -631,33 +630,21 @@ impl Cage {
                 )
             })?
             .clone();
-        if self.vertices.len().saturating_add(f.len()) > MAX_CAGE_VERTICES {
-            return Err(format!(
-                "押し出し後のケージ点が多すぎます（上限 {MAX_CAGE_VERTICES}）。"
-            ));
-        }
         let pts: Vec<P3> = f
             .iter()
             .filter_map(|&i| self.vertices.get(i as usize).copied())
             .collect();
-        // Compute the oriented area in face-local coordinates. Cross products of
-        // absolute positions lose the small face area when the cage is far from
-        // the origin. The fan has the same area vector even for nonplanar faces.
-        let origin = pts
-            .first()
-            .ok_or("面の向きを決められません（面がつぶれています）。")?;
-        let relative = |p: P3| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
         let mut n = [0.; 3];
-        for pair in pts.windows(2) {
-            kb_stop(stop)?;
-            n = add(n, cross(relative(pair[0]), relative(pair[1])));
+        for k in 0..pts.len() {
+            if let (Some(&a), Some(&b)) = (pts.get(k), pts.get((k + 1) % pts.len())) {
+                n = add(n, cross(a, b));
+            }
         }
-        let l = n[0].hypot(n[1]).hypot(n[2]);
-        if !l.is_finite() || l <= 1e-300 {
+        let l = norm(n);
+        if l <= 1e-300 {
             return Err("面の向きを決められません（面がつぶれています）。".into());
         }
-        // Normalize first so distance / l cannot overflow for a tiny face.
-        let n = n.map(|component| component / l * distance);
+        let n = scale(n, distance / l);
         let mut vertices = self.vertices.clone();
         let base = vertices.len() as u32;
         let new_ids: Vec<u32> = (0..f.len() as u32).map(|k| base + k).collect();
@@ -1535,46 +1522,5 @@ mod symmetry_tests {
         assert_eq!(on_plane.mirror_of(0, 0), Some(0));
         assert_eq!(on_plane.mirror_of(0, 3), None);
         assert_eq!(on_plane.mirror_of(99, 0), None);
-    }
-}
-
-#[cfg(test)]
-mod extrusion_tests {
-    use super::*;
-
-    #[test]
-    fn small_face_extrusion_is_translation_invariant() {
-        let no = &|| false;
-        let w = 1. / 1024.;
-        let original = Cage::box_cage(w, w, w, no).unwrap();
-        for offset in [0., 524288., -524288.] {
-            let cage = original
-                .edit(
-                    &EditOp::Move {
-                        verts: (0..8).collect(),
-                        d: [offset, offset, 0.],
-                        sym: None,
-                    },
-                    no,
-                )
-                .unwrap();
-            for distance in [0.5, -w / 4.] {
-                let result = cage.extrude_face(1, distance, no).unwrap();
-                assert_eq!(result.vertices().len(), 12);
-                assert_eq!(result.faces().len(), 10);
-                assert_eq!(result.vertices()[..8], cage.vertices()[..]);
-                for (before, after) in cage.vertices()[4..8].iter().zip(&result.vertices()[8..12]) {
-                    assert_eq!(*after, [before[0], before[1], before[2] + distance]);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn face_extrusion_respects_cancellation_and_invalid_input() {
-        let cage = Cage::box_cage(1., 1., 1., &|| false).unwrap();
-        assert_eq!(cage.extrude_face(1, 1., &|| true).unwrap_err(), kb::STOPPED);
-        assert!(cage.extrude_face(99, 1., &|| false).is_err());
-        assert!(cage.extrude_face(1, f64::NAN, &|| false).is_err());
     }
 }

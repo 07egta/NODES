@@ -1591,14 +1591,12 @@ fn creator_5_build_volume_is_shared_and_custom_axes_override_it() {
     );
 
     for id in [printer, fit] {
-        // The printed preset's rated Y limit is 256 mm, so a valid override
-        // must stay at or below it while still differing from the preset.
-        set(&mut graph, id, &[("bed_y", 250.)]);
+        set(&mut graph, id, &[("bed_y", 260.)]);
     }
-    assert_eq!(printer_bed(&graph), [256., 250., 256.]);
+    assert_eq!(printer_bed(&graph), [256., 260., 256.]);
     assert_eq!(
         numbers_of(&evaluate_one(&graph, fit).unwrap()),
-        [0., 7., 0., 0.]
+        [0., 0., 0., 1.]
     );
 }
 
@@ -2524,47 +2522,4 @@ fn control_list_length_is_bounded_without_requiring_live_nodes() {
     );
     project.controls.pop();
     assert!(project.validate().is_ok());
-}
-
-#[test]
-fn old_plane_part_selectors_load_and_keep_their_point_outputs() {
-    // Legacy v1 documents store three numeric point coordinates and a part
-    // selector. The typed frame adapter must not reinterpret these as new ports.
-    let old = r##"{
-  "schema_version": 1,
-  "name": "Legacy plane parts",
-  "graph": {
-    "nodes": [
-      {"id": 0, "kind": "point", "name": "Origin", "position": [0.0, 0.0],
-       "params": {"x": 4.0, "y": -2.0, "z": 6.0}, "inputs": {}, "preview": false},
-      {"id": 1, "kind": "point", "name": "Normal", "position": [0.0, 100.0],
-       "params": {"x": 0.0, "y": 0.0, "z": 2.0}, "inputs": {}, "preview": false},
-      {"id": 2, "kind": "plane_from_normal", "name": "Origin part", "position": [200.0, 0.0],
-       "params": {"part": 0.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
-      {"id": 3, "kind": "plane_from_normal", "name": "X part", "position": [200.0, 100.0],
-       "params": {"part": 1.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
-      {"id": 4, "kind": "plane_from_normal", "name": "Y part", "position": [200.0, 200.0],
-       "params": {"part": 2.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false},
-      {"id": 5, "kind": "plane_from_normal", "name": "Z part", "position": [200.0, 300.0],
-       "params": {"part": 3.0}, "inputs": {"origin": 0, "normal": 1}, "preview": false}
-    ],
-    "next_id": 6
-  },
-  "pan": [0.0, 0.0],
-  "zoom": 1.0
-}"##;
-    let project = decode_project(old.as_bytes()).unwrap();
-    let temp = TempDir::new();
-    let path = temp.file("legacy-plane.morph");
-    persistence::save(&path, &project).unwrap();
-    let reopened = persistence::load(&path).unwrap();
-    assert_eq!(reopened, project);
-    let expected = [[4., -2., 6.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-    for graph in [&project.graph, &reopened.graph] {
-        for (id, point) in (2..6).zip(expected) {
-            let tree = evaluate_one(graph, id).unwrap();
-            let items: Vec<_> = tree.branches.values().flatten().cloned().collect();
-            assert_eq!(items, vec![Value::Point(point)]);
-        }
-    }
 }

@@ -137,7 +137,6 @@ fn normalise(src: &str) -> Result<Vec<char>, String> {
             '\u{3000}' => ' ',
             '×' | '＊' => '*',
             '÷' => '/',
-            '−' => '-',
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             other => other,
         };
@@ -342,20 +341,8 @@ impl Parser {
                     self.pos += 1;
                     let mut args = Vec::new();
                     loop {
-                        // Diagnose missing arguments before recursing into an expression.
-                        if matches!(self.peek(), Some(Tok::RParen)) && args.is_empty() {
-                            break;
-                        }
-                        if matches!(self.peek(), Some(Tok::Comma | Tok::RParen)) {
-                            return Err(format!("関数「{name}」に空の引数があります。"));
-                        }
                         args.push(self.additive(depth + 1)?);
                         if !matches!(self.peek(), Some(Tok::Comma)) {
-                            if matches!(self.peek(), Some(tok) if *tok != Tok::RParen) {
-                                return Err(format!(
-                                    "関数「{name}」の引数はコンマで区切ってください。"
-                                ));
-                            }
                             break;
                         }
                         if args.len() == func.arity() {
@@ -383,10 +370,10 @@ impl Parser {
                     "y" => self.make(Expr::Var(1)),
                     "z" => self.make(Expr::Var(2)),
                     "w" => self.make(Expr::Var(3)),
-                    "pi" | "π" => self.make(Expr::Num(std::f64::consts::PI)),
+                    "pi" => self.make(Expr::Num(std::f64::consts::PI)),
                     "e" => self.make(Expr::Num(std::f64::consts::E)),
                     _ => Err(format!(
-                        "「{name}」は使えません。使える文字: x, y, z, w, pi, π, e"
+                        "「{name}」は使えません。使える文字: x, y, z, w, pi, e"
                     )),
                 }
             }

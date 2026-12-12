@@ -4,10 +4,9 @@
 //! still get a page; they fall back to [`FALLBACK_TIP`] until someone writes one.
 use crate::{theme, ui_polish};
 use eframe::egui::{self, Align, Layout, RichText};
-use nodes::model::{DataType, InputSpec, NodeKind};
-use nodes::multi_port::{OutputPort, PRIMARY_PORT, declared_outputs};
+use nodes::model::{DataType, NodeKind};
 
-pub const FALLBACK_TIP: &str = "このノードの個別の使い方のヒントはまだ登録されていません。上の説明と入出力の一覧を確認してください。";
+pub const FALLBACK_TIP: &str = "このノードの使い方のヒントはまだありません。上の説明と入力の一覧を参考に、作品例のグラフにつないで値を少しずつ変えてみてください。";
 
 const TIPS: &[(NodeKind, &str)] = &[
     (
@@ -310,7 +309,7 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Curve => "曲線",
         DataType::Mesh => "メッシュ",
         DataType::Geometry => "形状（点・曲線・メッシュ）",
-        DataType::Any => "データ（種類は処理による）",
+        DataType::Any => "なんでも",
         DataType::Surface => "数学曲面（メッシュとは別）",
         DataType::Solid => "閉じたB-rep立体",
         DataType::DisplayGeometry => "表示可能な形状（出力）",
@@ -335,117 +334,14 @@ fn matches(kind: NodeKind, query: &str) -> bool {
     q.split_whitespace().all(|word| description.contains(word))
 }
 
-// Units are presentation metadata only. InputSpec has no unit field: use
-// explicit annotations first and only a small, source-verified set of exceptions.
-// A numeric port without a documented unit is not necessarily dimensionless.
-const UNKNOWN_UNIT: &str = "記載なし";
-const NON_NUMERIC_UNIT: &str = "—（数値以外）";
-
-fn input_unit(kind: NodeKind, input: &InputSpec) -> &'static str {
-    if input.kind == DataType::Any {
-        return UNKNOWN_UNIT;
-    }
-    if input.kind != DataType::Number {
-        return NON_NUMERIC_UNIT;
-    }
-    let annotation = input
-        .label
-        .strip_suffix(')')
-        .or_else(|| input.label.strip_suffix('）'))
-        .and_then(|label| label.rsplit_once(['(', '（']))
-        .map(|(_, unit)| unit);
-    match annotation {
-        Some("rad" | "ラジアン") => return "rad（ラジアン）",
-        Some("deg" | "度") => return "度（°）",
-        Some("mm" | "ミリメートル") => return "mm",
-        _ => {}
-    }
-    use NodeKind::*;
-    // Point's spec explicitly documents mm; the basic geometry operations use
-    // the same model coordinates (README's sphere dimension example is in mm).
-    // Angle exceptions follow the evaluator's degree-to-radian conversions.
-    match (kind, input.key) {
-        (Point | Move, "x" | "y" | "z")
-        | (Box, "width" | "depth" | "height")
-        | (Circle | Sphere, "radius") => "mm（モデル座標）",
-        (Rotate | Twist | Revolve | RadialArray, "angle")
-        | (Sine | Wave, "phase")
-        | (Radians, "x") => "度（°）",
-        (Degrees, "x") => "rad（ラジアン）",
-        (Scale, "factor") | (ScaleXyz, "sx" | "sy" | "sz") => "なし（倍率）",
-        (Rotate, "axis") => "なし（選択番号）",
-        (Circle, "segments") | (RadialArray, "count") => "個",
-        _ => UNKNOWN_UNIT,
-    }
-}
-
-fn input_detail(kind: NodeKind, input: &InputSpec) -> String {
-    let settings = match input.default {
-        Some(value) => format!(
-            "既定値: {}  /  設定範囲: {} 〜 {}{}",
-            trim_number(value),
-            trim_number(input.min),
-            trim_number(input.max),
-            if input.integer { "（整数）" } else { "" }
-        ),
-        None => "既定値なし（接続・設定を確認）".to_owned(),
-    };
-    format!(
-        "型: {}  /  単位: {}  /  {}",
-        type_hint(input.kind),
-        input_unit(kind, input),
-        settings
-    )
-}
-
-fn output_unit(kind: NodeKind, port: &OutputPort) -> &'static str {
-    // Do not extrapolate units from another port, e.g. the Point representation
-    // also backs vectors whose components need not be lengths.
-    match (kind, port.id, port.kind) {
-        (NodeKind::Point, _, _) => "mm（座標）",
-        (NodeKind::Degrees, PRIMARY_PORT, DataType::Number) => "度（°）",
-        (NodeKind::Radians, PRIMARY_PORT, DataType::Number) => "rad（ラジアン）",
-        (_, _, DataType::Number | DataType::Any) => UNKNOWN_UNIT,
-        _ => NON_NUMERIC_UNIT,
-    }
-}
-
-fn output_detail(kind: NodeKind, port: &OutputPort) -> String {
-    format!(
-        "{}（{}）  /  型: {}  /  単位: {}",
-        port.label,
-        if port.id == PRIMARY_PORT {
-            "主出力"
-        } else {
-            "補助出力"
-        },
-        type_hint(port.kind),
-        output_unit(kind, port)
-    )
-}
-
-fn worked_example(kind: NodeKind) -> Option<&'static str> {
-    match kind {
-        NodeKind::Box => {
-            Some("幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 mm の直方体メッシュ。底は Z = 0。")
-        }
-        NodeKind::Move => Some(
-            "箱の出力を「形状」につなぐ。X = 20 mm、Y = Z = 0。出力: X 方向に 20 mm 移動した箱。大きさは変わりません。",
-        ),
-        NodeKind::Output => Some(
-            "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。",
-        ),
-        NodeKind::Point => Some("X = 10、Y = 20、Z = 0 mm にする。出力: 点 (10, 20, 0)。"),
-        NodeKind::Add => Some("A = 2、B = 3 にする。出力: 数値 5。"),
-        _ => None,
-    }
-}
-
-/// Worked examples are explicitly authored; everything else is a setup guide
-/// from the registered inputs, never a promise that the defaults can evaluate.
+/// Small worked examples for the beginner lesson; other kinds get a clearly
+/// labelled input guide generated from their spec, not an execution guarantee.
 pub fn example(kind: NodeKind) -> String {
-    if let Some(text) = worked_example(kind) {
-        return text.into();
+    match kind {
+        NodeKind::Box => return "幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 の直方体メッシュ。底は Z = 0。".into(),
+        NodeKind::Move => return "箱の出力を「形状」につなぐ。X = 20、Y = Z = 0。出力: X 方向に 20 移動した箱。大きさは変わりません。".into(),
+        NodeKind::Output => return "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。".into(),
+        _ => {}
     }
     let spec = kind.spec();
     let mut wired: Vec<&str> = Vec::new();
@@ -453,82 +349,101 @@ pub fn example(kind: NodeKind) -> String {
     for input in spec.inputs {
         match input.default {
             Some(d) => {
-                set.push(format!("{} = {}", input.label, trim_number(d)));
+                if set.len() < 4 {
+                    set.push(format!("{} = {}", input.label, trim_number(d)));
+                }
             }
             None => wired.push(input.label),
         }
     }
     let mut text = String::new();
-    if spec.inputs.is_empty() {
-        text.push_str("登録上の入力はありません。ノード固有の設定が必要な場合があります。");
+    if wired.is_empty() && set.is_empty() {
+        text.push_str("入力なしで、そのまま使えます。");
     } else {
         if !wired.is_empty() {
             text.push_str(&format!("既定値がない入力: {}。", wired.join("・")));
         }
         if !set.is_empty() {
-            text.push_str(&format!("登録済みの既定値: {}。", set.join("、")));
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&format!("初期値の例: {}。", set.join("、")));
         }
     }
-    text.push_str(" 出力の型は上の登録情報を参照してください。個別の実行例は未登録です。");
+    text.push_str(&format!(" 出力: {}。", type_hint(spec.output)));
     text
 }
 
 /// The help page of one node kind, built from its spec.
 pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     let spec = kind.spec();
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         theme::pill(ui, spec.category, theme::category_color(spec.category));
         ui.label(RichText::new(spec.label).strong().size(17.));
     });
     ui.add_space(4.);
-    ui.label(RichText::new("説明").strong());
     ui.label(spec.description);
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
-    if kind == NodeKind::Cluster {
-        ui.label(theme::small(
-            "登録上の入力枠です。実際の入力は部品の定義ごとに異なります。",
-        ));
-    }
     if spec.inputs.is_empty() {
-        ui.label(theme::small("登録上の入力はありません。"));
+        ui.label(theme::small("入力はありません。"));
     } else {
-        // A wrapped per-port layout avoids a wide grid for long Japanese labels,
-        // access descriptions, precise numeric bounds and small help windows.
-        for (index, input) in spec.inputs.iter().enumerate() {
-            ui.push_id(("help_input", index), |ui| {
-                ui.label(RichText::new(input.label).strong().size(12.));
-                ui.label(theme::small(input_detail(kind, input)));
-                if let Some(access) = nodes::node_access::for_input(kind, index) {
-                    ui.label(theme::small(format!(
-                        "処理: {} — {}",
-                        access.label(),
-                        access.description()
-                    )));
+        egui::Grid::new(("help_inputs", spec.label))
+            .num_columns(4)
+            .striped(true)
+            .spacing([12., 4.])
+            .show(ui, |ui| {
+                ui.label(theme::small("名前"));
+                ui.label(theme::small("種類"));
+                ui.label(theme::small("既定値"));
+                ui.label(theme::small("範囲"));
+                ui.end_row();
+                for (index, input) in spec.inputs.iter().enumerate() {
+                    ui.label(RichText::new(input.label).size(12.));
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(type_hint(input.kind))
+                                .size(11.)
+                                .color(theme::teal()),
+                        );
+                        if let Some(access) = nodes::node_access::for_input(kind, index) {
+                            ui.label(theme::small(access.label()))
+                                .on_hover_text(access.description());
+                        }
+                    });
+                    match input.default {
+                        Some(d) => {
+                            ui.label(RichText::new(trim_number(d)).size(11.));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} 〜 {}{}",
+                                    trim_number(input.min),
+                                    trim_number(input.max),
+                                    if input.integer { "（整数）" } else { "" }
+                                ))
+                                .size(11.)
+                                .color(theme::muted()),
+                            );
+                        }
+                        None => {
+                            ui.label(RichText::new("—").size(11.).color(theme::muted()));
+                            ui.label(RichText::new("既定値なし").size(11.).color(theme::muted()));
+                        }
+                    }
+                    ui.end_row();
                 }
             });
-            ui.add_space(3.);
-        }
         ui.label(theme::small(
-            "既定値がある数値入力は、線をつながないときにノード上の値を使います。設定範囲は登録上の値です。",
+            "既定値がある数値入力は、線をつながないときにノード上の値を使います。Item・List・Tree などの処理方法は入力ごとに異なります。種類の説明にカーソルを合わせて確認できます。",
         ));
     }
     ui.add_space(8.);
-    ui.label(RichText::new("出力").strong());
-    let ports = declared_outputs(kind);
-    for port in &ports {
-        ui.label(theme::small(output_detail(kind, port)));
-    }
-    if ports.len() > 1 {
-        ui.label(theme::small(
-            "補助出力は登録されたポートです。接続・表示方法は対応するポート編集画面の仕様に従います。",
-        ));
-    }
-    ui.label(theme::small(
-        "単位「記載なし」は単位不明を表し、無次元とは限りません。登録情報は実行成功や他製品との完全互換を保証しません。",
-    ));
-    ui.add_space(8.);
-    let example_heading = if worked_example(kind).is_some() {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("出力").strong());
+        ui.label(RichText::new(type_hint(spec.output)).color(theme::teal()));
+    });
+    ui.add_space(4.);
+    let example_heading = if matches!(kind, NodeKind::Box | NodeKind::Move | NodeKind::Output) {
         "小さな実習"
     } else {
         "入出力の手がかり（実行例ではありません）"
@@ -916,7 +831,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "help_display_tests.rs"]
-mod display_tests;

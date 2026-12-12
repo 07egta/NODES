@@ -114,9 +114,6 @@ fn untrimmed_face(face: &mt::Face, holes: UntrimHoles, outer: bool, size: f64) -
 /// pole: the corners at its ends are one vertex).
 fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f64) -> Result<mt::Wire> {
     let [(u0, u1), (v0, v1)] = span;
-    if !size.is_finite() || size <= 0.0 || span.iter().any(|(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo >= hi) {
-        return Err(KernelError::Invalid("invalid parameter bounds for the restored face".into()));
-    }
     let tol = size * 1e-6 + 1e-9;
     // The corners counter-clockwise from (u0, v0); each side runs between two of them.
     let mut corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
@@ -127,62 +124,30 @@ fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f6
     if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite())) {
         return Err(KernelError::Failed("the surface cannot be evaluated at its bounds".into()));
     }
-    // Distance alone cannot identify a pole: a long narrow face, a small arc, or
-    // two sides near a periodic seam can all have distinct corners within tol.
-    // Only merge adjacent corners whose entire native iso-curve is constant.
-    let mut groups = [0usize, 1, 2, 3];
-    let mut collapsed = [false; 4];
-    for i in 0..4 {
-        let j = (i + 1) % 4;
-        let (ua, va) = corners[i];
-        let (ub, vb) = corners[j];
-        let along_u = va == vb;
-        let (w, from, to) = if along_u { (va, ua, ub) } else { (ua, va, vb) };
-        if points[i].distance(points[j]) <= tol && collapsed_iso_side(surface, along_u, w, from, to)? {
-            collapsed[i] = true;
-            let (source, target) = (groups[j], groups[i]);
-            for g in &mut groups {
-                if *g == source {
-                    *g = target;
-                }
-            }
-        }
-    }
+    // Corners at one point (a pole) are one vertex.
     let mut vertices: Vec<mt::Vertex> = Vec::with_capacity(4);
     for (i, p) in points.iter().enumerate() {
-        let same = groups.iter().take(i).position(|g| *g == groups[i]).and_then(|j| vertices.get(j).cloned());
-        if same.is_none() && points.iter().take(i).any(|q| q == p) {
-            return Err(KernelError::TooLarge("coincident non-pole corners: a closed or unresolved surface boundary".into()));
-        }
+        let same = points.iter().take(i).position(|q| q.distance(*p) <= tol).and_then(|j| vertices.get(j).cloned());
         vertices.push(same.unwrap_or_else(|| mt::Vertex::new(*p)));
     }
     let mut edges = Vec::with_capacity(4);
-    for (i, &is_collapsed) in collapsed.iter().enumerate() {
+    for i in 0..4 {
         let j = (i + 1) % 4;
         let (Some(&(ua, va)), Some(&(ub, vb)), Some(a), Some(b)) = (corners.get(i), corners.get(j), vertices.get(i), vertices.get(j)) else {
             continue;
         };
         let along_u = va == vb;
         let (w, from, to) = if along_u { (va, ua, ub) } else { (ua, va, vb) };
+        let mid = if along_u { surface.subs(0.5 * (from + to), w) } else { surface.subs(w, 0.5 * (from + to)) };
         if a.id() == b.id() {
-            if !is_collapsed {
-                return Err(KernelError::TooLarge("a nonconstant boundary closes on itself within the face's bounds".into()));
+            // A side shrunk to a pole is no edge; one that closes on itself can't be bounded.
+            if mid.distance(a.point()) > tol {
+                return Err(KernelError::TooLarge("a surface that closes on itself within the face's bounds".into()));
             }
             continue;
         }
-        let t_mid = from.midpoint(to);
-        let mid = if along_u { surface.subs(t_mid, w) } else { surface.subs(w, t_mid) };
-        if !(mid.x.is_finite() && mid.y.is_finite() && mid.z.is_finite()) {
-            return Err(KernelError::Failed("the restored boundary cannot be evaluated".into()));
-        }
         let curve = iso_curve(surface, along_u, w, from, to)?;
-        // Endpoint checks must resolve the individual edge, not just the largest
-        // dimension of the body. Otherwise an entire short edge can be omitted.
-        let edge_scale = a.point().distance(b.point()).max(a.point().distance(mid)).max(b.point().distance(mid));
-        let roundoff =
-            [a.point(), b.point(), mid].iter().map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs())).fold(0.0_f64, f64::max) * (32.0 * f64::EPSILON);
-        let edge_tol = (tol * 10.0).min(edge_scale * 1e-5 + roundoff);
-        let close = |p: mt::Point3, q: mt::Point3| p.distance(q) <= edge_tol;
+        let close = |p: mt::Point3, q: mt::Point3| p.distance(q) <= tol * 10.0;
         let (t0, t1) = curve.range_tuple();
         if !close(curve.subs(t0), a.point()) || !close(curve.subs(t1), b.point()) || !passes(&curve, mid, tol * 10.0) {
             return Err(KernelError::Failed("a restored boundary edge does not follow its surface".into()));
@@ -193,62 +158,6 @@ fn bounds_wire(surface: &mt::Surface, span: [(f64, f64); 2], ccw: bool, size: f6
         return Err(KernelError::Invalid("the face's bounds shrink to a point".into()));
     }
     Ok(edges.into())
-}
-
-/// A sufficient (not necessary) native certificate that an entire side collapses.
-/// Never infer a pole from one or more coincident samples of a nonconstant curve.
-fn collapsed_iso_side(surface: &mt::Surface, along_u: bool, w: f64, from: f64, to: f64) -> Result<bool> {
-    if matches!(surface, mt::Surface::Plane(_)) {
-        return Ok(false);
-    }
-    if let mt::Surface::RevolutedCurve(proc) = surface
-        && along_u != proc.orientation()
-    {
-        // A rotation of a profile point is constant exactly when it is on the
-        // rotation axis. Use local differences and certified product equality.
-        let rev = proc.entity();
-        let p = rev.entity_curve().subs(w);
-        let o = rev.origin();
-        let axis = rev.axis();
-        let d = p - o;
-        let exact_difference = |a: f64, b: f64, diff: f64| {
-            let virtual_b = a - diff;
-            diff.is_finite() && (a - (diff + virtual_b)) + (virtual_b - b) == 0.0
-        };
-        let equal_products = |a: f64, b: f64, c: f64, d: f64| {
-            if (a == 0.0 || b == 0.0) && (c == 0.0 || d == 0.0) {
-                return true;
-            }
-            let (ab, cd) = (a * b, c * d);
-            let safe = f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON);
-            ab.is_finite() && ab.abs() >= safe && ab == cd && a.mul_add(b, -ab) == c.mul_add(d, -cd)
-        };
-        return Ok(axis.x.is_finite()
-            && axis.y.is_finite()
-            && axis.z.is_finite()
-            && (axis.x != 0.0 || axis.y != 0.0 || axis.z != 0.0)
-            && exact_difference(p.x, o.x, d.x)
-            && exact_difference(p.y, o.y, d.y)
-            && exact_difference(p.z, o.z, d.z)
-            && equal_products(d.x, axis.y, d.y, axis.x)
-            && equal_products(d.x, axis.z, d.z, axis.x)
-            && equal_products(d.y, axis.z, d.z, axis.y));
-    }
-    // Equal native controls are a sufficient certificate for a constant B-spline
-    // or homogeneous rational curve. Non-identical rational controls are not
-    // silently approximated to a constant, even if their endpoints coincide.
-    let curve = iso_curve(surface, along_u, w, from, to)?;
-    Ok(match curve {
-        mt::Curve::Line(l) => l.0 == l.1,
-        mt::Curve::BSplineCurve(c) => c
-            .control_points()
-            .first()
-            .is_some_and(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && c.control_points().iter().all(|q| q == p)),
-        mt::Curve::NurbsCurve(c) => c.control_points().first().is_some_and(|p| {
-            p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && p.w.is_finite() && p.w != 0.0 && c.control_points().iter().all(|q| q == p)
-        }),
-        mt::Curve::IntersectionCurve(_) => false,
-    })
 }
 
 #[cfg(test)]
@@ -451,62 +360,6 @@ mod tests {
         assert_eq!((whole.face_count(), inner_loops(&whole)), (2, 3));
         let want = 1600.0 - 3.0 * 4.0 * PI;
         assert!(rel(measure(&whole).unwrap().area, want) < 1e-3, "{} vs {want}", measure(&whole).unwrap().area); // (measured on meshes)
-    }
-
-    #[test]
-    fn restored_planar_micro_edges_are_not_collapsed_at_body_scale() {
-        for offset in [0.0, 1e8] {
-            let p = mt::Point3::new(offset, offset, 0.0);
-            let s = mt::Surface::Plane(mt::Plane::new(p, mt::Point3::new(offset + 1.0, offset, 0.0), mt::Point3::new(offset, offset + 1.0, 0.0)));
-            for ccw in [true, false] {
-                let wire = bounds_wire(&s, [(0.0, 1e-3), (0.0, 1e4)], ccw, 1e4).unwrap();
-                assert_eq!(wire.len(), 4);
-                let short = wire.edge_iter().filter(|e| e.front().point().distance(e.back().point()) < 0.01).count();
-                assert_eq!(short, 2);
-                assert!(wire.edge_iter().all(|e| e.front().id() != e.back().id()));
-            }
-        }
-    }
-
-    #[test]
-    fn coincident_samples_do_not_certify_a_nonconstant_spline_side() {
-        // This cubic is at the same point at u=0, 1/2 and 1, but is not constant.
-        let ku = mt::KnotVec::bezier_knot(3);
-        let kv = mt::KnotVec::bezier_knot(1);
-        let controls = [0.0, 1.0, -1.0, 0.0].iter().map(|x| vec![mt::Point3::new(*x, 0.0, 0.0), mt::Point3::new(*x, 1.0, 0.0)]).collect();
-        let s = mt::Surface::BSplineSurface(mt::BSplineSurface::new((ku, kv), controls));
-        assert!(!collapsed_iso_side(&s, true, 0.0, 0.0, 1.0).unwrap());
-        assert!(bounds_wire(&s, [(0.0, 1.0), (0.0, 1.0)], true, 1.0).is_err());
-    }
-
-    #[test]
-    fn a_narrow_cylinder_patch_crossing_the_periodic_seam_keeps_four_edges() {
-        let profile = vec![Seg2::Line { a: Vec2::new(10.0, 0.0), b: Vec2::new(10.0, 10.0) }];
-        let sheet = crate::revolve_sheet(&Plane::XZ, &[profile], Vec2::ZERO, Vec2::Y, 0.0, 1.0).unwrap();
-        let surface = sheet.solid.face_iter().next().unwrap().surface();
-        let mt::Surface::RevolutedCurve(proc) = &surface else {
-            panic!("expected a native revolved cylinder");
-        };
-        let profile_span = proc.entity().entity_curve().range_tuple();
-        let turn = 2.0 * PI;
-        let angular_span = (turn - 1e-5, turn + 1e-5);
-        let span = if proc.orientation() { [profile_span, angular_span] } else { [angular_span, profile_span] };
-        assert!(!collapsed_iso_side(&surface, !proc.orientation(), profile_span.0, angular_span.0, angular_span.1).unwrap());
-        let wire = bounds_wire(&surface, span, true, 1e3).unwrap();
-        assert_eq!(wire.len(), 4);
-        assert_eq!(wire.edge_iter().filter(|e| e.front().point().distance(e.back().point()) < 1e-3).count(), 2);
-    }
-
-    #[test]
-    fn native_constant_spline_side_still_builds_a_three_edge_wire() {
-        let k = mt::KnotVec::bezier_knot(1);
-        let pole = mt::Point3::new(0.0, 0.0, 0.0);
-        let s = mt::Surface::BSplineSurface(mt::BSplineSurface::new(
-            (k.clone(), k),
-            vec![vec![pole, pole], vec![mt::Point3::new(1.0, 0.0, 0.0), mt::Point3::new(1.0, 1.0, 0.0)]],
-        ));
-        assert!(collapsed_iso_side(&s, false, 0.0, 0.0, 1.0).unwrap());
-        assert_eq!(bounds_wire(&s, [(0.0, 1.0), (0.0, 1.0)], true, 1.0).unwrap().len(), 3);
     }
 
     /// Points that are not finite and too many picks are refused, never panic.

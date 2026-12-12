@@ -944,23 +944,8 @@ pub(crate) fn offset_body(b: &Body, shift: impl Fn(usize, Vec3) -> f64) -> Resul
         let (f0, f1) = (e.absolute_front(), e.absolute_back());
         let (Some(q0), Some(q1)) = (end_pos(f0, &e), end_pos(f1, &e)) else { continue };
         let (old_v, new_v) = (from_p3(f1.point()) - from_p3(f0.point()), q1 - q0);
-        if old_v.dot(new_v) < 0.0 {
-            // Two offset planes keep the direction of their intersection line. A known
-            // straight edge turning around between them is a crossing even in a thin wall
-            // whose thickness is negligible next to the whole body's diagonal. Keep the
-            // existing chord-length cutoff for other edges, where this is only a heuristic.
-            let between_planes = || {
-                let Some([a, b]) = efaces.get(&e.id()).map(Vec::as_slice) else { return false };
-                match (old.get(*a), old.get(*b)) {
-                    (Some(Surf::Plane { n, .. }), Some(Surf::Plane { n: m, .. })) => {
-                        n.cross(*m).len2() > 1e-12 && matches!(e.curve(), mt::Curve::Line(_))
-                    }
-                    _ => false,
-                }
-            };
-            if old_v.len() > size * 1e-6 || between_planes() {
-                return Err(fail("not supported yet: the move is larger than a wall or step is thick (faces would cross)"));
-            }
+        if old_v.len() > size * 1e-6 && old_v.dot(new_v) < 0.0 {
+            return Err(fail("not supported yet: the move is larger than a wall or step is thick (faces would cross)"));
         }
     }
     // A plane's loops crossing after the move: a rim or ledge narrower than the move (the hole

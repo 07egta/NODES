@@ -478,21 +478,6 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
     area < -16.0 * f64::EPSILON * magnitude
 }
 
-/// Derive a polygonal face's support plane from its effective outer loop,
-/// in wire order. Canonical shared curve directions need not follow that loop.
-fn polygonal_surface(wires: &[mt::Wire], outer: Option<usize>) -> R<mt::Surface> {
-    let wire = wires.get(outer.unwrap_or(0)).ok_or("face without an outer boundary")?;
-    let points: Vec<_> = wire
-        .edge_iter()
-        .flat_map(|edge| {
-            let curve = edge.oriented_curve();
-            let (start, end) = curve.range_tuple();
-            (0..8).map(move |sample| curve.subs(start + (end - start) * f64::from(sample) / 8.0))
-        })
-        .collect();
-    crate::plane_fit::plane_through(&points).map(mt::Surface::Plane).ok_or_else(|| "polygonal face without a plane".into())
-}
-
 impl Builder {
     fn vertex(&mut self, cx: &Ctx, id: u64) -> R<mt::Vertex> {
         if let Some(v) = self.vertices.get(&id) {
@@ -573,12 +558,6 @@ impl Builder {
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let (Some(&a), Some(&b)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
-            // A face bound may reverse its entire loop below. Share raw edges
-            // in both directions before applying that bound orientation.
-            if let Some(e) = self.poly_edges.get(&(a, b)) {
-                out.push(e.clone());
-                continue;
-            }
             if let Some(e) = self.poly_edges.get(&(b, a)) {
                 out.push(e.inverse());
                 continue;
@@ -674,7 +653,6 @@ impl Builder {
         }
         let extent: Vec<mt::Point3> = wires
             .iter()
-            .filter(|_| e.name() != "FACE")
             .flat_map(|w| w.edge_iter())
             .flat_map(|e| {
                 let c = e.curve();
@@ -699,7 +677,7 @@ impl Builder {
             })
             .collect();
         let mut surface = if e.name() == "FACE" {
-            polygonal_surface(&wires, outer)?
+            crate::plane_fit::plane_through(&extent).map(mt::Surface::Plane).ok_or("polygonal face without a plane")?
         } else {
             let sid = rid(p.get(2), "face geometry")?;
             let sense = self.source_orientation(p.get(3), "face surface")?;
@@ -787,24 +765,11 @@ impl Builder {
                 })
                 .collect(),
         };
-        // A loop that passes a vertex twice runs along a surface seam; a single open sheet on a
-        // periodic B-spline surface legitimately repeats its seam edge, so `strict_open` cannot
-        // reject it on truck's wire check alone. Cylinders and other revolved surfaces keep the
-        // authored-seam certificate below: without it, malformed cylinder seams would be accepted.
-        let periodic_seam = matches!(&surface, &mt::Surface::NurbsSurface(_) | &mt::Surface::BSplineSurface(_))
-            && wires.iter().any(|w| {
-                let mut fronts: HashMap<_, usize> = HashMap::new();
-                for e in w.edge_iter() {
-                    *fronts.entry(e.front().id()).or_default() += 1;
-                }
-                fronts.values().any(|n| *n > 1)
-            });
         match mt::Face::try_new(wires.clone(), surface.clone()) {
             Ok(f) => Ok(f),
             // Faces on periodic surfaces run along a seam edge twice: valid in STEP.
             Err(truck_topology::errors::Error::NotSimpleWire)
                 if !self.strict_open
-                    || periodic_seam
                     || (self.allow_periodic_cylinder
                         && depth == 0
                         && e.name() == "ADVANCED_FACE"

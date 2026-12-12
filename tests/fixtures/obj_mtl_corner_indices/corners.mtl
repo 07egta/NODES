@@ -1,5 +1,0 @@
-# Two deliberately different named diffuse materials.
-newmtl red
-Kd 1 0 0
-newmtl blue
-Kd 0 0 1

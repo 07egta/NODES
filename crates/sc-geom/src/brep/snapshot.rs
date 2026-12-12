@@ -3,8 +3,6 @@
 //! IDs are dense and local to the snapshot (face/edge/vertex IDs to a shell).
 //! They are not persistent CAD feature names. A replaced shell invalidates its
 //! old IDs; unchanged shells keep their allocation and local ordering.
-pub mod topology;
-
 use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

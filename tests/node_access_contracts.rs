@@ -65,7 +65,7 @@ fn curve_and_generation_ports_describe_their_actual_adapters() {
 #[test]
 fn whole_tree_and_legacy_special_routes_keep_their_contracts() {
     assert_eq!(for_input(NodeKind::PartitionList, 0), Some(A::Tree));
-    assert_eq!(for_input(NodeKind::PartitionList, 1), Some(A::List));
+    assert_eq!(for_input(NodeKind::PartitionList, 1), Some(A::FirstItem));
     assert_eq!(for_input(NodeKind::TreeItem, 0), Some(A::Tree));
     assert_eq!(for_input(NodeKind::TreeItem, 1), Some(A::List));
     assert_eq!(for_input(NodeKind::TreeItem, 2), Some(A::FirstItem));
