@@ -41,8 +41,8 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - 出力は Rhino 7 互換の archive 70。単位は常に mm。1 メッシュあたり頂点・三角形とも `1 << 24` 個までで、空のメッシュは日本語の警告つきで省略する。
 - 座標は有限であること、三角形の頂点番号が範囲内であることを書き出し前に検査する。失敗時は `atomic_write` が一時ファイルを破棄するため、書きかけの `.3dm` を残さない。
 - メッシュと B-rep の識別子は `nodes:export:tessellation#0`、`nodes:brep:body#b0...` のように決定的で、時刻を埋め込まない。同じ入力からは同じバイト列になる。
-- 1 ファイルに書ける B-rep は 1 体まで。2 体目以降は日本語の警告つきで省略する。メッシュは同時に何個でも書ける。
-- **未対応:** 曲面・NURBS の面や曲線を含む B-rep、複数シェルの B-rep、複数 B-rep の同時書き出し。該当する B-rep は「曲面または直線でない稜線を含むため…」と表示して省略し、メッシュへは変換しない。
+- **B-rep を含む書き出し**は、入力 B-rep 1,024 体、B-rep とメッシュの合計 1,000,000 要素、B-rep 体数×要素数の走査量 8,000,000、メッシュ 4,096 件、メッシュの頂点＋三角形 2,000,000 個、完成ファイル 64 MiB まで。未対応・空の B-rep も入力上限に数え、変換前に拒否する。超える場合は日本語エラーで中止し、書きかけのファイルを残さない。対応する平面 B-rep はすべて書き、上限内でメッシュも同時に書ける。**メッシュのみの書き出しは従来どおり**で、この B-rep 向け集合上限は適用しない。cadmpeg の decode はアリーナを識別子順に正規化するため、読み戻したときのボディ順は元の入力順ではなくアーカイブ識別子順になる。
+- **未対応:** 曲面・NURBS の面や曲線を含む B-rep、複数シェルの B-rep。該当する B-rep は「曲面または直線でない稜線を含むため…」と表示して省略し、メッシュへは変換しない。
 - Rhino 9 互換の証拠と未対応範囲（Tier 別）は [development/RHINO9_COMPATIBILITY.md](development/RHINO9_COMPATIBILITY.md) を参照。
 - Rhino 実機での B-rep 表示・再保存の確認は未実施。cadmpeg の decode による往復と体積 6000 mm³ の一致までを自動テストで確認している。
 
@@ -52,7 +52,7 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - 位相は cadmpeg の頂点・稜線・ループ・コエッジを共有インデックスのまま `solidcraft_kernel::PlanarBodyInput` へ渡し、truck の `Solid` / `Shell` / `Face` / `Wire` / `Edge` / `Vertex` を組み立てる。稜線の使用回数（閉シェルは各 2 回で向きが逆）、ループの連結と閉鎖、有限座標、辺の長さを構築前に検査する。
 - 閉じたボディは体積の向きを外向きにそろえ、開いたシートは入力の面の向きをそのまま保つ。面数は既存の B-rep 上限（20,000）で抑える。読み込み後のノード出力は `Brep` で、メッシュ読み込み（`ファイルを読み込む`）の出力型と挙動は変えない。
 - メッシュだけの `.3dm` は「このファイルはメッシュのみです」と表示して拒否する。メッシュとして読みたい場合は `ファイルを読み込む` を使う。
-- **残る制限:** 曲面・NURBS の B-rep、複数シェル、複数ボディの同時読み込み（ボディごとに読み込み）、Rhino のブロック、配置付きボディ。Rhino 実機で保存した `.3dm` の読み込みは未確認で、cadmpeg の encode/decode 往復と、曲面を NURBS 面へ置き換えたアーカイブの拒否までを自動テストで確認している。
+- **残る制限:** 曲面・NURBS の B-rep、複数シェル、Rhino のブロック、配置付きボディ。複数ボディは同時に読み込めるが、cadmpeg がアリーナを識別子順に正規化するため元のファイル内順序は保たれない。Rhino 実機で保存した `.3dm` の読み込みは未確認で、cadmpeg の encode/decode 往復と、曲面を NURBS 面へ置き換えたアーカイブの拒否までを自動テストで確認している。
 
 ## メッシュ検査の意味
 
@@ -195,3 +195,15 @@ Undo/Redo は最大 64 回分の作品スナップショット。新たな編集
 - TRONXY Moore 1 の180×180×180 mmも[メーカー製品ページ](https://www.tronxy3d.com/products/tronxy-moore-1-mini-clay-3d-printer)と一致。Marlin汎用の値は例示値。
 - #657: 下穴寸法ノードの方式0は従来の切削タップ／明示指定径、方式1は [CNC Kitchen Dimensions & Design Guidelines](https://cnckitchen.com/s/CNCKitchen_Heat-Set-Insert-Dimensions-and-Design-Guidelines.pdf#page=2) の標準長（M2×3、M2.5×4、M3×5.7、M4×8.1、M5×9.5、M6×12.7）に限定。止まり穴では L+1 mm を下限とする。短尺・VORON・他社品は方式0でメーカー指定径を入力。方式2は [OSG技術資料14-3 p.72](https://www.osg.co.jp/media_dl/technical/file/t_6.pdf#page=73) のインサートねじ用切削タップ適用ドリル径（熱圧入ではない）。方式2の穴深さは工具の食付き・インサート長・底部余裕を別途確認する。表値は樹脂造形後の精度、肉厚、強度を保証しない。独立期待値テストを追加したが実機確認はしていない。
 - 試験的Bambuアーカイブは空白のみ、許可されない制御文字、CR区切りのM600も拒否する。フィクスチャを追加。
+
+
+### 独立出力監査（2026-12-08、#209 / #649 / #650 / #656 / #660）
+
+- Bambu Lab [Fleet Hub HTTP API v1.0.0, 2026-05-20, pp. 28–29](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf#page=28) の掲載出力一覧には G-code、32文字MD5、model/project/slice設定、サムネイル、plate JSON等がある。XML例では論理フィラメントID、色、種類、used_m（m）、used_g（g）がある。ID 255 は未使用。論理IDと物理AMSスロットを同一視しない。例にはoutsideやpredictionがないため、全項目を必須仕様と推定しない。ただし既存のoutside=false必須の安全ゲートは維持する。
+- [Bambu Studio公開実装 bbs_3mf.cpp](https://github.com/bambulab/BambuStudio/blob/master/src/libslic3r/Format/bbs_3mf.cpp) の prediction / weight / used_m / used_g と照合。[第三者の実出力観察（Studio 02.08.02.61、2026-10-18、macOS）](https://nozzlenotes.com/articles/software/bambu-studio-export-and-3mf) では、単体G-codeとZIP内のG-codeの一致、prediction=1735秒（28分55秒）、材料3.36m・10.18gが報告されている。バイナリ自体は取得しておらず独自の実ソフト検証ではない。
+- `bambu_sliced::validate_archive_with_estimates` は既存の8部品、ZIP CRC、MD5、機種、outside、M600ゲートを維持し、任意の予測秒・重量g、フィラメント単位のメタデータを返す。欠損はNone、負・非有限・壊れた数値は拒否。値はスライサー申告であり実測ではない。丸め・パージ・サポートを含む可能性があるため、NODESの経路分類と無条件に合算しない。新規fixtureのG-codeは実機用でない。
+- A1 miniの180×180×180 mm（両原点）、確認済みGenericMarlinのみのM600許可、5/10mm境界の0始まり層25/50を独立fixtureで検査する。BambuにM600を自動挿入しない。[Marlin M600](https://marlinfw.org/docs/gcode/M600.html) の有効化要件はファームウェア依存。
+- テストプリントの橋の公称外形と各軸超過、経路種別1つの場合の未使用分類ゼロと総時間・材料の0.1%一致を検査する。STL読戻し・全試験形状実測は未確認。色付き通常3MFのCore基材とStudioのフィラメント割当は別物。Studio/OrcaのGUI色表示とフィラメント割当、AMS、実機、温度塔印刷は未確認。出力は試験的で自動送信しない。
+- 既存PR #1156のCI run 47844280332で検出された `src/print_preparation.rs` の一箇所のrustfmt差分を適用。ローカルにRust toolchainがないため、新規fixtureを含むコンパイル・テスト結果は新しいSHAのCIで別途確認する。
+
+- 追加fixture: 色付きCore 3MFの実際の出力バイトからstored ZIPローカルヘッダを独立に読み、2物体の材料表ID、色、参照、build itemを検査する。これはStudio上の色表示の証明ではない。5種の試験形状を実際にバイナリSTLへ出力し、受信側のf32座標で全辺が2回・逆向きで現れることと公称外形を独立に読み戻すテストを追加。コンパイル・実行はCI待ち、実際の印刷は未実施。

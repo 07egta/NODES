@@ -31,6 +31,101 @@ pub struct ArchiveInfo {
     pub gcode_bytes: usize,
     pub gcode_md5: String,
 }
+/// Slicer-reported estimates, never measured print results.
+#[derive(Debug, Default, PartialEq)]
+pub struct SliceEstimates {
+    pub prediction_seconds: Option<f64>,
+    pub weight_g: Option<f64>,
+    /// Logical filament IDs, not physical AMS slots.
+    pub filaments: Vec<FilamentEstimate>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct FilamentEstimate {
+    /// ID 255 denotes an unused record.
+    pub id: u8,
+    pub material: Option<String>,
+    pub color: Option<String>,
+    pub used_m: Option<f64>,
+    pub used_g: Option<f64>,
+}
+
+fn optional_nonnegative(value: Option<&str>, key: &str) -> Result<Option<f64>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let number = value
+        .parse::<f64>()
+        .map_err(|_| format!("スライス見積り {key} が不正です。"))?;
+    if !number.is_finite() || number < 0.0 {
+        return Err(format!("スライス見積り {key} が不正です。"));
+    }
+    Ok(Some(number))
+}
+
+fn slice_estimates(
+    bytes: &[u8],
+    meta: &BTreeMap<String, String>,
+    stop: &dyn Fn() -> bool,
+) -> Result<SliceEstimates, String> {
+    let mut out = SliceEstimates {
+        prediction_seconds: optional_nonnegative(
+            meta.get("prediction").map(String::as_str),
+            "prediction",
+        )?,
+        weight_g: optional_nonnegative(meta.get("weight").map(String::as_str), "weight")?,
+        ..SliceEstimates::default()
+    };
+    let mut depth = 0usize;
+    let mut plate = false;
+    for (i, event) in EventReader::new(bytes).into_iter().enumerate() {
+        if i % 256 == 0 {
+            stop_check(stop)?;
+        }
+        match event.map_err(|e| format!("XML: {e}"))? {
+            XmlEvent::StartElement {
+                name, attributes, ..
+            } => {
+                depth += 1;
+                if depth == 2 && name.local_name == "plate" {
+                    plate = true;
+                }
+                if depth == 3 && plate && name.local_name == "filament" {
+                    if out.filaments.len() >= 256 {
+                        return Err("フィラメント見積りの上限を超えました。".into());
+                    }
+                    let attr = |key: &str| {
+                        attributes
+                            .iter()
+                            .find(|a| a.name.local_name == key)
+                            .map(|a| a.value.as_str())
+                    };
+                    let id = attr("id")
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .filter(|&v| v > 0)
+                        .ok_or("フィラメントIDが不正です。")?;
+                    out.filaments.push(FilamentEstimate {
+                        id,
+                        material: attr("type").map(str::to_owned),
+                        color: attr("color").map(str::to_owned),
+                        used_m: optional_nonnegative(attr("used_m"), "used_m")?,
+                        used_g: optional_nonnegative(attr("used_g"), "used_g")?,
+                    });
+                }
+            }
+            XmlEvent::EndElement { .. } => {
+                if depth == 2 {
+                    plate = false;
+                }
+                depth = depth.checked_sub(1).ok_or("XML階層が不正です。")?;
+            }
+            _ => {}
+        }
+    }
+    stop_check(stop)?;
+    Ok(out)
+}
+
 fn stop_check(stop: &dyn Fn() -> bool) -> Result<(), String> {
     if stop() {
         Err("計算を停止しました。".into())
@@ -195,6 +290,15 @@ pub fn validate_archive(
     expected_model: &str,
     stop: &dyn Fn() -> bool,
 ) -> Result<ArchiveInfo, String> {
+    validate_archive_with_estimates(bytes, expected_model, stop).map(|(info, _)| info)
+}
+
+/// Retains optional slicer-reported estimates without inferring absent values.
+pub fn validate_archive_with_estimates(
+    bytes: &[u8],
+    expected_model: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<(ArchiveInfo, SliceEstimates), String> {
     stop_check(stop)?;
     if bytes.len() > LIMIT || expected_model.is_empty() || expected_model.len() > 128 {
         return Err("ファイル上限または期待機種IDが不正です。".into());
@@ -237,6 +341,7 @@ pub fn validate_archive(
     if meta.get("outside").map(String::as_str) != Some("false") {
         return Err("ベッド外フラグがtrueまたは未確認です。".into());
     }
+    let estimates = slice_estimates(&slice, &meta, stop)?;
     let code = zip_part(bytes, "Metadata/plate_1.gcode", LIMIT, stop)?;
     let code_text = std::str::from_utf8(&code).map_err(|_| "G-codeがUTF-8ではありません。")?;
     if code_text.trim().is_empty()
@@ -260,11 +365,14 @@ pub fn validate_archive(
     if !checksum.trim().eq_ignore_ascii_case(&digest) {
         return Err("G-codeのMD5が一致しません。".into());
     }
-    Ok(ArchiveInfo {
-        printer_model_id: expected_model.to_owned(),
-        gcode_bytes: code.len(),
-        gcode_md5: digest,
-    })
+    Ok((
+        ArchiveInfo {
+            printer_model_id: expected_model.to_owned(),
+            gcode_bytes: code.len(),
+            gcode_md5: digest,
+        },
+        estimates,
+    ))
 }
 
 pub struct StudioRequest<'a> {
