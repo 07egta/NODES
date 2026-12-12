@@ -2093,54 +2093,42 @@ pub fn curve_value(g: CurveGeometry, stop: Stop) -> R<Curve> {
     })
 }
 
-/// Rebuild a curve with `count` control points of `degree`, through points at equal arc length.
+pub mod curve_fit;
+
+/// Approximate the original mathematical curve in a chord-length-weighted
+/// least-squares sense. The existing Rebuild node still requests a fixed
+/// control count and degree; open endpoints and periodic closure are preserved.
 pub fn rebuild_curve(c: &Curve, count: usize, degree: usize, stop: Stop) -> R<Curve> {
-    if !(2..=128).contains(&count) || degree == 0 || degree >= count {
+    if !(2..=128).contains(&count)
+        || degree == 0
+        || degree > crate::curve_geometry::MAX_DEGREE
+        || degree >= count
+    {
         return Err("制御点数は 2〜128、次数は制御点数より小さくしてください。".into());
     }
-    let (_, closed) = curve_pieces(c, stop)?;
-    let pts = sample_curve(c, 16, stop)?;
-    // Cumulative length over the dense samples.
-    let mut acc = vec![0.];
-    for w in pts.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
-            continue;
-        };
-        let last = acc.last().copied().unwrap_or(0.);
-        acc.push(last + dist(*a, *b));
-    }
-    let total = acc.last().copied().unwrap_or(0.);
-    if total <= tol::ABS {
-        return Err("曲線に長さがありません。".into());
-    }
-    let n = if closed { count } else { count - 1 };
-    let mut out = Vec::with_capacity(count);
-    let mut j = 0usize;
-    for i in 0..count {
-        let s = total * i as f64 / n.max(1) as f64;
-        while j + 2 < acc.len() && acc.get(j + 1).is_some_and(|&x| x < s) {
-            j += 1;
-        }
-        let (a, b) = (
-            acc.get(j).copied().unwrap_or(0.),
-            acc.get(j + 1).copied().unwrap_or(total),
-        );
-        let t = if b > a {
-            ((s - a) / (b - a)).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let (Some(&pa), Some(&pb)) = (pts.get(j), pts.get(j + 1)) else {
-            continue;
-        };
-        out.push(add(pa, scale(sub(pb, pa), t)));
-    }
-    let nurbs = if closed {
-        NurbsCurve::uniform(out, degree, true)?
+    stopped(stop)?;
+    let geometry = if let Some(g) = &c.geometry {
+        g.clone()
     } else {
-        NurbsCurve::interpolate(&out, degree, stop)?
+        if c.points.len() > limits::MAX_PIECES + 1 {
+            return Err("曲線の点が多すぎます。".into());
+        }
+        CurveGeometry::nurbs(NurbsCurve::polyline(c.points.clone(), c.closed)?)
     };
-    curve_value(CurveGeometry::nurbs(nurbs), stop)
+    let periodic = c.closed || geometry.closed()?;
+    let result = curve_fit::fit_geometry(
+        &geometry,
+        curve_fit::FitOptions {
+            count,
+            degree,
+            periodic,
+            smoothing: 0.,
+            arc_length_weights: true,
+            max_error: None,
+        },
+        stop,
+    )?;
+    curve_value(CurveGeometry::nurbs(result.curve), stop)
 }
 
 /// Dense polyline of a curve with the piece parameter of every sample, for intersections.
