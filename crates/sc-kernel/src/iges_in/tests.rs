@@ -6,6 +6,61 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / b.abs().max(1e-9)
 }
 
+fn conic_ellipse_fixture(conic: &str, from: [f64; 2], to: [f64; 2], full: bool) -> String {
+    let plane = (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into());
+    let ellipse = (104, 1, format!("{conic},0.,{},{},{},{}", from[0], from[1], to[0], to[1]));
+    let mut items = vec![plane, ellipse];
+    let boundary = if full {
+        3
+    } else {
+        items.push((110, 0, format!("{},{},0.,{},{},0.", to[0], to[1], from[0], from[1])));
+        items.push((102, 0, "2,3,5".into()));
+        7
+    };
+    let cos = 2 * items.len() + 1;
+    items.push((142, 0, format!("0,1,0,{boundary},2")));
+    items.push((144, 0, format!("1,1,0,{cos}")));
+    iges_file(&items)
+}
+
+#[test]
+fn rotated_and_translated_conic_coefficients_make_an_exact_iges_ellipse() {
+    const ROTATED: &str = "52.,-72.,73.,-240.,-3680.,76300.";
+    const NEGATED: &str = "-52.,72.,-73.,240.,3680.,-76300.";
+    let major = [34.8, 43.6];
+    let minor = [28.2, 42.4];
+    let cases = [
+        ("canonical full", "1.,0.,4.,0.,0.,-36.", [6., 0.], [6., 0.], true, 18.0 * std::f64::consts::PI),
+        ("oblique full", ROTATED, major, major, true, 18.0 * std::f64::consts::PI),
+        ("oblique half", ROTATED, major, [25.2, 36.4], false, 9.0 * std::f64::consts::PI),
+        ("oblique quarter (counterclockwise)", ROTATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+        ("negated coefficients, same quarter", NEGATED, major, minor, false, 9.0 * (std::f64::consts::FRAC_PI_2 - 1.0)),
+    ];
+    for (label, co, start, end, full, want) in cases {
+        let source = conic_ellipse_fixture(co, start, end, full);
+        let parsed = iges_import(&source).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let [body] = parsed.bodies.as_slice() else { panic!("{label}: {:?}", parsed.warnings) };
+        assert!(!body.closed && body.file_faces == 1);
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.area, want) < 1e-3, "{label}: {} vs {want}", m.area);
+        if label == "oblique full" {
+            let x = 5.126402247;
+            let y = 4.326661531;
+            assert!((m.bbox.min.x - (30.0 - x)).abs() < 0.015);
+            assert!((m.bbox.max.y - (40.0 + y)).abs() < 0.015);
+        }
+        eprintln!("{label}: area={:.8}, analytic={want:.8}; bounds={:?}", m.area, m.bbox);
+    }
+}
+
+#[test]
+fn conic_ellipse_does_not_invent_geometry_for_nonelliptical_coefficients() {
+    for co in ["1.,0.,-1.,0.,0.,-1.", "1.,2.,1.,0.,0.,-1.", "1.,0.,1.,0.,0.,1."] {
+        let input = conic_ellipse_fixture(co, [1., 0.], [1., 0.], true);
+        assert!(iges_import(&input).is_err(), "{co}");
+    }
+}
+
 /// Export a body to IGES and read it back: same volume and area, its name and colour.
 fn round_trip(b: &Body) -> crate::StepImport {
     let body = ExportBody { name: "Bracket left 1".into(), body: b, color: Some([1.0, 0.5, 0.0]) };
@@ -112,6 +167,72 @@ fn iges_file_placed(ents: &[(i64, i64, String, i64)]) -> String {
     }
     out.push(format!("{:<72}T{:>7}", "", 1));
     out.join("\n")
+}
+
+fn transformed_circular_sector(matrices: &[(i64, &str, i64)], start: [f64; 2], end: [f64; 2]) -> String {
+    let mut ents: Vec<(i64, i64, String, i64)> = matrices.iter().map(|(form, p, xf)| (124, *form, (*p).into(), *xf)).collect();
+    let plane = 2 * ents.len() + 1;
+    let arc = plane + 2;
+    let last = arc + 2;
+    let first = last + 2;
+    let loop_id = first + 2;
+    let cos = loop_id + 2;
+    ents.extend([
+        (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into(), 0),
+        (100, 0, "0.,0.,0.,10.,0.,0.,10.".into(), 2 * matrices.len() as i64 - 1),
+        (110, 0, format!("{},{},0.,30.,40.,0.", end[0], end[1]), 0),
+        (110, 0, format!("30.,40.,0.,{},{},0.", start[0], start[1]), 0),
+        (102, 0, format!("3,{arc},{last},{first}"), 0),
+        (142, 0, format!("0,{plane},0,{loop_id},2"), 0),
+        (144, 0, format!("{plane},1,0,{cos}"), 0),
+    ]);
+    let file = iges_file_placed(&ents);
+    let lines = file.lines().collect::<Vec<_>>();
+    let p = lines.iter().filter(|l| l.as_bytes().get(72) == Some(&b'P')).count();
+    let term = format!("S{:>7}G{:>7}D{:>7}P{:>7}", 1, 1, ents.len() * 2, p);
+    format!("{}\n{term:<72}T{:>7}\n", lines[..lines.len() - 1].join("\n"), 1)
+}
+
+#[test]
+fn mirror_circular_sector_keeps_iges_arc_interval() {
+    // IGES 124 form 0 is right-handed; form 1 is left-handed.
+    // The local arc keeps its +X→+Y interval despite either matrix's handedness.
+    let rotation = (0, "0.,-1.,0.,30.,1.,0.,0.,40.,0.,0.,1.,0.", 0);
+    let reflection = (1, "1.,0.,0.,30.,0.,-1.,0.,40.,0.,0.,1.,0.", 0);
+    let child_reflection = (1, "1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.,0.", 1);
+    for (case, matrices, start, end, min, max) in [
+        ("proper rotation", vec![rotation], [30.0, 50.0], [20.0, 40.0], [20.0, 40.0], [30.0, 50.0]),
+        ("one reflection", vec![reflection], [40.0, 40.0], [30.0, 30.0], [30.0, 30.0], [40.0, 40.0]),
+        ("two reflections", vec![reflection, child_reflection], [40.0, 40.0], [30.0, 50.0], [30.0, 40.0], [40.0, 50.0]),
+    ] {
+        let input = transformed_circular_sector(&matrices, start, end);
+        let imp = iges_import(&input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: area={:.8}, bounds={:?}, warnings={:?}", m.area, m.bbox, imp.warnings);
+        assert!(!body.closed && body.file_faces == 1, "{case}: {:?}", imp.warnings);
+        assert!(rel(m.area, 25.0 * std::f64::consts::PI) < 1e-3, "{case}: area={}", m.area);
+        assert!((m.bbox.min.x - min[0]).abs() < 1e-4 && (m.bbox.min.y - min[1]).abs() < 1e-4, "{case}");
+        assert!((m.bbox.max.x - max[0]).abs() < 1e-4 && (m.bbox.max.y - max[1]).abs() < 1e-4, "{case}");
+    }
+}
+
+#[test]
+fn mirror_circular_sector_solid_keeps_volume() {
+    for (case, input) in
+        [("control", include_str!("fixtures/control-quarter-solid.igs")), ("reflected", include_str!("fixtures/mirrored-quarter-solid.igs"))]
+    {
+        let imp = iges_import(input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: volume={}, closed={}, faces={}, warnings={:?}", m.volume, body.closed, body.file_faces, imp.warnings);
+        assert!(body.closed && body.file_faces == 5 && imp.warnings.is_empty(), "{case}: {:?}", imp.warnings);
+        assert!(rel(m.volume, 125.0 * std::f64::consts::PI) < 2e-3, "{case}: volume={}", m.volume);
+    }
 }
 
 /// A spherical cap written the way analytic IGES exports write one: a surface of revolution
@@ -579,4 +700,208 @@ fn the_global_sections_native_system_becomes_the_originating_system() {
     let imp = round_trip(&box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).unwrap());
     assert_eq!(imp.system, "SolidCraft");
     assert_eq!(imp.preprocessor, "SolidCraft IGES");
+}
+
+fn bounded_curve_box(start: f64, end: f64, span: f64) -> String {
+    let mut ents = Vec::new();
+    trimmed_box(&mut ents, 0.0);
+    assert_eq!(ents[1].0, 110);
+    // First trim segment runs from (0,0,0) to (0,20,0); its base NURBS line
+    // goes from (0,-20,0) to (0,40,0) with a domain of 3 * span.
+    ents[1] =
+        (126, 0, format!("1,1,0,0,1,0,0.,0.,{:.14e},{:.14e},1.,1.,0.,-20.,0.,0.,40.,0.,{start:.14e},{end:.14e},0.,0.,1.", 3. * span, 3. * span));
+    iges_file(&ents)
+}
+#[test]
+fn type_126_declared_interval_keeps_an_iges_box_closed() {
+    for span in [1.0, 1e-10] {
+        let text = bounded_curve_box(span, 2.0 * span, span);
+        let doc = iges_import(&text).unwrap();
+        assert!(doc.warnings.is_empty(), "{:?}", doc.warnings);
+        let [body] = doc.bodies.as_slice() else {
+            panic!("expected one box");
+        };
+        assert!(body.closed);
+        assert_eq!(body.file_faces, 6);
+        let m = measure(&body.body).unwrap();
+        assert!(rel(m.volume, 6000.0) < 1e-6 && rel(m.area, 2200.0) < 1e-6);
+    }
+}
+
+fn arc_carrier(start: f64, end: f64) -> R<Nurbs> {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let archive = iges_file(&[(126, 2, format!("2,2,1,0,0,0,0.,0.,0.,1.,1.,1.,1.,{w},1.,1.,0.,0.,1.,1.,0.,0.,1.,0.,{start},{end},0.,0.,1."))]);
+    let f = parse(&archive)?;
+    let reader = Tr {
+        f: &f,
+        o: Out { lines: Vec::new() },
+        warnings: Vec::new(),
+        tol: 1e-6,
+        surf_cache: HashMap::new(),
+        curve_work: 0,
+        composites: Vec::new(),
+        snapped: 0.0,
+    };
+    reader.nurbs_curve(1, &Xf::ID)
+}
+
+#[test]
+fn exact_rational_type_126_trim_retains_shape() {
+    let trimmed = arc_carrier(0.25, 0.75).unwrap();
+    assert_eq!(trimmed.range(), (0.25, 0.75));
+    for t in [0.25, 0.37, 0.5, 0.63, 0.75] {
+        let a = (1.0_f64 - t).powi(2);
+        let b = 2.0 * t * (1.0 - t) * std::f64::consts::FRAC_1_SQRT_2;
+        let c = t * t;
+        let expected = [(a + b) / (a + b + c), (b + c) / (a + b + c), 0.0];
+        let p = trimmed.eval(t).unwrap();
+        assert!(norm(sub(p, expected)) < 1e-12, "{p:?} vs {expected:?}");
+    }
+}
+
+#[test]
+fn type_126_does_not_guess_out_of_range_or_reversed_limits() {
+    for (start, end) in [(-0.1, 0.5), (0.75, 0.25), (0.1, 1.25), (0.5, 0.5)] {
+        assert!(arc_carrier(start, end).is_err());
+    }
+}
+
+#[cfg(test)]
+mod iges_surface_pointer {
+    use crate::{iges_import, measure};
+
+    /// An IGES file from (type, form, parameters) entities, in order (pointers are 2k + 1).
+
+    fn iges_file(ents: &[(i64, i64, String)]) -> String {
+        let placed: Vec<(i64, i64, String, i64)> = ents.iter().map(|(t, f, p)| (*t, *f, p.clone(), 0)).collect();
+        iges_file_placed(&placed)
+    }
+
+    /// Like [`iges_file`], with each entity's transformation matrix pointer (0 for none).
+    fn iges_file_placed(ents: &[(i64, i64, String, i64)]) -> String {
+        let mut out = vec![format!("{:<72}S{:>7}", "test", 1), format!("{:<72}G{:>7}", "1H,,1H;,,,,,,,,,,,1.,2,2HMM,,,,1.E-6;", 1)];
+        let mut p_lines: Vec<(usize, String)> = Vec::new();
+        let mut starts = Vec::new();
+        for (k, (t, _, p, _)) in ents.iter().enumerate() {
+            starts.push(p_lines.len() + 1);
+            let text = format!("{t},{p};");
+            let chars: Vec<char> = text.chars().collect();
+            for c in chars.chunks(64) {
+                p_lines.push((2 * k + 1, c.iter().collect()));
+            }
+        }
+        for (k, (t, form, _, xf)) in ents.iter().enumerate() {
+            let count = p_lines.iter().filter(|(d, _)| *d == 2 * k + 1).count();
+            out.push(format!("{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}D{:>7}", t, starts[k], 0, 0, 0, 0, xf, 0, "00000000", 2 * k + 1));
+            out.push(format!("{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}D{:>7}", t, 0, 0, count, form, 0, 0, "", 0, 2 * k + 2));
+        }
+        for (i, (d, l)) in p_lines.iter().enumerate() {
+            out.push(format!("{l:<64}{d:>8}P{:>7}", i + 1));
+        }
+        out.push(format!("{:<72}T{:>7}", "", 1));
+        out.join("\n")
+    }
+
+    /// Six independent, full-domain Type 128 patches sharing the boundaries of one box.
+    /// Adding a separate point changes only DE numbering. Wrapping each with Type 144
+    /// controls for preserving genuine references to the six carrier surfaces.
+    fn bare_spline_box(reserve_first_de: bool, wrap: bool) -> String {
+        let c = |i: usize| [if i & 1 == 0 { 0.0 } else { 10.0 }, if i & 2 == 0 { 0.0 } else { 20.0 }, if i & 4 == 0 { 0.0 } else { 30.0 }];
+        let f = |p: [f64; 3]| format!("{:?},{:?},{:?}", p[0], p[1], p[2]);
+        let mut ents = Vec::new();
+        if reserve_first_de {
+            ents.push((116, 0, "0.0,0.0,0.0,0".into()));
+        }
+        for [a, b, d, e] in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+            let p = format!("1,1,1,1,0,0,1,0,0,0.,0.,1.,1.,0.,0.,1.,1.,1.,1.,1.,1.,{},{},{},{},0.,1.,0.,1.", f(c(a)), f(c(b)), f(c(e)), f(c(d)));
+            ents.push((128, 0, p));
+        }
+        if wrap {
+            let start = if reserve_first_de { 3 } else { 1 };
+            for seq in (start..start + 12).step_by(2) {
+                ents.push((144, 0, format!("{seq},0,0,0")));
+            }
+        }
+        iges_file(&ents)
+    }
+
+    fn assert_complete_spline_box(text: &str) {
+        let parsed = iges_import(text).unwrap();
+        assert_eq!(parsed.bodies.len(), 1, "{:?}", parsed.warnings);
+        let body = &parsed.bodies[0];
+        let m = measure(&body.body).unwrap();
+        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+        assert!(body.closed);
+        assert_eq!(body.file_faces, 6);
+        assert!((m.volume - 6000.0).abs() < 1e-7);
+        assert!((m.area - 2200.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn spline_surface_de_numbers_do_not_alias_spline_degrees() {
+        assert_complete_spline_box(&bare_spline_box(true, false));
+        assert_complete_spline_box(&bare_spline_box(false, false));
+    }
+
+    #[test]
+    fn genuine_iges_trim_carrier_is_not_imported_as_a_second_face() {
+        assert_complete_spline_box(&bare_spline_box(false, true));
+    }
+
+    #[test]
+    fn unsupported_offset_does_not_silently_import_its_base_surface() {
+        let carrier = "1,1,1,1,0,0,1,0,0,0.,0.,1.,1.,0.,0.,1.,1.,1.,1.,1.,1.,0.,0.,0.,10.,0.,0.,0.,20.,0.,10.,20.,0.,0.,1.,0.,1.";
+        let text = iges_file(&[(128, 0, carrier.into()), (140, 0, "0.0,0.0,1.0,2.0,1".into())]);
+        assert!(iges_import(&text).is_err());
+    }
+}
+
+/// The natural surfaces share real geometry, but their directory numbers are not
+/// referenced by unrelated integer fields. The wrapper is a genuine typed reference.
+fn natural_spline_box(reserve_first_de: bool, wrap: bool) -> String {
+    let point = |i: usize| [(i & 1) as f64 * 10.0, ((i >> 1) & 1) as f64 * 20.0, ((i >> 2) & 1) as f64 * 30.0];
+    let mut entities = Vec::new();
+    if reserve_first_de {
+        entities.push((116, 0, "0.0,0.0,0.0,0".into()));
+    }
+    for [a, b, d, e] in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+        entities.push(bilinear_patch(point(a), point(b), point(d), point(e)));
+    }
+    if wrap {
+        let start = if reserve_first_de { 3 } else { 1 };
+        for seq in (start..start + 12).step_by(2) {
+            entities.push((144, 0, format!("{seq},0,0,0")));
+        }
+    }
+    iges_file(&entities)
+}
+
+fn expect_complete_natural_spline_box(text: &str) {
+    let imported = iges_import(text).unwrap();
+    assert_eq!(imported.bodies.len(), 1, "{:?}", imported.warnings);
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let item = &imported.bodies[0];
+    let measured = measure(&item.body).unwrap();
+    assert!(item.closed);
+    assert_eq!(item.file_faces, 6);
+    assert!((measured.volume - 6000.0).abs() < 1e-7);
+    assert!((measured.area - 2200.0).abs() < 1e-7);
+}
+
+#[test]
+fn spline_directory_numbers_do_not_alias_other_entities_degrees() {
+    expect_complete_natural_spline_box(&natural_spline_box(true, false));
+    expect_complete_natural_spline_box(&natural_spline_box(false, false));
+}
+
+#[test]
+fn a_typed_trim_carrier_is_not_imported_as_an_additional_face() {
+    expect_complete_natural_spline_box(&natural_spline_box(false, true));
+}
+
+#[test]
+fn offset_never_imports_its_unsupported_reference_as_a_natural_surface() {
+    let carrier = bilinear_patch([0., 0., 0.], [10., 0., 0.], [10., 20., 0.], [0., 20., 0.]);
+    let offset = (140, 0, "0.0,0.0,1.0,2.0,1".into());
+    assert!(iges_import(&iges_file(&[carrier, offset])).is_err());
 }
