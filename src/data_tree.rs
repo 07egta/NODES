@@ -210,16 +210,21 @@ pub fn flatten_to(tree: &Tree, destination: &[u32]) -> Result<Tree, String> {
 pub fn graft(tree: &Tree) -> Result<Tree, String> {
     validate_topology(tree)?;
     let mut b = Builder::default();
+    // One extra slot allows Builder to reject over-depth children exactly
+    // as before, without allocating a temporary owned path for each item.
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (path, values) in &tree.branches {
         // NODES deliberately retains explicit empty branches.
         if values.is_empty() {
             b.append(path, &[])?;
+            continue;
         }
+        let p = &mut scratch[..=path.len()];
+        p[..path.len()].copy_from_slice(path);
         for (i, value) in values.iter().enumerate() {
-            let mut p = path.clone();
-            p.push(u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?);
+            p[path.len()] = u32::try_from(i).map_err(|_| "枝番号が大きすぎます。")?;
             // Mixed-depth paths can collide: append, never overwrite.
-            b.append(&p, std::slice::from_ref(value))?;
+            b.append(p, std::slice::from_ref(value))?;
         }
     }
     Ok(b.finish())
@@ -314,13 +319,15 @@ pub fn merge(trees: &[Tree]) -> Result<Tree, String> {
 
 pub fn entwine(trees: &[Tree]) -> Result<Tree, String> {
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (i, t) in trees.iter().enumerate() {
         validate_topology(t)?;
         let prefix = u32::try_from(i).map_err(|_| "入力数が多すぎます。")?;
+        scratch[0] = prefix;
         for (p, v) in &t.branches {
-            let mut path = vec![prefix];
-            path.extend_from_slice(p);
-            b.append(&path, v)?;
+            let path = &mut scratch[..=p.len()];
+            path[1..].copy_from_slice(p);
+            b.append(path, v)?;
         }
     }
     Ok(b.finish())
@@ -957,6 +964,7 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         return Err("分割サイズは 1 以上です。".into());
     }
     let mut b = Builder::default();
+    let mut scratch = [0; MAX_DEPTH + 1];
     for (p, v) in &tree.branches {
         if v.is_empty() {
             b.append(p, &[])?;
@@ -965,15 +973,16 @@ pub fn partition(tree: &Tree, size: usize) -> Result<Tree, String> {
         // At most MAX_ITEMS chunks and MAX_ITEMS existing branch keys
         // can advance this counter, well within the valid path-index range.
         let mut index = 0u32;
-        let mut path = p.clone();
-        path.push(0);
         let last = p.len();
+        let path = &mut scratch[..=last];
+        path[..last].copy_from_slice(p);
+        path[last] = 0;
         for chunk in v.chunks(size) {
-            while tree.branches.get(&path).is_some_and(Vec::is_empty) {
+            while tree.branches.get(&*path).is_some_and(Vec::is_empty) {
                 index += 1;
                 path[last] = index;
             }
-            b.append(&path, chunk)?;
+            b.append(path, chunk)?;
             index += 1;
             path[last] = index;
         }
@@ -992,15 +1001,23 @@ pub fn dispatch(list: &[Value], pattern: &[bool]) -> Result<(Vec<Value>, Vec<Val
     if list.len() > MAX_ITEMS {
         return Err("リストが長すぎます。".into());
     }
+    // Count both output sizes during the existing weight preflight.
+    // No additional pass over the values or unused pattern suffix is needed.
+    let mut yes_count = 0;
     let weight = list
         .iter()
-        .fold(0usize, |sum, value| sum.saturating_add(value.weight()));
+        .zip(pattern.iter().cycle())
+        .fold(0usize, |sum, (value, &selected)| {
+            yes_count += usize::from(selected);
+            sum.saturating_add(value.weight())
+        });
     if weight > MAX_TOTAL_WEIGHT / 2 {
         return Err("リストの容量が上限を超えました。".into());
     }
-    let (mut yes, mut no) = (Vec::new(), Vec::new());
-    for (i, v) in list.iter().enumerate() {
-        if pattern[i % pattern.len()] {
+    let mut yes = Vec::with_capacity(yes_count);
+    let mut no = Vec::with_capacity(list.len() - yes_count);
+    for (v, &selected) in list.iter().zip(pattern.iter().cycle()) {
+        if selected {
             yes.push(v.clone());
         } else {
             no.push(v.clone());
