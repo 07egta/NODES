@@ -508,7 +508,7 @@ impl Evaluator {
         let mut held_weight: usize = self
             .dam_holds
             .iter()
-            .filter(|(id, _)| live_dams.contains(id))
+            .filter(|&(id, _)| live_dams.contains(id))
             .map(|(_, tree)| tree.weight())
             .sum();
         // Only successful, non-cancelled evaluations publish new held values.
@@ -2962,9 +2962,7 @@ mod tests {
         // dam set has been built. The old implementation pruned here.
         graph.node_mut(dam).unwrap().off = true;
         let probes = AtomicUsize::new(0);
-        let cancelled = evaluator.evaluate(&graph, &|| {
-            probes.fetch_add(1, Ordering::Relaxed) > 0
-        });
+        let cancelled = evaluator.evaluate(&graph, &|| probes.fetch_add(1, Ordering::Relaxed) > 0);
         assert!(cancelled.cancelled);
         let node = graph.node_mut(dam).unwrap();
         node.off = false;
