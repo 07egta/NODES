@@ -17,7 +17,8 @@ fn position(rect: Rect, x: f64, y: f64) -> Pos2 {
 pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     ui.separator();
     ui.label("グラフマッパー • 0–1");
-    let mut mode = read(node, "mode", 1.0) as usize;
+    let displayed_mode = read(node, "mode", 1.0) as usize;
+    let mut mode = displayed_mode;
     if !node.inputs.contains_key("mode") {
         egui::ComboBox::from_id_salt(("mapper_mode", node.id))
             .selected_text(MODES.get(mode).copied().unwrap_or("不明"))
@@ -26,7 +27,7 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
                     ui.selectable_value(&mut mode, i, *label);
                 }
             });
-        if mode < MODES.len() {
+        if mode != displayed_mode {
             node.params.insert("mode".into(), mode as f64);
         }
     }
@@ -143,5 +144,105 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
             painter.circle_filled(p, 4.0, color);
             ui.small(format!("x = {x:.3} → y = {y:.3}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, PointerButton, RawInput};
+    use nodes::model::{Graph, NodeKind};
+
+    fn mapper_with(mode: Option<f64>) -> Node {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GraphMapper, [0., 0.]).unwrap();
+        let mut node = graph.node(id).unwrap().clone();
+        node.params.remove("mode");
+        if let Some(value) = mode {
+            node.params.insert("mode".into(), value);
+        }
+        node
+    }
+
+    fn frame(ctx: &egui::Context, node: &mut Node, events: Vec<Event>) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420., 400.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| show(ui, node));
+            },
+        )
+    }
+
+    fn click(ctx: &egui::Context, node: &mut Node, label: &str) {
+        fn locate(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| locate(s, label)),
+                _ => None,
+            }
+        }
+        frame(ctx, node, vec![]);
+        let output = frame(ctx, node, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let pos = locate(&s.shape, label)?;
+                s.clip_rect.contains(pos).then_some(pos)
+            })
+            .expect("mapper mode label is not visible");
+        frame(ctx, node, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                node,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    #[test]
+    fn merely_viewing_default_mapper_does_not_store_a_parameter() {
+        let ctx = egui::Context::default();
+        let mut node = mapper_with(None);
+        let before = node.clone();
+        for _ in 0..3 {
+            frame(&ctx, &mut node, vec![]);
+        }
+        assert_eq!(
+            node, before,
+            "viewing an inherited mode must not edit the document"
+        );
+    }
+
+    #[test]
+    fn merely_viewing_fractional_mapper_mode_keeps_the_existing_value() {
+        let mut node = mapper_with(Some(1.375));
+        let before = node.clone();
+        frame(&egui::Context::default(), &mut node, vec![]);
+        assert_eq!(
+            node, before,
+            "reading a preset index must not round the stored mode"
+        );
+    }
+
+    #[test]
+    fn choosing_a_new_mapper_mode_still_changes_the_parameter() {
+        let ctx = egui::Context::default();
+        let mut node = mapper_with(None);
+        click(&ctx, &mut node, "ベジェ");
+        click(&ctx, &mut node, "ガウス");
+        assert_eq!(node.params.get("mode"), Some(&4.));
     }
 }
