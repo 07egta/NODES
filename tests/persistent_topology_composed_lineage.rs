@@ -86,10 +86,7 @@ fn merged_then_split_face_keeps_both_old_names_non_actionable() -> Result<()> {
     expected.sort_unstable();
     assert_ne!(expected[0], expected[1]);
     for name in [top_name, full_name] {
-        assert_eq!(
-            next.resolve(name),
-            Resolution::Ambiguous(expected.clone())
-        );
+        assert_eq!(next.resolve(name), Resolution::Ambiguous(expected.clone()));
         refused(&next, name);
     }
     assert_eq!(next.resolve(shared_name), Resolution::Deleted);
