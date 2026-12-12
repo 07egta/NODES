@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="-10 -20 60 80" fill="none" stroke="black">
+  <path id="page" d="M-10 -20 L50 60"/>
+  <g transform="translate(5 17) scale(2 1)">
+    <g transform="rotate(90) scale(-1 1)">
+      <path id="beziers" d="M2 3 Q6 11 10 3 T18 3 C20 7 24 -1 26 3 S32 7 34 3 Z M1 2 l3 4 l-3 -4"/>
+      <path id="arc-short" d="M10 16 A6 4 90 0 1 6 10"/>
+      <path id="arc-long" d="M10 16 A6 4 90 1 0 6 10"/>
+      <path id="arc-correct" d="M0 0 A2 1 0 0 1 8 0"/>
+      <path id="arc-degenerate" d="M1 1 A0 4 0 0 1 4 5 A3 2 0 1 0 4 5"/>
+    </g>
+  </g>
+</svg>

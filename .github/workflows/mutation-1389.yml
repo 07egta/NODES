@@ -1,0 +1,49 @@
+name: Mutation pilot 1389
+
+on:
+  push:
+    branches: ["develop/quality-mutation-1389"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-1389-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  seeded:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify exact head and runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/mutation_1389.py --self-test
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Run isolated comparison
+        run: |
+          python3 scripts/mutation_1389.py --sha "$GITHUB_SHA" \
+            --out "$RUNNER_TEMP/mutation-1389" --seconds 3300
+      - name: Upload raw results, including incomplete campaigns
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mutation-1389-${{ github.sha }}
+          path: ${{ runner.temp }}/mutation-1389
+          if-no-files-found: warn
+          retention-days: 14
