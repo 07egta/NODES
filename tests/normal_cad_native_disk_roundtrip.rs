@@ -45,10 +45,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "nodes-direct-cad-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nodes-direct-cad-{}-{nonce}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -243,7 +241,10 @@ fn assert_scene(project: &Project, ids: &[ObjectId], expected: &[Value; 6]) {
     }
     assert!(project.cad_scene.cad_layer_style("製品/外装別").is_none());
     for (index, (&id, value)) in ids.iter().zip(expected).enumerate() {
-        let object = project.cad_scene.get(id).expect("missing direct CAD object");
+        let object = project
+            .cad_scene
+            .get(id)
+            .expect("missing direct CAD object");
         assert_eq!(object.id(), id);
         assert!(object.source().is_none());
         assert_eq!(object.metadata(), &metadata(index), "object {index}");
