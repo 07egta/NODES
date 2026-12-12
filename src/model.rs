@@ -1085,6 +1085,17 @@ pub enum NodeKind {
     // Native plane value: build from three points, and take parts back out, appended.
     ConstructPlane,
     DeconstructPlane,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
+    // HSL construction; appended to preserve serialized NodeKind identifiers.
+    DisplayColorHsl,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1984,6 +1995,15 @@ impl NodeKind {
             Self::ScrewHoleDiameter,
             Self::ConstructPlane,
             Self::DeconstructPlane,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorHsl,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2696,6 +2716,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
                 .or_else(|| crate::gh_coordinates::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
