@@ -4556,7 +4556,8 @@ impl eframe::App for NodesApp {
         {
             self.command_palette.close();
         } else {
-            let command_context = self.command_context();
+            let command_context =
+                palette_context(self.command_palette.open, || self.command_context());
             if let Some(action) = self.command_palette.show(ctx, &command_context) {
                 self.execute_command(action, ctx);
             }
@@ -5081,6 +5082,50 @@ impl EditTracker {
             history.checkpoint_owned(before);
         }
         (edited, recalculate)
+    }
+}
+
+// The closed palette still receives its ordinary show() call to clear IME
+// state, but does not need selection-dependent command availability. In
+// particular Graph::node is a linear lookup when exactly one node is selected.
+fn palette_context(open: bool, build: impl FnOnce() -> AppCommandContext) -> AppCommandContext {
+    open.then(build).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod idle_palette_fixture {
+    use super::*;
+
+    #[test]
+    fn closed_palette_skips_context_and_clears_ime() {
+        let mut palette = CommandPalette {
+            ime_composing: true,
+            ..Default::default()
+        };
+        let context = palette_context(palette.open, || {
+            panic!("closed palette must not inspect the graph")
+        });
+        assert!(palette.show(&egui::Context::default(), &context).is_none());
+        assert!(!palette.ime_composing);
+    }
+
+    #[test]
+    fn open_palette_builds_current_context_once() {
+        let mut palette = CommandPalette::default();
+        palette.request_open();
+        let mut calls = 0;
+        let context = palette_context(palette.open, || {
+            calls += 1;
+            AppCommandContext {
+                can_undo: true,
+                has_selection: true,
+                step_export_ready: true,
+                ..Default::default()
+            }
+        });
+        assert_eq!(calls, 1);
+        assert!(context.can_undo && context.has_selection && context.step_export_ready);
+        assert!(!context.stale && !context.can_redo);
     }
 }
 
