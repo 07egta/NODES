@@ -53,7 +53,8 @@ pub fn uses_list_access(kind: NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Merge | NodeKind::Loft | NodeKind::MeshConstruct | NodeKind::BioSpaceColonization
-    ) || crate::gh_nodes::is_list_kind(kind)
+    ) || crate::mesh_generation::is_list_kind(kind)
+        || crate::gh_nodes::is_list_kind(kind)
         || crate::data_tree_nodes::is_list_kind(kind)
         || crate::math_nodes::is_list_kind(kind)
         || crate::curve_nodes::is_list_kind(kind)
@@ -108,7 +109,9 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         }
         Merge | Loft if index == 0 => List,
         Loft => FirstItem,
-        MeshConstruct => List,
+        MeshConstruct | MeshConstructQuads => List,
+        MeshFromGrid if index == 0 => List,
+        MeshFromGrid => SingleItem,
         ExactNetworkSurface if index <= 1 => List,
         ExactFilletEach if index == 0 => SingleItem,
         ExactFilletEach => List,
