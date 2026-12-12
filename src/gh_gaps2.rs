@@ -7,6 +7,7 @@
 use crate::engine::{
     cancelled, cross, dot, finite_point, length, map_affine_shape, num, shape, sub,
 };
+use crate::gh_nodes::list_ops;
 use crate::model::{Curve, DataType, MAX_ITEMS, Mesh, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::Surface;
 use std::cmp::Ordering;
@@ -1045,29 +1046,14 @@ pub fn run_list(
     let list: &[Value] = lists.first().copied().unwrap_or(&[]);
     let other: &[Value] = lists.get(1).copied().unwrap_or(&[]);
     match kind {
-        K::SetSortByKeys => {
-            let keys = numbers(other)?;
-            if keys.len() != list.len() {
-                return Err("キーの数と値の数が同じではありません。".into());
-            }
-            let mut order: Vec<usize> = (0..list.len()).collect();
-            order.sort_by(|x, y| match (keys.get(*x), keys.get(*y)) {
-                // Keys are finite; signed zeros are equal numeric values.
-                (Some(p), Some(q)) => p.partial_cmp(q).unwrap_or(Ordering::Equal),
-                _ => Ordering::Equal,
-            });
-            Ok(order
-                .into_iter()
-                .filter_map(|k| list.get(k).cloned())
-                .collect())
-        }
+        K::SetSortByKeys => list_ops::sort_by_keys(list, other, stop),
         K::SetSplitHead => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().take(at).cloned().collect())
+            let at = (setting(lists, 1)? as usize).min(list.len());
+            list_ops::copy_items(list[..at].iter(), at, stop)
         }
         K::SetSplitTail => {
-            let at = setting(lists, 1)? as usize;
-            Ok(list.iter().skip(at).cloned().collect())
+            let at = (setting(lists, 1)? as usize).min(list.len());
+            list_ops::copy_items(list[at..].iter(), list.len() - at, stop)
         }
         K::SetStack => {
             let counts = numbers(other)?;
