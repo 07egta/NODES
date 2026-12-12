@@ -23,6 +23,8 @@ pub mod engine;
 pub mod export_3dm;
 pub mod expr;
 pub mod extension_contract;
+pub mod fabrication_calibration;
+pub mod fabrication_estimates;
 mod field_nodes;
 pub mod forms_primitives;
 pub mod friendly;
