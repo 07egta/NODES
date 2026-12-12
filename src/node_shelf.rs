@@ -12,6 +12,8 @@ use nodes::model::{DataType, Graph, NodeId, NodeKind};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+pub(crate) mod palette_metadata;
+
 /// Most suggestions shown for the selected node.
 pub const SUGGESTION_LIMIT: usize = 6;
 /// Settings-file keys for the saved lists.
@@ -75,6 +77,36 @@ impl LibraryPurpose {
         use NodeKind::*;
         match kind {
             ImportMesh | Output | ExactStepImport | ExactStepExport | Exact3dmImport => Self::Files,
+            ParamMesh | ParamCurve | ParamPoint => Self::Data,
+            ExactVolume
+            | ExactArea
+            | ExactCentroid
+            | ExactContinuity
+            | ExactDiagnose
+            | ExactDraftAnalysis
+            | ExactZebra
+            | DisplayLinearDimension
+            | DisplayAngleArc
+            | DisplayMeshNormals
+            | CloudPlaneDeviation
+            | CloudDirectedDeviation
+            | CloudDeviationRms
+            | SolarDaylightHours
+            | SolarAzimuth
+            | SolarAltitude => Self::Measure,
+            ExactMove
+            | ExactMirror
+            | ExactFillet
+            | ExactChamfer
+            | ExactShell
+            | ExactOffsetSolid
+            | MeshRemesh
+            | MeshFillHoles
+            | CloudVoxelCentroids
+            | CloudStatisticalFilter
+            | CloudEstimateNormals => Self::Transform,
+            ExactLinearArray | ExactPolarArray | MeshGeodesicContours | MeshGeodesicRipple
+            | MeshDiffuseRelief => Self::Pattern,
             Distance
             | ClosestPoint
             | VectorLength
@@ -128,7 +160,8 @@ impl LibraryPurpose {
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
             _ => match kind.spec().category {
-                "数値" | "データ" => Self::Data,
+                "数値" | "データ" | "時間" => Self::Data,
+                "日照" | "視点" => Self::Measure,
                 "配列" | "生成デザイン" | "物理" | "折り紙" | "生物造形" => {
                     Self::Pattern
                 }
@@ -237,6 +270,8 @@ struct Usage {
     enabled: bool,
     counts: BTreeMap<NodeKind, u32>,
     ranked: Vec<NodeKind>,
+    // Keep the bounded saved history opaque until recommendations are used.
+    pending: Option<String>,
     dirty: bool,
 }
 
@@ -246,13 +281,14 @@ impl Default for Usage {
             enabled: true,
             counts: BTreeMap::new(),
             ranked: Vec::new(),
+            pending: None,
             dirty: false,
         }
     }
 }
 
 impl Usage {
-    fn parse(value: &str) -> Self {
+    fn deferred(value: String) -> Self {
         if value.len() > MAX_USAGE_TEXT {
             return Self::default();
         }
@@ -264,10 +300,26 @@ impl Usage {
             "off" => false,
             _ => return Self::default(),
         };
-        let mut usage = Self {
+        let has_entries = !entries.is_empty();
+        Self {
             enabled,
+            pending: has_entries.then_some(value),
             ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn parse(value: &str) -> Self {
+        let mut usage = Self::deferred(value.to_owned());
+        usage.ensure_loaded();
+        usage
+    }
+
+    fn ensure_loaded(&mut self) {
+        let Some(value) = self.pending.take() else {
+            return;
         };
+        let entries = value.split_once(';').map_or("", |(_, entries)| entries);
         let keys: BTreeMap<_, _> = NodeKind::library()
             .into_iter()
             .map(|kind| (kind_key(kind), kind))
@@ -279,11 +331,10 @@ impl Usage {
             if let (Some(&kind), Ok(count)) = (keys.get(key), value.parse::<u32>())
                 && count > 0
             {
-                usage.counts.entry(kind).or_insert(count);
+                self.counts.entry(kind).or_insert(count);
             }
         }
-        usage.rebuild_ranked();
-        usage
+        self.rebuild_ranked();
     }
 
     fn encode(&self) -> String {
@@ -308,6 +359,8 @@ impl Usage {
         if !self.enabled {
             return;
         }
+        // An explicit add can precede opening the shelf (e.g. in Easy mode).
+        self.ensure_loaded();
         let count = self.counts.entry(kind).or_default();
         if *count != u32::MAX {
             *count += 1;
@@ -318,12 +371,15 @@ impl Usage {
 
     fn set_enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
+            // Retain the previous counts when changing the persisted preference.
+            self.ensure_loaded();
             self.enabled = enabled;
             self.dirty = true;
         }
     }
 
     fn clear(&mut self) {
+        self.pending = None;
         self.counts.clear();
         self.ranked.clear();
         self.dirty = true;
@@ -333,6 +389,8 @@ impl Usage {
         if !self.dirty {
             return Ok(());
         }
+        // A future dirty path must not serialize an unresolved history as empty.
+        self.ensure_loaded();
         // Avoid a disk write and error toast every repaint on a read-only disk.
         self.dirty = false;
         ui_polish::save_setting_line(&format!("{USAGE_KEY}={}", self.encode()))
@@ -491,10 +549,11 @@ pub struct Shelf {
 impl Shelf {
     pub fn new(favorites: Vec<NodeKind>, settings: &ui_polish::SettingsSnapshot) -> Self {
         let tab = if favorites.is_empty() {
-            categories()
-                .first()
-                .copied()
-                .map_or(Tab::Favorites, Tab::Category)
+            // The first tab only needs the first visible kind, not all category groups.
+            NodeKind::all()
+                .iter()
+                .find(|kind| !kind.is_library_alias())
+                .map_or(Tab::Favorites, |kind| Tab::Category(kind.spec().category))
         } else {
             Tab::Favorites
         };
@@ -503,8 +562,7 @@ impl Shelf {
             favorites,
             usage: settings
                 .get(USAGE_KEY)
-                .as_deref()
-                .map(Usage::parse)
+                .map(Usage::deferred)
                 .unwrap_or_default(),
             drag: None,
             space_armed_frame: None,
@@ -671,6 +729,7 @@ impl Shelf {
                             None => "よく使うノード・作業候補".to_owned(),
                         };
                         ui.label(theme::small(caption));
+                        self.usage.ensure_loaded();
                         let picks = suggestions(
                             selected.map(|(_, output)| output),
                             &self.favorites,
@@ -1313,6 +1372,93 @@ mod tests {
         assert_eq!(picks[1], NodeKind::Multiply);
         let unique: BTreeSet<&NodeKind> = picks.iter().collect();
         assert_eq!(unique.len(), picks.len());
+    }
+
+    #[test]
+    fn deferred_usage_is_not_decoded_until_needed() {
+        let mut usage = Usage::deferred("on;add:3,multiply:4,add:1,unknown:9".to_owned());
+        assert!(usage.enabled);
+        assert!(usage.pending.is_some());
+        assert!(usage.counts.is_empty());
+        assert!(usage.ranked.is_empty());
+        // The normal frame flush must not cause decoding or write unchanged settings.
+        assert!(usage.flush().is_ok());
+        assert!(usage.pending.is_some());
+        usage.ensure_loaded();
+        assert!(usage.pending.is_none());
+        assert_eq!(usage.ranked, [NodeKind::Multiply, NodeKind::Add]);
+        assert_eq!(usage.counts.get(&NodeKind::Add), Some(&3));
+        assert_eq!(usage.counts.len(), 2);
+        assert!(!usage.dirty);
+        usage.ensure_loaded();
+        assert_eq!(usage.counts.get(&NodeKind::Multiply), Some(&4));
+    }
+
+    #[test]
+    fn first_add_before_opening_shelf_preserves_saved_counts() {
+        let mut usage = Usage::deferred("on;add:3,multiply:2".to_owned());
+        usage.record(NodeKind::Multiply);
+        assert!(usage.pending.is_none());
+        assert_eq!(usage.counts.get(&NodeKind::Multiply), Some(&3));
+        assert_eq!(usage.counts.get(&NodeKind::Add), Some(&3));
+        assert!(usage.dirty);
+        assert_eq!(Usage::parse(&usage.encode()).counts, usage.counts);
+    }
+
+    #[test]
+    fn disabled_and_cleared_deferred_history_is_not_loaded_early() {
+        let mut usage = Usage::deferred("off;add:3".to_owned());
+        assert!(!usage.enabled);
+        usage.record(NodeKind::Add);
+        assert!(usage.pending.is_some());
+        assert!(!usage.dirty);
+        usage.set_enabled(true);
+        assert!(usage.pending.is_none());
+        assert_eq!(usage.counts.get(&NodeKind::Add), Some(&3));
+        assert!(usage.dirty);
+
+        let mut cleared = Usage::deferred("off;add:3".to_owned());
+        cleared.clear();
+        assert!(cleared.pending.is_none());
+        assert_eq!(cleared.encode(), "off;");
+        cleared.set_enabled(true);
+        assert!(cleared.counts.is_empty());
+        assert_eq!(cleared.encode(), "on;");
+
+        let mut disabled = Usage::deferred("on;add:3".to_owned());
+        disabled.set_enabled(false);
+        assert_eq!(disabled.encode(), "off;add:3");
+    }
+
+    #[test]
+    fn empty_or_invalid_deferred_settings_keep_the_old_defaults() {
+        for text in ["on;", "bad;add:3", ""] {
+            let usage = Usage::deferred(text.to_owned());
+            assert!(usage.enabled);
+            assert!(usage.pending.is_none());
+            assert!(usage.counts.is_empty());
+        }
+        let disabled = Usage::deferred("off;".to_owned());
+        assert!(!disabled.enabled);
+        assert!(disabled.pending.is_none());
+        assert!(disabled.counts.is_empty());
+        let usage = Usage::deferred("x".repeat(MAX_USAGE_TEXT + 1));
+        assert!(usage.pending.is_none());
+        assert!(usage.enabled);
+    }
+
+    #[test]
+    fn first_visible_shelf_frame_loads_enabled_history_only() {
+        let mut browse = ShelfBrowse::new();
+        browse.shelf.usage = Usage::deferred("off;add:3".to_owned());
+        browse.frame(vec![]);
+        assert!(browse.shelf.usage.pending.is_some());
+        browse.shelf.usage = Usage::deferred("on;add:3,multiply:2".to_owned());
+        browse.frame(vec![]);
+        assert!(browse.shelf.usage.pending.is_none());
+        let ranked = &browse.shelf.usage.ranked;
+        assert_eq!(ranked, &[NodeKind::Add, NodeKind::Multiply]);
+        assert!(!browse.shelf.usage.dirty);
     }
 
     #[test]
