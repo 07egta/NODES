@@ -1,5 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+pub mod port_eval;
+
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
@@ -796,6 +798,14 @@ pub(crate) fn evaluate_node(
     {
         // A coordinate projection cannot gain paths from the axis setting.
         // Explicit empty point branches still follow ordinary branch matching.
+        cancelled(cancel)?;
+        return Ok(Tree::default());
+    }
+    if node.kind == NodeKind::SetDispatch
+        && inputs.iter().take(2).all(|tree| tree.branches.is_empty())
+    {
+        // Neither data input has a branch. The legacy side setting is not
+        // a data source and must not synthesize an empty root in either lane.
         cancelled(cancel)?;
         return Ok(Tree::default());
     }

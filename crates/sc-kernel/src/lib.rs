@@ -107,6 +107,7 @@ mod par;
 mod tensor_match;
 pub use par::{for_each_on_threads, map_on_threads, map_with_local_pools};
 pub mod nodes_topology;
+pub mod persistent_topology;
 #[cfg(test)]
 mod pinch_tests;
 mod planar_body;
