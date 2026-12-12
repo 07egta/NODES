@@ -751,6 +751,15 @@ fn offset(c: &Curve, d: f64, cancel: &dyn Fn() -> bool) -> R<Value> {
 const MAX_CURVE_DIVISIONS: usize = 512;
 
 fn fixed_length_interval_count(length: f64, step: f64) -> usize {
+    if step <= 0. {
+        return 0;
+    }
+    // A positive curve shorter than the requested interval still has one
+    // (partial) segment. Compare before division so a tiny ratio cannot
+    // underflow to zero and lose both endpoints of an open curve.
+    if step >= length {
+        return 1;
+    }
     let count = (length / step).ceil() as usize;
     if (2..=MAX_CURVE_DIVISIONS + 1).contains(&count) {
         // A quotient that rounds just above an integer can produce an extra

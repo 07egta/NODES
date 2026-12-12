@@ -49,6 +49,16 @@ struct ComputeResult {
     evaluation: Evaluation,
     diagnostics: DiagnosticReport,
 }
+// The worker may terminate without publishing a result (including on unwind).
+// Wake the UI after its result sender has been dropped, not before.
+struct WakeOnWorkerExit<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for WakeOnWorkerExit<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 struct Worker {
     sender: LatestSender<ComputeRequest>,
     receiver: LatestReceiver<ComputeResult>,
@@ -65,6 +75,10 @@ impl Worker {
         let _ = std::thread::Builder::new()
             .name("nodes-evaluator".into())
             .spawn(move || {
+                let _wake_on_exit = WakeOnWorkerExit(|| ctx.request_repaint());
+                // Drop this local before the wake guard so the UI can observe
+                // Disconnected even when an evaluation unwinds.
+                let result_sender = results;
                 let mut evaluator = Evaluator::default();
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
@@ -87,7 +101,7 @@ impl Worker {
                         if revision.load(Ordering::Relaxed) != request.revision {
                             continue;
                         }
-                        if results
+                        if result_sender
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
@@ -262,10 +276,34 @@ fn adoptable_result(
     }
 }
 
+const COMPUTE_SUBMIT_INTERVAL: Duration = Duration::from_millis(35);
+const RECOVERY_INTERVAL: Duration = Duration::from_secs(20);
+
 /// Keeping one snapshot in flight is what lets a drag coalesce into the next
 /// request instead of cancelling the running one on every frame.
 fn may_submit(pending_compute: bool, in_flight: Option<u64>, elapsed: Duration) -> bool {
-    pending_compute && in_flight.is_none() && elapsed >= Duration::from_millis(35)
+    pending_compute && in_flight.is_none() && elapsed >= COMPUTE_SUBMIT_INTERVAL
+}
+
+/// Only the debounce deadline needs a timer. An in-flight worker wakes the
+/// UI when publishing its result or exiting; an idle worker blocks on recv.
+fn compute_wake_delay(
+    pending_compute: bool,
+    in_flight: Option<u64>,
+    elapsed: Duration,
+) -> Option<Duration> {
+    (pending_compute && in_flight.is_none())
+        .then(|| COMPUTE_SUBMIT_INTERVAL.saturating_sub(elapsed))
+}
+
+fn toast_wake_delay(error: bool, elapsed: Duration) -> Option<Duration> {
+    Duration::from_secs(if error { 9 } else { 4 })
+        .checked_sub(elapsed)
+        .filter(|remaining| !remaining.is_zero())
+}
+
+fn recovery_wake_delay(dirty: bool, elapsed: Duration) -> Option<Duration> {
+    dirty.then(|| RECOVERY_INTERVAL.saturating_sub(elapsed))
 }
 
 /// Ordinary edits coalesce while a snapshot runs. A document boundary clears
@@ -668,11 +706,7 @@ impl NodesApp {
                 self.last_submit = Instant::now();
             } else {
                 self.mark_worker_failed();
-                return;
             }
-        }
-        if self.stale() {
-            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
     fn mark_worker_failed(&mut self) {
@@ -2713,7 +2747,7 @@ impl NodesApp {
                     if self.worker_failed {
                         ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
                     } else if self.stale() {
-                        ui.spinner();
+                        // A static busy indicator does not drive the render loop.
                         ui.label(theme::small("計算中…"))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
                     } else if let Some(e) = &self.evaluation {
@@ -4576,7 +4610,7 @@ impl NodesApp {
         self.values_open = open;
     }
     fn save_recovery(&mut self) {
-        if !self.dirty || self.last_autosave.elapsed() < Duration::from_secs(20) {
+        if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
         let result = (|| {
@@ -4856,8 +4890,29 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_action = Some(PendingAction::Exit);
+            }
+        }
+        self.save_recovery();
+        if let Some(remaining) = recovery_wake_delay(self.dirty, self.last_autosave.elapsed()) {
+            ctx.request_repaint_after(remaining);
+        }
+        // Schedule after all edit, undo, document replacement and close paths.
+        // An edit in this frame must not wait for another input event.
+        if let Some(remaining) = compute_wake_delay(
+            self.pending_compute,
+            self.in_flight,
+            self.last_submit.elapsed(),
+        ) {
+            ctx.request_repaint_after(remaining);
+        }
+        // Render notifications generated by recovery in this same update.
         if let Some((text, error, start)) = &self.toast
-            && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
+            && let Some(remaining) = toast_wake_delay(*error, start.elapsed())
         {
             egui::Area::new(egui::Id::new("toast"))
                 .anchor(egui::Align2::CENTER_BOTTOM, [0., -45.])
@@ -4880,18 +4935,7 @@ impl eframe::App for NodesApp {
                             }));
                         });
                 });
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            if self.dirty {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_action = Some(PendingAction::Exit);
-            }
-        }
-        self.save_recovery();
-        if self.dirty {
-            ctx.request_repaint_after(Duration::from_secs(20));
+            ctx.request_repaint_after(remaining);
         }
         if let Some(path) = self.screenshot.clone() {
             for event in ctx.input(|i| i.events.clone()) {
