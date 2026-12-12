@@ -17,14 +17,32 @@ pub enum Marker {
     Diamond,
     Pill,
     Square,
+    Triangle,
+    DownTriangle,
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Cross,
+    Ring,
+    VerticalPill,
 }
 
+/// Stable, non-colour cue for every declared port type. The type tooltip and
+/// help legend remain available when a small canvas zoom obscures the outline.
 pub fn marker_of(kind: DataType) -> Marker {
     match kind {
-        DataType::Number | DataType::Any => Marker::Circle,
+        DataType::Number => Marker::Circle,
         DataType::Point => Marker::Diamond,
         DataType::Curve => Marker::Pill,
-        _ => Marker::Square,
+        DataType::Surface => Marker::Square,
+        DataType::Mesh => Marker::Triangle,
+        DataType::Brep => Marker::DownTriangle,
+        DataType::Geometry => Marker::Pentagon,
+        DataType::Solid => Marker::Hexagon,
+        DataType::DisplayGeometry => Marker::Octagon,
+        DataType::Cage => Marker::Cross,
+        DataType::Any => Marker::Ring,
+        DataType::Gcode => Marker::VerticalPill,
     }
 }
 
@@ -68,6 +86,66 @@ pub fn port_marker(
         Marker::Square => {
             let rect = Rect::from_center_size(center, egui::vec2(r * 1.9, r * 1.9));
             painter.rect(rect, radius(r * 0.3), fill, stroke, StrokeKind::Inside);
+        }
+        Marker::Triangle
+        | Marker::DownTriangle
+        | Marker::Pentagon
+        | Marker::Hexagon
+        | Marker::Octagon => {
+            let (sides, start) = match marker_of(kind) {
+                Marker::Triangle => (3, -std::f32::consts::FRAC_PI_2),
+                Marker::DownTriangle => (3, std::f32::consts::FRAC_PI_2),
+                Marker::Pentagon => (5, -std::f32::consts::FRAC_PI_2),
+                Marker::Hexagon => (6, 0.0),
+                _ => (8, std::f32::consts::FRAC_PI_8),
+            };
+            let points = (0..sides)
+                .map(|i| {
+                    let angle = start + std::f32::consts::TAU * i as f32 / sides as f32;
+                    center + egui::vec2(angle.cos(), angle.sin()) * (r * 1.25)
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(points, fill, stroke));
+        }
+        Marker::Cross => {
+            let rect = Rect::from_center_size(center, egui::vec2(r * 1.9, r * 1.9));
+            painter.rect(rect, radius(r * 0.15), fill, stroke, StrokeKind::Inside);
+            let detail = Stroke::new(
+                width,
+                if color == fill {
+                    theme::canvas_bg()
+                } else {
+                    color
+                },
+            );
+            painter.line_segment(
+                [
+                    center - egui::vec2(r * 0.55, 0.0),
+                    center + egui::vec2(r * 0.55, 0.0),
+                ],
+                detail,
+            );
+            painter.line_segment(
+                [
+                    center - egui::vec2(0.0, r * 0.55),
+                    center + egui::vec2(0.0, r * 0.55),
+                ],
+                detail,
+            );
+        }
+        Marker::Ring => {
+            painter.circle_filled(center, r, fill);
+            painter.circle_stroke(center, r, stroke);
+            let detail = if color == fill {
+                theme::canvas_bg()
+            } else {
+                color
+            };
+            painter.circle_stroke(center, r * 0.44, Stroke::new(width * 0.75, detail));
+        }
+        Marker::VerticalPill => {
+            let rect = Rect::from_center_size(center, egui::vec2(r * 1.35, r * 2.65));
+            painter.rect(rect, radius(r * 0.65), fill, stroke, StrokeKind::Inside);
         }
     }
 }
@@ -811,8 +889,28 @@ mod tests {
         assert_eq!(marker_of(DataType::Number), Marker::Circle);
         assert_eq!(marker_of(DataType::Point), Marker::Diamond);
         assert_eq!(marker_of(DataType::Curve), Marker::Pill);
-        for kind in [DataType::Surface, DataType::Solid, DataType::Mesh] {
-            assert_eq!(marker_of(kind), Marker::Square);
+        let kinds = [
+            DataType::Number,
+            DataType::Point,
+            DataType::Curve,
+            DataType::Surface,
+            DataType::Mesh,
+            DataType::Brep,
+            DataType::Geometry,
+            DataType::Solid,
+            DataType::DisplayGeometry,
+            DataType::Cage,
+            DataType::Any,
+            DataType::Gcode,
+        ];
+        for (index, kind) in kinds.iter().enumerate() {
+            for other in &kinds[index + 1..] {
+                assert_ne!(
+                    marker_of(*kind),
+                    marker_of(*other),
+                    "{kind:?} and {other:?}"
+                );
+            }
         }
     }
 
