@@ -1776,6 +1776,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         }
         PlaneSurface
         | NurbsPanel
+        | SurfaceSoftMove
         | BilinearSurface
         | CylinderSurface
         | FrustumSurface
