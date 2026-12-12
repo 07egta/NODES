@@ -61,8 +61,7 @@ impl Preset {
     }
 
     /// Build volume in mm. Check against the printer's own specification.
-    /// The FlashForge value is the smallest common size, so a model is never
-    /// placed outside a real bed by accident.
+    /// FlashForge and Marlin generic values are examples, not machine limits.
     pub fn bed_mm(self) -> [f64; 3] {
         match self {
             Preset::BambuA1Mini => [180.0, 180.0, 180.0],
@@ -125,11 +124,25 @@ impl GcodeSettings {
         if !self.bed_mm.iter().all(|v| in_range(*v, 20.0, 500.0)) {
             return Err("ベッドの大きさは 20〜500 mm の範囲で指定してください。".into());
         }
+        if self.preset.is_bambu()
+            && self
+                .bed_mm
+                .iter()
+                .zip(self.preset.bed_mm())
+                .any(|(size, rated)| *size > rated)
+        {
+            return Err("指定のベッドが機種の公表造形範囲を超えています。".into());
+        }
         if !in_range(self.nozzle_c, 150.0, 300.0) {
             return Err("ノズル温度は 150〜300 ℃ の範囲で指定してください。".into());
         }
-        if !in_range(self.bed_c, 0.0, 120.0) {
-            return Err("ベッド温度は 0〜120 ℃ の範囲で指定してください。".into());
+        // The Japanese A1 guide lists 80 C; use the conservative value
+        // for both Bambu presets rather than claiming firmware compatibility.
+        let max_bed_c = if self.preset.is_bambu() { 80.0 } else { 120.0 };
+        if !in_range(self.bed_c, 0.0, max_bed_c) {
+            return Err(format!(
+                "ベッド温度は 0〜{max_bed_c:.0} ℃ の範囲で指定してください。"
+            ));
         }
         if !in_range(self.layer_height_mm, 0.05, 0.6) {
             return Err("層の高さは 0.05〜0.6 mm の範囲で指定してください。".into());
@@ -247,7 +260,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
                 "高さ {plane:.2} mm で断面が得られません。形状が閉じているか確認してください。"
             ));
         };
-        let Some(mut ring) = resample_ring(outer, SAMPLE_SPACING_MM) else {
+        let Some(mut ring) = resample_ring(outer, SAMPLE_SPACING_MM)? else {
             return Err("断面の輪郭が小さすぎるため、書き出せません。".into());
         };
         if let Some(target) = prev_start {
@@ -291,6 +304,7 @@ pub fn generate(trees: &[Tree], settings: &GcodeSettings) -> Result<(String, Gco
         output_bytes: text.len(),
         size_mm: size,
     };
+    crate::gcode_verify::verify_vase(settings, &text, &report)?;
     Ok((text, report))
 }
 
@@ -328,6 +342,9 @@ pub(crate) fn bounds(points: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), String
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
     for p in points {
+        if p.iter().any(|v| !v.is_finite()) {
+            return Err("形状の座標を確認できません。".into());
+        }
         for axis in 0..3 {
             low[axis] = low[axis].min(p[axis]);
             high[axis] = high[axis].max(p[axis]);
@@ -341,6 +358,12 @@ pub(crate) fn bounds(points: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), String
 }
 
 pub(crate) fn planned_layers(height: f64, layer: f64) -> Result<usize, String> {
+    if !height.is_finite() || !layer.is_finite() || layer <= 0.0 {
+        return Err(
+            "形状の高さと層の高さに有限の数値を指定してください。層の高さは正の値が必要です。"
+                .into(),
+        );
+    }
     let mut count = 0usize;
     while (count as f64 + 0.5) * layer < height {
         count += 1;
@@ -575,14 +598,32 @@ fn vase_contains(
 }
 
 /// Resample a closed loop at equal arc length, counter-clockwise, about `spacing` apart.
-pub(crate) fn resample_ring(points: &[[f64; 2]], spacing: f64) -> Option<Vec<[f64; 2]>> {
-    let mut source: Vec<[f64; 2]> = points.to_vec();
-    if signed_area(&source) < 0.0 {
-        source.reverse();
+pub(crate) fn resample_ring(
+    points: &[[f64; 2]],
+    spacing: f64,
+) -> Result<Option<Vec<[f64; 2]>>, String> {
+    use crate::gcode_job::MAX_POINTS;
+
+    if !spacing.is_finite() || spacing <= 0.0 {
+        return Err("サンプル間隔は正の有限値にしてください。".into());
     }
-    let n = source.len();
+    if points.len() > MAX_POINTS {
+        return Err(format!("輪郭の点が上限の {MAX_POINTS} 点を超えています。"));
+    }
+    if points.iter().flatten().any(|v| !v.is_finite()) {
+        return Err("輪郭の座標が有限ではありません。".into());
+    }
+    let n = points.len();
     if n < 3 {
-        return None;
+        return Ok(None);
+    }
+    let area = signed_area(points);
+    if !area.is_finite() {
+        return Err("輪郭の面積が有限ではありません。".into());
+    }
+    let mut source = points.to_vec();
+    if area < 0.0 {
+        source.reverse();
     }
     let edges: Vec<f64> = source
         .iter()
@@ -590,12 +631,25 @@ pub(crate) fn resample_ring(points: &[[f64; 2]], spacing: f64) -> Option<Vec<[f6
         .map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]))
         .collect();
     let perimeter: f64 = edges.iter().sum();
-    if !(perimeter.is_finite() && perimeter > 0.0) {
-        return None;
+    if !perimeter.is_finite() {
+        return Err("輪郭の長さが有限ではありません。".into());
     }
-    let count = ((perimeter / spacing).round() as usize).max(MIN_RING_POINTS);
+    if perimeter <= 0.0 {
+        return Ok(None);
+    }
+    // Validate in floating point before casting: Rust saturates a huge or
+    // infinite float to usize::MAX, which is not a usable allocation size.
+    let requested = (perimeter / spacing).round();
+    if !requested.is_finite() || requested > MAX_POINTS as f64 {
+        return Err(format!(
+            "輪郭の点が上限の {MAX_POINTS} 点を超えます。サンプル間隔を広げてください。"
+        ));
+    }
+    let count = (requested as usize).max(MIN_RING_POINTS);
     let step = perimeter / count as f64;
-    let mut out = Vec::with_capacity(count);
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| "輪郭の点のメモリを確保できません。")?;
     let mut edge = 0usize;
     let mut edge_start = 0.0f64;
     for k in 0..count {
@@ -604,17 +658,23 @@ pub(crate) fn resample_ring(points: &[[f64; 2]], spacing: f64) -> Option<Vec<[f6
             edge_start += edges.get(edge).copied().unwrap_or(0.0);
             edge += 1;
         }
-        let a = *source.get(edge)?;
-        let b = *source.get((edge + 1) % n)?;
+        let a = *source.get(edge).ok_or("輪郭の点が見つかりません。")?;
+        let b = *source
+            .get((edge + 1) % n)
+            .ok_or("輪郭の点が見つかりません。")?;
         let len = edges.get(edge).copied().unwrap_or(0.0);
         let t = if len > 0.0 {
             ((target - edge_start) / len).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        let point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        if point.iter().any(|v| !v.is_finite()) {
+            return Err("輪郭のサンプル座標が有限ではありません。".into());
+        }
+        out.push(point);
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Start the ring at the point nearest to `target` (the previous layer's start),
@@ -630,6 +690,83 @@ pub(crate) fn rotate_to_nearest(ring: &mut [[f64; 2]], target: [f64; 2]) {
         }
     }
     ring.rotate_left(best);
+}
+
+/// Shape of the infill in the bottom layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillPattern {
+    /// One family of parallel lines (the original pattern).
+    Zigzag,
+    /// Two families at 90 degrees.
+    Grid,
+    /// Three families at 60 degrees.
+    Triangle,
+}
+
+impl FillPattern {
+    /// From the node's index: 0 zigzag, 1 grid, 2 triangle.
+    pub fn from_index(index: i64) -> Option<Self> {
+        match index {
+            0 => Some(Self::Zigzag),
+            1 => Some(Self::Grid),
+            2 => Some(Self::Triangle),
+            _ => None,
+        }
+    }
+
+    /// Scan directions from the base angle, and how far apart each family's lines are
+    /// compared with the zigzag spacing. The factor keeps the amount of material per area
+    /// the same for every pattern: a grid has twice the families, so twice the spacing.
+    fn families(self) -> (&'static [f64], f64) {
+        match self {
+            Self::Zigzag => (&[0.], 1.),
+            Self::Grid => (&[0., 90.], 2.),
+            Self::Triangle => (&[0., 60., 120.], 3.),
+        }
+    }
+}
+
+/// Infill lines for one layer: the pattern's families, all turned by `angle_deg`.
+/// Zigzag at 0 degrees is exactly `infill(loops, spacing)`.
+pub(crate) fn infill_pattern(
+    loops: &[Vec<[f64; 2]>],
+    spacing: f64,
+    pattern: FillPattern,
+    angle_deg: f64,
+) -> Vec<([f64; 2], [f64; 2])> {
+    let (directions, factor) = pattern.families();
+    let mut segments = Vec::new();
+    for &direction in directions {
+        segments.extend(infill_at(loops, spacing * factor, angle_deg + direction));
+    }
+    segments
+}
+
+/// Angle of the infill for one layer. With `alternate`, odd layers turn by 90 degrees.
+pub(crate) fn fill_angle(angle_deg: f64, alternate: bool, layer: usize) -> f64 {
+    if alternate && layer % 2 == 1 {
+        angle_deg + 90.
+    } else {
+        angle_deg
+    }
+}
+
+/// Scan lines at `angle_deg`: the loops are turned so the lines run along x, scanned, and turned back.
+fn infill_at(loops: &[Vec<[f64; 2]>], spacing: f64, angle_deg: f64) -> Vec<([f64; 2], [f64; 2])> {
+    if angle_deg.rem_euclid(360.) == 0. {
+        return infill(loops, spacing);
+    }
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    // Turning by -angle puts the scan direction on x; turning back restores it.
+    let turn = |p: [f64; 2], s: f64| [p[0] * cos + s * p[1] * sin, -s * p[0] * sin + p[1] * cos];
+    let turned: Vec<Vec<[f64; 2]>> = loops
+        .iter()
+        .map(|lp| lp.iter().map(|&p| turn(p, 1.)).collect())
+        .collect();
+    infill(&turned, spacing)
+        .into_iter()
+        .map(|(a, b)| (turn(a, -1.), turn(b, -1.)))
+        .collect()
 }
 
 /// Zigzag scan lines inside all loops (even-odd rule), inset half a line width from the walls.
@@ -839,6 +976,79 @@ fn write_end(w: &mut Writer, s: &GcodeSettings, top_mm: f64) -> Result<(), Strin
 mod tests {
     use super::*;
 
+    /// Even-odd test of a point against the loops (the same rule as the infill).
+    fn inside(loops: &[Vec<[f64; 2]>], p: [f64; 2]) -> bool {
+        let mut crossings = 0;
+        for lp in loops {
+            for (a, b) in lp.iter().zip(lp.iter().cycle().skip(1)) {
+                if (a[1] > p[1]) != (b[1] > p[1]) {
+                    let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                    if x > p[0] {
+                        crossings += 1;
+                    }
+                }
+            }
+        }
+        crossings % 2 == 1
+    }
+
+    fn length(segments: &[([f64; 2], [f64; 2])]) -> f64 {
+        segments
+            .iter()
+            .map(|(a, b)| ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt())
+            .sum()
+    }
+
+    #[test]
+    fn infill_patterns_stay_inside_and_keep_their_material() {
+        let square = vec![vec![[0., 0.], [10., 0.], [10., 10.], [0., 10.]]];
+        // Zigzag at 0 degrees is the original routine, so the default output is unchanged.
+        assert_eq!(
+            infill_pattern(&square, 0.5, FillPattern::Zigzag, 0.),
+            infill(&square, 0.5)
+        );
+        // Theory: each family has floor((L - s)/s) + 1 lines of length L - s, where s is
+        // that family's spacing (grid families are 2 s apart, triangle families 3 s apart).
+        let theory = |families: f64, s: f64| {
+            let count = ((10. - s) / s).floor() + 1.;
+            families * count * (10. - s)
+        };
+        let grid = infill_pattern(&square, 0.5, FillPattern::Grid, 0.);
+        assert!((length(&grid) - theory(2., 1.)).abs() <= theory(2., 1.) * 0.01);
+        let zigzag = infill_pattern(&square, 0.5, FillPattern::Zigzag, 0.);
+        assert!((length(&zigzag) - theory(1., 0.5)).abs() <= theory(1., 0.5) * 0.01);
+        for pattern in [
+            FillPattern::Zigzag,
+            FillPattern::Grid,
+            FillPattern::Triangle,
+        ] {
+            for angle in [0., 30., 90., 150.] {
+                let lines = infill_pattern(&square, 0.5, pattern, angle);
+                assert!(!lines.is_empty(), "{pattern:?} at {angle}");
+                for (a, b) in lines {
+                    assert!(
+                        inside(&square, a) && inside(&square, b),
+                        "{pattern:?} at {angle}"
+                    );
+                    assert!(inside(&square, [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.]));
+                }
+            }
+        }
+        // A zigzag turned by 90 degrees runs along y, not x.
+        let vertical = infill_pattern(&square, 0.5, FillPattern::Zigzag, 90.);
+        assert!(vertical.iter().all(|(a, b)| (a[0] - b[0]).abs() < 1e-9));
+    }
+
+    #[test]
+    fn fill_angle_alternates_every_other_layer_by_a_quarter_turn() {
+        assert_eq!(fill_angle(0., false, 1), 0.);
+        assert_eq!(fill_angle(0., true, 0), 0.);
+        assert_eq!(fill_angle(0., true, 1), 90.);
+        assert_eq!(fill_angle(30., true, 3), 120.);
+        assert_eq!(FillPattern::from_index(1), Some(FillPattern::Grid));
+        assert_eq!(FillPattern::from_index(3), None);
+    }
+
     #[test]
     fn default_settings_are_valid() {
         assert!(GcodeSettings::default().validate().is_ok());
@@ -857,9 +1067,57 @@ mod tests {
     #[test]
     fn resample_keeps_perimeter_and_ccw() {
         let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        let ring = resample_ring(&square, 1.0).unwrap_or_default();
+        let ring = resample_ring(&square, 1.0).unwrap().unwrap();
         assert_eq!(ring.len(), 40);
         assert!(signed_area(&ring) > 99.0);
+    }
+
+    #[test]
+    fn resample_rejects_invalid_and_over_budget_counts_before_allocation() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        for spacing in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, -1.0] {
+            assert!(
+                resample_ring(&square, spacing)
+                    .unwrap_err()
+                    .contains("間隔")
+            );
+        }
+        for spacing in [f64::from_bits(1), 1.0e-6] {
+            assert!(
+                resample_ring(&square, spacing)
+                    .unwrap_err()
+                    .contains("上限")
+            );
+        }
+        let large = [[0.0, 0.0], [1.0e6, 0.0], [1.0e6, 1.0e6], [0.0, 1.0e6]];
+        assert!(resample_ring(&large, 0.2).unwrap_err().contains("上限"));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut invalid = square;
+            invalid[0][0] = bad;
+            assert!(resample_ring(&invalid, 1.0).is_err());
+        }
+        let extreme = [[-f64::MAX, 0.0], [f64::MAX, 0.0], [0.0, 1.0]];
+        assert!(resample_ring(&extreme, 1.0).is_err());
+        assert!(resample_ring(&square[..2], 1.0).unwrap().is_none());
+        assert!(resample_ring(&[[0.0; 2]; 3], 1.0).unwrap().is_none());
+    }
+
+    #[test]
+    fn bounds_and_layer_count_reject_invalid_numbers() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(bounds(&[[0.0; 3], [invalid, 1.0, 1.0]]).is_err());
+            assert!(planned_layers(invalid, 1.0).is_err());
+            assert!(planned_layers(10.0, invalid).is_err());
+        }
+        for invalid in [0.0, -0.0, -1.0] {
+            assert!(planned_layers(10.0, invalid).is_err());
+        }
+        assert!(planned_layers(f64::MAX, f64::from_bits(1)).is_err());
+        assert_eq!(planned_layers(10.0, 1.0).unwrap(), 10);
+        assert_eq!(
+            bounds(&[[0.0; 3], [1.0, 2.0, 3.0]]).unwrap(),
+            ([0.0; 3], [1.0, 2.0, 3.0])
+        );
     }
 
     #[test]
