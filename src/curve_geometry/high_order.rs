@@ -57,6 +57,60 @@ fn finite_h(v: Homogeneous) -> R<Homogeneous> {
     }
 }
 
+fn origin_of(anchor: Homogeneous) -> R<Point3> {
+    checked([
+        anchor[0] / anchor[3],
+        anchor[1] / anchor[3],
+        anchor[2] / anchor[3],
+    ])
+}
+
+fn centered_control(h: Homogeneous, origin: Point3) -> R<Homogeneous> {
+    finite_h([
+        (-origin[0]).mul_add(h[3], h[0]),
+        (-origin[1]).mul_add(h[3], h[1]),
+        (-origin[2]).mul_add(h[3], h[2]),
+        h[3],
+    ])
+}
+
+/// The point-only part of the unit quadratic jet, prepared once per search.
+pub(super) struct UnitQuadraticPoint {
+    origin: Point3,
+    controls: [Homogeneous; 3],
+}
+
+impl UnitQuadraticPoint {
+    pub(super) fn new([a, b, c]: [Homogeneous; 3]) -> R<Self> {
+        let origin = origin_of(a)?;
+        Ok(Self {
+            origin,
+            controls: [
+                centered_control(a, origin)?,
+                centered_control(b, origin)?,
+                centered_control(c, origin)?,
+            ],
+        })
+    }
+
+    pub(super) fn point(&self, t: f64) -> R<Point3> {
+        check_t(t, 0., 1.)?;
+        let [a, b, c] = self.controls;
+        let s = 1. - t;
+        // Match local_value's degree-two interpolation order.
+        let mix = |left: Homogeneous, right: Homogeneous| {
+            finite_h(std::array::from_fn(|i| s * left[i] + t * right[i]))
+        };
+        let bc = mix(b, c)?;
+        let ab = mix(a, b)?;
+        let [x, y, z, w] = mix(ab, bc)?;
+        if !(w > 0. && w.is_finite()) {
+            return Err("NURBS の射影重みが無効です。".into());
+        }
+        checked(add(self.origin, checked([x / w, y / w, z / w])?))
+    }
+}
+
 /// Evaluate a derivative control net restricted to the selected original
 /// non-empty knot span. Removing r end knots preserves that span's support.
 fn local_value(
@@ -118,21 +172,10 @@ pub(super) fn rational_jet(
 
     // Center the homogeneous spatial components before differentiating.
     // This reduces cancellation caused by a large common translation.
-    let anchor = controls[first];
-    let origin = checked([
-        anchor[0] / anchor[3],
-        anchor[1] / anchor[3],
-        anchor[2] / anchor[3],
-    ])?;
+    let origin = origin_of(controls[first])?;
     let mut net: LocalNet = [[0.; 4]; MAX_DEGREE + 1];
     for (j, slot) in net.iter_mut().take(p + 1).enumerate() {
-        let h = controls[first + j];
-        *slot = finite_h([
-            (-origin[0]).mul_add(h[3], h[0]),
-            (-origin[1]).mul_add(h[3], h[1]),
-            (-origin[2]).mul_add(h[3], h[2]),
-            h[3],
-        ])?;
+        *slot = centered_control(controls[first + j], origin)?;
     }
 
     let mut hjet = [[0.; 4]; ROWS];
@@ -194,7 +237,7 @@ impl CurveGeometry {
     /// At a trimmed endpoint, use the inward limit of the trimmed interval.
     pub fn derivative_jet(&self, t: f64, order: usize, side: KnotSide) -> R<Vec<Point3>> {
         validate_order(order)?;
-        if let Some(jet) = self.narrow_quadratic_unit_jet(t, order) {
+        if let Some(jet) = self.full_quadratic_unit_jet(t, order) {
             // A complete Bézier chart has no interior knot to choose a side at.
             return Ok(jet?[..=order].to_vec());
         }
