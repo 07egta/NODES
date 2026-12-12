@@ -8252,6 +8252,9 @@ mod tests {
         assert!(!history.can_undo());
         assert!(history.redo(&mut p));
         assert_eq!(p, edited);
+    }
+
+    #[test]
     fn canvas_note_edits_are_document_changes_but_do_not_schedule_evaluation() {
         let mut project = Project::new("メモ編集", Graph::default());
         let id = project.graph.add(NodeKind::Number, [0., 0.]).unwrap();
