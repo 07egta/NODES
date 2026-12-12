@@ -5155,13 +5155,31 @@ fn document_changed(a: &Project, b: &Project) -> bool {
         || a.controls != b.controls
         || !persistence::same_parameter_bits(&a.graph, &b.graph)
 }
+/// Wire appearance can change the document and its history without
+/// changing the evaluator's inputs. Ignore only valid root-node settings.
+fn evaluation_parameter_bits(node: &Node) -> impl Iterator<Item = (&str, u64)> {
+    node.params.iter().filter_map(|(key, &value)| {
+        let display_only = key.starts_with(nodes::data_tree::WIRE_PREFIX)
+            && matches!(
+                nodes::data_tree_nodes::validate_parameter(node.kind, key, value),
+                Ok(true)
+            );
+        (!display_only).then_some((key.as_str(), value.to_bits()))
+    })
+}
 fn same_calculation(a: &Graph, b: &Graph) -> bool {
     a.nodes.len() == b.nodes.len()
         && a.clusters == b.clusters
-        && persistence::same_parameter_bits(a, b)
+        // Cluster definitions keep their prior strict comparison, including
+        // every nested parameter's signed zero.
+        && a.clusters
+            .iter()
+            .zip(&b.clusters)
+            .all(|(x, y)| persistence::same_parameter_bits(&x.graph, &y.graph))
         && a.nodes.iter().zip(&b.nodes).all(|(x, y)| {
             x.id == y.id
                 && x.kind == y.kind
+                && evaluation_parameter_bits(x).eq(evaluation_parameter_bits(y))
                 && x.inputs == y.inputs
                 && x.script == y.script
                 && x.cluster == y.cluster
@@ -7292,6 +7310,94 @@ mod tests {
         b.graph.nodes[0].params.insert("radius".into(), 40.);
         assert!(!same_calculation(&a.graph, &b.graph));
     }
+    #[test]
+    fn valid_wire_display_edits_keep_history_without_recalculation() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        let key = format!("{}a", nodes::data_tree::WIRE_PREFIX);
+        let mut project = Project::new("配線の表示", graph);
+        let reference = project.clone();
+        let expected = Evaluator::default().evaluate(&reference.graph, &|| false);
+        let mut edits = EditTracker::new(&project);
+        let mut history = History::default();
+
+        for setting in [Some(1.), Some(2.), Some(0.), Some(-0.), None] {
+            let params = &mut project.graph.node_mut(target).unwrap().params;
+            if let Some(value) = setting {
+                params.insert(key.clone(), value);
+            } else {
+                params.remove(&key);
+            }
+            project.validate().unwrap();
+            let (edited, recalculate) = edits.finish(&project, false, false, &mut history);
+            assert!(edited, "wire visibility must remain a document edit");
+            assert!(!recalculate, "wire visibility must not queue evaluation");
+            assert_eq!(project.graph.node(target).unwrap().inputs["a"], source);
+
+            let encoded = serde_json::to_vec(&project).unwrap();
+            let reopened = persistence::decode_project(&encoded).unwrap();
+            let saved_value = reopened.graph.node(target).unwrap().params.get(&key);
+            assert_eq!(saved_value.map(|v| v.to_bits()), setting.map(f64::to_bits));
+            assert!(same_calculation(&reference.graph, &reopened.graph));
+            let actual = Evaluator::default().evaluate(&reopened.graph, &|| false);
+            assert_eq!(actual.outputs[&target], expected.outputs[&target]);
+        }
+        assert!(history.undo(&mut project));
+        assert_eq!(
+            project.graph.node(target).unwrap().params[&key].to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert!(history.redo(&mut project));
+        assert!(
+            !project
+                .graph
+                .node(target)
+                .unwrap()
+                .params
+                .contains_key(&key)
+        );
+    }
+
+    #[test]
+    fn invalid_wire_settings_and_value_changes_still_invalidate_evaluation() {
+        let mut baseline = Graph::default();
+        let target = baseline.add(NodeKind::Add, [0., 0.]).unwrap();
+        let wire = nodes::data_tree::WIRE_PREFIX;
+        let transform = nodes::data_tree::PORT_PREFIX;
+        let mut changed = baseline.clone();
+        changed
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert(format!("{wire}a"), 2.);
+        assert!(same_calculation(&baseline, &changed));
+        for (key, value) in [
+            (format!("{wire}a"), 3.),
+            (format!("{wire}a"), f64::NAN),
+            (format!("{wire}missing"), 1.),
+            (format!("{transform}a"), 5.),
+        ] {
+            let mut edited = changed.clone();
+            edited.node_mut(target).unwrap().params.insert(key, value);
+            assert!(!same_calculation(&changed, &edited));
+            assert!(!same_calculation(&edited, &changed));
+        }
+
+        baseline
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert("a".into(), 0.);
+        changed
+            .node_mut(target)
+            .unwrap()
+            .params
+            .insert("a".into(), -0.);
+        assert!(!same_calculation(&baseline, &changed));
+    }
+
     #[test]
     fn file_name_is_path_safe() {
         assert_eq!(safe_name("a/b:c*"), "abc");
