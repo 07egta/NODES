@@ -434,10 +434,10 @@ impl KeyboardPorts {
 
     /// Keep the focused socket within the canvas, including resized windows.
     /// All distances are logical egui points; no manual DPI scaling.
-    pub(super) fn reveal(&self, project: &mut Project, rect: Rect, folded: &BTreeSet<NodeId>) {
+    pub(super) fn reveal(&self, project: &mut Project, rect: Rect) {
         let Some(pos) = self
             .focus
-            .and_then(|focus| focus.anchor(project, rect, folded))
+            .and_then(|focus| focus.anchor(project, rect, &project.folded_nodes))
         else {
             return;
         };
@@ -1104,7 +1104,7 @@ mod tests {
         for zoom in [0.38, 1., 2.] {
             project.zoom = zoom;
             project.pan = [0., 0.];
-            ports.reveal(&mut project, rect, &BTreeSet::new());
+            ports.reveal(&mut project, rect);
             let position = ports
                 .focus
                 .unwrap()
@@ -1174,7 +1174,7 @@ mod tests {
         let mut project = Project::new("compact", graph);
         let mut canvas = GraphCanvas::default();
         let ctx = egui::Context::default();
-        canvas.folded.insert(to);
+        assert!(project.toggle_node_fold(to));
         ctx.set_pixels_per_point(2.);
         let _ = pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
         let before = project.graph.clone();
@@ -1193,7 +1193,7 @@ mod tests {
         assert_eq!(project.graph.node(to).unwrap().inputs.get("a"), Some(&from));
         let rect = canvas.last_rect.unwrap();
         let anchor = Socket::Input(to, "a")
-            .anchor(&project, rect, &canvas.folded)
+            .anchor(&project, rect, &project.folded_nodes)
             .unwrap();
         let target = super::super::nearest_wire_target(
             &project,
@@ -1201,7 +1201,7 @@ mod tests {
             anchor,
             nodes::model::DataType::Number,
             &BTreeSet::new(),
-            &canvas.folded,
+            &project.folded_nodes,
         )
         .unwrap();
         assert_eq!((target.node, target.key), (to, "a"));
@@ -1213,9 +1213,10 @@ mod tests {
             Modifiers::NONE,
         );
         assert_eq!(project.graph, before);
-        assert!(canvas.folded.contains(&to));
+        assert!(project.folded_nodes.contains(&to));
         canvas.restore_graph(&project.graph);
-        assert!(canvas.folded.is_empty());
+        let _ = pointer_frame(&ctx, &mut canvas, &mut project, vec![]);
+        assert!(project.folded_nodes.contains(&to));
     }
 
     #[test]
