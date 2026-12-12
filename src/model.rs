@@ -1067,6 +1067,8 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // Pilot hole diameters for tapped holes and heat-set inserts, appended.
+    ScrewHoleDiameter,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1957,6 +1959,7 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::ScrewHoleDiameter,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
