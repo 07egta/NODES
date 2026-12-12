@@ -45,6 +45,11 @@ impl ViewportSnap {
         self.settings.enabled && !ctrl
     }
 
+    #[cfg(test)]
+    pub(super) fn enable_for_test(&mut self) {
+        self.settings.enabled = true;
+    }
+
     pub fn status(&self, ctrl: bool) -> &'static str {
         if !self.settings.enabled {
             "3D候補 OFF"

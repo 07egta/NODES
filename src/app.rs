@@ -2835,6 +2835,30 @@ impl NodesApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
+                        let snap_status = self.canvas.snap_status(ctrl);
+                        ui.menu_button(snap_status, |ui| {
+                            let toggle = if self.canvas.snap {
+                                "吸着をOFF"
+                            } else {
+                                "吸着をON"
+                            };
+                            if ui.button(toggle).clicked() {
+                                self.toggle_snap();
+                            }
+                            ui.label("キャンバス格子間隔（ノード座標）");
+                            let mut step = self.canvas.grid_step();
+                            if ui
+                                .add(egui::DragValue::new(&mut step).range(1..=1024))
+                                .changed()
+                            {
+                                self.canvas.set_grid_step(step);
+                            }
+                            if ui.small_button("既定の24に戻す").clicked() {
+                                self.canvas.set_grid_step(24);
+                            }
+                            ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
+                        });
                         if ui
                             .small_button("診断")
                             .on_hover_text("エラーの原因と、時間のかかったノードを見る")
@@ -3763,7 +3787,6 @@ impl NodesApp {
                                 {
                                     self.canvas.hide_minimap = !minimap;
                                 }
-                                ui.checkbox(&mut self.canvas.snap, "格子に吸着");
                                 if ui.button("メモを追加").clicked() {
                                     let at = self.canvas.center_for_add(&self.project);
                                     self.add_note(at);
