@@ -5,7 +5,7 @@ use nodes::compute_wgpu::WgpuVectorAccelerator;
 use nodes::diagnostics::{self, DiagnosticReport};
 use nodes::engine::Evaluation;
 use nodes::ghx;
-use nodes::graph_api::{self, Request};
+use nodes::graph_api::{self, Request, capabilities};
 use nodes::model::{NodeKind, Tree, Value};
 use nodes::node_package::Package;
 use nodes::persistence::{self, Project};
@@ -31,6 +31,10 @@ const HELP: &str = "\
 NODES offline console CLI
 Usage:
   nodes-cli catalog
+  nodes-cli capabilities
+  nodes-cli capability-apply PROJECT.morph REQUEST.json OUTPUT.morph
+  nodes-cli port-edit TAGGED.morph REQUEST.json OUTPUT.morph
+  nodes-cli cad PROJECT.morph REQUEST.json OUTPUT.stl
   nodes-cli validate PROJECT.morph
   nodes-cli evaluate PROJECT.morph
   nodes-cli diagnose PROJECT.morph
@@ -50,7 +54,7 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+capability-apply, cad or convert-ghx to limit cooperative graph evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 Exit codes: 0 success, 1 project/evaluation/I/O failure, 2 invalid command usage.
 validate checks structure and the restricted capability policy without evaluation.
@@ -514,16 +518,25 @@ fn export_stl(
 
 fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     let expected = match command {
-        "catalog" => 0,
+        "catalog" | "capabilities" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
+        | "unpack-part" | "vector-add" => 2,
+        "apply" | "pack-part" | "capability-apply" | "port-edit" | "cad" => 3,
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "capability-apply"
+            | "cad"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -554,6 +567,64 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
     }
     match command {
         "catalog" => Ok(json!({"catalog": graph_api::catalog()})),
+        "capabilities" => Ok(json!({"catalog": capabilities::catalog()})),
+        "capability-apply" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let mut project = load_project(Path::new(&arguments[0]))?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_graph_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let aliases = capabilities::apply_graph(&mut project.graph, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let mut result = save_evaluated(&project, destination, budget)?;
+            let ids: BTreeMap<_, _> = aliases
+                .into_iter()
+                .map(|(alias, id)| (alias, id.to_string()))
+                .collect();
+            result["node_ids"] = json!(ids);
+            Ok(result)
+        }
+        "port-edit" => {
+            let source = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[2]);
+            protect_input(
+                source,
+                destination,
+                "Tagged port edit requires a separate output.",
+            )?;
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_port_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            let mut project = nodes::multi_port::PortProject::load_tagged(source)
+                .map_err(|message| problem("invalid_project", message))?;
+            capabilities::apply_port_wires(&mut project, &request)
+                .map_err(|message| problem("apply_failed", message))?;
+            let encoded = project
+                .encode()
+                .map_err(|message| problem("invalid_project", message))?;
+            persistence::save_bytes_atomic(destination, &encoded)
+                .map_err(|message| problem("save_failed", message))?;
+            Ok(json!({
+                "destination": destination.to_string_lossy(),
+                "port_schema_version": nodes::multi_port::PORT_SCHEMA_VERSION,
+                "wire_count": project.wires.len(),
+                "evaluation_performed": false
+            }))
+        }
+        "cad" => {
+            let destination = Path::new(&arguments[2]);
+            protect_request(Path::new(&arguments[1]), destination)?;
+            let bytes = read_request_bytes(Path::new(&arguments[1]))?;
+            let request = capabilities::parse_cad_request(&bytes)
+                .map_err(|message| problem("invalid_request", message))?;
+            match request.command {
+                capabilities::CadCommand::ExportStl => {
+                    export_stl(Path::new(&arguments[0]), destination, budget)
+                }
+            }
+        }
         "validate" => {
             let project = load_project(Path::new(&arguments[0]))?;
             Ok(json!({"project": project_summary(&project), "evaluation_performed": false}))
