@@ -373,10 +373,10 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::GcodeEstimate => spec!(
             "時間・材料見積り",
-            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数。加減速と加熱待ちは含まない目安です。",
+            "経路から数値を計算します。出す値 0=印刷時間（分）1=フィラメント長（m）2=重さ（g・PLA 1.24 g/cm³）3=層数 4=印刷距離（m）5=体積（cm³）6=色替え回数 7〜10=種類別の時間（分、外壁・内壁・充填・らせん）11〜14=種類別の印刷距離（m、同じ順）。移動・引き戻しの時間は、その先の経路の種類に含めます。加減速と加熱待ちは含まない目安です。",
             "estimate time material weight filament 見積り 時間 材料 重さ gcode",
             Number,
-            [JOB, i("item", "出す値（0〜6）", 0., 0., 6.)]
+            [JOB, i("item", "出す値（0〜14）", 0., 0., 14.)]
         ),
         K::GcodeColorChange => spec!(
             "色替え（M600）",
@@ -505,7 +505,9 @@ pub fn run(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tr
                     4 => stats.print_mm / 1000.0,
                     5 => stats.volume_cm3,
                     6 => stats.color_changes as f64,
-                    _ => return Err("出す値は 0〜6 で指定してください。".into()),
+                    7..=10 => stats.by_kind[(item - 7) as usize].seconds / 60.0,
+                    11..=14 => stats.by_kind[(item - 11) as usize].mm / 1000.0,
+                    _ => return Err("出す値は 0〜14 で指定してください。".into()),
                 };
                 values.push(Value::Number(v));
             }
