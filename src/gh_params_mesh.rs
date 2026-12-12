@@ -30,6 +30,16 @@ pub const TIMER_MIN_INTERVAL: f64 = 0.1;
 pub const TIMER_MAX_TICKS: f64 = 10_000.;
 const TIMER_MAX_ELAPSED: f64 = 1e9;
 const TIMER_MAX_INTERVAL: f64 = 1e6;
+/// Pilot hole table for M2 to M6: (nominal size, tap drill mm, heat-set insert hole mm).
+/// Tap drill values are the usual ISO metric tap drill sizes; insert holes follow the
+/// common insert-maker pilot values (M2 3.0 to 3.2 range, taken as 3.2). Check on real prints.
+const SCREW_HOLES: [(f64, f64, f64); 5] = [
+    (2., 1.6, 3.2),
+    (3., 2.5, 4.0),
+    (4., 3.3, 5.6),
+    (5., 4.2, 6.4),
+    (6., 5.0, 8.0),
+];
 
 const KINDS: &[K] = &[
     K::ParamInteger,
@@ -76,6 +86,7 @@ const KINDS: &[K] = &[
     K::MeshEvalPoint,
     K::MeshFaceSlope,
     K::MeshSupportColumns,
+    K::ScrewHoleDiameter,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -176,6 +187,17 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                     0.1
                 ),
                 i("run", "動作 (1) / 停止 (0)", 0., 0., 1.)
+            ]
+        ),
+        K::ScrewHoleDiameter => node_spec!(
+            "ねじ穴の下穴径",
+            "数値",
+            "M2〜M6 の呼び径から、種類 0 はねじを切るときの下穴径、種類 1 はヘリサート（埋め込みナット）用の穴径を mm で渡します。ISO の下穴径と、インサート各社の目安穴径（M3 は 4.0 など）による一般的な値です。製品ごとの推奨値を優先し、必ず実機で確かめてください。",
+            "screw hole tap drill pilot heat set insert helicoil thread ねじ 下穴 ヘリサート 埋め込み ナット 穴 寸法 M3",
+            DataType::Number,
+            [
+                i("size", "呼び径 M (2〜6, 整数)", 3., 2., 6.),
+                i("kind", "種類 (0 下穴 / 1 ヘリサート)", 0., 0., 1.)
             ]
         ),
         K::Invert => node_spec!(
@@ -1464,6 +1486,21 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
                 timer_tick_count(elapsed, interval)
                     .ok_or("経過秒と間隔を10進数として比較できません。")?,
             ))
+        }
+        K::ScrewHoleDiameter => {
+            let size = num(a, 0)?;
+            let row = SCREW_HOLES
+                .iter()
+                .find(|row| row.0 == size)
+                .ok_or("呼び径は M2 〜 M6 の整数にしてください。")?;
+            let kind = num(a, 1)?;
+            if kind == 0. {
+                number(row.1)
+            } else if kind == 1. {
+                number(row.2)
+            } else {
+                Err("種類は 0 (下穴) か 1 (ヘリサート) にしてください。".into())
+            }
         }
         K::Invert => number(if num(a, 0)? != 0. { 0. } else { 1. }),
         K::ParamMesh => match a.first().copied() {
@@ -2834,6 +2871,19 @@ mod tests {
     }
 
     #[test]
+    fn screw_hole_diameter_reads_the_table_and_refuses_other_sizes() {
+        let d = |size: f64, kind: f64| scalar(run(K::ScrewHoleDiameter, &nums(&[size, kind])));
+        assert_eq!(d(3., 0.), 2.5);
+        assert_eq!(d(3., 1.), 4.0);
+        assert_eq!(d(2., 0.), 1.6);
+        assert_eq!(d(6., 1.), 8.0);
+        assert!(run(K::ScrewHoleDiameter, &nums(&[2.5, 0.])).is_err());
+        assert!(run(K::ScrewHoleDiameter, &nums(&[1., 0.])).is_err());
+        assert!(run(K::ScrewHoleDiameter, &nums(&[7., 0.])).is_err());
+        assert!(run(K::ScrewHoleDiameter, &nums(&[3., 2.])).is_err());
+    }
+
+    #[test]
     fn new_kinds_keep_their_snake_case_names_for_saved_files() {
         assert_eq!(
             serde_json::to_string(&K::ManualTrigger).unwrap(),
@@ -2844,5 +2894,10 @@ mod tests {
         assert!(K::all().contains(&K::ManualTrigger));
         assert!(K::all().contains(&K::Timer));
         assert!(K::all().contains(&K::Invert));
+        assert!(K::all().contains(&K::ScrewHoleDiameter));
+        assert_eq!(
+            serde_json::to_string(&K::ScrewHoleDiameter).unwrap(),
+            "\"screw_hole_diameter\""
+        );
     }
 }
