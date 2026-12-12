@@ -538,3 +538,136 @@ fn preview_chords_and_surface_triangles_never_invent_exact_features() {
         .unwrap();
     assert!(hit.approximate);
 }
+
+#[test]
+fn near_clip_preserves_original_segment_and_intersection() {
+    let camera = SnapView {
+        perspective: Some(10.0),
+        ..view()
+    };
+    let a = [-2.0, 0.0, 0.0];
+    let b = [2.0, 0.0, 10.0];
+    let expected = [-1.0, 0.0, 2.5];
+    let cursor = camera.project(expected).unwrap();
+    for (a, b) in [(a, b), (b, a)] {
+        let curve = segment(1, a, b);
+        let index = SnapIndex::new([curve]);
+        let hit = index
+            .query(camera, &only(&[SnapKind::Near]), cursor, None, None)
+            .unwrap();
+        close(hit.position, expected);
+        assert_eq!(hit.owner, Some(1));
+        assert!(!hit.approximate);
+        assert!(
+            index
+                .query(camera, &only(&[SnapKind::Endpoint]), cursor, None, None)
+                .is_none()
+        );
+        let crossing = segment(2, [-1.0, -2.0, 2.5], [-1.0, 2.0, 2.5]);
+        let hit = SnapIndex::new([curve, crossing])
+            .query(
+                camera,
+                &only(&[SnapKind::Intersection]),
+                cursor,
+                None,
+                None,
+            )
+            .unwrap();
+        close(hit.position, expected);
+    }
+    let hidden = segment(3, [-1.0, 0.0, 9.5], [1.0, 0.0, 11.0]);
+    assert!(
+        SnapIndex::new([hidden])
+            .query(camera, &only(&[SnapKind::Near]), cursor, None, None)
+            .is_none()
+    );
+}
+
+#[test]
+fn near_clip_visible_face_still_occludes_hidden_mesh_vertex() {
+    let camera = SnapView {
+        perspective: Some(10.0),
+        ..view()
+    };
+    let tri = [[-2.0, -2.0, 2.0], [2.0, -2.0, 2.0], [0.0, 2.0, 10.0]];
+    let cursor = [100.0, 100.0];
+    let back = SnapPrimitive {
+        owner: 1,
+        geometry: SnapGeometry::Triangle([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0]]),
+    };
+    for order in [[0, 1, 2], [1, 2, 0], [2, 1, 0]] {
+        let face = SnapPrimitive {
+            owner: 2,
+            geometry: SnapGeometry::Triangle(order.map(|i| tri[i])),
+        };
+        let index = SnapIndex::new([back, face]);
+        let hit = index
+            .query(camera, &only(&[SnapKind::Face]), cursor, None, None)
+            .unwrap();
+        assert_eq!(hit.owner, Some(2));
+        close(hit.position, [0.0, 0.0, 6.0]);
+        assert!(
+            index
+                .query(camera, &only(&[SnapKind::Vertex]), cursor, None, None)
+                .is_none()
+        );
+    }
+    // Rendering-only faces retain approximation even after clipping.
+    let preview = SnapPrimitive {
+        owner: 3,
+        geometry: SnapGeometry::PreviewTriangle(tri),
+    };
+    let hit = SnapIndex::new([preview])
+        .query(camera, &only(&[SnapKind::Face]), cursor, None, None)
+        .unwrap();
+    assert!(hit.approximate);
+    close(hit.position, [0.0, 0.0, 6.0]);
+}
+
+#[test]
+fn equivalent_screen_scale_does_not_confuse_world_mm_intersections() {
+    // These are model millimetres: 1 micrometre, 1 mm, 1 inch and 1 m.
+    // Equal projected size must not change feature priority; world-space
+    // tolerance remains an explicit millimetre value, not a pixel value.
+    for mm in [0.001, 1.0, 25.4, 1000.0] {
+        let scaled = |p: Point3| p.map(|v| v * mm);
+        let camera = SnapView {
+            scale: 20.0 / mm,
+            perspective: Some(10.0 * mm),
+            ..view()
+        };
+        let a = segment(1, scaled([-2.0, 0.0, 0.0]), scaled([2.0, 0.0, 10.0]));
+        let p = scaled([-1.0, 0.0, 2.5]);
+        let cursor = camera.project(p).unwrap();
+        let hit = SnapIndex::new([a])
+            .query(camera, &only(&[SnapKind::Near]), cursor, None, None)
+            .unwrap();
+        assert!(norm(sub(hit.position, p)) / mm < 1e-8);
+        let crossing = segment(2, scaled([-1.0, -2.0, 2.5]), scaled([-1.0, 2.0, 2.5]));
+        let hit = SnapIndex::new([a, crossing])
+            .query(
+                camera,
+                &only(&[SnapKind::Intersection]),
+                cursor,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(norm(sub(hit.position, p)) / mm < 1e-8);
+
+        // Distinct depths whose projections coincide at the screen centre.
+        let horizontal = segment(3, scaled([-1.0, 0.0, 0.0]), scaled([1.0, 0.0, 0.0]));
+        let vertical = segment(4, scaled([0.0, -1.0, 0.01]), scaled([0.0, 1.0, 0.01]));
+        assert!(
+            SnapIndex::new([horizontal, vertical])
+                .query(
+                    camera,
+                    &only(&[SnapKind::Intersection]),
+                    [100.0, 100.0],
+                    None,
+                    None,
+                )
+                .is_none()
+        );
+    }
+}

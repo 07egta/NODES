@@ -128,8 +128,8 @@ fn camera_plane_point(camera: Camera, screen: Pos2, plane: Plane) -> Option<Worl
     if !world_valid(point)
         || (camera.perspective
             && ((point - origin).dot(direction) <= 0.0
-                || camera.depth(point.into())
-                    > camera.distance * (1.0 - MIN_EYE_DISTANCE_FRACTION)))
+                || (camera.distance - camera.depth(point.into())) / camera.distance
+                    <= MIN_EYE_DISTANCE_FRACTION))
     {
         return None;
     }
@@ -623,6 +623,54 @@ mod tests {
             assert_eq!(number(value).parse::<f64>().unwrap(), value);
         }
         assert_ne!(number(9.0e13), number(9.0e13 + 0.25));
+    }
+
+    #[test]
+    fn plane_probe_and_grid_snap_agree_at_perspective_boundary() {
+        use nodes::object_snap::{SnapIndex, SnapKind, SnapSettings, SnapView};
+
+        let camera = camera(true);
+        let cursor = camera.center;
+        let settings = SnapSettings {
+            enabled: true,
+            ..SnapSettings::default()
+        };
+        let view = SnapView {
+            target: camera.target,
+            right: camera.right,
+            up: camera.up,
+            eye: camera.eye,
+            center: [f64::from(cursor.x), f64::from(cursor.y)],
+            scale: camera.scale,
+            perspective: Some(camera.distance),
+        };
+        let index = SnapIndex::new([]);
+        for (z, visible) in [(94.0, true), (95.0, false), (96.0, false)] {
+            let grid = GridSettings {
+                plane: Some(Plane::XY.offset(z)),
+                fixed: true,
+                spacing: 1.0,
+                snap: true,
+            };
+            let probe = grid.probe(camera, cursor, 140.0, false);
+            let points = grid.candidates(camera, cursor, 140.0, 0.0, false);
+            let hit = index.query_with_grid_candidates(
+                view,
+                &settings,
+                view.center,
+                None,
+                None,
+                &points,
+            );
+            assert_eq!(probe.is_some(), visible);
+            assert_eq!(hit.is_some(), visible);
+            if let (Some(probe), Some(hit)) = (probe, hit) {
+                assert_eq!(hit.kind, SnapKind::Grid);
+                assert_eq!(probe.snapped, Some(World::from(hit.position)));
+                assert!(probe.raw.dist(World::new(0.0, 0.0, z)) < 1e-10);
+            }
+            assert!(grid.candidates(camera, cursor, 140.0, 0.0, true).is_empty());
+        }
     }
 
     #[test]

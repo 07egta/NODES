@@ -1,0 +1,80 @@
+name: Precision snap near-clip contracts
+
+on:
+  push:
+    branches: [develop/precision-snap-near-clip-dec08]
+  pull_request:
+    branches: [feat/work-plane-grid-precision-dec07]
+    paths:
+      - 'src/object_snap.rs'
+      - 'src/object_snap/tests.rs'
+      - 'src/viewport/grid.rs'
+      - '.github/workflows/precision-snap-near-clip.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native-snap:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+      - name: Verify head and run actual snap source without desktop dependencies
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw 'SHA mismatch' }
+          Write-Host "Exact head: $actual"
+          rustc --version
+          $root = Join-Path $env:RUNNER_TEMP 'nodes-snap-contract'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          Copy-Item src/object_snap.rs $root
+          Copy-Item src/object_snap $root -Recurse
+          Set-Content -LiteralPath (Join-Path $root 'lib.rs') -Value 'pub mod object_snap;' -Encoding utf8
+          $exe = Join-Path $root 'snap-tests.exe'
+          rustc --edition=2024 --test (Join-Path $root 'lib.rs') -o $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Native compilation failed' }
+          & $exe --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Native snap contract failed' }
+
+  windows-operation:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+      - name: Verify head and run CPlane and headless viewport operations
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CARGO_BUILD_JOBS: '2'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw 'SHA mismatch' }
+          Write-Host "Exact head: $actual"
+          cargo test --locked --lib work_plane::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Work plane contract failed' }
+          cargo test --locked --bin NODES viewport::grid::tests
+          if ($LASTEXITCODE -ne 0) { throw 'Grid contract failed' }
+          cargo test --locked --bin NODES measurement_clicks_use_snap_candidates_without_selecting_nodes
+          if ($LASTEXITCODE -ne 0) { throw 'Measurement click contract failed' }
