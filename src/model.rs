@@ -1077,6 +1077,8 @@ pub enum NodeKind {
     // GH2 Surface Domains, with a separate legacy V adapter.
     SurfaceDomain,
     SurfaceDomainV,
+    // Pilot hole diameters for tapped holes and heat-set inserts, appended.
+    ScrewHoleDiameter,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1973,6 +1975,7 @@ impl NodeKind {
             Self::ExactHealReport,
             Self::SurfaceDomain,
             Self::SurfaceDomainV,
+            Self::ScrewHoleDiameter,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
