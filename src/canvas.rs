@@ -66,6 +66,7 @@ pub struct GraphCanvas {
     middle_pan_pointer: Option<Pos2>,
     /// A wire was pulled out of an output port and the mouse button is still held.
     wire_drag: bool,
+    rewire: Option<InputWireMove>,
     box_start: Option<Pos2>,
     box_base: BTreeSet<NodeId>,
     /// Note being edited in place, and whether its text box still needs focus.
@@ -324,12 +325,77 @@ fn group_rect(p: &Project, indices: &NodeIndices, members: &[NodeId], rect: Rect
     if !bounds.is_positive() {
         return None;
     }
-    let pad = 14. * p.zoom;
-    Some(Rect::from_min_max(
-        bounds.min - egui::vec2(pad, pad + 24. * p.zoom),
-        bounds.max + egui::vec2(pad, pad),
-    ))
+    Some(pad_group_rect(bounds, p.zoom))
 }
+
+fn pad_group_rect(bounds: Rect, zoom: f32) -> Rect {
+    let pad = 14. * zoom;
+    Rect::from_min_max(
+        bounds.min - egui::vec2(pad, pad + 24. * zoom),
+        bounds.max + egui::vec2(pad, pad),
+    )
+}
+
+struct GroupLayout {
+    index: usize,
+    members: Vec<NodeId>,
+    mask: Vec<u64>,
+    bounds: Rect,
+}
+
+/// A strict subset of live node IDs is a nested group. Equal or partially
+/// overlapping sets are peers, not parent/child. Use dense masks indexed by
+/// the current graph, never by the potentially sparse serialized NodeId.
+/// The existing annotation membership is the only persisted source of truth.
+fn group_layouts(p: &Project, indices: &NodeIndices, rect: Rect) -> Vec<GroupLayout> {
+    let mut layouts = Vec::new();
+    for (index, group) in p.graph.groups.iter().enumerate() {
+        let mut mask = vec![0u64; p.graph.nodes.len().div_ceil(64)];
+        let mut members = Vec::new();
+        for &id in &group.nodes {
+            if let Some(node_index) = indices.get(id) {
+                let word = &mut mask[node_index / 64];
+                let bit = 1u64 << (node_index % 64);
+                if *word & bit == 0 {
+                    *word |= bit;
+                    members.push(id);
+                }
+            }
+        }
+        if let Some(bounds) = group_rect(p, indices, &members, rect) {
+            layouts.push(GroupLayout {
+                index,
+                members,
+                mask,
+                bounds,
+            });
+        }
+    }
+    // Every child has fewer live members than its parent. Expand from the
+    // inside out so a parent contains the child's entire label and border,
+    // even when their underlying card bounds coincide on one edge.
+    layouts.sort_by_key(|g| (g.members.len(), g.index));
+    for outer in 0..layouts.len() {
+        let (children, rest) = layouts.split_at_mut(outer);
+        let parent = &mut rest[0];
+        for child in children {
+            if child.members.len() < parent.members.len()
+                && child
+                    .mask
+                    .iter()
+                    .zip(&parent.mask)
+                    .all(|(&a, &b)| a & !b == 0)
+            {
+                parent.bounds = parent.bounds.union(pad_group_rect(child.bounds, p.zoom));
+            }
+        }
+    }
+    // Draw outer groups first; inner group bands remain independently
+    // clickable. Peer groups with equal cardinality keep their saved order.
+    layouts.sort_by_key(|g| (std::cmp::Reverse(g.members.len()), g.index));
+    layouts
+}
+
 const NOTE_WIDTH: f32 = 210.0;
 fn note_fill() -> Color32 {
     theme::note_fill()
@@ -509,6 +575,44 @@ fn input_pos(n: &Node, index: usize, rect: Rect, pan: [f32; 2], zoom: f32) -> Po
 fn disconnect_output(graph: &mut Graph, source: NodeId) {
     for node in &mut graph.nodes {
         node.inputs.retain(|_, from| *from != source);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct InputWireMove {
+    from: NodeId,
+    old_to: NodeId,
+    old_key: &'static str,
+}
+
+impl InputWireMove {
+    fn is_origin(self, to: NodeId, key: &str) -> bool {
+        self.old_to == to && self.old_key == key
+    }
+
+    /// Never detach the old edge until the existing graph API has validated
+    /// the new one. An occupied destination is not silently overwritten.
+    fn commit(self, graph: &mut Graph, to: NodeId, key: &str) -> Result<(), String> {
+        if graph
+            .node(self.old_to)
+            .and_then(|node| node.inputs.get(self.old_key))
+            .copied()
+            != Some(self.from)
+        {
+            return Err("元の配線が変更されました。".into());
+        }
+        if self.is_origin(to, key) {
+            return Ok(());
+        }
+        if graph
+            .node(to)
+            .is_some_and(|node| node.inputs.contains_key(key))
+        {
+            return Err("接続済みの入力へは移動できません。".into());
+        }
+        graph.connect(self.from, to, key)?;
+        graph.disconnect(self.old_to, self.old_key);
+        Ok(())
     }
 }
 
@@ -769,6 +873,7 @@ impl GraphCanvas {
         self.clear_node_drag();
         self.middle_pan_pointer = None;
         self.wire_drag = false;
+        self.rewire = None;
         self.box_start = None;
         self.box_base.clear();
         self.editing_note = None;
@@ -777,6 +882,29 @@ impl GraphCanvas {
         self.probe_source = None;
         self.wire_menu = None;
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
+    }
+
+    fn begin_input_rewire(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        node: &Node,
+        key: &'static str,
+    ) {
+        if self.connecting.is_none()
+            && !self.wire_drag
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && ui.input(|i| i.raw.focused && i.modifiers.ctrl && !i.modifiers.shift)
+            && let Some(&from) = node.inputs.get(key)
+        {
+            self.rewire = Some(InputWireMove {
+                from,
+                old_to: node.id,
+                old_key: key,
+            });
+            self.connecting = Some(from);
+            self.wire_drag = true;
+        }
     }
 
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
@@ -1252,10 +1380,13 @@ impl GraphCanvas {
         let node_gesture_active = self.dragging.is_some() || self.box_start.is_some();
         let middle_pan_active = self.middle_pan_pointer.is_some();
         // Cancel before processing any release in the same frame.
-        let cancel_wire = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let cancel_wire = ui.input(|i| {
+            i.key_pressed(egui::Key::Escape) || (self.rewire.is_some() && !i.raw.focused)
+        });
         if cancel_wire {
             self.connecting = None;
             self.wire_drag = false;
+            self.rewire = None;
         }
         let cancel_node_gesture = cancel_wire
             || ui.input(|i| {
@@ -1950,6 +2081,9 @@ impl GraphCanvas {
                         out.error = Some(status.message().into());
                     }
                 }
+                if !over_map && !pan_active && !cancel_wire {
+                    self.begin_input_rewire(ui, &pr, n, "value");
+                }
                 if pr.secondary_clicked() && linked && !over_map {
                     to_disconnect = Some((n.id, "value"));
                 }
@@ -2273,6 +2407,9 @@ impl GraphCanvas {
                         self.connecting = None;
                         out.error = Some(status.message().into());
                     }
+                }
+                if !over_map && !pan_active && !cancel_wire {
+                    self.begin_input_rewire(ui, &pr, n, spec.key);
                 }
                 if !over_map {
                     // Right-click menu, like Grasshopper's parameter menu.
@@ -2631,14 +2768,23 @@ impl GraphCanvas {
             {
                 if let Some(target) = wire_target {
                     if target.status == WireStatus::Compatible {
-                        to_connect = Some((from, target.node, target.key));
+                        if let Some(rewire) = self.rewire {
+                            if from == rewire.from
+                                && let Err(e) = rewire.commit(&mut p.graph, target.node, target.key)
+                            {
+                                out.error = Some(e);
+                            }
+                        } else {
+                            to_connect = Some((from, target.node, target.key));
+                        }
                     } else {
                         out.error = Some(target.status.message().into());
                     }
-                } else if !card_under && rect.contains(at) {
+                } else if self.rewire.is_none() && !card_under && rect.contains(at) {
                     out.drop_wire = Some((from, to_world(at, rect, p.pan, p.zoom)));
                 }
             }
+            self.rewire = None;
         }
         if let Some((from, to, key)) = to_connect {
             commit_wire(&mut p.graph, &mut out, from, to, key);
@@ -2681,8 +2827,14 @@ impl GraphCanvas {
                 .map_or(&p.graph.nodes[index], |(_, node, _)| node);
             let target = wire_target.filter(|_| active_source.is_some_and(|(from, _)| from == id));
             let end = target.map_or(pointer, |target| target.position);
+            let occupied = target.is_some_and(|target| {
+                target.linked
+                    && self
+                        .rewire
+                        .is_some_and(|rewire| !rewire.is_origin(target.node, target.key))
+            });
             let color = target.map_or_else(theme::teal, |target| {
-                if target.status == WireStatus::Compatible {
+                if target.status == WireStatus::Compatible && !occupied {
                     theme::teal()
                 } else {
                     theme::error()
@@ -2696,8 +2848,20 @@ impl GraphCanvas {
             );
             if let Some(target) = target {
                 painter.circle_stroke(end, 10., Stroke::new(2_f32, color));
-                let hint = if target.status == WireStatus::Compatible && target.linked {
-                    "接続を置き換えます"
+                let hint = if occupied {
+                    "接続済みの入力へは移動できません"
+                } else if target.status == WireStatus::Compatible {
+                    if let Some(rewire) = self.rewire {
+                        if rewire.is_origin(target.node, target.key) {
+                            "元の配線を保持します"
+                        } else {
+                            "配線を移動します"
+                        }
+                    } else if target.linked {
+                        "接続を置き換えます"
+                    } else {
+                        target.status.message()
+                    }
                 } else {
                     target.status.message()
                 };
@@ -2778,7 +2942,9 @@ impl GraphCanvas {
                 );
             }
         }
-        let hint = if self.connecting.is_some() {
+        let hint = if self.rewire.is_some() {
+            "未接続の入力へドラッグして配線を移動 · Esc または空白で中止"
+        } else if self.connecting.is_some() {
             "入力へドラッグして接続  ·  Esc で中止  ·  空いた所で離すと検索して追加"
         } else {
             "ドラッグで移動  ·  ホイールで拡大  ·  中ボタンでパン  ·  線: 細=1個  二重=リスト  点線=ツリー  ·  ? でノード検索"
@@ -2929,13 +3095,12 @@ impl GraphCanvas {
         pan_active: bool,
     ) {
         let mut remove = None;
-        for gi in 0..p.graph.groups.len() {
-            let Some(group) = p.graph.groups.get(gi).cloned() else {
+        for layout in group_layouts(p, &self.node_indices, rect) {
+            let gi = layout.index;
+            let Some(group) = p.graph.groups.get(gi) else {
                 continue;
             };
-            let Some(gr) = group_rect(p, &self.node_indices, &group.nodes, rect) else {
-                continue;
-            };
+            let gr = layout.bounds;
             if !rect.intersects(gr) {
                 continue;
             }
@@ -2966,12 +3131,7 @@ impl GraphCanvas {
                     "クリックで中のノードを選択 · ドラッグで移動 · 右クリックで名前・色・解除",
                 );
             if !pan_active && (lr.clicked() || lr.drag_started_by(egui::PointerButton::Primary)) {
-                self.selected = group
-                    .nodes
-                    .iter()
-                    .copied()
-                    .filter(|id| self.node_indices.get(*id).is_some())
-                    .collect();
+                self.selected = layout.members.iter().copied().collect();
             }
             if !pan_active && lr.dragged_by(egui::PointerButton::Primary) {
                 // On threshold crossing, include movement since pointer-down.
@@ -2982,7 +3142,9 @@ impl GraphCanvas {
                     lr.drag_delta()
                 };
                 let d = delta / p.zoom;
-                for id in &group.nodes {
+                // Legacy files may contain repeated member IDs. Move each
+                // live node once, even when several nested groups share it.
+                for id in &layout.members {
                     if let Some(index) = self.node_indices.get(*id) {
                         let m = &mut p.graph.nodes[index];
                         m.position[0] = (m.position[0] + d.x).clamp(-1e6, 1e6);
@@ -5256,6 +5418,128 @@ mod premium_tests {
     }
 
     #[test]
+    fn nested_groups_reserve_separate_label_bands_and_preserve_saved_order() {
+        let mut graph = Graph::default();
+        let a = graph.add(NodeKind::Number, [100., 200.]).unwrap();
+        let b = graph.add(NodeKind::Number, [340., 200.]).unwrap();
+        let c = graph.add(NodeKind::Number, [580., 200.]).unwrap();
+        let d = graph.add(NodeKind::Number, [820., 200.]).unwrap();
+        // Deliberately save the inner and middle before the outer.
+        annotations::add_group(&mut graph, &[a], "inner").unwrap();
+        annotations::add_group(&mut graph, &[a, b, c], "outer").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "middle").unwrap();
+        annotations::add_group(&mut graph, &[a, d], "overlap").unwrap();
+        annotations::add_group(&mut graph, &[a, b], "equal").unwrap();
+        graph.groups[0].nodes.extend([a, u64::MAX]);
+        let mut p = Project::new("nested", graph);
+        p.pan = [0., 0.];
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1800., 1000.));
+        let mut indices = NodeIndices::default();
+        indices.update(&p.graph.nodes);
+        for zoom in [0.3, 1., 2.] {
+            p.zoom = zoom;
+            let layout = group_layouts(&p, &indices, rect);
+            let get = |index| layout.iter().find(|g| g.index == index).unwrap();
+            assert_eq!(
+                layout.iter().map(|g| g.index).collect::<Vec<_>>(),
+                vec![1, 2, 3, 4, 0]
+            );
+            let inner = get(0);
+            let middle = get(2);
+            let outer = get(1);
+            assert_eq!(inner.members, vec![a]);
+            assert_eq!(middle.bounds, get(4).bounds);
+            for (parent, child) in [(outer, middle), (middle, inner), (get(3), inner)] {
+                assert!(parent.bounds.contains(child.bounds.min));
+                assert!(parent.bounds.contains(child.bounds.max));
+                assert!(parent.bounds.top() + 24. * zoom < child.bounds.top());
+            }
+            // Overlap alone does not make the outer absorb the other peer.
+            assert!(outer.bounds.right() < get(3).bounds.right());
+        }
+        let bytes = serde_json::to_vec(&p).unwrap();
+        let reloaded: Project = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(p, reloaded);
+        let before = group_layouts(&p, &indices, rect);
+        let after = group_layouts(&reloaded, &indices, rect);
+        assert_eq!(
+            before
+                .iter()
+                .map(|g| (g.index, g.bounds))
+                .collect::<Vec<_>>(),
+            after
+                .iter()
+                .map(|g| (g.index, g.bounds))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn nested_group_drag_moves_shared_members_once_and_keeps_history() {
+        for zoom in [0.75, 1., 1.25] {
+            for target in [0, 1] {
+                let ctx = egui::Context::default();
+                let mut canvas = GraphCanvas::default();
+                let mut graph = Graph::default();
+                let a = graph.add(NodeKind::Number, [100., 200.]).unwrap();
+                let b = graph.add(NodeKind::Number, [340., 200.]).unwrap();
+                let outside = graph.add(NodeKind::Number, [100., 420.]).unwrap();
+                annotations::add_group(&mut graph, &[a], "inner").unwrap();
+                annotations::add_group(&mut graph, &[a, b], "outer").unwrap();
+                graph.groups[1].nodes.push(a);
+                let mut p = Project::new("group history", graph);
+                p.pan = [0., 0.];
+                p.zoom = zoom;
+                let original = p.clone();
+                let mut history = nodes::persistence::History::default();
+                history.checkpoint(&p);
+                wire_frame(&ctx, &mut canvas, &mut p, false, vec![]);
+                let layouts = group_layouts(&p, &canvas.node_indices, canvas.last_rect.unwrap());
+                let gr = layouts.iter().find(|g| g.index == target).unwrap().bounds;
+                let start = gr.min + egui::vec2(44. * zoom, 12. * zoom);
+                let delta = egui::vec2(18., 6.);
+                let button = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                for events in [
+                    vec![egui::Event::PointerMoved(start)],
+                    vec![button(start, true)],
+                    vec![egui::Event::PointerMoved(start + delta)],
+                    vec![button(start + delta, false)],
+                ] {
+                    wire_frame(&ctx, &mut canvas, &mut p, false, events);
+                }
+                let selected = if target == 0 {
+                    BTreeSet::from([a])
+                } else {
+                    BTreeSet::from([a, b])
+                };
+                assert_eq!(canvas.selected, selected);
+                for id in [a, b, outside] {
+                    let was = original.graph.node(id).unwrap().position;
+                    let now = p.graph.node(id).unwrap().position;
+                    let expected = if selected.contains(&id) {
+                        delta / zoom
+                    } else {
+                        Vec2::ZERO
+                    };
+                    assert!(
+                        (egui::vec2(now[0] - was[0], now[1] - was[1]) - expected).length() < 0.0001
+                    );
+                }
+                let edited = p.clone();
+                assert!(history.undo(&mut p));
+                assert_eq!(p, original);
+                assert!(history.redo(&mut p));
+                assert_eq!(p, edited);
+            }
+        }
+    }
+
+    #[test]
     fn slow_group_drag_moves_as_far_as_one_fast_movement() {
         let slow = [
             egui::vec2(2., 0.),
@@ -6286,10 +6570,19 @@ mod premium_tests {
         }
 
         fn frame(&mut self, events: Vec<egui::Event>) -> CanvasOutcome {
+            self.frame_with_modifiers(events, egui::Modifiers::NONE)
+        }
+
+        fn frame_with_modifiers(
+            &mut self,
+            events: Vec<egui::Event>,
+            modifiers: egui::Modifiers,
+        ) -> CanvasOutcome {
             let mut out = CanvasOutcome::default();
             let _ = self.ctx.run(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 550.))),
+                    modifiers,
                     events,
                     ..Default::default()
                 },
@@ -6300,6 +6593,80 @@ mod premium_tests {
                 },
             );
             out
+        }
+    }
+
+    #[test]
+    fn input_rewire_is_atomic_on_occupied_cycle_invalid_and_stale_origin() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Add, [0., 0.]).unwrap();
+        let original = graph.add(NodeKind::Add, [300., 0.]).unwrap();
+        let target = graph.add(NodeKind::Add, [600., 0.]).unwrap();
+        let other = graph.add(NodeKind::Number, [0., 200.]).unwrap();
+        graph.connect(source, original, "a").unwrap();
+        graph.connect(other, target, "a").unwrap();
+        let rewire = InputWireMove {
+            from: source,
+            old_to: original,
+            old_key: "a",
+        };
+        let before = graph.clone();
+        for (to, key) in [(target, "a"), (source, "a"), (target, "invalid")] {
+            assert!(rewire.commit(&mut graph, to, key).is_err());
+            assert_eq!(graph, before);
+        }
+        rewire.commit(&mut graph, original, "a").unwrap();
+        assert_eq!(graph, before);
+        rewire.commit(&mut graph, target, "b").unwrap();
+        assert!(!graph.node(original).unwrap().inputs.contains_key("a"));
+        assert_eq!(graph.node(target).unwrap().inputs.get("b"), Some(&source));
+        assert_eq!(graph.node(target).unwrap().inputs.get("a"), Some(&other));
+        let moved = graph.clone();
+        assert!(rewire.commit(&mut graph, original, "b").is_err());
+        assert_eq!(graph, moved);
+    }
+
+    #[test]
+    fn ctrl_input_drag_moves_only_on_valid_release() {
+        for valid in [true, false] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let a = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            let b = graph.add(NodeKind::Add, [560., 280.]).unwrap();
+            graph.connect(source, a, "a").unwrap();
+            let mut test = WireDragTest::with_graph(graph, source, [a, b]);
+            let start = test.input(0);
+            let ctrl = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            test.frame_with_modifiers(vec![egui::Event::PointerMoved(start)], ctrl);
+            test.frame_with_modifiers(
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: ctrl,
+                }],
+                ctrl,
+            );
+            test.frame_with_modifiers(
+                vec![egui::Event::PointerMoved(start - egui::vec2(60., 0.))],
+                ctrl,
+            );
+            assert!(test.canvas.rewire.is_some());
+            assert_eq!(test.source_of(0), Some(source));
+            let at = if valid {
+                test.input(1)
+            } else {
+                egui::pos2(430., 250.)
+            };
+            let result = test.release(at, egui::Event::PointerMoved(test.input(0)));
+            assert!(test.canvas.rewire.is_none());
+            assert!(result.drop_wire.is_none() && result.error.is_none());
+            assert_eq!(test.source_of(0), if valid { None } else { Some(source) });
+            assert_eq!(test.source_of(1), if valid { Some(source) } else { None });
         }
     }
 
