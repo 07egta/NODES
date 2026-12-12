@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cad_command_ui;
 mod cold_open;
 mod laptop_perf;
 mod release_info;
@@ -370,6 +371,7 @@ pub struct NodesApp {
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
+    cad_commands: cad_command_ui::CommandUi,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
@@ -438,6 +440,7 @@ impl NodesApp {
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
+        theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
@@ -557,6 +560,7 @@ impl NodesApp {
             gcode: GcodeDialog::default(),
             gcode_node: None,
             cage_edit: Default::default(),
+            cad_commands: Default::default(),
             step_export: None,
             pending_3dm_export: None,
             partial_3dm_notices: Vec::new(),
@@ -2172,6 +2176,11 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            if ui.button("直接モデリング…").clicked() {
+                                self.cad_commands.open();
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui
                                 .add_enabled(
                                     self.history.can_undo(),
@@ -4631,7 +4640,7 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input() && !self.cad_commands.is_open());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4648,6 +4657,7 @@ impl eframe::App for NodesApp {
             && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
+            && !self.cad_commands.is_open()
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4682,6 +4692,7 @@ impl eframe::App for NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
+            || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
         {
             self.command_palette.close();
@@ -4701,7 +4712,16 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match self.tutorial.show(ctx, &self.project.graph) {
+        let tutorial_evaluation =
+            if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+        match self
+            .tutorial
+            .show(ctx, &self.project.graph, tutorial_evaluation)
+        {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
@@ -4778,7 +4798,50 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        self.cad_commands.poll(ctx);
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.replaced_document_this_frame
+            || self.suppress_history
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            self.cad_commands.cancel();
+        } else if self.cad_commands.is_open() {
+            let evaluation = if self.cad_commands.needs_current_evaluation()
+                && !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph)
+            {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+            let selected = if self.canvas.selected.len() == 1 {
+                self.canvas.selected.iter().next().copied()
+            } else {
+                None
+            };
+            let at = self.canvas.center_for_add(&self.project);
+            if let Some(result) = self.cad_commands.show(
+                ctx,
+                &mut self.project.graph,
+                self.revision,
+                evaluation,
+                selected,
+                at,
+            ) {
+                match result {
+                    Ok(id) => {
+                        self.canvas.select_only(id);
+                        self.notify("コマンドを確定しました。", false);
+                    }
+                    Err(error) => self.notify(error, true),
+                }
+            }
+        }
         let allowed = self.coordinate_popup_allowed()
+            && !self.cad_commands.is_open()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
