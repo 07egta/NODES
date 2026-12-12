@@ -2866,7 +2866,7 @@ impl GraphCanvas {
                 Ok(_) => (theme::teal(), "ここに挿入します"),
                 Err(reason) => (theme::error(), *reason),
             };
-            bezier(&painter, hit.a, hit.b, Stroke::new(4.5, color));
+            bezier(&painter, hit.a, hit.b, Stroke::new(4.5_f32, color));
             painter.text(
                 hit.a.lerp(hit.b, 0.5) + egui::vec2(0., -10.),
                 Align2::CENTER_BOTTOM,

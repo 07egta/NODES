@@ -140,7 +140,7 @@ pub(super) fn draw_guides(
             .filter(|(_, node, bounds)| !selected.contains(&node.id) && rect.intersects(*bounds))
             .map(|(_, _, bounds)| *bounds),
     );
-    let stroke = Stroke::new(1., theme::teal());
+    let stroke = Stroke::new(1.0_f32, theme::teal());
     if let Some(x) = x.filter(|x| *x >= rect.left() && *x <= rect.right()) {
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
