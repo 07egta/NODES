@@ -12,7 +12,7 @@ pub fn paint(ctx: &egui::Context, color: Color32) {
     ctx.layer_painter(response.layer_id).rect_stroke(
         rect,
         egui::CornerRadius::same(6),
-        Stroke::new(2.0, color),
+        Stroke::new(2.0_f32, color),
         StrokeKind::Outside,
     );
 }
@@ -140,22 +140,22 @@ mod tests {
         // The function never restores focus or bypasses the dialog policy.
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.button("main");
+                let _ = ui.button("main");
             });
             egui::Modal::new(egui::Id::new("focus-test-modal")).show(ctx, |ui| {
-                ui.button("modal");
+                let _ = ui.button("modal");
             });
             assert_ne!(focused_control(ctx).map(|(r, _)| r.id), Some(id));
         });
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.button("main");
+                let _ = ui.button("main");
             });
         });
         ctx.memory_mut(|m| m.request_focus(id));
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                ui.button("main");
+                let _ = ui.button("main");
             });
             assert_eq!(focused_control(ctx).map(|(r, _)| r.id), Some(id));
         });
