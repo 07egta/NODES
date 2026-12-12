@@ -89,6 +89,27 @@ impl Viewport {
         }
     }
 
+    /// Preserve the full-scene framing on aspect changes, just as on discrete
+    /// view changes. Do not refit an intentional close-up or shrink the span.
+    pub(super) fn resize_camera(&mut self, size: Vec2) {
+        if self.last_size == size
+            || !size.x.is_finite()
+            || !size.y.is_finite()
+            || size.x < 2.0
+            || size.y < 2.0
+        {
+            return;
+        }
+        let framed = if self.first_fit || self.fit_requested {
+            None
+        } else {
+            self.framed_bounds()
+        };
+        self.last_size = size;
+        self.preserve_framing(framed);
+        // The projection key includes the full rect and camera span.
+    }
+
     pub(super) fn set_projection(&mut self, orthographic: bool) {
         if self.orthographic == orthographic {
             return;
@@ -324,6 +345,83 @@ mod tests {
         v.set_projection(true);
         assert_eq!(v.span, close);
         assert_eq!(v.target, pivot);
+    }
+
+    #[test]
+    fn aspect_change_preserves_full_fit_but_not_forces_a_closeup_to_refit() {
+        let tall = Vec2::new(100.0, 1000.0);
+        let wide = Vec2::new(1000.0, 100.0);
+        let r = Rect::from_min_size(Pos2::new(32.0, 45.0), wide);
+        let bounds = Bounds {
+            min: [-1.0, -2.0, -50.0],
+            max: [1.0, 2.0, 50.0],
+        };
+        for orthographic in [true, false] {
+            let mut v = Viewport {
+                first_fit: false,
+                orthographic,
+                last_size: tall,
+                ..Default::default()
+            };
+            v.set_view("front");
+            v.scene.bounds = Some(bounds);
+            v.fit_cached();
+            let span = v.span;
+            let pivot = v.target;
+            assert!(
+                bounds
+                    .corners()
+                    .iter()
+                    .any(|&p| !r.contains(v.camera(r).project(p)))
+            );
+
+            v.resize_camera(wide);
+            assert!(v.span > span);
+            assert_eq!(v.target, pivot);
+            for p in bounds.corners() {
+                assert!(r.contains(v.camera(r).project(p)));
+            }
+
+            v.zoom_by(r, 4.0, None);
+            assert!(v.framed_bounds().is_none());
+            let closeup = (v.target, v.span, v.yaw, v.pitch);
+            v.resize_camera(tall);
+            assert_eq!((v.target, v.span, v.yaw, v.pitch), closeup);
+            v.resize_camera(Vec2::new(1.0, 1.0));
+            assert_eq!(v.last_size, tall);
+        }
+    }
+
+    #[test]
+    fn short_viewport_keeps_fitted_target_and_corners_visible() {
+        let bounds = Bounds {
+            min: [-1.0, -2.0, -50.0],
+            max: [1.0, 2.0, 50.0],
+        };
+        for orthographic in [true, false] {
+            for size in [
+                Vec2::new(800.0, 2.0),
+                Vec2::new(800.0, 8.0),
+                Vec2::new(800.0, 24.0),
+                Vec2::new(8.0, 800.0),
+                Vec2::new(600.0, 400.0),
+            ] {
+                let r = Rect::from_min_size(Pos2::new(32.0, 45.0), size);
+                let mut v = Viewport {
+                    orthographic,
+                    last_size: size,
+                    ..Default::default()
+                };
+                v.set_view("front");
+                v.scene.bounds = Some(bounds);
+                v.fit_cached();
+                let cam = v.camera(r);
+                assert!(r.contains(cam.project(v.target)));
+                for p in bounds.corners() {
+                    assert!(r.contains(cam.project(p)), "{size:?}, {p:?}");
+                }
+            }
+        }
     }
 
     #[test]

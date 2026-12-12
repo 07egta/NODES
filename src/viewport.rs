@@ -1061,7 +1061,7 @@ impl Viewport {
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
-        self.last_size = rect.size();
+        self.resize_camera(rect.size());
         self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
             self.fit_cached();
@@ -1888,7 +1888,9 @@ impl Viewport {
             eye,
             target: self.target,
             scale: f64::from(rect.width().min(rect.height()).max(1.0)) / span,
-            center: rect.center() + Vec2::new(0.0, 6.0),
+            // Retain the normal inset, but never displace the focal point
+            // outside a short viewport or consume the framing margin.
+            center: rect.center() + Vec2::new(0.0, (rect.height() * 0.1).min(6.0)),
             perspective: !self.orthographic,
             // Twice the visible span: a moderate field of view.
             distance: span * PERSPECTIVE_DISTANCE_SPANS,
@@ -1986,6 +1988,8 @@ impl Viewport {
     }
 
     fn fit_cached(&mut self) {
+        let old_target = self.target.map(f64::to_bits);
+        let old_span = self.span.to_bits();
         if let Some(bounds) = self.scene.bounds {
             self.target = bounds.center();
             let span = self.required_span(bounds);
@@ -2000,7 +2004,11 @@ impl Viewport {
             self.target = [0.0; 3];
             self.span = 140.0;
         }
-        self.projected = None;
+        // A repeated Fit with an unchanged camera needs neither a new CPU
+        // raster nor a texture upload. Scene/layout changes have their own key.
+        if self.target.map(f64::to_bits) != old_target || self.span.to_bits() != old_span {
+            self.projected = None;
+        }
     }
 
     fn ensure_scene(&mut self, items: &[PreviewItem]) {
