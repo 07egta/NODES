@@ -779,6 +779,14 @@ impl GraphCanvas {
         self.wire_menu_epoch = self.wire_menu_epoch.wrapping_add(1);
     }
 
+    /// Drop gestures and indices only after a successful node deletion.
+    pub(crate) fn nodes_deleted(&mut self, graph: &nodes::model::Graph) {
+        self.selected.clear();
+        self.restore_graph(graph);
+        self.node_indices.update(&graph.nodes);
+        self.minimap = None;
+    }
+
     pub fn center_for_add(&self, p: &Project) -> [f32; 2] {
         self.last_rect
             .map(|r| to_world(r.center(), r, p.pan, p.zoom))
@@ -4764,6 +4772,38 @@ mod premium_tests {
         assert!(!canvas.note_focus);
         assert!(!canvas.fit_selection_requested);
         assert!(canvas.snap && canvas.hide_grid);
+    }
+
+    #[test]
+    fn deleted_nodes_cannot_return_through_a_drag_or_box_selection() -> Result<(), String> {
+        let mut graph = nodes::model::Graph::default();
+        let kept = graph.add(NodeKind::Number, [0., 0.])?;
+        let mut canvas = GraphCanvas::default();
+        for _ in 0..32 {
+            let removed = graph.add(NodeKind::Number, [300., 0.])?;
+            canvas.node_indices.update(&graph.nodes);
+            canvas.selected.extend([kept, removed]);
+            canvas.connecting = Some(removed);
+            canvas.dragging = Some(removed);
+            canvas.probe_source = Some(removed);
+            canvas.wire_drag = true;
+            canvas.box_start = Some(Pos2::ZERO);
+            canvas.box_base.insert(removed);
+            let epoch = canvas.wire_menu_epoch;
+            graph.remove_nodes_checked(&BTreeSet::from([removed]))?;
+            canvas.nodes_deleted(&graph);
+            assert!(canvas.selected.is_empty());
+            assert!(canvas.connecting.is_none());
+            assert!(canvas.dragging.is_none());
+            assert!(canvas.probe_source.is_none());
+            assert!(!canvas.wire_drag);
+            assert!(canvas.box_start.is_none());
+            assert!(canvas.box_base.is_empty());
+            assert_ne!(canvas.wire_menu_epoch, epoch);
+            assert_eq!(canvas.node_indices.get(removed), None);
+            assert_eq!(canvas.node_indices.get(kept), Some(0));
+        }
+        Ok(())
     }
 
     #[test]

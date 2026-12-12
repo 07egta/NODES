@@ -205,6 +205,18 @@ fn export_and_interaction_wait_for_the_latest_revision() {
 }
 
 #[test]
+fn repeated_deletion_boundaries_reject_pre_delete_evaluation_results() {
+    for revision in 2..34 {
+        let old = revision - 1;
+        // Successful deletion clears evaluation and in_flight before queuing.
+        assert!(queue_publishes_latest(false, None));
+        assert!(!adoptable_result(revision, old, old, false, false));
+        assert!(stale_state(false, old, revision, true));
+        assert!(adoptable_result(revision, old, revision, false, true));
+    }
+}
+
+#[test]
 fn idle_compute_wakes_only_for_a_pending_submission_deadline() {
     assert_eq!(compute_wake_delay(false, None, Duration::ZERO), None);
     assert_eq!(compute_wake_delay(false, Some(3), Duration::ZERO), None);

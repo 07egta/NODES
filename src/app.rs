@@ -1530,17 +1530,41 @@ impl NodesApp {
         self.delete_nodes(None);
     }
     fn delete_nodes(&mut self, clicked: Option<NodeId>) {
-        if let Err(error) =
-            Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked)
-        {
-            self.notify(format!("削除できません。{error}"), true);
+        match Self::apply_canvas_delete(&mut self.project.graph, &mut self.canvas, clicked) {
+            Ok(true) => {
+                if self
+                    .wire_source
+                    .is_some_and(|id| self.project.graph.node(id).is_none())
+                {
+                    self.wire_source = None;
+                    self.palette_open = false;
+                }
+                // A deleted node (or a surviving dependent) may still be in the
+                // adopted result. Do not show it or accept a pre-delete snapshot.
+                self.evaluation = None;
+                self.evaluation_serial = self.evaluation_serial.wrapping_add(1);
+                self.diagnostics = None;
+                self.preview_cache = None;
+                self.preview_revision = None;
+                self.cage_edit = Default::default();
+                self.viewport.cage_overlay = None;
+                self.viewport.cage_events.clear();
+                let _ = self.viewport.take_box_selection();
+                self.viewport.clear();
+                // Like a document boundary, cancel the old request immediately.
+                // The normal edit tracker still owns history and dirty state.
+                self.in_flight = None;
+                self.queue_compute();
+            }
+            Ok(false) => {}
+            Err(error) => self.notify(format!("削除できません。{error}"), true),
         }
     }
     fn apply_canvas_delete(
         graph: &mut Graph,
         canvas: &mut GraphCanvas,
         clicked: Option<NodeId>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let single;
         let ids = if let Some(id) = clicked {
             single = BTreeSet::from([id]);
@@ -1548,11 +1572,14 @@ impl NodesApp {
         } else {
             &canvas.selected
         };
+        let before = graph.nodes.len();
         graph.remove_nodes_checked(ids)?;
+        if graph.nodes.len() == before {
+            return Ok(false);
+        }
         annotations::prune(graph);
-        canvas.selected.clear();
-        canvas.connecting = None;
-        Ok(())
+        canvas.nodes_deleted(graph);
+        Ok(true)
     }
     fn selected_nodes(&self) -> Vec<Node> {
         self.project
@@ -1672,6 +1699,11 @@ impl NodesApp {
     }
 
     fn open_palette(&mut self, at: [f32; 2], source: Option<NodeId>) {
+        // A canvas outcome can contain a wire drop from the same frame as a
+        // deletion. Never open a connection picker for an absent source.
+        if source.is_some_and(|id| self.project.graph.node(id).is_none()) {
+            return;
+        }
         self.wire_source = source;
         self.palette_open = true;
         self.palette_focus = true;
@@ -8499,6 +8531,55 @@ mod checked_canvas_delete_tests {
         assert!(graph.node(add).is_none());
         assert!(canvas.selected.is_empty());
         assert!(canvas.connecting.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_delete_recreate_clears_edges_groups_selection_and_evaluation() -> Result<(), String>
+    {
+        let mut graph = Graph::default();
+        let keep = graph.add(NodeKind::Number, [0., 0.])?;
+        let sink = graph.add(NodeKind::Add, [300., 0.])?;
+        graph.connect(keep, sink, "b")?;
+        let mut canvas = GraphCanvas::default();
+        let mut evaluator = Evaluator::default();
+        for _ in 0..32 {
+            let source = graph.add(NodeKind::Number, [0., 100.])?;
+            graph.connect(source, sink, "a")?;
+            annotations::add_group(&mut graph, &[source, keep], "mixed")?;
+            annotations::add_group(&mut graph, &[source], "removed")?;
+            canvas.select_only(source);
+            canvas.connecting = Some(source);
+            let old = evaluator.evaluate(&graph, &|| false);
+            assert!(old.outputs[&source].is_ok());
+            assert!(old.outputs[&sink].is_ok());
+            assert!(NodesApp::apply_canvas_delete(
+                &mut graph,
+                &mut canvas,
+                None
+            )?);
+            assert!(canvas.selected.is_empty());
+            assert!(canvas.connecting.is_none());
+            assert_eq!(graph.groups.len(), 1);
+            assert_eq!(graph.groups[0].nodes, [keep]);
+            assert_eq!(
+                graph.node(sink).unwrap().inputs,
+                std::collections::BTreeMap::from([("b".into(), keep)])
+            );
+            graph.validate()?;
+            let after = evaluator.evaluate(&graph, &|| false);
+            let reference = Evaluator::default().evaluate(&graph, &|| false);
+            assert!(!after.outputs.contains_key(&source));
+            assert!(!after.node_timings.contains_key(&source));
+            assert_eq!(after.outputs, reference.outputs);
+            assert!(after.node_timings[&keep].cached);
+            assert!(!NodesApp::apply_canvas_delete(
+                &mut graph,
+                &mut canvas,
+                Some(source)
+            )?);
+            graph.groups.clear();
+        }
         Ok(())
     }
 }
