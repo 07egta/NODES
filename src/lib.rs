@@ -38,6 +38,7 @@ pub mod gh_nodes;
 pub mod gh_params_mesh;
 pub mod gh_sets;
 pub mod gh_tree_mask;
+pub mod gh_tree_outputs;
 pub mod gh_vector;
 pub mod ghx;
 pub mod ghx_migration;
