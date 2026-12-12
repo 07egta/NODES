@@ -1,6 +1,7 @@
 #[path = "canvas_midpoint_insert.rs"]
 mod midpoint_insert;
 
+use crate::canvas_touch::TouchGate;
 use crate::data_view;
 use crate::melt;
 use crate::theme;
@@ -25,11 +26,13 @@ const ROW: f32 = 28.0;
 /// Size of a reroute dot, which is drawn small instead of as a full card.
 const DOT_W: f32 = 34.0;
 const DOT_H: f32 = 26.0;
-/// Snap grid in world units (matches the dot grid drawn at zoom 1).
+/// Snap grid in world units (the display lattice may show a coarser subset).
 pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
 
+#[path = "canvas_grid.rs"]
+mod background_grid;
 #[path = "canvas_grid_layout.rs"]
 mod grid_layout;
 
@@ -85,6 +88,7 @@ pub struct GraphCanvas {
     keyboard_output_popup: Option<(NodeId, u64, Id)>,
     keyboard_zoom_start_focus_free: bool,
     space_pan_blocked_until_release: bool,
+    touch_gate: TouchGate,
     keyboard_coordinate_focus: Option<Id>,
 }
 
@@ -771,6 +775,7 @@ impl GraphCanvas {
         self.wire_drag = false;
         self.box_start = None;
         self.box_base.clear();
+        self.touch_gate = TouchGate::default();
         self.editing_note = None;
         self.note_focus = false;
         self.fit_selection_requested = false;
@@ -1225,6 +1230,24 @@ impl GraphCanvas {
         {
             self.close_coordinate_keyboard_popup(ui.ctx());
         }
+        // A cancelled or multi-contact touch must not leak a synthetic click.
+        // Single-contact pen/touch remains handled by existing egui widgets.
+        let touch_blocked = ui.input(|input| {
+            self.touch_gate.observe(
+                &input.raw.events,
+                input.raw.focused,
+                input.pointer.any_down(),
+            )
+        });
+        if touch_blocked {
+            self.connecting = None;
+            self.dragging = None;
+            self.wire_drag = false;
+            self.box_start = None;
+            self.box_base.clear();
+            // Disable before allocating the canvas response and its children.
+            ui.disable();
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.node_indices.update(&p.graph.nodes);
         self.last_rect = Some(rect);
@@ -1449,19 +1472,8 @@ impl GraphCanvas {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
-        let spacing = GRID * zoom;
-        if !self.hide_grid && spacing >= 8. {
-            let sx = rect.left() + p.pan[0].rem_euclid(spacing);
-            let sy = rect.top() + p.pan[1].rem_euclid(spacing);
-            let mut x = sx;
-            while x < rect.right() {
-                let mut y = sy;
-                while y < rect.bottom() {
-                    painter.circle_filled(egui::pos2(x, y), 0.8, theme::grid_dot());
-                    y += spacing;
-                }
-                x += spacing;
-            }
+        if !self.hide_grid {
+            background_grid::paint(&painter, rect, p.pan, zoom, ui.ctx().pixels_per_point());
         }
         // A queued pointer move after mouse-up is not part of the wire drag.
         let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {
