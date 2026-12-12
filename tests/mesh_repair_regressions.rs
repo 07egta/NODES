@@ -492,6 +492,89 @@ mod mesh_closest_distance_ranking {
     }
 }
 
+/// Regression tests moved from mesh_angle_fan.rs.
+mod mesh_angle_fan {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, NodeId, NodeKind as K};
+    use nodes::persistence::{Project, decode_project};
+    use std::f64::consts::PI;
+
+    fn node(g: &mut Graph, kind: K) -> NodeId {
+        g.add(kind, [0.; 2]).unwrap()
+    }
+
+    fn tri(g: &mut Graph, points: [[f64; 3]; 3]) -> NodeId {
+        let face = node(g, K::MeshTriangleFrom3);
+        for (xyz, key) in points.into_iter().zip(["a", "b", "c"]) {
+            let pt = node(g, K::Point);
+            for (axis, v) in ["x", "y", "z"].into_iter().zip(xyz) {
+                g.node_mut(pt).unwrap().params.insert(axis.into(), v);
+            }
+            g.connect(pt, face, key).unwrap();
+        }
+        face
+    }
+
+    #[test]
+    fn saved_bow_tie_vertex_is_not_assigned_a_curvature() {
+        let mut g = Graph::default();
+        let a = tri(&mut g, [[0., 0., 0.], [10., 0., 0.], [10., 10., 0.]]);
+        let b = tri(&mut g, [[0., 0., 0.], [-10., 0., 0.], [-10., -10., 0.]]);
+        let list = node(&mut g, K::MergeTree);
+        g.connect(a, list, "a").unwrap();
+        g.connect(b, list, "b").unwrap();
+        let merged = node(&mut g, K::Merge);
+        g.connect(list, merged, "geometry").unwrap();
+        let weld = node(&mut g, K::MeshWeldExact);
+        g.connect(merged, weld, "mesh").unwrap();
+        let audit = node(&mut g, K::MeshAudit);
+        g.connect(weld, audit, "mesh").unwrap();
+        let pinched_defect = node(&mut g, K::MeshAngleDefect);
+        g.connect(weld, pinched_defect, "mesh").unwrap();
+        let separate_defect = node(&mut g, K::MeshAngleDefect);
+        g.connect(merged, separate_defect, "mesh").unwrap();
+
+        let data = serde_json::to_vec(&Project::new("Pinched angle-fan QA", g)).unwrap();
+        let graph = decode_project(&data).unwrap().graph;
+        let result = Evaluator::default().evaluate(&graph, &|| false);
+        let audit = &result.outputs[&audit].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(audit[1].number().unwrap(), 0.); // All edges are manifold.
+        assert_eq!(audit[3].number().unwrap(), 1.); // The welded vertex is not.
+        assert!(
+            result.outputs[&pinched_defect]
+                .as_ref()
+                .unwrap_err()
+                .contains("多様体")
+        );
+        let regular = &result.outputs[&separate_defect].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(regular.len(), 6);
+        assert!(
+            (regular
+                .iter()
+                .map(|value| value.number().unwrap())
+                .sum::<f64>()
+                - 4. * PI)
+                .abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn ordinary_closed_box_keeps_eight_angle_defects_and_4pi_total() {
+        let mut g = Graph::default();
+        let cube = node(&mut g, K::Box);
+        let defect = node(&mut g, K::MeshAngleDefect);
+        g.connect(cube, defect, "mesh").unwrap();
+        let r = Evaluator::default().evaluate(&g, &|| false);
+        let out = &r.outputs[&defect].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(out.len(), 8);
+        assert!(
+            out.iter()
+                .all(|v| (v.number().unwrap() - PI * 0.5).abs() < 1e-12)
+        );
+    }
+}
+
 /// Regression tests moved from mesh_face_slope_precision.rs.
 mod mesh_face_slope_precision {
     use nodes::engine::Evaluator;
@@ -555,6 +638,77 @@ mod mesh_face_slope_precision {
                 .number()
                 .unwrap();
             assert!((measured - angle).abs() < 1e-12);
+        }
+    }
+}
+
+/// Regression tests moved from mesh_volume_centroid_topology.rs.
+mod mesh_volume_centroid_topology {
+    use nodes::engine::Evaluator;
+    use nodes::model::{Graph, NodeId, NodeKind as K, Value};
+    use nodes::persistence::{Project, decode_project};
+
+    fn node(g: &mut Graph, kind: K) -> NodeId {
+        g.add(kind, [0.; 2]).unwrap()
+    }
+
+    fn analysis(g: &mut Graph, source: NodeId, kind: K) -> NodeId {
+        let out = node(g, kind);
+        g.connect(source, out, "mesh").unwrap();
+        out
+    }
+
+    fn make_box(g: &mut Graph) -> NodeId {
+        let cube = node(g, K::Box);
+        for key in ["width", "depth", "height"] {
+            g.node_mut(cube).unwrap().params.insert(key.into(), 10.);
+        }
+        cube
+    }
+
+    fn reopened(g: Graph) -> Graph {
+        let data = serde_json::to_vec(&Project::new("Mesh volume centroid QA", g)).unwrap();
+        decode_project(&data).unwrap().graph
+    }
+
+    #[test]
+    fn saved_box_with_open_face_has_no_volume_centroid() {
+        let mut g = Graph::default();
+        let cube = make_box(&mut g);
+        let open = analysis(&mut g, cube, K::MeshDeleteFace);
+        g.node_mut(open).unwrap().params.insert("index".into(), 6.);
+        let audit = analysis(&mut g, open, K::MeshAudit);
+        let volume = analysis(&mut g, open, K::MeshVolume);
+        let centroid = analysis(&mut g, open, K::MeshVolumeCentroid);
+
+        let graph = reopened(g);
+        let r = Evaluator::default().evaluate(&graph, &|| false);
+        let payload = &r.outputs[&audit].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(payload[0].number().unwrap(), 3.);
+        assert_eq!(payload[1].number().unwrap(), 0.);
+        assert!(r.outputs[&volume].as_ref().unwrap_err().contains("閉じた"));
+        assert!(
+            r.outputs[&centroid]
+                .as_ref()
+                .unwrap_err()
+                .contains("閉じた")
+        );
+    }
+
+    #[test]
+    fn closed_box_centroid_is_unchanged_by_global_winding_reversal() {
+        let mut g = Graph::default();
+        let cube = make_box(&mut g);
+        let flip = analysis(&mut g, cube, K::MeshFlip);
+        let centroid = analysis(&mut g, cube, K::MeshVolumeCentroid);
+        let reversed = analysis(&mut g, flip, K::MeshVolumeCentroid);
+
+        let graph = reopened(g);
+        let r = Evaluator::default().evaluate(&graph, &|| false);
+        for id in [centroid, reversed] {
+            let values = &r.outputs[&id].as_ref().unwrap().branches[&vec![0]];
+            assert_eq!(values.len(), 1);
+            assert!(matches!(values[0], Value::Point(p) if p == [0., 0., 5.]));
         }
     }
 }
