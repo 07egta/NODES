@@ -1,0 +1,63 @@
+name: Native project Unicode paths (exact head)
+
+on:
+  pull_request:
+    paths:
+      - 'tests/native_project_unicode_paths.rs'
+      - '.github/workflows/native-project-unicode-paths.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw "Checkout SHA mismatch"
+          }
+          Write-Output "Tested SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.100.0-release-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Discover and run both Windows native path fixtures
+        shell: pwsh
+        run: |
+          $inventory = cargo test --locked --test native_project_unicode_paths -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inventory | Write-Output
+          $tests = @($inventory | Where-Object { $_ -like '*: test' })
+          if ($tests.Count -ne 2 -or
+              $tests -notcontains 'unicode_native_project_distinct_normalization_forms: test' -or
+              $tests -notcontains 'unicode_native_project_maximum_ntfs_component: test') {
+            throw "Expected both named Windows fixtures"
+          }
+          cargo test --locked --test native_project_unicode_paths -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check formatting
+        if: always()
+        run: cargo fmt --all -- --check

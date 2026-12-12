@@ -127,11 +127,18 @@ fn divide(a: I, b: I) -> Option<I> {
 /// right endpoint use the left limit; the validated knot multiplicities
 /// ensure continuity, so interior knots and both outer endpoints are covered.
 fn spans(knots: &[f64], n: usize, p: usize, [lo, hi]: [f64; 2]) -> Option<(usize, usize)> {
-    let first = (p..n).find(|&i| knots[i] <= lo && lo < knots[i + 1])?;
-    let last = (p..n)
-        .rev()
-        .find(|&i| knots[i] < hi && hi <= knots[i + 1])?;
-    (first <= last).then_some((first, last))
+    // The knot vector is validated and nondecreasing. The asymmetric searches
+    // retain the original right/left-limit convention even at repeated knots.
+    let first = knots.partition_point(|&k| k <= lo).checked_sub(1)?;
+    let last = knots.partition_point(|&k| k < hi).checked_sub(1)?;
+    (p <= first
+        && first <= last
+        && last < n
+        && knots[first] <= lo
+        && lo < knots[first + 1]
+        && knots[last] < hi
+        && hi <= knots[last + 1])
+        .then_some((first, last))
 }
 
 /// Homogeneous interval de Boor on a single nonempty knot span. No
@@ -447,6 +454,21 @@ pub fn search(
     options: SearchOptions,
     stop: &dyn Fn() -> bool,
 ) -> Result<SearchReport, String> {
+    let mut bound_evaluations = 0;
+    search_impl::<true>(a, b, options, stop, &mut bound_evaluations)
+}
+
+// Cached enclosures belong to exactly the same native parameter rectangle.
+// Distinguish a missing cache entry from an already attempted, failed bound.
+type CachedBounds = Option<Option<[I; 3]>>;
+
+fn search_impl<const REUSE_BOUNDS: bool>(
+    a: &NurbsSurface,
+    b: &NurbsSurface,
+    options: SearchOptions,
+    stop: &dyn Fn() -> bool,
+    bound_evaluations: &mut usize,
+) -> Result<SearchReport, String> {
     if !(1..=100_000).contains(&options.max_boxes)
         || options.max_depth > 128
         || !(options.parameter_fraction > 0.0 && options.parameter_fraction <= 1.0)
@@ -467,7 +489,8 @@ pub fn search(
         unresolved: Vec::new(),
         best_sample: None,
     };
-    let mut pending = vec![(domain, 0)];
+    let mut pending: Vec<(ParameterBox, usize, CachedBounds, CachedBounds)> =
+        vec![(domain, 0, None, None)];
     while !pending.is_empty() {
         let interruption = if stop() {
             Some(UnresolvedReason::Cancelled)
@@ -480,16 +503,24 @@ pub fn search(
             report.unresolved.extend(
                 pending
                     .drain(..)
-                    .map(|(parameters, _)| UnresolvedBox { parameters, reason }),
+                    .map(|(parameters, _, _, _)| UnresolvedBox { parameters, reason }),
             );
             break;
         }
-        let Some((cell, depth)) = pending.pop() else {
+        let Some((cell, depth, cached_a, cached_b)) = pending.pop() else {
             break;
         };
         report.visited += 1;
         let [u, v, s, t] = cell.axes;
-        if let (Some(ba), Some(bb)) = (surface_bounds(a, u, v), surface_bounds(b, s, t))
+        let ba = cached_a.unwrap_or_else(|| {
+            *bound_evaluations += 1;
+            surface_bounds(a, u, v)
+        });
+        let bb = cached_b.unwrap_or_else(|| {
+            *bound_evaluations += 1;
+            surface_bounds(b, s, t)
+        });
+        if let (Some(ba), Some(bb)) = (ba, bb)
             && strictly_separated(ba, bb)
         {
             report.excluded += 1;
@@ -509,8 +540,18 @@ pub fn search(
             UnresolvedReason::DepthLimit
         } else if let Some((left, right)) = split(cell, domain, knots) {
             report.subdivided += 1;
-            pending.push((right, depth + 1));
-            pending.push((left, depth + 1));
+            // Split changes exactly one of the four axes. Its other surface
+            // has an identical rectangle in both children, so its enclosure
+            // (including failure) is reusable without changing any proof.
+            let (ca, cb) = if !REUSE_BOUNDS {
+                (None, None)
+            } else if left.axes[..2] == cell.axes[..2] {
+                (Some(ba), None)
+            } else {
+                (None, Some(bb))
+            };
+            pending.push((right, depth + 1, ca, cb));
+            pending.push((left, depth + 1, ca, cb));
             continue;
         } else {
             UnresolvedReason::FloatingPointResolution
@@ -578,6 +619,53 @@ mod tests {
                 .zip(root)
                 .all(|([lo, hi], x)| *lo <= x && x <= *hi)
         }));
+    }
+
+    #[test]
+    fn binary_span_search_matches_linear_search_at_repeated_knots() {
+        let knots = [2., 2., 2., 3., 3., 5., 5., 5.];
+        let samples = [1., 2., 2.5, 3., 4., 5., 6.];
+        for lo in samples {
+            for hi in samples {
+                let first = (2..5).find(|&i| knots[i] <= lo && lo < knots[i + 1]);
+                let last = (2..5).rev().find(|&i| knots[i] < hi && hi <= knots[i + 1]);
+                let expected = first.zip(last).filter(|(a, b)| a <= b);
+                assert_eq!(spans(&knots, 5, 2, [lo, hi]), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reuse_preserves_search_cover_and_reduces_bound_evaluations() {
+        let options = SearchOptions {
+            max_boxes: 1_024,
+            parameter_fraction: 1.0 / 16.0,
+            ..Default::default()
+        };
+        for (a, b) in [
+            (plane(0.), plane(1e-12)),
+            (bowl(0.), plane(0.)),
+            (bowl(0.125), plane(0.)),
+            (plane(0.), plane(0.)),
+        ] {
+            let mut baseline_calls = 0;
+            let mut cached_calls = 0;
+            let baseline =
+                search_impl::<false>(&a, &b, options, &|| false, &mut baseline_calls).unwrap();
+            let cached =
+                search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls).unwrap();
+            assert_eq!(cached.domain, baseline.domain);
+            assert_eq!(cached.visited, baseline.visited);
+            assert_eq!(cached.excluded, baseline.excluded);
+            assert_eq!(cached.subdivided, baseline.subdivided);
+            assert_eq!(cached.unresolved, baseline.unresolved);
+            assert_eq!(cached.best_sample, baseline.best_sample);
+            assert_eq!(baseline_calls, 2 * baseline.visited);
+            assert_eq!(cached_calls, cached.visited + 1);
+            if cached.visited > 1 {
+                assert!(cached_calls < baseline_calls);
+            }
+        }
     }
 
     #[test]
@@ -920,11 +1008,24 @@ mod tests {
             ("tiny_loop", bowl(1. / 1024.), plane(0.)),
             ("coincident", plane(0.), plane(0.)),
         ] {
+            let options = SearchOptions {
+                max_boxes: 12_000,
+                parameter_fraction: 1.0 / 32.0,
+                ..Default::default()
+            };
+            let mut baseline_calls = 0;
             let now = Instant::now();
-            let r = run(&a, &b);
+            let baseline =
+                search_impl::<false>(&a, &b, options, &|| false, &mut baseline_calls).unwrap();
+            let baseline_time = now.elapsed();
+            let mut cached_calls = 0;
+            let now = Instant::now();
+            let r = search_impl::<true>(&a, &b, options, &|| false, &mut cached_calls).unwrap();
+            let cached_time = now.elapsed();
+            assert_eq!(r.unresolved, baseline.unresolved);
+            assert_eq!(r.best_sample, baseline.best_sample);
             println!(
-                "{name}: elapsed={:?}, visited={}, excluded={}, subdivided={}, unresolved={}, residual={:?}, disjoint={}",
-                now.elapsed(),
+                "{name}: baseline={baseline_time:?}, cached={cached_time:?}, bounds={baseline_calls}->{cached_calls}, visited={}, excluded={}, subdivided={}, unresolved={}, residual={:?}, disjoint={}",
                 r.visited,
                 r.excluded,
                 r.subdivided,

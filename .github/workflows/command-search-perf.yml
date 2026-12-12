@@ -1,0 +1,85 @@
+name: Command search performance
+
+on:
+  pull_request:
+    paths:
+      - 'src/command_palette.rs'
+      - 'src/ui_polish.rs'
+      - '.github/workflows/command-search-perf.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: command-search-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  exact-head-search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TARGET_SHA }}
+          persist-credentials: false
+      - name: Verify exact head
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          printf 'Search source: %s\n' "$TARGET_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Install desktop build libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-search-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - name: Record compiler
+        run: rustc --version --verbose
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check all targets
+        run: cargo check --all-targets --locked
+      - name: Strict Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test all targets
+        run: cargo test --all-targets --locked
+      - name: Measure command search
+        shell: bash
+        run: |
+          set -o pipefail
+          printf 'Source SHA: %s\n' "$TARGET_SHA" > command-search-timings.txt
+          cargo test --release --locked --bin NODES command_search_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | tee -a command-search-timings.txt
+          grep -q 'desktop changed query: samples=' command-search-timings.txt
+          grep -q 'prefixed index: samples=' command-search-timings.txt
+          cargo test --release --locked --bin NODES discovery_search_benchmark -- --ignored --nocapture --test-threads=1 2>&1 | tee -a command-search-timings.txt
+          grep -q 'catalog=.*p95_us=' command-search-timings.txt
+      - name: Upload timings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: command-search-timings-${{ env.TARGET_SHA }}
+          path: command-search-timings.txt
+          if-no-files-found: error
+          retention-days: 14

@@ -93,7 +93,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             "底が e の対数。値は 0 より大きい数にします。",
             "ln natural log 自然対数",
             DataType::Number,
-            [n("x", "値", 1., 1e-9, BIG, 0.01)]
+            [n("x", "値", 1., 0., BIG, 0.01)]
         ),
         MathLog10 => node_spec!(
             "常用対数",
@@ -101,7 +101,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             "底が 10 の対数。値は 0 より大きい数にします。",
             "log10 common log 常用対数",
             DataType::Number,
-            [n("x", "値", 10., 1e-9, BIG, 0.01)]
+            [n("x", "値", 10., 0., BIG, 0.01)]
         ),
         GateNand => node_spec!(
             "論理 NAND",
