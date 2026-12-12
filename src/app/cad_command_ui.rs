@@ -1123,7 +1123,10 @@ mod tests {
             .runner
             .start_with_args(CommandKind::Line, &line, &project.graph, 1, [0.; 2])
             .unwrap();
-        let request = modal.runner.request_preview(&project.graph, 1, None).unwrap();
+        let request = modal
+            .runner
+            .request_preview(&project.graph, 1, None)
+            .unwrap();
         assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
         modal.runner.confirm(&mut project.graph, 1).unwrap();
         let before = project.clone();
