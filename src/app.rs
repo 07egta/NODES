@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod gui_ipc;
 mod node_name_edit;
 mod release_info;
 
@@ -390,6 +391,8 @@ pub struct NodesApp {
     preview_mode: u8,
     /// Completed evaluation represented by the viewport, including an empty scene.
     preview_revision: Option<u64>,
+    /// Explicit, document-bound external AI connection; disabled by default.
+    gui_ipc: Option<gui_ipc::Session>,
     edits: EditTracker,
     last_autosave: Instant,
     recovery: Vec<PathBuf>,
@@ -580,6 +583,7 @@ impl NodesApp {
             allow_close: false,
             preview_mode: 0,
             preview_revision: None,
+            gui_ipc: None,
             last_autosave: Instant::now() - Duration::from_secs(20),
             recovery,
             recovery_slot: None,
@@ -2842,6 +2846,7 @@ impl NodesApp {
                         {
                             self.diagnostics_window.open = true;
                         }
+                        self.gui_ipc_menu(ui, ctx);
                         if !self.partial_3dm_notices.is_empty()
                             && ui
                                 .small_button("3DM 一部省略")
@@ -2871,6 +2876,96 @@ impl NodesApp {
                 });
             });
     }
+    fn gui_ipc_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.screenshot.is_some() {
+            return;
+        }
+        let label = if self.gui_ipc.is_some() {
+            "AI接続 ON"
+        } else {
+            "AI接続"
+        };
+        ui.menu_button(label, |ui| {
+            ui.label(format!("対象作品: {}", self.project.name));
+            ui.label("このウィンドウのグラフを外部AIが参照・編集できます。");
+            if let Some(session) = &self.gui_ipc {
+                if let Some(connection) = session.connection_json() {
+                    ui.label(
+                        "接続情報は秘密です。信頼するローカルクライアントだけに渡してください。",
+                    );
+                    if ui.button("接続情報をコピー（秘密）").clicked() {
+                        ctx.copy_text(connection);
+                        ui.close();
+                    }
+                } else {
+                    ui.label("接続準備中…");
+                }
+                if ui.button("切断・トークン失効").clicked() {
+                    self.gui_ipc = None;
+                    ui.close();
+                }
+            } else if ui.button("この作品へのローカル接続を許可").clicked() {
+                match gui_ipc::Session::start(ctx.clone()) {
+                    Ok(session) => self.gui_ipc = Some(session),
+                    Err(error) => self.notify(format!("IPC 開始失敗: {error}"), true),
+                }
+            }
+        });
+    }
+
+    fn gui_ipc_tick(&mut self, ctx: &egui::Context, changed: bool, saving: bool) {
+        // A connection never follows a newly opened or recovered document.
+        if self.replaced_document_this_frame
+            || self.allow_close
+            || ctx.input(|i| i.viewport().close_requested())
+        {
+            self.gui_ipc = None;
+            return;
+        }
+        let busy = saving
+            || self.suppress_history
+            || self.edits.gesture.is_some()
+            || self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.palette_open
+            || self.command_palette.open
+            || self.template_open
+            || self.help_open
+            || self.gcode.is_open()
+            || self.wire_source.is_some()
+            || ctx.wants_keyboard_input()
+            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed());
+        let pending = self.stale();
+        let Some(session) = &mut self.gui_ipc else {
+            return;
+        };
+        match session.tick(&mut self.project.graph, changed, busy, pending) {
+            Ok(true) => {
+                // Use exactly the existing human edit checkpoint and evaluator.
+                // No second history implementation or special AI persistence.
+                self.canvas.restore_graph(&self.project.graph);
+                self.wire_source = None;
+                self.cage_edit = Default::default();
+                let (edited, recalculate) =
+                    self.edits
+                        .finish(&self.project, false, false, &mut self.history);
+                self.dirty |= edited;
+                if recalculate {
+                    self.queue_compute();
+                }
+                self.notify("外部AIの変更を適用しました。", false);
+                ctx.request_repaint();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.gui_ipc = None;
+                self.notify(error, true);
+            }
+        }
+    }
+
     fn import_panel(&mut self, ui: &mut egui::Ui, node: &Node) {
         let (task, hint) = match node.kind {
             NodeKind::ExactStepImport => (
@@ -5096,6 +5191,11 @@ impl eframe::App for NodesApp {
         if recalculate {
             self.queue_compute();
         }
+        self.gui_ipc_tick(
+            ctx,
+            edited || self.suppress_history,
+            save_shortcut.is_some(),
+        );
         // Text widgets receive this frame's remaining input after keyboard().
         // Save their edits, not the previous frame. If another action opened
         // a modal or replaced the document, leave that action in control.

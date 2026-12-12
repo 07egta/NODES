@@ -23,6 +23,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "=0.11.2"
 # Preserve every finite f64 parameter bit pattern across JSON round trips.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Already locked; OS entropy for opt-in GUI IPC session capabilities.
+getrandom = "=0.2.17"
 # Already locked via the geometry kernel; large planar Delaunay backend.
 spade = "=2.15.1"
 # Existing locked MIT/Apache font parser; outlines only, no shaping engine.
@@ -40,6 +42,10 @@ rhai = { version = "=1.27.0", default-features = false, features = ["std", "no_m
 solidcraft-geom = { path = "crates/sc-geom" }
 solidcraft-kernel = { path = "crates/sc-kernel" }
 solidcraft-sketch = { path = "crates/sc-sketch" }
+
+[target.'cfg(windows)'.dependencies]
+# Existing locked Win32 bindings; no default pipe ACL or TCP listener.
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [workspace]
 resolver = "3"
