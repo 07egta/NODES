@@ -51,7 +51,7 @@ impl GcodeDialog {
             .show(ctx, |ui| {
                 ui.label("螺旋で壁を1枚、連続して印刷します（花瓶モード）。");
                 ui.label(theme::small(
-                    "未検証の機能です。初回は必ず印刷を見守ってください。",
+                    "警告: 未検証の機能です。初回は必ず印刷を見守ってください。",
                 ));
                 ui.add_space(8.0);
                 let previous_settings = self.settings.clone();
@@ -61,15 +61,16 @@ impl GcodeDialog {
                     .show(ui, |ui| {
                         ui.label("機種");
                         egui::ComboBox::from_id_salt("gcode_preset")
-                            .selected_text(self.settings.preset.label())
+                            .selected_text(format!("選択中: {}", self.settings.preset.label()))
                             .show_ui(ui, |ui| {
                                 for preset in Preset::ALL {
+                                    let label = if self.settings.preset == preset {
+                                        format!("選択中: {}", preset.label())
+                                    } else {
+                                        preset.label().to_owned()
+                                    };
                                     if ui
-                                        .selectable_value(
-                                            &mut self.settings.preset,
-                                            preset,
-                                            preset.label(),
-                                        )
+                                        .selectable_value(&mut self.settings.preset, preset, label)
                                         .clicked()
                                     {
                                         self.settings.bed_mm = preset.bed_mm();
@@ -234,7 +235,7 @@ impl GcodeDialog {
                         ));
                     }
                     Some(Err(error)) => {
-                        ui.colored_label(theme::ERROR, error.as_str());
+                        ui.colored_label(theme::ERROR, format!("エラー: {error}"));
                     }
                     None => {
                         ui.label(theme::small(
@@ -259,7 +260,11 @@ impl GcodeDialog {
                     {
                         save = true;
                     }
-                    ui.label(theme::small("設定を変えたら見積もりを計算し直してください。"));
+                    ui.label(theme::small(if ready {
+                        "設定を変えたら見積もりを計算し直してください。"
+                    } else {
+                        "保存不可: 有効な見積もりが必要です。"
+                    }));
                 });
             });
         self.open = open && !save;
@@ -632,6 +637,58 @@ mod tests {
             !fixture.dialog.is_open(),
             "successful request closes dialog"
         );
+    }
+
+    #[test]
+    fn gcode_dialog_states_are_identifiable_from_painted_text() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let mut fixture = Dialog::new(1100.);
+            fixture.ctx.set_visuals(visuals);
+            fixture.reach("警告: 未検証の機能です。初回は必ず印刷を見守ってください。");
+            fixture.reach("選択中: Bambu Lab A1 mini");
+            // Change the preset in the fixture, then inspect the real closed combo.
+            fixture.dialog.settings = GcodeSettings::for_preset(Preset::BambuA1);
+            fixture.reach("選択中: Bambu Lab A1");
+            let (frame, _) = fixture.frame(vec![]);
+            assert!(
+                fixture
+                    .visible(&frame, "選択中: Bambu Lab A1 mini")
+                    .is_none()
+            );
+
+            fixture.reach("保存不可: 有効な見積もりが必要です。");
+            let save = fixture.reach("G-code として保存…");
+            assert!(!fixture.click(save));
+            assert!(fixture.dialog.is_open());
+
+            fixture.trees = Err("テスト入力に失敗しました。".into());
+            let estimate = fixture.reach("見積もりを計算");
+            assert!(!fixture.click(estimate));
+            fixture.reach("エラー: テスト入力に失敗しました。");
+            fixture.reach("保存不可: 有効な見積もりが必要です。");
+            let save = fixture.reach("G-code として保存…");
+            assert!(!fixture.click(save));
+            assert!(fixture.dialog.is_open());
+
+            fixture.trees = Ok(vec![printable_box()]);
+            let estimate = fixture.reach("見積もりを計算");
+            assert!(!fixture.click(estimate));
+            assert!(matches!(fixture.dialog.estimate, Some(Ok(_))));
+            let save = fixture.reach("G-code として保存…");
+            let (frame, _) = fixture.frame(vec![]);
+            assert!(
+                fixture
+                    .visible(&frame, "保存不可: 有効な見積もりが必要です。")
+                    .is_none()
+            );
+            assert!(
+                fixture
+                    .visible(&frame, "エラー: テスト入力に失敗しました。")
+                    .is_none()
+            );
+            assert!(fixture.click(save));
+            assert!(!fixture.dialog.is_open());
+        }
     }
 
     #[test]
