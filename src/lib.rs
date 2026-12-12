@@ -16,6 +16,7 @@ pub mod compute_wgpu;
 pub mod data_tree;
 pub mod data_tree_nodes;
 pub mod demand_eval;
+pub mod dependency_lock;
 pub mod diagnostics;
 pub mod drafting;
 pub mod engine;
