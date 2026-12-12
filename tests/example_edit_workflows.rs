@@ -150,8 +150,8 @@ example_cases! {
     (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
     (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
     (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
-    (display_curvature_colors, "display/01-curvature-colors.morph", 0, "major", 40.0, 6, Curve, false),
-    (display_point_indices, "display/02-point-indices.morph", 0, "step", 12.0, 2, Curve, false),
+    (display_curvature_colors_major, "display/01-curvature-colors.morph", 0, "major", 40.0, 6, Curve, false),
+    (display_point_indices_step, "display/02-point-indices.morph", 0, "step", 12.0, 2, Curve, false),
     (subd_winged_sculpture, "subd/winged-sculpture.morph", 0, "width", 48.0, 4, Mesh, false),
 }
 
