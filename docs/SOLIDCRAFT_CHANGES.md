@@ -40,6 +40,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 | 2026-12-07 | `crates/sc-kernel/src/{lib,ops,radial_bound}.rs` | 円筒の内周に近い貫通切削で、確実に外へ出る境界を含む候補を拒否 | 極薄い壁を無傷と誤判定しないため |
 | 2026-12-07 | `crates/sc-kernel/src/native.rs`, `crates/sc-kernel/src/lib.rs`, `crates/sc-kernel/src/portable_brep_tests.rs` | 移植可能 B-rep（`solidcraft_geom::brep::Brep`）を検証済みアダプターで `Body` にする `from_portable_brep` を追加。シーム辺・閉じた辺・解析曲面・有理 NURBS をそのまま読む | Rhino 曲面 B-rep の取り込み (#261)。既存のネイティブ復号経路と同じアダプターを使い、別実装を増やさない。Bounded 辺範囲は移植可能 B-rep に無いため、元の曲線全体として扱う |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | スプライン制御点の並びに対し、最も進んだ位置を保持して累積する折り返しも検出 | 小さな後退が続く境界を、誤って一本の直線として保存しないため |
+| 2026-12-07 | `crates/sc-geom/src/mesh.rs` | 三方向の内外判定で最初の二方向が一致した場合は三方向目を省略。方向や交差判定は変更なし | 多数決の答えを保ったまま不要なレイ交差計算を省く |
 
 | 2026-12-06 | `crates/sc-kernel/src/surface_offset.rs`, `crates/sc-kernel/src/surface_offset/edge_fit.rs` | 曲面オフセット・厚み付けの近似境界曲線に有界な誤差サンプリングと再分割を追加 | 固定33点補間の検査漏れを減らし、許容差超過・非有限値を失敗として返す。連続誤差の証明ではない |
 

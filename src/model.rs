@@ -1017,6 +1017,20 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Quaternion and coordinate adapters, appended.
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
     // Curve torsion and surface U/V transpose, appended.
@@ -1036,10 +1050,23 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Typed input holders and bounded numeric selection (Params), appended.
+    ParamVector,
+    ParamSurface,
+    ParamBrep,
+    ParamSolid,
+    ParamGeometry,
+    ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
 }
 impl NodeKind {
+    /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
+    /// the node, while the value stored on the node itself stays whole.
+    pub(crate) fn rounds_wired_numbers(self) -> bool {
+        self == Self::ParamInteger
+    }
+
     /// Preserve the input keys used by the independent generative-design mission.
     /// ClosestPoint is one operation in the unified registry; canonical keys are
     /// candidates/queries. Unknown keys remain unknown and are still rejected.
@@ -1884,6 +1911,19 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
@@ -1894,6 +1934,12 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::ParamVector,
+            Self::ParamSurface,
+            Self::ParamBrep,
+            Self::ParamSolid,
+            Self::ParamGeometry,
+            Self::ParamValueList,
             Self::ExactHealReport,
         ]
     }
@@ -2604,6 +2650,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))

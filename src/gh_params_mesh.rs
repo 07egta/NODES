@@ -44,6 +44,12 @@ const KINDS: &[K] = &[
     K::ParamCurve,
     K::ParamPoint,
     K::ParamNumberPanel,
+    K::ParamVector,
+    K::ParamSurface,
+    K::ParamBrep,
+    K::ParamSolid,
+    K::ParamGeometry,
+    K::ParamValueList,
     K::DisplayDots,
     K::DisplayPlaneFrame,
     K::DisplayLinearDimension,
@@ -95,7 +101,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamInteger => node_spec!(
             "整数",
             "数値",
-            "整数だけを渡す入力部品。小数を入れると四捨五入した整数になります。個数や段数など、整数で指定したい値に使います。",
+            "整数を渡す入力部品です。手で入れる値は整数だけですが、配線でつないだ小数は整数に変換し、0.5 の境界はゼロから遠い方へ丸めます。個数や段数などの指定に使います。",
             "integer param slider whole number 整数 パラメータ 入力",
             DataType::Number,
             [i("value", "値", 0., -BIG, BIG)]
@@ -111,7 +117,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamRangeSlider => node_spec!(
             "範囲つきスライダー",
             "数値",
-            "つまみの位置 (0〜1) を、最小と最大の間の値に変えて渡します。範囲を自由に変えられるスライダーです。「整数にする」を 1 にすると四捨五入します。",
+            "つまみの位置 (0〜1) を指定範囲の値に変えます。最小と最大を逆にすると向きも逆になります。整数モードは範囲内の整数だけを返し、整数がなければエラーになります。",
             "number slider range min max bounds integer スライダー 範囲 最小 最大",
             DataType::Number,
             [
@@ -207,11 +213,11 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::ParamNumberPanel => node_spec!(
             "数値の一覧",
             "数値",
-            "最大 8 個の数値をまとめて書き、先頭から「個数」ぶんをリストにして渡します。短い数値リストを手で入れたいときに使います。",
+            "最大 8 個の数値をまとめて書き、先頭から「個数」ぶんをリストにして渡します。個数 0 は空のリストになります。短い数値リストを手で入れたいときに使います。",
             "panel number list values constant 数値 一覧 リスト パネル",
             DataType::Number,
             [
-                i("count", "個数", 3., 1., 8.),
+                i("count", "個数", 3., 0., 8.),
                 n("v1", "値 1", 1., -BIG, BIG, 1.),
                 n("v2", "値 2", 2., -BIG, BIG, 1.),
                 n("v3", "値 3", 3., -BIG, BIG, 1.),
@@ -220,6 +226,65 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 n("v6", "値 6", 0., -BIG, BIG, 1.),
                 n("v7", "値 7", 0., -BIG, BIG, 1.),
                 n("v8", "値 8", 0., -BIG, BIG, 1.)
+            ]
+        ),
+        K::ParamVector => node_spec!(
+            "ベクトル入力",
+            "データ",
+            "方向と長さを XYZ の 3 成分として受け取り、そのまま渡します。現在は点と共通の値型を使います。ゼロベクトルも渡せます。",
+            "vector param direction xyz ベクトル パラメータ 入力",
+            DataType::Point,
+            [g("vector", "ベクトル (XYZ)", DataType::Point)]
+        ),
+        K::ParamSurface => node_spec!(
+            "曲面入力",
+            "データ",
+            "数学曲面をそのまま渡します。曲面の種類や制御点、パラメータを変えず、メッシュには変換しません。",
+            "surface param nurbs passthrough 曲面 パラメータ 入力",
+            DataType::Surface,
+            [g("surface", "数学曲面", DataType::Surface)]
+        ),
+        K::ParamBrep => node_spec!(
+            "厳密 B-rep 入力",
+            "データ",
+            "厳密 B-rep の面や立体をそのまま渡します。メッシュには変換せず、元の位相と幾何を保持します。",
+            "brep param exact solid sheet 厳密 立体 パラメータ 入力",
+            DataType::Brep,
+            [g("brep", "厳密 B-rep", DataType::Brep)]
+        ),
+        K::ParamSolid => node_spec!(
+            "B-rep 立体入力",
+            "データ",
+            "既存の B-rep 立体型をそのまま渡します。厳密 B-rep 入力とは別の値型です。",
+            "solid param legacy brep 立体 パラメータ 入力",
+            DataType::Solid,
+            [g("solid", "B-rep 立体", DataType::Solid)]
+        ),
+        K::ParamGeometry => node_spec!(
+            "形状入力",
+            "データ",
+            "点、曲線、メッシュ、数学曲面、B-rep、SubD ケージを元の値型のまま渡します。数値や G コードは受け取りません。",
+            "geometry param generic passthrough 形状 パラメータ 入力",
+            DataType::DisplayGeometry,
+            [g("geometry", "形状", DataType::DisplayGeometry)]
+        ),
+        K::ParamValueList => node_spec!(
+            "数値の選択リスト",
+            "数値",
+            "最大 8 個の候補から番号で 1 個を選びます。番号は 0 始まりで、候補数の範囲外や小数はエラーです。候補と番号は作品に保存されます。",
+            "value list selection dropdown numeric enum 選択 リスト 候補 入力",
+            DataType::Number,
+            [
+                i("count", "候補数", 3., 1., 8.),
+                i("index", "番号 (0 始まり)", 0., 0., 7.),
+                n("v1", "候補 0", 1., -BIG, BIG, 1.),
+                n("v2", "候補 1", 2., -BIG, BIG, 1.),
+                n("v3", "候補 2", 3., -BIG, BIG, 1.),
+                n("v4", "候補 3", 0., -BIG, BIG, 1.),
+                n("v5", "候補 4", 0., -BIG, BIG, 1.),
+                n("v6", "候補 5", 0., -BIG, BIG, 1.),
+                n("v7", "候補 6", 0., -BIG, BIG, 1.),
+                n("v8", "候補 7", 0., -BIG, BIG, 1.)
             ]
         ),
         K::DisplayDots => node_spec!(
@@ -1339,18 +1404,35 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
         K::ParamToggle => number(if num(a, 0)? != 0. { 1. } else { 0. }),
         K::ParamRangeSlider => {
             let t = within(num(a, 0)?, 0., 1., "つまみの位置は 0 〜 1 にしてください。")?;
-            let (lo, hi) = (num(a, 1)?, num(a, 2)?);
-            let value = lo + (hi - lo) * t;
-            number(if num(a, 3)? != 0. {
-                value.round()
+            let lo = within(num(a, 1)?, -BIG, BIG, "最小値が範囲外です。")?;
+            let hi = within(num(a, 2)?, -BIG, BIG, "最大値が範囲外です。")?;
+            let (lower, upper) = (lo.min(hi), lo.max(hi));
+            // Preserve exact endpoints even when subtracting very different magnitudes.
+            let value = if t == 0. {
+                lo
+            } else if t == 1. {
+                hi
+            } else if t <= 0.5 {
+                (lo + (hi - lo) * t).clamp(lower, upper)
             } else {
-                value
-            })
+                (hi + (lo - hi) * (1. - t)).clamp(lower, upper)
+            };
+            if num(a, 3)? != 0. {
+                let (first, last) = (lower.ceil(), upper.floor());
+                if first > last {
+                    return Err("指定範囲に整数がありません。".into());
+                }
+                number(value.round().clamp(first, last))
+            } else {
+                number(value)
+            }
         }
         K::ParamMdSlider => {
             let x = within(num(a, 0)?, 0., 1., "横の位置は 0 〜 1 にしてください。")?;
             let y = within(num(a, 1)?, 0., 1., "縦の位置は 0 〜 1 にしてください。")?;
-            point([x * num(a, 2)?, y * num(a, 3)?, 0.])
+            let width = within(num(a, 2)?, -BIG, BIG, "幅が範囲外です。")?;
+            let height = within(num(a, 3)?, -BIG, BIG, "高さが範囲外です。")?;
+            point([x * width, y * height, 0.])
         }
         K::ParamBoolean => number(if num(a, 0)? != 0. { 1. } else { 0. }),
         K::ManualTrigger => {
@@ -1392,10 +1474,47 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             Some(Value::Curve(c)) => Ok(vec![Value::Curve(c.clone())]),
             _ => Err("曲線を接続してください。".into()),
         },
-        K::ParamPoint => point(pt(a, 0)?),
+        K::ParamPoint | K::ParamVector => point(pt(a, 0)?),
+        K::ParamSurface => match a.first().copied() {
+            Some(Value::Surface(s)) => Ok(vec![Value::Surface(s.clone())]),
+            _ => Err("数学曲面を接続してください。".into()),
+        },
+        K::ParamBrep => match a.first().copied() {
+            Some(Value::Brep(b)) => Ok(vec![Value::Brep(b.clone())]),
+            _ => Err("厳密 B-rep を接続してください。".into()),
+        },
+        K::ParamSolid => match a.first().copied() {
+            Some(Value::Solid(s)) => Ok(vec![Value::Solid(s.clone())]),
+            _ => Err("B-rep 立体を接続してください。".into()),
+        },
+        K::ParamGeometry => match a.first().copied() {
+            Some(Value::Point(p)) => point(*p),
+            Some(v)
+                if matches!(
+                    v.kind(),
+                    DataType::Curve
+                        | DataType::Mesh
+                        | DataType::Surface
+                        | DataType::Solid
+                        | DataType::Brep
+                        | DataType::Cage
+                ) =>
+            {
+                Ok(vec![v.clone()])
+            }
+            _ => Err("形状を接続してください。数値や G コードは扱えません。".into()),
+        },
+        K::ParamValueList => {
+            let count = within(num(a, 0)?, 1., 8., "候補数は 1 〜 8 にしてください。")?;
+            let index = within(num(a, 1)?, 0., count - 1., "番号が候補数の範囲外です。")?;
+            if count.fract() != 0. || index.fract() != 0. {
+                return Err("候補数と番号は整数にしてください。".into());
+            }
+            number(num(a, index as usize + 2)?)
+        }
         K::ParamNumberPanel => {
-            let count = within(num(a, 0)?.round(), 1., 8., "個数は 1 〜 8 にしてください。")?;
-            let mut out = Vec::new();
+            let count = within(num(a, 0)?.round(), 0., 8., "個数は 0 〜 8 にしてください。")?;
+            let mut out = Vec::with_capacity(count as usize);
             for k in 0..count as usize {
                 out.push(num(a, k + 1)?);
             }
@@ -1972,7 +2091,7 @@ mod tests {
         for kind in K::all() {
             assert_eq!(is_kind(*kind), spec(*kind).is_some(), "{kind:?}");
         }
-        assert_eq!(KINDS.len(), 38);
+        assert_eq!(KINDS.len(), 44);
         for kind in KINDS {
             assert!(K::all().contains(kind), "{kind:?} missing from all()");
         }
@@ -2016,6 +2135,232 @@ mod tests {
             run(K::ParamPoint, &[pnt([1., 2., 3.])]).as_deref(),
             Ok([Value::Point(_)])
         ));
+    }
+
+    #[test]
+    fn range_slider_keeps_exact_endpoints_and_integer_bounds() {
+        let slider =
+            |t, lo, hi, integer| scalar(run(K::ParamRangeSlider, &nums(&[t, lo, hi, integer])));
+        assert_eq!(slider(0., -0.0, 5., 0.).to_bits(), (-0.0f64).to_bits());
+        assert_eq!(slider(1., BIG, 0.00001, 0.), 0.00001);
+        assert_eq!(slider(0., 0.2, 2.8, 1.), 1.);
+        assert_eq!(slider(1., 0.2, 2.8, 1.), 2.);
+        assert_eq!(slider(0., -2.8, -0.2, 1.), -2.);
+        assert_eq!(slider(1., -2.8, -0.2, 1.), -1.);
+        assert_eq!(slider(0.25, 10., 0., 0.), 7.5);
+        assert_eq!(slider(0.5, 3., 3., 1.), 3.);
+        for inputs in [
+            [0.5, 0.1, 0.9, 1.],
+            [0.5, 1.5, 1.5, 1.],
+            [0.5, -BIG * 2., 1., 0.],
+            [0.5, 0., f64::INFINITY, 0.],
+            [f64::NAN, 0., 1., 0.],
+        ] {
+            assert!(run(K::ParamRangeSlider, &nums(&inputs)).is_err());
+        }
+        assert!(run(K::ParamRangeSlider, &nums(&[0.5, 0., 1.])).is_err());
+        assert!(run(K::ParamMdSlider, &nums(&[0., 0., BIG * 2., 1.])).is_err());
+    }
+
+    #[test]
+    fn params_numeric_selection_and_empty_panel_are_bounded() {
+        let k = K::ParamValueList;
+        assert_eq!(scalar(run(k, &nums(&[3., 0., -4., 2., 8.]))), -4.);
+        assert_eq!(scalar(run(k, &nums(&[3., 2., -4., 2., 8.]))), 8.);
+        assert_eq!(
+            scalar(run(k, &nums(&[2., 1., 1., -0.0]))).to_bits(),
+            (-0.0f64).to_bits()
+        );
+        for inputs in [
+            vec![0., 0., 4.],
+            vec![9., 0., 4.],
+            vec![2.5, 0., 4.],
+            vec![2., 0.5, 4.],
+            vec![2., -1., 4.],
+            vec![2., 2., 4.],
+            vec![2., 1., 4.],
+            vec![1., 0., f64::NAN],
+        ] {
+            assert!(run(k, &nums(&inputs)).is_err());
+        }
+        assert!(run(K::ParamNumberPanel, &nums(&[0.])).unwrap().is_empty());
+        assert!(run(K::ParamNumberPanel, &nums(&[2., 1.])).is_err());
+        assert!(run(K::ParamBoolean, &nums(&[f64::NAN])).is_err());
+        assert!(run(K::ParamInteger, &nums(&[BIG * 2.])).is_err());
+        assert_eq!(scalar(run(K::ParamInteger, &nums(&[-2.5]))), -3.);
+        assert_eq!(scalar(run(K::ParamToggle, &nums(&[0.]))), 0.);
+    }
+
+    #[test]
+    fn typed_params_reject_wrong_or_missing_values_and_preserve_payloads() {
+        let mesh = cube();
+        for k in [
+            K::ParamMesh,
+            K::ParamCurve,
+            K::ParamPoint,
+            K::ParamVector,
+            K::ParamSurface,
+            K::ParamSolid,
+            K::ParamBrep,
+            K::ParamGeometry,
+        ] {
+            assert!(run(k, &[]).is_err(), "{k:?}");
+            assert!(run(k, &nums(&[1.])).is_err(), "{k:?}");
+        }
+        assert_eq!(only_point(run(K::ParamVector, &[pnt([0.; 3])])), [0.; 3]);
+        assert!(run(K::ParamVector, &[pnt([0., f64::NAN, 0.])]).is_err());
+        assert!(run(K::ParamGeometry, &[pnt([0., f64::INFINITY, 0.])]).is_err());
+        assert!(run(K::ParamSurface, std::slice::from_ref(&mesh)).is_err());
+        assert!(run(K::ParamBrep, std::slice::from_ref(&mesh)).is_err());
+        let Value::Mesh(original) = &mesh else {
+            unreachable!()
+        };
+        for k in [K::ParamMesh, K::ParamGeometry] {
+            let out = run(k, std::slice::from_ref(&mesh)).unwrap();
+            let [Value::Mesh(passed)] = out.as_slice() else {
+                panic!("mesh type was not retained")
+            };
+            assert!(Arc::ptr_eq(original, passed));
+        }
+        let curve = plain_curve(vec![[0.; 3], [1., 0., 0.]], false).unwrap();
+        let Value::Curve(original) = &curve else {
+            unreachable!()
+        };
+        for k in [K::ParamCurve, K::ParamGeometry] {
+            let out = run(k, std::slice::from_ref(&curve)).unwrap();
+            let [Value::Curve(passed)] = out.as_slice() else {
+                panic!("curve type was not retained")
+            };
+            assert!(Arc::ptr_eq(original, passed));
+        }
+        for (maker, holder, key) in [
+            (K::PlaneSurface, K::ParamSurface, "surface"),
+            (K::BrepBox, K::ParamSolid, "solid"),
+            (K::ExactBox, K::ParamBrep, "brep"),
+        ] {
+            let mut graph = crate::model::Graph::default();
+            let source = graph.add(maker, [0.; 2]).unwrap();
+            let typed = graph.add(holder, [0.; 2]).unwrap();
+            let generic = graph.add(K::ParamGeometry, [0.; 2]).unwrap();
+            graph.connect(source, typed, key).unwrap();
+            graph.connect(typed, generic, "geometry").unwrap();
+            let result = crate::engine::Evaluator::default().evaluate(&graph, &|| false);
+            let source = result.outputs[&source].as_ref().unwrap();
+            let typed = result.outputs[&typed].as_ref().unwrap();
+            let generic = result.outputs[&generic].as_ref().unwrap();
+            assert_eq!(source, typed);
+            assert_eq!(typed, generic);
+        }
+    }
+
+    #[test]
+    fn params_defaults_and_numeric_selection_survive_graph_round_trip() {
+        let mut graph = crate::model::Graph::default();
+        let selection = graph.add(K::ParamValueList, [0.; 2]).unwrap();
+        let panel = graph.add(K::ParamNumberPanel, [0.; 2]).unwrap();
+        graph
+            .node_mut(selection)
+            .unwrap()
+            .params
+            .insert("index".into(), 1.);
+        graph
+            .node_mut(selection)
+            .unwrap()
+            .params
+            .insert("v2".into(), 47.);
+        graph
+            .node_mut(panel)
+            .unwrap()
+            .params
+            .insert("count".into(), 0.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let restored: crate::model::Graph = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(graph, restored);
+        let evaluation = crate::engine::Evaluator::default().evaluate(&restored, &|| false);
+        let selected = evaluation.outputs[&selection].as_ref().unwrap();
+        assert_eq!(
+            selected.branches.values().flatten().collect::<Vec<_>>(),
+            vec![&Value::Number(47.)]
+        );
+        assert_eq!(evaluation.outputs[&panel].as_ref().unwrap().item_count(), 0);
+        for k in [
+            K::ParamVector,
+            K::ParamSurface,
+            K::ParamSolid,
+            K::ParamBrep,
+            K::ParamGeometry,
+            K::ParamValueList,
+        ] {
+            let encoded = serde_json::to_string(&k).unwrap();
+            assert_eq!(serde_json::from_str::<K>(&encoded).unwrap(), k);
+            assert!(K::all().contains(&k));
+        }
+    }
+
+    #[test]
+    fn connected_integer_cast_accepts_fraction_and_restores_local_default() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Number, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamInteger, [0.; 2]).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("value".into(), -2.5);
+        graph
+            .node_mut(holder)
+            .unwrap()
+            .params
+            .insert("value".into(), 7.);
+        graph.connect(source, holder, "value").unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        let wired = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            wired.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(-3.))
+        );
+        graph.disconnect(holder, "value");
+        let local = evaluator.evaluate(&graph, &|| false);
+        assert_eq!(
+            local.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(Value::Number(7.))
+        );
+    }
+
+    #[test]
+    fn point_parameter_retains_baked_value_and_restores_wire() {
+        let mut graph = crate::model::Graph::default();
+        let source = graph.add(K::Point, [0.; 2]).unwrap();
+        let holder = graph.add(K::ParamPoint, [0.; 2]).unwrap();
+        let mut evaluator = crate::engine::Evaluator::default();
+        assert!(evaluator.evaluate(&graph, &|| false).outputs[&holder].is_err());
+        graph.connect(source, holder, "point").unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 2.);
+        let live = evaluator.evaluate(&graph, &|| false);
+        let original = live.outputs[&holder].as_ref().unwrap().clone();
+        graph.bake_node(holder, &original).unwrap();
+        graph
+            .node_mut(source)
+            .unwrap()
+            .params
+            .insert("x".into(), 9.);
+        let json = serde_json::to_string(&graph).unwrap();
+        let mut restored: crate::model::Graph = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        let frozen = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(frozen.outputs[&holder].as_ref().unwrap(), &original);
+        restored.unbake_node(holder).unwrap();
+        assert_eq!(restored.node(holder).unwrap().inputs["point"], source);
+        let live = evaluator.evaluate(&restored, &|| false);
+        assert_eq!(
+            live.outputs[&holder].as_ref().unwrap(),
+            &crate::model::Tree::single(pnt([9., 0., 0.]))
+        );
     }
 
     #[test]

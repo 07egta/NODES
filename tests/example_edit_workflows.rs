@@ -71,6 +71,7 @@ example_cases! {
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
+    (analytic_ring_offset, "curves/17-analytic-ring-offset.morph", 0, "radius", 30.0, 2, Curve, false),
     (twisted_tower, "generative/01-twisted-tower.morph", 1, "height", 180.0, 4, Mesh, false),
     (voronoi_lamp, "generative/02-voronoi-lamp.morph", 2, "radius", 32.0, 3, Curve, false),
     (wave_facade, "generative/03-wave-facade.morph", 2, "amplitude", 12.0, 4, Mesh, true),

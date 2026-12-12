@@ -337,14 +337,9 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
             .ok_or_else(|| KernelError::TooLarge("offset: the sample grid".into()))?
             .try_map(|p| p)?;
         let surface = interpolate_net(&grid).map(|fit| fit.surface).ok_or_else(|| KernelError::Failed("offset: fitting the surface".into()))?;
-        // Checked between the samples, where a fit strays most.
-        let mut worst = 0.0f64;
-        for i in 0..n {
-            for j in 0..n {
-                let (a, b) = ((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
-                worst = worst.max(from_p3(surface.subs(a, b)).dist(at(a, b)?));
-            }
-        }
+        // The midpoint alone can miss oscillation within a cell or along
+        // the boundary. Check additional independent positions before accepting.
+        let worst = sampled_fit_error(n, |a, b| Ok(from_p3(surface.subs(a, b)).dist(at(a, b)?)))?;
         if worst <= tolerance {
             // Re-parameterised to the face's own surface span, so boundary points found on the
             // old surface map onto it.
@@ -357,6 +352,37 @@ fn fit(f: &mt::Face, distance: f64, tolerance: f64) -> Result<mt::BSplineSurface
         }
         n = (n * 2).min(MAX_GRID);
     }
+}
+
+/// Sample the candidate's residual at cell centres, four quarter-cell points,
+/// and boundary midpoints. This is a bounded diagnostic, not a proof of an
+/// error bound between samples. Never treat a non-finite residual as zero.
+fn sampled_fit_error(n: usize, mut error: impl FnMut(f64, f64) -> Result<f64>) -> Result<f64> {
+    let mut worst = 0.0f64;
+    let mut probe = |u, v| -> Result<()> {
+        let residual = error(u, v)?;
+        if !residual.is_finite() || residual < 0.0 {
+            return Err(KernelError::Invalid("offset: non-finite or invalid fit residual".into()));
+        }
+        worst = worst.max(residual);
+        Ok(())
+    };
+    let scale = n as f64;
+    for i in 0..n {
+        for j in 0..n {
+            for (a, b) in [(0.5, 0.5), (0.25, 0.25), (0.25, 0.75), (0.75, 0.25), (0.75, 0.75)] {
+                probe((i as f64 + a) / scale, (j as f64 + b) / scale)?;
+            }
+        }
+    }
+    for i in 0..n {
+        let t = (i as f64 + 0.5) / scale;
+        probe(0.0, t)?;
+        probe(1.0, t)?;
+        probe(t, 0.0)?;
+        probe(t, 1.0)?;
+    }
+    Ok(worst)
 }
 
 /// The principal curvatures of `s` at (u, v), signed: positive where the surface bends toward
@@ -507,5 +533,45 @@ mod tests {
             let dist = from_p3(s.subs(u, v)).dist(*p);
             assert!((dist - 1.5).abs() < 0.03, "{dist} at {p:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod offset_fit_residual_tests {
+    use super::*;
+
+    #[test]
+    fn quarter_cell_probes_detect_midpoint_aliasing() {
+        let n = 12;
+        let error = |u: f64, v: f64| {
+            let a = std::f64::consts::TAU * n as f64;
+            Ok((a * u).sin().abs() * (a * v).sin().abs() * 0.02)
+        };
+        // The old midpoint-only grid reports approximately zero.
+        let old = error(0.5 / n as f64, 0.5 / n as f64).unwrap();
+        assert!(old < 1e-12);
+        let worst = sampled_fit_error(n, error).unwrap();
+        assert!((worst - 0.02).abs() < 1e-12);
+    }
+
+    #[test]
+    fn boundary_probes_and_invalid_residuals() {
+        assert_eq!(sampled_fit_error(12, |_, _| Ok(0.0)).unwrap(), 0.0);
+        assert_eq!(sampled_fit_error(12, |u, _| Ok(if u == 0.0 { 0.03 } else { 0.0 })).unwrap(), 0.03);
+        assert!(sampled_fit_error(12, |_, _| Ok(f64::NAN)).is_err());
+        assert!(sampled_fit_error(12, |_, _| Ok(f64::INFINITY)).is_err());
+        assert!(sampled_fit_error(12, |_, _| Ok(-1.0)).is_err());
+    }
+
+    #[test]
+    fn inward_spherical_offset_keeps_signed_radius_and_volume() {
+        let body = crate::sphere(Vec3::ZERO, 10.0).unwrap();
+        let faces: Vec<usize> = (0..body.face_count()).collect();
+        let result = offset_surface(&body, &faces, -2.0, 0.01).unwrap();
+        assert!(!result.is_surface());
+        let expected = 4.0 / 3.0 * std::f64::consts::PI * 8.0f64.powi(3);
+        let measured = crate::measure(&result).unwrap().volume;
+        assert!((measured - expected).abs() / expected < 2e-3);
+        assert!(offset_surface(&body, &faces, -10.0, 0.01).is_err());
     }
 }

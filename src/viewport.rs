@@ -30,6 +30,8 @@ use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
 
+mod snap_adapter;
+
 /// Largest mesh the depth-correct z-buffer path handles. Above this the
 /// preview is decimated and drawn with the same cap.
 const MAX_TRIANGLES: usize = 200_000;
@@ -246,6 +248,7 @@ pub struct Viewport {
     /// same allocation, the per-frame fingerprint of every value is skipped. Holding the Arc
     /// keeps the allocation alive, so pointer equality cannot be a reused address.
     last_items: Option<Arc<Vec<PreviewItem>>>,
+    snap: snap_adapter::ViewportSnap,
     scene: Scene,
     generation: u64,
     projected: Option<Projection>,
@@ -265,6 +268,8 @@ pub struct Viewport {
     /// The app clears this while a newer evaluation is pending. A stale scene
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
+    /// Set by the app before painting; search and modal controls take priority.
+    pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -291,6 +296,7 @@ impl Default for Viewport {
             geometry_hash: None,
             selection_hash: None,
             last_items: None,
+            snap: snap_adapter::ViewportSnap::default(),
             scene: Scene::default(),
             generation: 0,
             projected: None,
@@ -304,6 +310,7 @@ impl Default for Viewport {
             box_drag: None,
             pending_box_selection: None,
             box_select_enabled: true,
+            keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -598,6 +605,27 @@ impl Camera {
     }
 }
 
+fn orbit_key_delta(key: egui::Key, modifiers: egui::Modifiers) -> Option<[f64; 2]> {
+    if modifiers.alt || modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
+        return None;
+    }
+    let step = if modifiers.ctrl {
+        5_f64
+    } else if modifiers.shift {
+        90_f64
+    } else {
+        15_f64
+    }
+    .to_radians();
+    match key {
+        egui::Key::ArrowLeft => Some([step, 0.]),
+        egui::Key::ArrowRight => Some([-step, 0.]),
+        egui::Key::ArrowUp => Some([0., step]),
+        egui::Key::ArrowDown => Some([0., -step]),
+        _ => None,
+    }
+}
+
 impl Viewport {
     #[cfg(test)]
     pub(crate) fn test_cache_state(&self) -> CacheState {
@@ -725,6 +753,66 @@ impl Viewport {
         self.show_snapshot(ui, None, false, false)
     }
 
+    fn keyboard_orbit(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let blocked = !self.keyboard_orbit_enabled
+            || !ui.is_enabled()
+            || egui::Popup::is_any_open(ui.ctx())
+            || ui.ctx().memory(|m| m.top_modal_layer().is_some());
+        if blocked {
+            if response.has_focus() {
+                response.surrender_focus();
+            }
+            return;
+        }
+        if response.clicked_by(PointerButton::Primary) {
+            response.request_focus();
+        }
+        if !response.has_focus() || response.dragged() || self.box_drag.is_some() {
+            return;
+        }
+        ui.ctx().memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        self.apply_orbit_events(ui);
+    }
+
+    fn apply_orbit_events(&mut self, ui: &egui::Ui) {
+        ui.input_mut(|input| {
+            if input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::WindowFocused(false) | egui::Event::Ime(_)
+                )
+            }) {
+                return;
+            }
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let Some([yaw, pitch]) = orbit_key_delta(*key, *modifiers) else {
+                    return true;
+                };
+                self.yaw = (self.yaw + yaw) % TAU;
+                self.pitch = (self.pitch + pitch).clamp(-FRAC_PI_2, FRAC_PI_2);
+                false
+            });
+        });
+    }
+
     fn show_snapshot(
         &mut self,
         ui: &mut egui::Ui,
@@ -752,6 +840,7 @@ impl Viewport {
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         self.last_size = rect.size();
+        self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
             self.fit_cached();
             self.first_fit = false;
@@ -1035,11 +1124,15 @@ impl Viewport {
         painter.text(
             rect.min + Vec2::new(14.0, 12.0),
             Align2::LEFT_TOP,
-            if self.orthographic {
-                "正投影  ·  mm"
-            } else {
-                "透視  ·  mm"
-            },
+            format!(
+                "{}  ·  mm  ·  {}",
+                if self.orthographic {
+                    "正投影"
+                } else {
+                    "透視"
+                },
+                self.snap.status(ctrl)
+            ),
             FontId::proportional(10.0),
             muted,
         );
@@ -1082,7 +1175,13 @@ impl Viewport {
             );
         }
 
-        let help = if rect.width() > 900.0 {
+        let help = if self.keyboard_orbit_enabled && response.has_focus() {
+            if rect.width() > 330. {
+                "矢印で回転 15° · Shift 90° · Ctrl 5°"
+            } else {
+                "矢印で回転 · Shift / Ctrl"
+            }
+        } else if rect.width() > 900.0 {
             "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Alt＋ドラッグ：矩形選択（左→右=完全包含 / 右→左=交差）"
         } else if rect.width() > 620.0 {
             "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   Alt＋ドラッグ：矩形選択（左→右=包含 / 右→左=交差）"
@@ -1140,6 +1239,48 @@ impl Viewport {
                 theme::paint_hover_label(&painter, pointer.unwrap(), kind.label())
             }
             HoverStep::Hidden => {}
+        }
+
+        // Snap hints are a separate opt-in query, never a replacement for
+        // element_at/pick, or a source of graph edits. Do not advertise stale
+        // geometry while an evaluation, a drag or camera motion is in flight.
+        if self.snap.enabled_for(ctrl)
+            && focused
+            && response.hovered()
+            && !response.dragged()
+            && !blocked
+            && !self.auto_rotate
+            && self.cage_overlay.is_none()
+            && let Some(items) = items
+            && let Some(cursor) = pointer
+        {
+            let grid = snap_adapter::grid_for(self, camera);
+            if let Some(hit) = self.snap.resolve(snap_adapter::SnapFrame {
+                scene: &self.scene,
+                items,
+                geometry_hash: self.geometry_hash,
+                camera,
+                cursor,
+                grid,
+            }) {
+                let pos = Pos2::new(hit.screen[0] as f32, hit.screen[1] as f32);
+                if rect.contains(pos) {
+                    let color = ui.visuals().selection.stroke.color;
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
+                    theme::paint_hover_label(
+                        &painter,
+                        pos,
+                        &format!(
+                            "{}{}  [{}, {}, {}] mm",
+                            if hit.approximate { "近似 " } else { "" },
+                            hit.kind.label(),
+                            hit.position[0],
+                            hit.position[1],
+                            hit.position[2]
+                        ),
+                    );
+                }
+            }
         }
 
         if let Some(message) = self.scene.preview_warning() {
@@ -1223,6 +1364,7 @@ impl Viewport {
 
     /// Toolbar for the parent panel: display toggles, view presets, print options.
     pub fn controls(&mut self, ui: &mut egui::Ui) {
+        self.snap.controls(ui);
         ui.horizontal_wrapped(|ui| {
             let before = ui_polish::nav_preset();
             let mut preset = before;
@@ -3330,6 +3472,69 @@ mod box_select_gesture_tests {
                 self.point + Vec2::new(-60., 20.),
             )
         }
+    }
+
+    #[test]
+    fn arrow_orbit_uses_three_step_sizes_and_declines_unrelated_modifiers() {
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            Some([15_f64.to_radians(), 0.])
+        );
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowUp, egui::Modifiers::SHIFT),
+            Some([0., FRAC_PI_2])
+        );
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowRight, egui::Modifiers::CTRL),
+            Some([-5_f64.to_radians(), 0.])
+        );
+        assert!(orbit_key_delta(egui::Key::ArrowDown, egui::Modifiers::ALT).is_none());
+        assert!(orbit_key_delta(egui::Key::Tab, egui::Modifiers::NONE).is_none());
+    }
+
+    #[test]
+    fn viewport_arrows_repeat_only_while_focused_and_enabled() {
+        let mut fixture = BoxGestureFixture::new();
+        let key = |key, repeat| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat,
+        };
+        let yaw = fixture.view.yaw;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, false)]);
+        assert_eq!(fixture.view.yaw, yaw);
+        fixture.press(fixture.point, none);
+        fixture.release(fixture.point, none);
+        fixture.frame(none, vec![]);
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, false)]);
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, true)]);
+        assert!((fixture.view.yaw - yaw - 30_f64.to_radians()).abs() < 1e-12);
+        fixture.view.keyboard_orbit_enabled = false;
+        let modified = fixture.view.yaw;
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, true)]);
+        assert_eq!(fixture.view.yaw, modified);
+
+        fixture.view.keyboard_orbit_enabled = true;
+        let mut text = String::from("日本語");
+        let _ = fixture.ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                events: vec![key(egui::Key::ArrowLeft, true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("other-panel").show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    fixture.view.show(ui, &fixture.items);
+                });
+            },
+        );
+        assert_eq!(fixture.view.yaw, modified);
     }
 
     #[test]

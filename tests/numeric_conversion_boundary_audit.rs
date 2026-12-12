@@ -116,24 +116,9 @@ fn mixed_fractional_wire_does_not_corrupt_a_parallel_number_consumer() {
     assert_eq!(numbers(&evaluation, panel), vec![-7., -2.25, 1.75]);
     assert_eq!(numbers(&evaluation, number), vec![-7., -2.25, 1.75]);
 
-    // #931 owns the metadata fix. On the pinned main the Integer input
-    // explicitly requires integral values and rejects the entire mixed list.
-    // Once that metadata is changed, demand the literal rounded result instead
-    // of accidentally requiring the known legacy failure forever.
-    if NodeKind::ParamInteger.spec().inputs[0].integer {
-        assert!(evaluation.outputs[&integer].is_err());
-        let inputs = inspect_failure_inputs(&graph, &evaluation, integer).unwrap();
-        assert!(matches!(
-            inputs[0].check,
-            InputCheck::Issue {
-                index: Some(1),
-                issue: InputIssue::NonInteger(-2.25),
-                ..
-            }
-        ));
-    } else {
-        assert_eq!(numbers(&evaluation, integer), vec![-7., -2., 2.]);
-    }
+    // #931: Integer is a cast, so a wired fraction is rounded away from zero
+    // at .5 while its own stored value stays whole.
+    assert_eq!(numbers(&evaluation, integer), vec![-7., -2., 2.]);
 }
 
 #[test]
