@@ -1,9 +1,14 @@
 //! A bounding volume hierarchy over boxes: the nearest hit along a ray, or every item whose box
-//! passes a test, without looking at each item. Built once (median split on the widest axis of
-//! the box centres, a few items per leaf) and only read afterwards. [`MeshIndex`] holds one over
-//! a mesh's triangles and one over its edge segments, for picking.
+//! passes a test, without looking at each item. The generic builder uses a median split on the
+//! widest centroid axis; the triangle builder also considers surface area. [`MeshIndex`] holds one over
+//! a mesh's triangles and one over its edge segments. Triangle hierarchies also support
+//! region and nearest-point queries, and can be refitted after vertex edits.
 
 use crate::{Aabb3, Mesh, Vec3};
+
+#[path = "bvh_triangles.rs"]
+mod triangles;
+use triangles::QueryStack;
 
 /// Most items in a leaf.
 const LEAF: usize = 4;
@@ -85,7 +90,7 @@ impl Bvh {
 
     /// Calls `item` with every item in a leaf whose box, and every box above it, `enter` accepts.
     pub fn visit(&self, mut enter: impl FnMut(&Aabb3) -> bool, mut item: impl FnMut(u32)) {
-        let mut stack = vec![0usize];
+        let mut stack = QueryStack::new(0usize);
         while let Some(n) = stack.pop() {
             let Some(node) = self.nodes.get(n) else { continue };
             if !enter(&node.bounds) {
@@ -114,7 +119,7 @@ impl Bvh {
         let inv = Vec3::new(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
         let mut best: Option<(f64, u32)> = None;
         let root = self.nodes.first().and_then(|n| ray_box(o, d, inv, &n.bounds, 0.0))?;
-        let mut stack = vec![(0usize, root)];
+        let mut stack = QueryStack::new((0usize, root));
         while let Some((n, t0)) = stack.pop() {
             if best.is_some_and(|(bt, _)| t0 > bt) {
                 continue;
@@ -228,7 +233,7 @@ fn farthest_along(o: Vec3, d: Vec3, b: &Aabb3) -> f64 {
 }
 
 /// A mesh's triangles and edge segments in hierarchies, for picking: the nearest triangle along
-/// a ray, and the edge segments near one. Built from one mesh and answers only for it.
+/// a ray, and the edge segments near one. Built from one mesh; refresh it with `refit` after edits.
 #[derive(Clone, Debug, Default)]
 pub struct MeshIndex {
     triangles: Bvh,
@@ -241,45 +246,13 @@ pub struct MeshIndex {
 impl MeshIndex {
     /// The index of `mesh`.
     pub fn new(mesh: &Mesh) -> MeshIndex {
-        let pad = |mut b: Aabb3| {
-            // Flat boxes (a triangle square to an axis) are grown a little, so a ray through
-            // them is never lost to rounding in the box test.
-            let scale = [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z].iter().fold(1.0f64, |m, v| m.max(v.abs()));
-            let e = scale * 1e-9;
-            b.min -= Vec3::new(e, e, e);
-            b.max += Vec3::new(e, e, e);
-            b
-        };
-        let boxes: Vec<Aabb3> = mesh
-            .triangles
-            .iter()
-            .map(|t| {
-                let mut b = Aabb3::EMPTY;
-                for p in mesh.tri(t).into_iter().flatten() {
-                    b.add(p);
-                }
-                if b.is_empty() { b } else { pad(b) }
-            })
-            .collect();
-        let mut segment_of = Vec::new();
-        let mut seg_boxes = Vec::new();
-        for (ei, e) in mesh.edges.iter().enumerate() {
-            // A one-point edge still has its vertex: it stands as a segment from it to itself.
-            let n = if e.len() == 1 { 1 } else { e.len().saturating_sub(1) };
-            for si in 0..n {
-                let (Some(a), Some(b)) = (e.get(si), e.get(si + 1).or(e.get(si))) else { continue };
-                let mut bx = Aabb3::EMPTY;
-                bx.add(*a);
-                bx.add(*b);
-                seg_boxes.push(pad(bx));
-                segment_of.push((ei as u32, si as u32));
-            }
-        }
-        MeshIndex { triangles: Bvh::new(&boxes), triangle_count: mesh.triangles.len(), segments: Bvh::new(&seg_boxes), segment_of }
+        let boxes = triangles::triangle_boxes(mesh);
+        let (segment_of, seg_boxes) = triangles::segment_boxes(mesh);
+        MeshIndex { triangles: Bvh::new_triangles(&boxes), triangle_count: mesh.triangles.len(), segments: Bvh::new(&seg_boxes), segment_of }
     }
 
     /// [`Mesh::raycast`] through the index: the same answer, including which triangle wins a tie.
-    /// For a mesh other than the one indexed, the plain scan answers.
+    /// A different triangle count falls back to a scan; otherwise use the indexed/refitted mesh.
     pub fn raycast(&self, mesh: &Mesh, o: Vec3, dir: Vec3) -> Option<(f64, usize)> {
         if mesh.triangles.len() != self.triangle_count {
             return mesh.raycast(o, dir);

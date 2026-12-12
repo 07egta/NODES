@@ -32,6 +32,7 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-07 | `crates/sc-geom/src/bvh{,_triangles,_tests}.rs` | 三角形専用 BVH の分割、探索、Refit、点・領域検索とベンチマーク | f64 と既存 API を維持し、依存を増やさず大規模メッシュを扱う |
 | 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |
 | 2026-11-27 | `crates/sc-kernel/Cargo.toml` | dev-dependencies（proptest、truck-meshalgo の `test-hooks`）を削除し、`crates/kernel/tests/` を取り込まない | NODES の CI はルート package のテストのみ実行し、ロックファイルを小さく保つため。カーネル自身の網羅テストは上流で実行される |

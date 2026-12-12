@@ -1,0 +1,63 @@
+name: Triangle BVH performance evidence
+
+# Keep this independent of evaluator performance and desktop CI. Only BVH changes
+# trigger the isolated geometry-only benchmark, including draft PRs.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/sc-geom/src/bvh.rs
+      - crates/sc-geom/src/bvh_triangles.rs
+      - crates/sc-geom/src/bvh_tests.rs
+      - .github/workflows/triangle-bvh-perf.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: triangle-bvh-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_TERM_COLOR: never
+
+jobs:
+  triangle-bvh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Record environment
+        run: |
+          git rev-parse HEAD
+          rustc --version --verbose
+          lscpu
+      - name: Triangle BVH correctness
+        run: cargo test --locked -p solidcraft-geom bvh
+      - name: Compile release benchmark
+        run: cargo test --locked --release -p solidcraft-geom triangle_bvh_million_benchmark --no-run
+      - name: Million-triangle benchmark (three runs)
+        shell: bash
+        run: |
+          set -o pipefail
+          for run in 1 2 3; do
+            echo "Trial $run"
+            /usr/bin/time -v cargo test --locked --release -p solidcraft-geom triangle_bvh_million_benchmark -- --ignored --nocapture 2>&1 | tee "triangle-bvh-$run.log"
+          done
+      - name: Upload benchmark logs
+        if: ${{ always() && hashFiles('triangle-bvh-*.log') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: triangle-bvh-${{ github.sha }}
+          path: triangle-bvh-*.log
+          if-no-files-found: error
+          retention-days: 14
