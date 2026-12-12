@@ -5,7 +5,6 @@
 
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -124,7 +123,17 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -279,6 +288,16 @@ pub fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// An unsuccessful staging write never rotates the backup. If the backup
 /// cannot be written, the manual save still fails before replacement.
 pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
+    save_with_backup_before_publish(path, project, || Ok(()))
+}
+
+// Keep the real backup rotation in the fault-injection path. The callback
+// runs only after successful backup publication and before the final rename.
+fn save_with_backup_before_publish(
+    path: &Path,
+    project: &Project,
+    before_publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     save_after_staging(path, project, || {
         if writable_target(path)? {
             let previous = read_project_bytes(path)?;
@@ -287,7 +306,7 @@ pub fn save_with_backup(path: &Path, project: &Project) -> Result<(), String> {
             })?;
             backup_project_bytes(path, &previous)?;
         }
-        Ok(())
+        before_publish()
     })
 }
 
@@ -582,68 +601,8 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
-/// Call checkpoint immediately before an actual document edit.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-}
-
-impl History {
-    pub fn checkpoint(&mut self, project: &Project) {
-        self.store_checkpoint(Cow::Borrowed(project));
-    }
-
-    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
-    pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
-    }
-
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
-            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
-            self.undo.push(project.into_owned());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, project: &mut Project) -> bool {
-        self.undo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the redo stack without cloning it.
-    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let previous = self.undo.pop()?;
-        self.redo.push(std::mem::replace(project, previous));
-        self.redo.last()
-    }
-
-    pub fn redo(&mut self, project: &mut Project) -> bool {
-        self.redo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the undo stack without cloning it.
-    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let next = self.redo.pop()?;
-        self.undo.push(std::mem::replace(project, next));
-        self.undo.last()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-}
+mod history;
+pub use history::{History, same_history_document};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {
@@ -660,7 +619,9 @@ pub struct ExportReport {
     pub duplicate_faces: usize,
     pub degenerate_triangles: usize,
     pub mesh_count: usize,
+    /// Algebraic volume of the source mesh; not a measurement of encoded STL.
     pub signed_volume_mm3: f64,
+    /// Binary STL bounds use emitted f32 vertices; other reports use model vertices.
     pub bounds: Option<[[f64; 3]; 2]>,
     pub skipped_values: usize,
 }
@@ -794,6 +755,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -801,7 +783,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -818,9 +800,8 @@ fn mesh_stats_of(
             {
                 return Err("形状に無限大、非数、または大きすぎる座標が含まれています。".into());
             }
-            for axis in 0..3 {
-                minimum[axis] = minimum[axis].min(point[axis]);
-                maximum[axis] = maximum[axis].max(point[axis]);
+            if !binary_stl {
+                expand_bounds(point, &mut minimum, &mut maximum);
             }
             let key = weld_key(if binary_stl {
                 binary_stl_point(point)
@@ -861,6 +842,11 @@ fn mesh_stats_of(
                     collapsed_stl_face = true;
                     continue;
                 }
+                // These f32 vertices are what the writer actually emits;
+                // unreferenced source vertices do not exist in the STL.
+                for point in [a, b, c] {
+                    expand_bounds(point, &mut minimum, &mut maximum);
+                }
             }
             if (!binary_stl && area_squared <= 1.0e-24) || collapsed_weld {
                 report.degenerate_triangles += 1;
@@ -885,7 +871,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -895,6 +881,13 @@ fn mesh_stats_of(
         report.bounds = Some([minimum, maximum]);
     }
     Ok(report)
+}
+
+fn expand_bounds(point: [f64; 3], minimum: &mut [f64; 3], maximum: &mut [f64; 3]) {
+    for axis in 0..3 {
+        minimum[axis] = minimum[axis].min(point[axis]);
+        maximum[axis] = maximum[axis].max(point[axis]);
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -915,42 +908,68 @@ fn degenerate_model_message(faces: usize) -> String {
     format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
 }
 
-fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = mesh_stats(trees)?;
-    if report.degenerate_triangles > 0 {
-        return Err(degenerate_model_message(report.degenerate_triangles));
+// The print-export dialog already owns its prepared meshes. Borrow them rather
+// than cloning their vertex and triangle arrays into temporary graph values.
+fn body_refs(bodies: &[Mesh]) -> Result<Vec<&Mesh>, String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
     }
-    Ok(report)
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    Ok(bodies.iter().collect())
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let (all_meshes, skipped) = meshes(trees)?;
+    export_stl_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_stl_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_stl_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_stl_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
     // Use one topology audit at the same coordinate precision as the bytes.
     // Only actual malformed/collapsed source or f32 faces prevent the write:
     // open or non-manifold shells still export with an accurate report.
-    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
         header[..label.len()].copy_from_slice(label);
         file.write_all(&header)?;
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
-        for mesh in &all_meshes {
+        for mesh in all_meshes {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
                 let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
-                for value in n.map(|v| (v / length) as f32) {
-                    file.write_all(&value.to_le_bytes())?;
+                // One complete 50-byte facet per buffered write, including the
+                // zero attribute count. No allocation or per-float writes.
+                let mut record = [0u8; 50];
+                let values = n
+                    .map(|v| (v / length) as f32)
+                    .into_iter()
+                    .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    chunk.copy_from_slice(&value.to_le_bytes());
                 }
-                for point in [a, b, c] {
-                    for value in point {
-                        file.write_all(&(value as f32).to_le_bytes())?;
-                    }
-                }
-                file.write_all(&0u16.to_le_bytes())?;
+                file.write_all(&record)?;
             }
         }
         Ok(())
@@ -959,35 +978,326 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
+    let (all_meshes, skipped) = meshes(trees)?;
+    export_obj_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_obj_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_obj_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_obj_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::Model)?;
+    if report.degenerate_triangles > 0 {
+        return Err(degenerate_model_message(report.degenerate_triangles));
+    }
     atomic_write(path, |file| {
         writeln!(
             file,
             "# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry"
         )?;
+        use std::fmt::Write as _;
+
+        // Format into one reusable text chunk instead of forwarding each
+        // formatted fragment to the I/O writer. Keep the same f64 Display
+        // representation, record order, offsets and atomic staging.
+        let mut chunk = String::with_capacity(OBJ_TEXT_CHUNK_BYTES + 1024);
         let mut offset = 1usize;
         for (object, mesh) in all_meshes.iter().enumerate() {
-            writeln!(file, "o NODES_{}", object + 1)?;
+            writeln!(chunk, "o NODES_{}", object + 1).map_err(std::io::Error::other)?;
+            flush_obj_text_chunk(file, &mut chunk)?;
             for point in &mesh.vertices {
                 // Preserve the validated binary64 coordinates on text round-trip.
                 // Fixed decimals can flatten valid thin triangles after checking.
-                writeln!(file, "v {} {} {}", point[0], point[1], point[2])?;
+                writeln!(chunk, "v {} {} {}", point[0], point[1], point[2])
+                    .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             for t in &mesh.triangles {
                 writeln!(
-                    file,
+                    chunk,
                     "f {} {} {}",
                     t[0] as usize + offset,
                     t[1] as usize + offset,
                     t[2] as usize + offset
-                )?;
+                )
+                .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             offset += mesh.vertices.len();
         }
-        Ok(())
+        file.write_all(chunk.as_bytes())
     })?;
     Ok(report)
+}
+
+const OBJ_TEXT_CHUNK_BYTES: usize = 64 * 1024;
+
+fn flush_obj_text_chunk(file: &mut impl Write, chunk: &mut String) -> std::io::Result<()> {
+    if chunk.len() >= OBJ_TEXT_CHUNK_BYTES {
+        file.write_all(chunk.as_bytes())?;
+        chunk.clear();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn binary_stl_report_bounds_match_emitted_vertices() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-stl-bounds-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let file = directory.join("bounds.stl");
+        let x = 65536. + 1. / 256.;
+        let body = Mesh {
+            vertices: vec![
+                [x, 0., 0.],
+                [x + 2., 0., 0.],
+                [x, 3., 0.],
+                [x, 0., 4.],
+                [x - 100., 30., 40.],
+            ],
+            triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        };
+        let tree = Tree::single(Value::Mesh(std::sync::Arc::new(body)));
+        let model = mesh_stats(std::slice::from_ref(&tree)).unwrap();
+        assert_eq!(model.bounds.unwrap()[0][0], x - 100.);
+        let report = export_stl(&file, &[tree]).unwrap();
+        let raw = fs::read(&file).unwrap();
+        assert_eq!(raw.len(), 84 + 4 * 50);
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for facet in raw[84..].as_chunks::<50>().0 {
+            for vertex in facet[12..48].as_chunks::<12>().0 {
+                for (axis, bytes) in vertex.as_slice().as_chunks::<4>().0.iter().enumerate() {
+                    let value = f64::from(f32::from_le_bytes(*bytes));
+                    min[axis] = min[axis].min(value);
+                    max[axis] = max[axis].max(value);
+                }
+            }
+        }
+        assert_eq!(report.bounds, Some([min, max]));
+        assert_eq!(min[0], 65536.);
+        assert_eq!(max[2], 4.);
+        assert_ne!(report.bounds, model.bounds);
+        assert_eq!(report.signed_volume_mm3, model.signed_volume_mm3);
+        assert!(report.is_closed());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
+}
+
+#[cfg(test)]
+mod manual_save_interruption_regression {
+    use super::*;
+
+    const CHILD_PATH: &str = "NODES_TEST_MANUAL_SAVE_AFTER_BACKUP_PATH";
+    const CHILD_EXIT: i32 = 74;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-manual-save-{}-{sequence}-{nonce}",
+                std::process::id()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn project(name: &str) -> Project {
+        let mut project = crate::templates::create(0);
+        project.name = name.to_owned();
+        project
+    }
+
+    fn staging_files(parent: &Path) -> Vec<PathBuf> {
+        fs::read_dir(parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(".morphlet-") && name.ends_with(".tmp")
+            })
+            .collect()
+    }
+
+    fn assert_saved(path: &Path, bytes: &[u8], expected: &Project) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(&load(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn failure_after_backup_publication_preserves_current_and_allows_retry() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let next = project("next");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let result = save_with_backup_before_publish(&path, &next, || {
+            assert_saved(&path, &current_bytes, &current);
+            assert_saved(&backup, &current_bytes, &current);
+            Err("injected failure after backup publication".into())
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            "injected failure after backup publication"
+        );
+        assert_saved(&path, &current_bytes, &current);
+        // Backup publication is a separate rename; it is not rolled back.
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        save_with_backup(&path, &next).unwrap();
+        assert_eq!(load(&path).unwrap(), next);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(&scratch.0).is_empty());
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+    }
+
+    // Runs normally as a no-op. The parent invokes exactly this test in a
+    // child process and checks the dedicated exit code to prove the boundary.
+    #[test]
+    fn manual_save_exit_child() {
+        let Some(path) = std::env::var_os(CHILD_PATH) else {
+            return;
+        };
+        let abandoned = project("abandoned");
+        let result = save_with_backup_before_publish(Path::new(&path), &abandoned, || {
+            std::process::exit(CHILD_EXIT)
+        });
+        panic!("child did not reach post-backup boundary: {result:?}");
+    }
+
+    #[test]
+    fn exit_after_backup_publication_preserves_current_and_orphan_is_not_reused() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("作品.morph");
+        let backup = scratch.0.join(".nodes-backups/作品.morph/previous.morph");
+        let first = project("first");
+        let current = project("current");
+        let retry = project("retry");
+        save_with_backup(&path, &first).unwrap();
+        let first_bytes = fs::read(&path).unwrap();
+        save_with_backup(&path, &current).unwrap();
+        let current_bytes = fs::read(&path).unwrap();
+        assert_saved(&backup, &first_bytes, &first);
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "persistence::manual_save_interruption_regression::manual_save_exit_child",
+            ])
+            .env(CHILD_PATH, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(CHILD_EXIT));
+        assert_saved(&path, &current_bytes, &current);
+        assert_saved(&backup, &current_bytes, &current);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+
+        let staging = staging_files(&scratch.0);
+        assert_eq!(staging.len(), 1);
+        let abandoned = &staging[0];
+        let abandoned_bytes = fs::read(abandoned).unwrap();
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+
+        save_with_backup(&path, &retry).unwrap();
+        assert_eq!(load(&path).unwrap(), retry);
+        assert_saved(&backup, &current_bytes, &current);
+        assert_saved(abandoned, &abandoned_bytes, &project("abandoned"));
+        assert_eq!(staging_files(&scratch.0), staging);
+        assert!(staging_files(backup.parent().unwrap()).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1059,6 +1369,53 @@ mod atomic_save_regression {
         assert_eq!(load(&destination).unwrap(), project);
         // The abandoned temporary file remains unpublished.
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn storage_full_after_partial_staging_write_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-storage-full-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write(&destination, |file| {
+            file.write_all(b"partial replacement bytes")?;
+            file.flush()?;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "injected ENOSPC",
+            ))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pre_publish_failure_removes_staging_and_preserves_destination() {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!(
+            "nodes-pre-publish-failure-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let destination = directory.join("project.morph");
+        fs::write(&destination, b"last complete project").unwrap();
+
+        let result = atomic_write_after_staging(
+            &destination,
+            |file| file.write_all(b"fully staged replacement"),
+            || Err("injected publication permission failure".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"last complete project");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
         fs::remove_dir_all(directory).unwrap();
     }
 }
