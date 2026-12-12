@@ -949,6 +949,15 @@ pub(crate) fn evaluate_node(
             cancel,
         );
     }
+    if node.kind == NodeKind::InsertItems
+        && inputs
+            .first()
+            .is_some_and(|target| target.branches.is_empty())
+    {
+        // Index and payload settings cannot create a missing target path.
+        // A present empty branch still accepts an insertion at index zero.
+        return checked_tree(Tree::default(), cancel);
+    }
     let formula = if node.kind == NodeKind::Expression {
         Some(crate::expr::CompiledExpr::compile(&node.script)?)
     } else {

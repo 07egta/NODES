@@ -599,6 +599,9 @@ impl CageEdit {
             ));
             return;
         }
+        let cage = output_cage(evaluation, id);
+        let tspline = cage.as_ref().is_some_and(|cage| cage.tspline().is_some());
+        let standard = cage.is_some() && !tspline;
         let block_keyboard = self.cage_keyboard_blocked(ui.ctx());
         if self.extrude == 0. {
             self.extrude = 10.;
@@ -675,9 +678,9 @@ impl CageEdit {
                     .prefix("倍率 "),
             );
             if ui.button("拡大縮小").clicked()
-                && let Some(cage) = output_cage(evaluation, id)
+                && let Some(cage) = &cage
             {
-                let verts: Vec<usize> = self.moving_points(&cage).into_iter().collect();
+                let verts: Vec<usize> = self.moving_points(cage).into_iter().collect();
                 if !verts.is_empty() {
                     let s = self.scale;
                     self.push(graph, EditOp::Scale { verts, s });
@@ -692,7 +695,7 @@ impl CageEdit {
             );
             if ui
                 .add_enabled(
-                    self.mode == Mode::Face && !self.selected.is_empty(),
+                    standard && self.mode == Mode::Face && !self.selected.is_empty(),
                     egui::Button::new("面を押し出す"),
                 )
                 .clicked()
@@ -706,7 +709,7 @@ impl CageEdit {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    self.mode == Mode::Edge && !self.selected.is_empty(),
+                    standard && self.mode == Mode::Edge && !self.selected.is_empty(),
                     egui::Button::new("折り目"),
                 )
                 .clicked()
@@ -719,7 +722,7 @@ impl CageEdit {
             }
             if ui
                 .add_enabled(
-                    self.mode == Mode::Face && !self.selected.is_empty(),
+                    tspline && self.mode == Mode::Face && !self.selected.is_empty(),
                     egui::Button::new("局所細分"),
                 )
                 .on_hover_text("T-spline パッチケージで、選んだ面だけ点を増やします")
@@ -734,6 +737,11 @@ impl CageEdit {
                 self.selected.clear();
             }
         });
+        if tspline {
+            ui.label(theme::small(
+                "T-spline では局所細分と移動が使えます。押し出しと折り目は通常のケージ専用です。",
+            ));
+        }
         ui.horizontal(|ui| {
             ui.add(
                 egui::DragValue::new(&mut self.crease_weight)
@@ -743,9 +751,7 @@ impl CageEdit {
             );
             if ui
                 .add_enabled(
-                    self.mode == Mode::Edge
-                        && !self.selected.is_empty()
-                        && output_cage(evaluation, id).is_some_and(|cage| cage.tspline().is_none()),
+                    self.mode == Mode::Edge && !self.selected.is_empty() && standard,
                     egui::Button::new("有限折り目"),
                 )
                 .clicked()
@@ -779,7 +785,7 @@ impl CageEdit {
                 self.selected.clear();
             }
         });
-        if let Some(cage) = output_cage(evaluation, id) {
+        if let Some(cage) = cage {
             ui.separator();
             ui.label(RichText::new("ソフト選択ブラシ").strong());
             if cage.tspline().is_some() {
@@ -856,6 +862,172 @@ impl CageEdit {
         }
     }
 }
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Rect, vec2};
+    use nodes::{
+        model::{NodeKind, Tree},
+        persistence::{Project, decode_project},
+    };
+    use std::sync::Arc;
+
+    struct Panel {
+        ctx: egui::Context,
+        edit: CageEdit,
+        project: Project,
+        initial: Vec<u8>,
+        evaluation: Evaluation,
+        id: NodeId,
+        cage: Arc<Cage>,
+    }
+
+    impl Panel {
+        fn new(cage: Cage) -> Self {
+            let mut graph = Graph::default();
+            let id = graph.add(NodeKind::SubdCageEdit, [40., 40.]).unwrap();
+            let initial = serde_json::to_vec(&Project::new("Cage inspector test", graph)).unwrap();
+            let project = decode_project(&initial).unwrap();
+            let cage = Arc::new(cage);
+            let mut evaluation = Evaluation::default();
+            evaluation
+                .outputs
+                .insert(id, Ok(Tree::single(Value::Cage(Arc::clone(&cage)))));
+            let mut panel = Self {
+                ctx: egui::Context::default(),
+                edit: CageEdit::default(),
+                project,
+                initial,
+                evaluation,
+                id,
+                cage,
+            };
+            panel.click("ビューポートで編集を始める");
+            panel
+        }
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840., 800.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        self.edit.panel(
+                            ui,
+                            &mut self.project.graph,
+                            self.id,
+                            Some(&self.evaluation),
+                        );
+                    });
+                },
+            )
+        }
+        fn click(&mut self, label: &str) {
+            fn find(shape: &Shape, clip: Rect, label: &str) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        let pos = t.visual_bounding_rect().center();
+                        clip.contains(pos).then_some(pos)
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, clip, label)),
+                    _ => None,
+                }
+            }
+            self.frame(vec![]);
+            let frame = self.frame(vec![]);
+            let pos = frame
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, s.clip_rect, label))
+                .unwrap_or_else(|| panic!("{label:?} control was not visible"));
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        fn select(&mut self, mode: &str, index: usize) {
+            self.click(mode);
+            self.edit.handle(
+                vec![CageEvent::Pick { index, add: false }],
+                &mut self.project.graph,
+                Some(&self.evaluation),
+            );
+        }
+        fn script(&self) -> &str {
+            &self.project.graph.node(self.id).unwrap().script
+        }
+        fn unchanged(&self) -> bool {
+            serde_json::to_vec(&self.project).unwrap() == self.initial
+        }
+    }
+
+    fn tspline() -> Cage {
+        Cage::tspline_patch(30., 20., 4, 4, 2., &|| false).unwrap()
+    }
+
+    #[test]
+    fn tspline_face_extrusion_does_not_log_an_unsupported_operation() {
+        let mut p = Panel::new(tspline());
+        p.select("面", 0);
+        p.click("面を押し出す");
+        assert!(p.unchanged(), "unsupported extrusion wrote {}", p.script());
+    }
+
+    #[test]
+    fn tspline_edge_crease_does_not_log_an_unsupported_operation() {
+        let mut p = Panel::new(tspline());
+        p.select("辺", 0);
+        p.click("折り目");
+        assert!(p.unchanged(), "unsupported crease wrote {}", p.script());
+    }
+
+    #[test]
+    fn tspline_local_refinement_still_records_a_valid_edit() {
+        let mut p = Panel::new(tspline());
+        let face = (0..p.cage.faces().len())
+            .find(|&f| p.cage.refine_faces(&[f], &|| false).is_ok())
+            .expect("fixture must have a refinable face");
+        p.select("面", face);
+        p.click("局所細分");
+        assert!(matches!(
+            parse_edits(p.script()).unwrap().as_slice(),
+            [EditOp::Refine { .. }]
+        ));
+        assert!(p.cage.apply_edits(p.script(), &|| false).is_ok());
+    }
+
+    #[test]
+    fn classic_cage_does_not_log_tspline_only_refinement() {
+        let mut p = Panel::new(Cage::box_cage(10., 10., 10., &|| false).unwrap());
+        p.select("面", 0);
+        p.click("局所細分");
+        assert!(
+            p.unchanged(),
+            "unsupported refinement wrote the saved edit script {}",
+            p.script()
+        );
+    }
+
+    #[test]
+    fn classic_extrude_and_crease_keep_working() {
+        for (selection, button) in [("面", "面を押し出す"), ("辺", "折り目")] {
+            let mut p = Panel::new(Cage::box_cage(10., 10., 10., &|| false).unwrap());
+            p.select(selection, 0);
+            p.click(button);
+            assert_eq!(parse_edits(p.script()).unwrap().len(), 1);
+            assert!(p.cage.apply_edits(p.script(), &|| false).is_ok());
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod pick_tests {
