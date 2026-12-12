@@ -616,7 +616,10 @@ impl RecoverySlot {
         // generations before deleting any of their bytes or sidecars.
         for path in [&self.path, &fallback] {
             validate_recovery_cleanup(path).map_err(|error| {
-                format!("復旧候補を削除せず保持しました ({}): {error}", path.display())
+                format!(
+                    "復旧候補を削除せず保持しました ({}): {error}",
+                    path.display()
+                )
             })?;
         }
         for path in [
