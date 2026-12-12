@@ -160,8 +160,9 @@ impl NurbsSurface {
             return fail("固定制御点が範囲外です。");
         }
         let before = self.evaluate(u, v)?.point;
-        let uc = normalized_axis_chart(&self.ku, self.nu, self.pu, u);
-        let vc = normalized_axis_chart(&self.kv, self.nv, self.pv, v);
+        let (mut ku, mut kv) = (None, None);
+        let uc = normalized_axis_chart(&self.ku, self.nu, self.pu, u, &mut ku)?;
+        let vc = normalized_axis_chart(&self.kv, self.nv, self.pv, v, &mut kv)?;
         let (bu, _) = basis(uc.knots, self.nu, self.pu, uc.t);
         let (bv, _) = basis(vc.knots, self.nv, self.pv, vc.t);
         let us = support_window(uc.knots, self.nu, self.pu, uc.t);
