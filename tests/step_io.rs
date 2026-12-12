@@ -151,6 +151,9 @@ mod step_optional_metadata {
             1,
         );
         assert!(step_import(&step).is_err());
+    }
+}
+
 fn two_cylinders_for_preview() -> String {
     let cylinder = solidcraft_kernel::cylinder(
         solidcraft_geom::Vec3::ZERO,

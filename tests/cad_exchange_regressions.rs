@@ -273,6 +273,9 @@ mod iges_named_units {
             }
         }
         out
+    }
+}
+
 /// Regression tests moved from iges_linear_paths.rs.
 mod iges_linear_paths {
     use solidcraft_geom::Vec3;
@@ -327,6 +330,7 @@ mod iges_linear_paths {
             i.warnings
         );
         assert!(i.bodies.iter().all(|b| !b.closed));
+    }
 }
 
 // Regression: an angular uncertainty in a STEP context must not change the linear geometric tolerance.

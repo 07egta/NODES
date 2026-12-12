@@ -110,6 +110,7 @@ fn saved_disjoint_set_checks_both_branches_even_after_an_overlap() {
         .inputs
         .insert("b".into(), 2);
     check_value(&run(&project), 1.);
+}
 #[cfg(test)]
 mod mesh_list_edits {
     use nodes::engine::Evaluator;
