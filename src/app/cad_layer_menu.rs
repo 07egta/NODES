@@ -57,11 +57,22 @@ fn edit_layer(
     let responses = flags(ui, &mut style.visible, &mut style.locked);
     ui.label(format!(
         "実効: {} / {}",
-        if effective.visible { "表示" } else { "非表示" },
-        if effective.locked { "ロック" } else { "解除" }
+        if effective.visible {
+            "表示"
+        } else {
+            "非表示"
+        },
+        if effective.locked {
+            "ロック"
+        } else {
+            "解除"
+        }
     ));
     let mut override_color = style.color.is_some();
-    if ui.checkbox(&mut override_color, "レイヤー色を指定").changed() {
+    if ui
+        .checkbox(&mut override_color, "レイヤー色を指定")
+        .changed()
+    {
         style.color = override_color.then_some(effective.color.unwrap_or([180, 180, 180, 255]));
     }
     if let Some(color) = &mut style.color {
@@ -142,9 +153,11 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
         let paths: Vec<_> = project.cad_scene.cad_layer_paths().into_iter().collect();
         ui.menu_button(format!("レイヤー ({})", paths.len()), |ui| {
             let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show_rows(ui, height, paths.len(), |ui, range| {
+            egui::ScrollArea::vertical().max_height(360.0).show_rows(
+                ui,
+                height,
+                paths.len(),
+                |ui, range| {
                     for path in &paths[range] {
                         ui.push_id(path, |ui| {
                             ui.menu_button(path, |ui| {
@@ -154,7 +167,8 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                             });
                         });
                     }
-                });
+                },
+            );
         });
         // Selection in this management menu is independent of node-preview selection.
         let selection_key = ui.make_persistent_id("cad_layer_move_selected");
@@ -164,19 +178,25 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
         });
         selected.retain(|id| project.cad_scene.get(*id).is_some());
         let destination_key = ui.make_persistent_id("cad_layer_move_destination");
-        let mut destination = ui.data_mut(|data| {
-            data.get_temp::<String>(destination_key).unwrap_or_default()
-        });
+        let mut destination =
+            ui.data_mut(|data| data.get_temp::<String>(destination_key).unwrap_or_default());
         ui.separator();
         ui.label(format!("レイヤー移動の対象: {} 件", selected.len()));
         egui::ComboBox::from_id_salt("cad_layer_move_destination_picker")
-            .selected_text(if destination.is_empty() { "移動先を選択" } else { &destination })
+            .selected_text(if destination.is_empty() {
+                "移動先を選択"
+            } else {
+                &destination
+            })
             .show_ui(ui, |ui| {
                 for path in &paths {
                     ui.selectable_value(&mut destination, path.clone(), path);
                 }
             });
-        let locked_destination = project.cad_scene.cad_effective_layer_style(&destination).locked;
+        let locked_destination = project
+            .cad_scene
+            .cad_effective_layer_style(&destination)
+            .locked;
         if locked_destination {
             ui.label("移動先または親レイヤーがロックされています。");
         }
@@ -205,9 +225,11 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
             .collect();
         ui.menu_button(format!("オブジェクト ({})", ids.len()), |ui| {
             let height = ui.spacing().interact_size.y;
-            egui::ScrollArea::vertical()
-                .max_height(360.0)
-                .show_rows(ui, height, ids.len(), |ui, range| {
+            egui::ScrollArea::vertical().max_height(360.0).show_rows(
+                ui,
+                height,
+                ids.len(),
+                |ui, range| {
                     for &id in &ids[range] {
                         let Some(object) = project.cad_scene.get(id) else {
                             continue;
@@ -231,9 +253,11 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                                     .selected_text(&metadata.layer)
                                     .show_ui(ui, |ui| {
                                         let height = ui.spacing().interact_size.y;
-                                        egui::ScrollArea::vertical()
-                                            .max_height(280.0)
-                                            .show_rows(ui, height, paths.len(), |ui, range| {
+                                        egui::ScrollArea::vertical().max_height(280.0).show_rows(
+                                            ui,
+                                            height,
+                                            paths.len(),
+                                            |ui, range| {
                                                 for path in &paths[range] {
                                                     ui.selectable_value(
                                                         &mut metadata.layer,
@@ -241,7 +265,8 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                                                         path,
                                                     );
                                                 }
-                                            });
+                                            },
+                                        );
                                     });
                                 let _ = flags(ui, &mut local.visible, &mut local.locked);
                                 ui.checkbox(&mut local.use_layer_color, "レイヤー色を使用");
@@ -253,8 +278,16 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                                 {
                                     ui.label(format!(
                                         "実効: {} / {}",
-                                        if effective.visible { "表示" } else { "非表示" },
-                                        if effective.locked { "ロック" } else { "解除" }
+                                        if effective.visible {
+                                            "表示"
+                                        } else {
+                                            "非表示"
+                                        },
+                                        if effective.locked {
+                                            "ロック"
+                                        } else {
+                                            "解除"
+                                        }
                                     ));
                                 }
                             });
@@ -266,7 +299,8 @@ pub(super) fn show(ui: &mut egui::Ui, project: &mut Project) -> Option<String> {
                             error = Some(message);
                         }
                     }
-                });
+                },
+            );
         });
         ui.data_mut(|data| data.insert_temp(selection_key, selected));
     });
