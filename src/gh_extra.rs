@@ -1048,11 +1048,16 @@ fn camera_obscura(a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, S
     if factor > 0.
         && let Value::Mesh(mesh) = &mut mapped
     {
-        let flipped = Mesh {
-            vertices: mesh.vertices.clone(),
-            triangles: mesh.triangles.iter().map(|t| [t[0], t[2], t[1]]).collect(),
-        };
-        *mesh = Arc::new(flipped);
+        // map_affine_shape produced a fresh mesh. Flip its owned index buffer
+        // in place rather than allocating a second set of vertices and faces.
+        // If a future mapper shares this Arc, make_mut preserves its aliases.
+        let mesh = Arc::make_mut(mesh);
+        for (i, t) in mesh.triangles.iter_mut().enumerate() {
+            if i % 512 == 0 {
+                cancelled(stop)?;
+            }
+            t.swap(1, 2);
+        }
     }
     Ok(vec![mapped])
 }
