@@ -1069,50 +1069,68 @@ pub(crate) fn evaluate_node(
                 let mut matches =
                     dt::ItemMatches::new(&lists, item_mode, MAX_ITEMS.saturating_sub(total_items))?;
                 let mut values = Vec::new();
-                let mut args = Vec::with_capacity(lists.len());
-                let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
-                let mut processed = 0usize;
-                while matches.next_into(&mut args) {
-                    cancelled(cancel)?;
-                    // Exact B-rep operations cost milliseconds per item; a huge list
-                    // (for example a pattern with thousands of curves) would run for minutes.
-                    processed += 1;
-                    if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
-                        return Err(format!(
-                            "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
-                        ));
-                    }
-                    preflight_run(
-                        node.kind,
-                        &args,
-                        (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
-                        MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
-                    )?;
-                    let made = match (&formula, &implicit_formula) {
-                        (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
-                        (Some(f), None) => vec![Value::Number(f.eval([
-                            num(&args, 0)?,
-                            num(&args, 1)?,
-                            num(&args, 2)?,
-                            num(&args, 3)?,
-                        ])?)],
-                        (None, None) => run(node.kind, &args, cancel)?,
-                    };
-                    if values.len().saturating_add(made.len()) > MAX_ITEMS {
-                        return Err(
-                            "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                // The original matcher has already enforced cardinality and item
+                // limits. Only dense, weight-one Maths/Vector results can bypass
+                // item dispatch; every other operation uses the original path.
+                let count = matches.cardinality();
+                let batch = if item_mode != dt::MatchMode::Cross
+                    && formula.is_none()
+                    && implicit_formula.is_none()
+                    && count <= (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight)
+                {
+                    crate::math_nodes::batch::try_dense(node.kind, &lists, count, cancel)
+                } else {
+                    None
+                };
+                if let Some(batch) = batch {
+                    values = batch?;
+                    total_weight = total_weight.saturating_add(values.len());
+                } else {
+                    let mut args = Vec::with_capacity(lists.len());
+                    let exact_kernel = crate::nurbs_nodes::is_kind(node.kind);
+                    let mut processed = 0usize;
+                    while matches.next_into(&mut args) {
+                        cancelled(cancel)?;
+                        // Exact B-rep operations cost milliseconds per item; a huge list
+                        // (for example a pattern with thousands of curves) would run for minutes.
+                        processed += 1;
+                        if exact_kernel && processed > MAX_EXACT_KERNEL_ITEMS {
+                            return Err(format!(
+                                "精密ノードで一度に処理できるのは {MAX_EXACT_KERNEL_ITEMS} 個までです。入力を減らしてください。"
+                            ));
+                        }
+                        preflight_run(
+                            node.kind,
+                            &args,
+                            (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                            MAX_ITEMS.saturating_sub(total_items.saturating_add(values.len())),
+                        )?;
+                        let made = match (&formula, &implicit_formula) {
+                            (_, Some(f)) => crate::implicit::run_formula(f, &args, cancel)?,
+                            (Some(f), None) => vec![Value::Number(f.eval([
+                                num(&args, 0)?,
+                                num(&args, 1)?,
+                                num(&args, 2)?,
+                                num(&args, 3)?,
+                            ])?)],
+                            (None, None) => run(node.kind, &args, cancel)?,
+                        };
+                        if values.len().saturating_add(made.len()) > MAX_ITEMS {
+                            return Err(
+                                "生成データが多すぎます。数列や配列の個数を減らしてください。".into(),
+                            );
+                        }
+                        for value in &made {
+                            total_weight = total_weight.saturating_add(value.weight());
+                        }
+                        if total_weight > MAX_TOTAL_WEIGHT / 2 {
+                            return Err(
+                            "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
+                                .into(),
                         );
+                        }
+                        values.extend(made);
                     }
-                    for value in &made {
-                        total_weight = total_weight.saturating_add(value.weight());
-                    }
-                    if total_weight > MAX_TOTAL_WEIGHT / 2 {
-                        return Err(
-                        "1 つのノードの形状が大きすぎます。分割数や配列の個数を減らしてください。"
-                            .into(),
-                    );
-                    }
-                    values.extend(made);
                 }
                 values
             };
@@ -2969,6 +2987,127 @@ mod tests {
         assert!(ev.outputs[&v].is_err());
         assert!(ev.outputs[&o].is_err());
     }
+    #[test]
+    fn dense_math_graph_preserves_matching_and_paths() {
+        let mut g = Graph::default();
+        let a = add(&mut g, NodeKind::Series);
+        let b = add(&mut g, NodeKind::Series);
+        let target = add(&mut g, NodeKind::Add);
+        g.node_mut(a).unwrap().params.insert("count".into(), 257.);
+        g.node_mut(b).unwrap().params.insert("count".into(), 1.);
+        g.connect(a, target, "a").unwrap();
+        g.connect(b, target, "b").unwrap();
+        for (mode, n) in [(0., 257), (1., 1), (2., 257)] {
+            g.node_mut(target)
+                .unwrap()
+                .params
+                .insert(dt::MATCH_PARAM.into(), mode);
+            let ev = Evaluator::default().evaluate(&g, &|| false);
+            let x = &ev.outputs[&a].as_ref().unwrap().branches[&vec![0]];
+            let y = &ev.outputs[&b].as_ref().unwrap().branches[&vec![0]];
+            let result = ev.outputs[&target].as_ref().unwrap();
+            assert_eq!(result.branches.len(), 1);
+            let actual = &result.branches[&vec![0]];
+            assert_eq!(actual.len(), n);
+            for (i, v) in actual.iter().enumerate() {
+                let expected = run(NodeKind::Add, &[&x[i], &y[0]], &|| false).unwrap();
+                assert_eq!(v, &expected[0]);
+            }
+        }
+        g.node_mut(b).unwrap().params.insert("count".into(), 0.);
+        let ev = Evaluator::default().evaluate(&g, &|| false);
+        assert_eq!(ev.outputs[&target].as_ref().unwrap().item_count(), 0);
+    }
+
+    #[test]
+    #[ignore = "release benchmark of streamed dense node batches"]
+    fn benchmark_dense_math_vector_nodes() {
+        use std::hint::black_box;
+        const CHUNK: usize = 4096;
+        let numbers: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number(i as f64 / 17. - 20.))
+            .collect();
+        let numbers_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Number((i % 97 + 1) as f64 / 19.))
+            .collect();
+        let points: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([i as f64 / 17., -2., 0.125]))
+            .collect();
+        let points_b: Vec<_> = (0..CHUNK)
+            .map(|i| Value::Point([1., (i % 97) as f64 / 19., -0.25]))
+            .collect();
+        for kind in [
+            NodeKind::Add,
+            NodeKind::Subtract,
+            NodeKind::Multiply,
+            NodeKind::Divide,
+            NodeKind::DotProduct,
+            NodeKind::CrossProduct,
+            NodeKind::VectorLength,
+            NodeKind::Unitize,
+            NodeKind::VectorAddition,
+            NodeKind::VectorSubtraction,
+            NodeKind::VectorMultiply,
+            NodeKind::VectorDivide,
+        ] {
+            let (a, b): (&[Value], Option<&[Value]>) = match kind {
+                NodeKind::Add | NodeKind::Subtract | NodeKind::Multiply | NodeKind::Divide => {
+                    (&numbers, Some(&numbers_b))
+                }
+                NodeKind::VectorLength | NodeKind::Unitize => (&points, None),
+                NodeKind::VectorMultiply | NodeKind::VectorDivide => (&points, Some(&numbers_b)),
+                _ => (&points, Some(&points_b)),
+            };
+            let scalar = |size: usize| {
+                let mut out = Vec::with_capacity(size);
+                for i in 0..size {
+                    let made = if let Some(b) = b {
+                        run(kind, &[&a[i], &b[i]], &|| false)
+                    } else {
+                        run(kind, &[&a[i]], &|| false)
+                    };
+                    out.extend(made.unwrap());
+                }
+                out
+            };
+            let batch = |size: usize| {
+                let lists: Vec<&[Value]> = if let Some(b) = b {
+                    vec![&a[..size], &b[..size]]
+                } else {
+                    vec![&a[..size]]
+                };
+                crate::math_nodes::batch::try_dense(kind, &lists, size, &|| false)
+                    .unwrap()
+                    .unwrap()
+            };
+            // Compare every lane of a representative batch before timing.
+            assert_eq!(scalar(CHUNK), batch(CHUNK));
+            for count in [100_000usize, 1_000_000, 10_000_000] {
+                let time = |evaluate: &dyn Fn(usize) -> Vec<Value>| {
+                    let start = std::time::Instant::now();
+                    for offset in (0..count).step_by(CHUNK) {
+                        black_box(evaluate((count - offset).min(CHUNK)));
+                    }
+                    start.elapsed().as_secs_f64() * 1000.
+                };
+                let mut before = [0.; 3];
+                let mut after = [0.; 3];
+                for trial in 0..3 {
+                    before[trial] = time(&scalar);
+                    after[trial] = time(&batch);
+                }
+                before.sort_by(f64::total_cmp);
+                after.sort_by(f64::total_cmp);
+                println!(
+                    "{kind:?} streamed n={count}: scalar={:.3} ms batch={:.3} ms ratio={:.3}x",
+                    before[1],
+                    after[1],
+                    before[1] / after[1]
+                );
+            }
+        }
+    }
+
     #[test]
     fn lists_repeat_last_item_and_empty_branches_survive() {
         let mut g = Graph::default();
