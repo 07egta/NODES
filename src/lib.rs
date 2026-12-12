@@ -123,6 +123,8 @@ pub mod surface_kernel;
 pub mod surface_nodes;
 pub mod surface_orientation_outputs;
 
+pub mod pcb_enclosure;
+pub mod robot_clearance;
 pub mod xpbd;
 
 pub mod svg_io;
