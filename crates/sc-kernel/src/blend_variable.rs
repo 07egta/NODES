@@ -204,7 +204,13 @@ pub fn fillet_variable_points(body: &Body, edge_at: Vec3, start: Vec3, points: &
     }
     let mut pts = points.to_vec();
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
+    // Identical repeated samples are harmless, but different prescribed radii
+    // at the same (or numerically indistinguishable) position must not be
+    // silently discarded: the resulting fillet would violate the radius law.
+    pts.dedup_by(|a, b| a == b);
+    if pts.windows(2).any(|w| w[1].0 - w[0].0 < 1e-9) {
+        return Err(KernelError::Invalid("radius positions must be distinct (conflicting or too-close samples)".into()));
+    }
     if pts.first().map(|p| p.0) != Some(0.0) || pts.last().map(|p| p.0) != Some(1.0) || pts.len() < 2 {
         return Err(KernelError::Invalid("give the radius at both ends of the edge".into()));
     }
@@ -672,6 +678,23 @@ mod tests {
 
     fn rel(a: f64, b: f64) -> f64 {
         (a - b).abs() / b.abs().max(1e-9)
+    }
+
+    #[test]
+    fn variable_radius_rejects_conflicting_and_nearly_coincident_positions() {
+        let body = box_solid(Vec3::ZERO, Vec3::new(10.0, 20.0, 30.0)).unwrap();
+        let edge = Vec3::new(10.0, 10.0, 30.0);
+        let start = Vec3::new(10.0, 0.0, 30.0);
+        for points in [
+            [(0.0, 2.0), (0.5, 2.5), (0.5, 3.0), (1.0, 4.0)],
+            [(0.0, 2.0), (0.5, 2.5), (0.5 + 1e-12, 3.0), (1.0, 4.0)],
+            [(0.0, 2.0), (0.0, f64::NAN), (0.5, 3.0), (1.0, 4.0)],
+        ] {
+            for smooth in [false, true] {
+                let result = fillet_variable_points(&body, edge, start, &points, smooth);
+                assert!(matches!(result, Err(KernelError::Invalid(_))));
+            }
+        }
     }
 
     /// Inserting a knot keeps the curve and adds one control radius; removing a control radius

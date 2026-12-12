@@ -1143,8 +1143,26 @@ fn law_beyond(law: &RadiusSpline, s: f64) -> Option<f64> {
         return Some(law.eval(s));
     }
     let (end, step) = if s < 0.0 { (0.0, s) } else { (1.0, s - 1.0) };
-    let h = 1e-3;
-    let slope = (law.eval(end + h) - law.eval(end)) / h;
+    // The endpoint derivative of a clamped B-spline is exact from its first/last
+    // two controls and the adjacent nonzero knot span. A forward difference at
+    // t = 1 previously sampled the clamped end twice, incorrectly giving zero.
+    let n = law.radii.len();
+    let degree = law.degree;
+    if degree == 0 || n <= degree {
+        return None;
+    }
+    let (rise, span) = if s < 0.0 {
+        (law.radii.get(1)? - law.radii.first()?, *law.knots.get(degree + 1)?)
+    } else {
+        (law.radii.last()? - law.radii.get(n - 2)?, 1.0 - law.knots.get(n - 1)?)
+    };
+    if !span.is_finite() || span <= 0.0 {
+        return None;
+    }
+    let slope = degree as f64 * rise / span;
+    if !slope.is_finite() {
+        return None;
+    }
     let r = law.eval(end);
     let r = (r + slope * step).max(0.2 * r);
     (r.is_finite() && r > 0.0).then_some(r)
@@ -2347,3 +2365,29 @@ mod tests;
 #[cfg(test)]
 #[path = "curveblend_law_tests.rs"]
 mod law_tests;
+
+#[cfg(test)]
+mod endpoint_radius_extension_tests {
+    use super::*;
+
+    #[test]
+    fn linear_law_extends_with_its_own_slope_at_both_ends() {
+        let law = RadiusSpline::through(&[(0.0, 2.0), (0.5, 3.0), (1.0, 5.0)], false);
+        assert!((law_beyond(&law, -0.1).unwrap() - 1.8).abs() < 1e-12);
+        assert!((law_beyond(&law, 1.1).unwrap() - 5.4).abs() < 1e-12);
+        assert_eq!(law_beyond(&law, 0.5), Some(3.0));
+        let rev = law.reversed();
+        assert!((law_beyond(&rev, -0.1).unwrap() - 5.4).abs() < 1e-12);
+        assert!((law_beyond(&rev, 1.1).unwrap() - 1.8).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cubic_law_uses_the_terminal_knot_span_and_preserves_the_radius_floor() {
+        let law = RadiusSpline { degree: 3, knots: vec![0.0, 0.0, 0.0, 0.0, 0.75, 1.0, 1.0, 1.0, 1.0], radii: vec![3.0, 3.5, 4.0, 3.0, 2.0] };
+        // Right derivative = 3*(2-3)/(1-.75) = -12.
+        assert!((law_beyond(&law, 1.05).unwrap() - 1.4).abs() < 1e-12);
+        // Left derivative = 3*(3.5-3)/.75 = 2.
+        assert!((law_beyond(&law, -0.1).unwrap() - 2.8).abs() < 1e-12);
+        assert!((law_beyond(&law, 2.0).unwrap() - 0.4).abs() < 1e-12);
+    }
+}
