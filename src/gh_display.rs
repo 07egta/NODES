@@ -260,9 +260,7 @@ fn rgb_to_hsl(rgb: [f64; 3]) -> [f64; 3] {
 /// Interpolate hue on the unit circle. A 180-degree tie takes the negative
 /// direction; achromatic endpoints borrow the chromatic endpoint's hue.
 fn mix_hue(a: [u8; 4], b: [u8; 4], t: f64, hsl: bool) -> [u8; 4] {
-    let rgb = |color: [u8; 4]| {
-        [color[1], color[2], color[3]].map(|value| f64::from(value) / 255.0)
-    };
+    let rgb = |color: [u8; 4]| [color[1], color[2], color[3]].map(|value| f64::from(value) / 255.0);
     let mut left = if hsl {
         rgb_to_hsl(rgb(a))
     } else {

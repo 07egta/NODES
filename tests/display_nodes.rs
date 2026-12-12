@@ -78,10 +78,7 @@ fn public_hsl_channel_conventions_and_alpha() {
         (2.0 / 3.0, [64, 0, 0, 255]),
         (1.0, [64, 255, 0, 0]),
     ] {
-        assert_eq!(
-            color(K::DisplayColorHsl, &[0.25, hue, 1.0, 0.5]),
-            expected
-        );
+        assert_eq!(color(K::DisplayColorHsl, &[0.25, hue, 1.0, 0.5]), expected);
     }
     assert_eq!(
         color(K::DisplayColorHsl, &[0.0, 0.75, 0.0, 0.5]),
