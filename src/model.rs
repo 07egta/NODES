@@ -1071,6 +1071,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1963,6 +1966,8 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
