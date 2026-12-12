@@ -19,7 +19,7 @@ use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 pub use crate::threemf_import::parse_3mf;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Largest file that is read at all (64 MiB).
@@ -93,6 +93,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     }
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
+    if format == Format::Stl {
+        return read_stl_file(Path::new(path), cancel);
+    }
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
@@ -109,6 +112,12 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
 /// handle against [`MAX_IMPORT_BYTES`]. `take(MAX_IMPORT_BYTES + 1)` lets an oversized file
 /// fail the size check instead of growing the buffer without bound.
 fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, FileReadError> {
+    let (file, _) = open_bounded_file(path, cancel)?;
+    read_bounded_bytes(file, cancel)
+}
+
+/// Validate the same handle from which we will read, not only the path.
+fn open_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<(File, u64), FileReadError> {
     if cancel() {
         return Err(FileReadError::Cancelled);
     }
@@ -128,7 +137,7 @@ fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(FileReadError::TooLarge);
     }
-    read_bounded_bytes(file, cancel)
+    Ok((file, opened.len()))
 }
 
 /// The chunked read itself, separated so a test can observe how much was consumed before a
@@ -181,6 +190,48 @@ fn check_import_size(len: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Binary STL can be read directly from the opened handle. Retain the same
+/// length-based format detection as the in-memory parser, including binary
+/// headers beginning with "solid". Text falls back to the bounded text reader.
+fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    let (mut file, len) =
+        open_bounded_file(path, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    if len >= STL_HEADER_BYTES as u64 {
+        let mut header = [0u8; STL_HEADER_BYTES];
+        file.read_exact(&mut header).map_err(|_| BAD_FORMAT)?;
+        if let Some(count) = binary_stl_count_for_len(&header, len) {
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mesh = parse_binary_stl_records(
+                count,
+                |_| {
+                    let mut record = [0u8; STL_RECORD_BYTES];
+                    reader.read_exact(&mut record).map_err(|_| BAD_FORMAT)?;
+                    Ok(record)
+                },
+                cancel,
+            )?;
+            cancelled(cancel)?;
+            // Detect a file which grew after metadata was obtained. A partial
+            // record is rejected by read_exact; trailing bytes are not ignored.
+            let mut extra = [0u8; 1];
+            loop {
+                match reader.read(&mut extra) {
+                    Ok(0) => return Ok(mesh),
+                    Ok(_) => return Err(BAD_FORMAT.into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        cancelled(cancel)?;
+                    }
+                    Err(_) => return Err(BAD_FORMAT.into()),
+                }
+            }
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|_| BAD_FORMAT)?;
+    }
+    let bytes =
+        read_bounded_bytes(file, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    parse_stl(&bytes, cancel)
+}
+
 /// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
 /// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
@@ -195,13 +246,36 @@ pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
 
 /// Triangle count from the binary header, if the file size agrees with it.
 fn binary_stl_count(bytes: &[u8]) -> Option<u32> {
-    let raw: [u8; 4] = <[u8; 4]>::try_from(bytes.get(80..84)?).ok()?;
+    binary_stl_count_for_len(bytes, bytes.len() as u64)
+}
+
+fn binary_stl_count_for_len(header: &[u8], len: u64) -> Option<u32> {
+    let raw: [u8; 4] = <[u8; 4]>::try_from(header.get(80..84)?).ok()?;
     let count = u32::from_le_bytes(raw);
     let expected = STL_HEADER_BYTES as u64 + STL_RECORD_BYTES as u64 * u64::from(count);
-    (expected == bytes.len() as u64).then_some(count)
+    (expected == len).then_some(count)
 }
 
 fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    parse_binary_stl_records(
+        count,
+        |index| {
+            let start = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+            bytes
+                .get(start..start + STL_RECORD_BYTES)
+                .ok_or_else(|| BAD_FORMAT.to_owned())
+        },
+        cancel,
+    )
+}
+
+/// Both file and slice readers use identical welding, limits and validation.
+/// A record may be borrowed from memory or an owned fixed-size stack array.
+fn parse_binary_stl_records<R: AsRef<[u8]>>(
+    count: u32,
+    mut read_record: impl FnMut(usize) -> Result<R, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     if count == 0 {
         return Err("STL に三角形がありません。".into());
@@ -211,16 +285,26 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
         return Err(TOO_MANY_TRIANGLES.into());
     }
     let mut builder = Builder::default();
+    // The length and face count have already been checked. Reserve only the
+    // triangle array: the number of distinct welded vertices is not known.
+    builder
+        .triangles
+        .try_reserve_exact(count)
+        .map_err(|_| "STL の面データ用メモリを確保できませんでした。")?;
     for index in 0..count {
         if index % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
         // Each record is 12 bytes of normal (not used; normals are recomputed), then 3 corners.
-        let base = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+        let record = read_record(index)?;
+        let bytes = record.as_ref();
+        if bytes.len() != STL_RECORD_BYTES {
+            return Err(BAD_FORMAT.into());
+        }
         let corners = [
-            read_point(bytes, base + 12)?,
-            read_point(bytes, base + 24)?,
-            read_point(bytes, base + 36)?,
+            read_point(bytes, 12)?,
+            read_point(bytes, 24)?,
+            read_point(bytes, 36)?,
         ];
         // Ignore a degenerate stored facet before it can choose welding
         // representatives or turn into a visible face through earlier welds.
@@ -404,7 +488,7 @@ fn parse_obj_with_budget(
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
                     }
-                    let head = word.split('/').next().unwrap_or("");
+                    let head = word.split_once('/').map_or(word, |(head, _)| head);
                     let index: i64 = head
                         .parse()
                         .map_err(|_| "面の頂点番号が正しくありません。".to_string())?;
@@ -458,19 +542,49 @@ fn parse_obj_with_budget(
     builder.finish()
 }
 
-fn obj_fragment(line: &str) -> (std::str::SplitWhitespace<'_>, bool) {
+fn obj_fragment(line: &str) -> (ObjWords<'_>, bool) {
     // A backslash in a comment is literal, not a continuation.
-    let text = line.split('#').next().unwrap_or("").trim_end();
+    let text = line.split_once('#').map_or(line, |(prefix, _)| prefix);
+    let text = text.trim_end();
     match text.strip_suffix('\\') {
-        Some(prefix) => (prefix.split_whitespace(), true),
-        None => (text.split_whitespace(), false),
+        Some(prefix) => (ObjWords::new(prefix), true),
+        None => (ObjWords::new(text), false),
+    }
+}
+
+// Most numeric records contain only ASCII. Keep the Unicode tokenizer for
+// non-ASCII records and vertical tab (Unicode whitespace, but not Rust's
+// ASCII whitespace). In both cases tokens borrow the original text.
+enum ObjWords<'text> {
+    Ascii(std::str::SplitAsciiWhitespace<'text>),
+    Unicode(std::str::SplitWhitespace<'text>),
+}
+
+impl<'text> ObjWords<'text> {
+    fn new(text: &'text str) -> Self {
+        if text.is_ascii() && !text.as_bytes().contains(&b'\x0b') {
+            Self::Ascii(text.split_ascii_whitespace())
+        } else {
+            Self::Unicode(text.split_whitespace())
+        }
+    }
+}
+
+impl<'text> Iterator for ObjWords<'text> {
+    type Item = &'text str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Ascii(words) => words.next(),
+            Self::Unicode(words) => words.next(),
+        }
     }
 }
 
 /// Stream one logical record without copying or allocating a joined line.
 struct ObjStatement<'text, 'reader> {
     lines: &'reader mut std::iter::Enumerate<std::str::Lines<'text>>,
-    words: std::str::SplitWhitespace<'text>,
+    words: ObjWords<'text>,
     continued: bool,
     line_no: usize,
     cancel: &'reader dyn Fn() -> bool,
@@ -609,23 +723,60 @@ impl Builder {
                 "読み込める三角形がありませんでした。面積がゼロの面だけの可能性があります。".into(),
             );
         }
-        let mut remap = vec![u32::MAX; self.vertices.len()];
-        let mut vertices: Vec<[f64; 3]> = Vec::new();
-        let mut triangles = Vec::with_capacity(self.triangles.len());
-        for tri in &self.triangles {
-            let mut out = [0u32; 3];
-            for (slot, &old) in out.iter_mut().zip(tri.iter()) {
-                let mapped = remap.get_mut(old as usize).ok_or(INTERNAL)?;
+        let Self {
+            index,
+            vertices,
+            mut triangles,
+        } = self;
+        // Welding is complete; do not retain the hash table while compacting.
+        drop(index);
+        // A validated binary header can reserve space for many degenerate
+        // facets. Avoid retaining disproportionate spare space in the result.
+        if triangles.capacity() > triangles.len().saturating_mul(2) {
+            triangles.shrink_to_fit();
+        }
+
+        // On ordinary nondegenerate inputs the insertion order is already the
+        // first-use order. Validate every index and return both buffers as-is.
+        let mut next = 0usize;
+        let mut ordered = true;
+        for &old in triangles.iter().flatten() {
+            let old = old as usize;
+            if old >= vertices.len() {
+                return Err(INTERNAL.into());
+            }
+            if old == next {
+                next += 1;
+            } else if old > next {
+                ordered = false;
+                break;
+            }
+        }
+        if ordered && next == vertices.len() {
+            return Ok(Mesh {
+                vertices,
+                triangles,
+            });
+        }
+
+        // Degenerate STL facets may have inserted unused vertices, or changed
+        // first-use order. Preserve the existing canonical ordering, but rewrite
+        // indices in place rather than allocating a second triangle buffer.
+        let mut remap = vec![u32::MAX; vertices.len()];
+        let mut compact = Vec::new();
+        for triangle in &mut triangles {
+            for slot in triangle {
+                let old = *slot as usize;
+                let mapped = remap.get_mut(old).ok_or(INTERNAL)?;
                 if *mapped == u32::MAX {
-                    *mapped = u32::try_from(vertices.len()).map_err(|_| INTERNAL)?;
-                    vertices.push(self.vertices.get(old as usize).copied().ok_or(INTERNAL)?);
+                    *mapped = u32::try_from(compact.len()).map_err(|_| INTERNAL)?;
+                    compact.push(vertices.get(old).copied().ok_or(INTERNAL)?);
                 }
                 *slot = *mapped;
             }
-            triangles.push(out);
         }
         Ok(Mesh {
-            vertices,
+            vertices: compact,
             triangles,
         })
     }

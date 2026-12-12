@@ -1050,7 +1050,7 @@ fn contour_paths(
         let mut walls: Vec<Wall> = Vec::new();
         let mut innermost: Vec<Vec<[f64; 2]>> = Vec::new();
         for (loop_index, lp) in slice.loops.iter().enumerate() {
-            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing) else {
+            let Some(mut base) = gcode::resample_ring(lp, cfg.spacing)? else {
                 continue;
             };
             let hole = depth.get(loop_index).copied().unwrap_or(0) % 2 == 1;
@@ -1075,6 +1075,13 @@ fn contour_paths(
                 if !same_side || !sensible {
                     break;
                 }
+                if points.saturating_add(ring.len()) > MAX_POINTS {
+                    return Err("経路の点が多すぎます。サンプル間隔を大きくしてください。".into());
+                }
+                if paths.len().saturating_add(walls.len()) >= crate::gcode_job::MAX_PATHS {
+                    return Err("経路が多すぎます。形状を簡略化してください。".into());
+                }
+                points += ring.len();
                 previous = area.abs();
                 if let Some(s) = seam {
                     gcode::rotate_to_nearest(&mut ring, s);
@@ -1111,7 +1118,6 @@ fn contour_paths(
             seam = Some(*first);
         }
         for wall in walls {
-            points += wall.ring.len();
             paths.push(PathSeg {
                 pts: lift(&wall.ring, z),
                 kind: wall.kind,
@@ -1173,7 +1179,7 @@ fn spiral_paths(
         let outer = gcode::vase_outer(&slice.loops, &mut nesting_budget, cancel)
             .map_err(|e| format!("層 {}: {e}", layer + 1))?
             .ok_or_else(|| format!("層 {} に輪郭がありません。", layer + 1))?;
-        let base = gcode::resample_ring(outer, spacing)
+        let base = gcode::resample_ring(outer, spacing)?
             .ok_or("断面の輪郭が小さすぎるため、らせんにできません。")?;
         let area0 = gcode::signed_area(&base);
         let mut ring = offset_left(&base, d).ok_or("壁の位置を計算できません。")?;
@@ -1209,6 +1215,11 @@ fn spiral_paths(
         } else {
             // Z rises with the distance travelled, so the pitch is equal everywhere.
             let count = ring.len();
+            if spiral.len().saturating_add(count).saturating_add(1) > MAX_POINTS {
+                return Err(
+                    "らせんの点が多すぎます。層の高さやサンプル間隔を大きくしてください。".into(),
+                );
+            }
             let perimeter: f64 = ring
                 .iter()
                 .zip(ring.iter().cycle().skip(1))
@@ -1253,9 +1264,7 @@ pub fn write_job(
     path: &std::path::Path,
     job: &GcodeJob,
 ) -> Result<crate::gcode_job::Stats, String> {
-    use std::io::Write;
-    let (text, stats) = job.render(&|| false)?;
-    persistence::atomic_write(path, |file| file.write_all(text.as_bytes()))?;
+    let (stats, _) = crate::gcode_verify::write_verified(path, job, &|| false)?;
     Ok(stats)
 }
 

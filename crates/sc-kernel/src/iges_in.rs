@@ -106,7 +106,7 @@ struct Iges {
 
 /// Split parameter text into fields at `delim`, stopping at `rdelim`; Hollerith strings (`nH…`)
 /// may contain either.
-fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
+fn tokens(s: &str, delim: char, rdelim: char) -> (Vec<String>, bool) {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -117,7 +117,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
             out.push(cur.trim().to_string());
             cur.clear();
             if c == rdelim {
-                return out;
+                return (out, true);
             }
             i += 1;
             continue;
@@ -136,7 +136,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
             }
             if i < chars.len() {
                 if chars[i] == rdelim {
-                    return out;
+                    return (out, true);
                 }
                 i += 1;
             }
@@ -148,7 +148,7 @@ fn tokens(s: &str, delim: char, rdelim: char) -> Vec<String> {
     if !cur.trim().is_empty() {
         out.push(cur.trim().to_string());
     }
-    out
+    (out, false)
 }
 
 fn num(s: &str) -> Option<f64> {
@@ -170,7 +170,7 @@ fn int(s: &str) -> Option<i64> {
 fn parse(text: &str) -> R<Iges> {
     let mut g = String::new();
     let mut d_lines: Vec<String> = Vec::new();
-    let mut p_lines: HashMap<usize, String> = HashMap::new();
+    let mut p_lines: HashMap<usize, (usize, String)> = HashMap::new();
     for raw in text.lines() {
         let line = raw.trim_end_matches(['\r', '\n']);
         if line.trim().is_empty() {
@@ -185,10 +185,19 @@ fn parse(text: &str) -> R<Iges> {
         match sect {
             'S' => {}
             'G' => g.push_str(&body(0, 72)),
-            'D' => d_lines.push(body(0, 72)),
+            'D' => {
+                let expected = d_lines.len() + 1;
+                if body(73, 80).trim().parse::<usize>().ok() != Some(expected) {
+                    return Err(format!("IGES directory sequence mismatch: expected D{expected}"));
+                }
+                d_lines.push(body(0, 72));
+            }
             'P' => {
-                let seq: usize = body(73, 80).trim().parse().unwrap_or(0);
-                p_lines.insert(seq, body(0, 64));
+                let seq = body(73, 80).trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or("invalid IGES parameter sequence")?;
+                let owner = body(64, 72).trim().parse::<usize>().ok().filter(|&n| n > 0 && n % 2 == 1).ok_or("invalid IGES parameter owner")?;
+                if p_lines.insert(seq, (owner, body(0, 64))).is_some() {
+                    return Err(format!("duplicate IGES parameter sequence P{seq}"));
+                }
             }
             'T' => break,
             'C' => return Err("compressed IGES is not supported".into()),
@@ -217,7 +226,7 @@ fn parse(text: &str) -> R<Iges> {
         pos += 1;
     }
     let rest: String = gc.get(pos..).map(|x| x.iter().collect()).unwrap_or_default();
-    let gf = tokens(&rest, delim, rdelim);
+    let (gf, _) = tokens(&rest, delim, rdelim);
     // Field k (1-based) is gf[k - 3].
     let field = |k: usize| gf.get(k.wrapping_sub(3)).map(String::as_str).unwrap_or("");
     // IGES 5.3 §2.2.4.3.14: an explicitly defaulted Units Flag is inches.
@@ -252,18 +261,36 @@ fn parse(text: &str) -> R<Iges> {
     // Directory: two lines per entity, nine 8-column fields each.
     let mut des = HashMap::new();
     for (k, pair) in d_lines.chunks(2).enumerate() {
-        let [a, b] = pair else { break };
+        let seq = 2 * k + 1;
+        let [a, b] = pair else { return Err(format!("incomplete IGES directory entry D{seq}")) };
         let f = |s: &str, i: usize| s.chars().skip(i * 8).take(8).collect::<String>();
+        let typ = f(a, 0).trim().parse::<i64>().map_err(|_| format!("invalid IGES entity type at D{seq}"))?;
+        if f(b, 0).trim().parse::<i64>().ok() != Some(typ) {
+            return Err(format!("IGES directory entity type mismatch at D{seq}"));
+        }
+        // Null entities are expressly ignored by IGES 5.3, section 4.2.
+        let (pd, lines) = if typ == 0 {
+            (0, 0)
+        } else {
+            let pd = f(a, 1).trim().parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("invalid parameter pointer at D{seq}"))?;
+            let lines = f(b, 3)
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| (1..=MAX_LIST).contains(&n))
+                .ok_or_else(|| format!("invalid parameter line count at D{seq}"))?;
+            (pd, lines)
+        };
         let de = De {
-            typ: int(&f(a, 0)).unwrap_or(0),
-            pd: int(&f(a, 1)).unwrap_or(0).max(0) as usize,
+            typ,
+            pd,
             xform: int(&f(a, 6)).unwrap_or(0),
             color: int(&f(b, 2)).unwrap_or(0),
-            lines: int(&f(b, 3)).unwrap_or(0).clamp(0, 1_000_000) as usize,
+            lines,
             form: int(&f(b, 4)).unwrap_or(0),
             label: f(b, 7).trim().to_string(),
         };
-        des.insert(2 * k + 1, de);
+        des.insert(seq, de);
     }
     let mut params = HashMap::new();
     // Nothing stops thousands of directory entries from naming the same parameter range, and
@@ -271,21 +298,36 @@ fn parse(text: &str) -> R<Iges> {
     // proportional to the parameter section the file actually carries.
     let max_lines = p_lines.len().saturating_mul(4).saturating_add(1024);
     let mut lines_used = 0usize;
-    for (seq, de) in &des {
-        lines_used = lines_used.saturating_add(de.lines.max(1));
+    for de in des.values() {
+        lines_used = lines_used.saturating_add(de.lines);
         if lines_used > max_lines {
             return Err("the file's parameter data is too large".into());
         }
-        let mut s = String::new();
-        for l in de.pd..de.pd.saturating_add(de.lines.max(1)) {
-            // Columns 1–64 run on (a long string may continue on the next line).
-            match p_lines.get(&l) {
-                Some(x) => s.push_str(&format!("{x:<64}")),
-                None => break,
-            }
+    }
+    for (&seq, de) in &des {
+        if de.typ == 0 {
+            params.insert(seq, Vec::new());
+            continue;
         }
-        let t = tokens(&s, delim, rdelim);
-        params.insert(*seq, t);
+        let end = de.pd.checked_add(de.lines).ok_or_else(|| format!("parameter range overflow at D{seq}"))?;
+        let mut s = String::new();
+        for l in de.pd..end {
+            // Columns 1–64 run on (a long string may continue on the next line).
+            // Columns 65–72 must refer back to this directory entry, even on continuations.
+            let (owner, data) = p_lines.get(&l).ok_or_else(|| format!("missing parameter line P{l} for D{seq}"))?;
+            if *owner != seq {
+                return Err(format!("parameter owner mismatch at P{l}: D{owner}, expected D{seq}"));
+            }
+            s.push_str(&format!("{data:<64}"));
+        }
+        let (t, terminated) = tokens(&s, delim, rdelim);
+        if !terminated {
+            return Err(format!("missing parameter record terminator at D{seq}"));
+        }
+        if t.first().and_then(|v| v.parse::<i64>().ok()) != Some(de.typ) {
+            return Err(format!("parameter entity type mismatch at D{seq}"));
+        }
+        params.insert(seq, t);
     }
     if des.is_empty() {
         return Err("the file has no entities".into());
