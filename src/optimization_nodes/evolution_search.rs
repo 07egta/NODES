@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 mod graph;
-pub use graph::{GraphProblem, optimize_graph};
+pub use graph::{GraphProblem, apply_graph_candidate, optimize_graph, optimize_graph_observed};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bound {
@@ -520,7 +520,19 @@ fn summary(report: &SearchReport, directions: &[Direction]) -> GenerationSummary
 pub fn search(
     config: &SearchConfig,
     cancel: &(dyn Fn() -> bool + Sync),
+    evaluate: impl FnMut(&[f64], &(dyn Fn() -> bool + Sync)) -> Result<Observation, String>,
+) -> Result<SearchReport, String> {
+    search_observed(config, cancel, evaluate, |_| {})
+}
+
+/// Same search and random stream as `search`, with ordered progress summaries.
+/// The observer runs after selection, including the final partial batch. It may
+/// request cancellation through the caller's token. It must not block or panic.
+pub fn search_observed(
+    config: &SearchConfig,
+    cancel: &(dyn Fn() -> bool + Sync),
     mut evaluate: impl FnMut(&[f64], &(dyn Fn() -> bool + Sync)) -> Result<Observation, String>,
+    mut observe: impl FnMut(&GenerationSummary),
 ) -> Result<SearchReport, String> {
     config.validate()?;
     let control = Control {
@@ -599,7 +611,9 @@ pub fn search(
             if attempted == config.population && halted.is_none() {
                 report.completed_generations += 1;
             }
-            report.history.push(summary(&report, &config.objectives));
+            let progress = summary(&report, &config.objectives);
+            observe(&progress);
+            report.history.push(progress);
         }
         if let Some(reason) = halted.or_else(|| control.reason()) {
             report.reason = reason;

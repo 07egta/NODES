@@ -1,6 +1,9 @@
 //! Bounded, independent scalar optimization and iteration. No new dependencies.
 //! A loop is local to one node; graph edges remain acyclic and evaluations are pure.
+pub mod candidate_targets;
+pub mod density_network;
 pub mod evolution_search;
+pub mod evolution_session;
 
 use crate::engine::cancelled;
 use crate::expr;
@@ -377,6 +380,17 @@ fn tournament(scores: &[f64], state: &mut u64) -> usize {
 /// Seeded genetic search over 1 to 4 genes. Lower scores are better internally;
 /// `maximize` negates the expression. Returns the best genes found.
 fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f64>, String> {
+    evolve_observed(inputs, f, budget, 1, None, &mut |_| {})
+}
+
+fn evolve_observed(
+    inputs: &[Tree],
+    f: &expr::Expr,
+    budget: &Budget<'_>,
+    workers: usize,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+    observe: &mut dyn FnMut(evolution_session::GenerationProgress),
+) -> Result<Vec<f64>, String> {
     let lower = numbers(inputs, 0)?;
     let upper = numbers(inputs, 1)?;
     let dims = lower.len();
@@ -386,7 +400,7 @@ fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f6
     let bounds: Vec<(f64, f64)> = lower.into_iter().zip(upper).collect();
     if bounds
         .iter()
-        .any(|&(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi)
+        .any(|&(lo, hi)| !lo.is_finite() || !hi.is_finite() || lo > hi || !(hi - lo).is_finite())
     {
         return Err("遺伝子の下限は上限以下の有限値にしてください。".into());
     }
@@ -398,20 +412,6 @@ fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f6
         1. => true,
         _ => return Err("最大化の設定は 0 か 1 にしてください。".into()),
     };
-    let score_of = |genes: &[f64]| -> Result<f64, String> {
-        budget.check()?;
-        let mut vars = [0.; 4];
-        for (slot, &gene) in vars.iter_mut().zip(genes) {
-            *slot = gene;
-        }
-        let raw = f.eval(vars)?;
-        budget.check()?;
-        if !raw.is_finite() {
-            return Ok(f64::INFINITY);
-        }
-        Ok(if maximize { -raw } else { raw })
-    };
-
     let mut state = seed;
     let mut pop: Vec<Vec<f64>> = Vec::with_capacity(population);
     for _ in 0..population {
@@ -425,15 +425,23 @@ fn evolve(inputs: &[Tree], f: &expr::Expr, budget: &Budget<'_>) -> Result<Vec<f6
     let mut best = f64::INFINITY;
     let mut best_genes = pop.first().cloned().ok_or("個体がありません。")?;
     for generation in 0..=generations {
-        let mut scores = Vec::with_capacity(population);
-        for genes in &pop {
-            let score = score_of(genes)?;
+        let scores = evolution_session::score_batch(f, &pop, maximize, budget, workers, stop)?;
+        for (genes, &score) in pop.iter().zip(&scores) {
             if score < best {
                 best = score;
                 best_genes = genes.clone();
             }
-            scores.push(score);
         }
+        if best.is_finite() {
+            observe(evolution_session::GenerationProgress {
+                generation,
+                generations,
+                evaluations: (generation + 1) * population,
+                best_score: if maximize { -best } else { best },
+                genes: best_genes.clone(),
+            });
+        }
+        budget.check()?;
         if generation == generations {
             break;
         }
