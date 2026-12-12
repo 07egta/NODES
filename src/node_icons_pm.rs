@@ -501,6 +501,104 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
             Part::Line(&[[0.45, 0.85], [0.45, 0.78], [0.38, 0.72]]),
         ],
     ),
+    // Display nodes: overlapping channels, color ramp and point annotations.
+    (
+        K::DisplayColorSwatch,
+        &[
+            Part::Line(&[
+                [0.12, 0.18],
+                [0.88, 0.18],
+                [0.88, 0.82],
+                [0.12, 0.82],
+                [0.12, 0.18],
+            ]),
+            Part::Line(&[[0.12, 0.55], [0.88, 0.55]]),
+            Part::Dot([0.7, 0.35]),
+        ],
+    ),
+    (
+        K::DisplayColorRgb,
+        &[
+            Part::Ring([0.5, 0.33, 0.22]),
+            Part::Ring([0.35, 0.62, 0.22]),
+            Part::Ring([0.65, 0.62, 0.22]),
+        ],
+    ),
+    (
+        K::DisplayColorHsv,
+        &[
+            Part::Ring([0.5, 0.5, 0.37]),
+            Part::Line(&[[0.5, 0.13], [0.5, 0.5], [0.83, 0.66]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        K::DisplayColorHsl,
+        &[
+            Part::Ring([0.5, 0.5, 0.37]),
+            Part::Line(&[[0.5, 0.5], [0.5, 0.15]]),
+            Part::Line(&[[0.5, 0.5], [0.82, 0.65]]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        K::DisplayColorGradient,
+        &[
+            Part::Line(&[
+                [0.12, 0.72],
+                [0.88, 0.72],
+                [0.88, 0.28],
+                [0.12, 0.28],
+                [0.12, 0.72],
+            ]),
+            Part::Line(&[[0.37, 0.28], [0.37, 0.72]]),
+            Part::Line(&[[0.63, 0.28], [0.63, 0.72]]),
+        ],
+    ),
+    (
+        K::DisplayColorMix,
+        &[
+            Part::Ring([0.35, 0.5, 0.28]),
+            Part::Ring([0.65, 0.5, 0.28]),
+            Part::Dot([0.5, 0.5]),
+        ],
+    ),
+    (
+        K::DisplayColorChannel,
+        &[
+            Part::Line(&[[0.15, 0.2], [0.15, 0.8]]),
+            Part::Line(&[[0.38, 0.2], [0.38, 0.8]]),
+            Part::Line(&[[0.62, 0.2], [0.62, 0.8]]),
+            Part::Line(&[[0.85, 0.2], [0.85, 0.8]]),
+            Part::Ring([0.62, 0.44, 0.1]),
+        ],
+    ),
+    (
+        K::DisplayNumericTag,
+        &[
+            Part::Dot([0.15, 0.85]),
+            Part::Line(&[
+                [0.15, 0.85],
+                [0.4, 0.52],
+                [0.4, 0.2],
+                [0.87, 0.2],
+                [0.87, 0.52],
+                [0.4, 0.52],
+            ]),
+            Part::Line(&[[0.52, 0.36], [0.75, 0.36]]),
+        ],
+    ),
+    (
+        K::DisplayPointIndices,
+        &[
+            Part::Dot([0.12, 0.8]),
+            Part::Dot([0.43, 0.6]),
+            Part::Dot([0.74, 0.4]),
+            Part::Line(&[[0.17, 0.6], [0.32, 0.6]]),
+            Part::Line(&[[0.48, 0.4], [0.63, 0.4]]),
+            Part::Line(&[[0.79, 0.2], [0.94, 0.2]]),
+        ],
+    ),
 ];
 
 pub(crate) fn glyph(kind: K) -> Option<Glyph> {
@@ -528,10 +626,11 @@ mod tests {
                 }
             }
         }
-        for kind in K::all()
-            .iter()
-            .filter(|k| nodes::gh_params_mesh::is_kind(**k))
-        {
+        for kind in K::all().iter().filter(|k| {
+            nodes::gh_params_mesh::is_kind(**k)
+                || nodes::gh_display::is_item_kind(**k)
+                || nodes::gh_display::is_list_kind(**k)
+        }) {
             assert!(seen.contains(kind), "{kind:?} has no icon");
         }
     }
