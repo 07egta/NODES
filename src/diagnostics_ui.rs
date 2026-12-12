@@ -104,6 +104,7 @@ pub struct DiagnosticsWindow {
 
 impl DiagnosticsWindow {
     /// Return a node to select and frame on the canvas, without editing the graph.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
