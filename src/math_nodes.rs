@@ -1463,6 +1463,81 @@ impl Frame {
         )
     }
 }
+/// Fast path for one-output point transforms with a shared frame per branch.
+/// Other matching modes, varying frames, small batches and invalid inputs use
+/// the existing item evaluator, preserving its error order and numeric rules.
+pub(crate) fn try_point_frame_batch(
+    kind: NodeKind,
+    lists: &[&[Value]],
+    mode: crate::data_tree::MatchMode,
+    remaining_items: usize,
+    remaining_weight: usize,
+    stop: &dyn Fn() -> bool,
+) -> Option<Result<Vec<Value>, String>> {
+    use NodeKind::*;
+    let frame_count = match kind {
+        PlaneProject | PlaneCoordinates | PlanePoint => 3,
+        ChangeBasis => 6,
+        _ => return None,
+    };
+    if mode != crate::data_tree::MatchMode::Longest || lists.len() != frame_count + 1 {
+        return None;
+    }
+    let (points, frames) = lists.split_last()?;
+    let count = points.len();
+    if count < 64
+        || count > remaining_items.min(MAX_ITEMS).min(remaining_weight)
+        || frames.iter().any(|list| list.len() != 1)
+    {
+        return None;
+    }
+    if let Err(error) = cancelled(stop) {
+        return Some(Err(error));
+    }
+
+    let mut fixed = [[0.; 3]; 6];
+    for (slot, list) in fixed.iter_mut().zip(frames) {
+        match list.first()? {
+            Value::Point(p) if crate::engine::finite_point(*p) => *slot = *p,
+            _ => return None,
+        }
+    }
+    let from = Frame::new(fixed[0], fixed[1], fixed[2]).ok()?;
+    let to = if kind == ChangeBasis {
+        Some(Frame::new(fixed[3], fixed[4], fixed[5]).ok()?)
+    } else {
+        None
+    };
+
+    let mut out = Vec::with_capacity(count);
+    for value in *points {
+        if let Err(error) = cancelled(stop) {
+            return Some(Err(error));
+        }
+        let p = match value {
+            Value::Point(p) if crate::engine::finite_point(*p) => *p,
+            _ => return None,
+        };
+        // Preserve the scalar operation order. In particular do not combine
+        // affine matrices, use a reciprocal approximation or contract FMAs.
+        let result = match kind {
+            PlaneProject => {
+                let local = from.local(p);
+                from.world([local[0], local[1], 0.0])
+            }
+            PlaneCoordinates => from.local(p),
+            PlanePoint => from.world(p),
+            ChangeBasis => to?.local(from.world(p)),
+            _ => return None,
+        };
+        if !crate::engine::finite_point(result) {
+            return None;
+        }
+        out.push(Value::Point(result));
+    }
+    Some(Ok(out))
+}
+
 /// Shared exact affine interpolation for math nodes and the sandboxed script API.
 /// The fixed-point product accumulator rounds once, including extrapolation.
 pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {

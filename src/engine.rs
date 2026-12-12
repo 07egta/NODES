@@ -1066,6 +1066,18 @@ pub(crate) fn evaluate_node(
                 )?
             } else if crate::math_nodes::is_list_kind(node.kind) {
                 crate::math_nodes::run_list(node.kind, &lists, cancel)?
+            } else if let Some(batch) = crate::math_nodes::try_point_frame_batch(
+                node.kind,
+                &lists,
+                item_mode,
+                MAX_ITEMS.saturating_sub(total_items),
+                (MAX_TOTAL_WEIGHT / 2).saturating_sub(total_weight),
+                cancel,
+            ) {
+                let values = batch?;
+                // Only weight-one, single-output point nodes enter this path.
+                total_weight = total_weight.saturating_add(values.len());
+                values
             } else if node.kind == NodeKind::BioSpaceColonization {
                 crate::biomorph::run_colonization(
                     &lists,
