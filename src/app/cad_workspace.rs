@@ -197,8 +197,7 @@ impl NodesApp {
                             "独立シーンと共通CADコマンド (#1062 / #1063) の統合待ち",
                         );
                 });
-                if self.file_path.is_none() && !self.dirty && self.project.graph.nodes.is_empty()
-                {
+                if self.file_path.is_none() && !self.dirty && self.project.graph.nodes.is_empty() {
                     let create = ui
                         .horizontal_wrapped(|ui| {
                             ui.label("空の作品です。直接形状作成は統合待ちです。");
