@@ -239,8 +239,7 @@ pub fn edit_codex(source: &str, launch: &Launch, action: Action) -> Result<Edit,
         }
         _ => {
             return Err(
-                "同名の異なる設定または編集済みの設定があります。手動で確認してください。"
-                    .into(),
+                "同名の異なる設定または編集済みの設定があります。手動で確認してください。".into(),
             );
         }
     };
@@ -649,8 +648,7 @@ pub fn edit_config(
         };
         if mismatch {
             return Err(
-                "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。"
-                    .into(),
+                "OpenCode の V1/V2 設定が混在する可能性があります。版を確認してください。".into(),
             );
         }
     }

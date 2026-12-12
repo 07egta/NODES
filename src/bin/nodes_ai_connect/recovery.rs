@@ -27,7 +27,9 @@ impl Recovery {
         // Only recognize existing fixed diagnostics. Unknown OS/parser errors
         // stay unknown; their contents are never passed to an egui widget.
         match error {
-            "nodes-cli / NODES GUI は MCP サーバーではありません。" => Self::ServerExecutable,
+            "nodes-cli / NODES GUI は MCP サーバーではありません。" => {
+                Self::ServerExecutable
+            }
             "既存のプロジェクトフォルダーを絶対パスで指定してください。"
             | "絶対パスと引数を確認してください（制御文字・長すぎる入力は禁止）。"
             | "設定先には絶対パスを指定してください。"
@@ -66,7 +68,9 @@ impl Recovery {
             }
             "プレビュー後に設定が変化しました。再確認してください。"
             | "設定が変化しました。再確認してください。"
-            | "保存直前に設定が変化しました。上書きしません。" => Self::StaleConfig,
+            | "保存直前に設定が変化しました。上書きしません。" => {
+                Self::StaleConfig
+            }
             _ => Self::ConfigUnknown,
         }
     }
@@ -77,11 +81,15 @@ impl Recovery {
                 Self::ProbeInputs
             }
             "クライアントの待機時間を超過しました。子孫プロセスは手動で確認してください。"
-            | "クライアントの出力取得がタイムアウトしました。" => Self::ProbeTimeout,
+            | "クライアントの出力取得がタイムアウトしました。" => {
+                Self::ProbeTimeout
+            }
             "標準出力を取得できません。"
             | "出力読み取りを開始できません。"
             | "クライアント出力が上限を超えました。" => Self::ProbeFailed,
-            "Cursor / Grok Build は設定画面と MCP Logs で確認してください。" => Self::ManualClient,
+            "Cursor / Grok Build は設定画面と MCP Logs で確認してください。" => {
+                Self::ManualClient
+            }
             e if e.starts_with("起動失敗: ") => Self::ProbeStart,
             e if e.starts_with("クライアントが失敗しました: ") => Self::ProbeFailed,
             e if e.starts_with("バージョン: ")
@@ -207,8 +215,7 @@ impl Status {
         // The existing probe produces a bounded version token and a fixed
         // success sentence. Treat any other Ok value as unconfirmed instead
         // of reflecting potentially sensitive process output.
-        const CONNECTED: &str =
-            "OpenCode が nodes の connected を報告しました。読み取り・編集の実行結果は別途確認してください。";
+        const CONNECTED: &str = "OpenCode が nodes の connected を報告しました。読み取り・編集の実行結果は別途確認してください。";
         match result {
             Ok(message) => {
                 let recognized = message
@@ -253,11 +260,7 @@ mod tests {
                 Recovery::ConfigInvalid,
                 "構文",
             ),
-            (
-                "JSON の構文が不正です。",
-                Recovery::ConfigInvalid,
-                "構文",
-            ),
+            ("JSON の構文が不正です。", Recovery::ConfigInvalid, "構文"),
             (
                 "nodes-cli / NODES GUI は MCP サーバーではありません。",
                 Recovery::ServerExecutable,
