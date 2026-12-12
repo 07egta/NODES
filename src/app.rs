@@ -26,6 +26,7 @@ use nodes::{
     model::{DataType, Graph, InputSpec, Node, NodeId, NodeKind, Tree},
     persistence::{self, History, Project},
     templates,
+    timeline::{self, FrameRange, PlaybackMode, Timeline},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -343,6 +344,8 @@ pub struct NodesApp {
     /// The evaluator thread is gone; nothing can be recomputed until restart.
     worker_failed: bool,
     last_submit: Instant,
+    timeline: Timeline,
+    timeline_open: bool,
     file_path: Option<PathBuf>,
     recent_projects: crate::recent_projects_ui::RecentProjects,
     external_open_failure: Option<cold_open::Failure>,
@@ -541,6 +544,8 @@ impl NodesApp {
             pending_compute: true,
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
+            timeline: Timeline::default(),
+            timeline_open: false,
             file_path,
             recent_projects: crate::recent_projects_ui::RecentProjects::load(
                 &settings,
@@ -699,6 +704,25 @@ impl NodesApp {
                 }
             }
         }
+        // Never enqueue a timer tick while ordinary work is pending or in flight.
+        if self.timeline.playing() {
+            if !timeline::has_live_targets(&self.project.graph) {
+                self.timeline.pause();
+            } else if let Some(wait) = self.timeline.auto_wait(
+                !self.stale() && self.in_flight.is_none(),
+                self.last_submit.elapsed(),
+            ) {
+                if wait.is_zero() {
+                    if self.timeline.advance(Instant::now()) {
+                        self.queue_compute();
+                    } else if self.timeline.playing() {
+                        ctx.request_repaint_after(self.timeline.auto_interval());
+                    }
+                } else {
+                    ctx.request_repaint_after(wait);
+                }
+            }
+        }
         if may_submit(
             self.pending_compute,
             self.in_flight,
@@ -710,7 +734,7 @@ impl NodesApp {
                 .sender
                 .send(ComputeRequest {
                     revision: self.revision,
-                    graph: self.project.graph.clone(),
+                    graph: self.timeline.snapshot(&self.project.graph),
                 })
                 .is_ok()
             {
@@ -723,6 +747,7 @@ impl NodesApp {
         }
     }
     fn mark_worker_failed(&mut self) {
+        self.timeline.pause();
         self.worker_failed = true;
         self.in_flight = None;
         self.pending_compute = false;
@@ -947,6 +972,8 @@ impl NodesApp {
             self.close_unaccepted_import_picker();
             self.project = project;
             self.layers = layers::Layers::default();
+            self.timeline = Timeline::default();
+            self.timeline_open = false;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
             self.clipboard.clear();
@@ -2841,6 +2868,17 @@ impl NodesApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
+                            .small_button(if self.timeline.playing() {
+                                "時間 ▶"
+                            } else {
+                                "時間"
+                            })
+                            .on_hover_text("タイマーとアニメーションの時間制御")
+                            .clicked()
+                        {
+                            self.timeline_open = true;
+                        }
+                        if ui
                             .small_button("診断")
                             .on_hover_text("エラーの原因と、時間のかかったノードを見る")
                             .clicked()
@@ -2875,6 +2913,115 @@ impl NodesApp {
                     });
                 });
             });
+    }
+    fn timeline_window(&mut self, ctx: &egui::Context) {
+        if !self.timeline_open {
+            return;
+        }
+        let mut open = self.timeline_open;
+        egui::Window::new("時間 / アニメーション")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(340.)
+            .show(ctx, |ui| {
+                let range = self.timeline.range();
+                let mut start = range.start();
+                let mut end = range.end();
+                let mut fps = range.fps();
+                let mut mode = self.timeline.mode();
+                let mut looping = self.timeline.looping();
+                ui.add_enabled_ui(!self.timeline.playing(), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("開始");
+                        if ui
+                            .add(egui::DragValue::new(&mut start).range(0..=timeline::MAX_FRAME))
+                            .changed()
+                        {
+                            end = end.max(start);
+                        }
+                        ui.label("終了");
+                        if ui
+                            .add(egui::DragValue::new(&mut end).range(0..=timeline::MAX_FRAME))
+                            .changed()
+                        {
+                            start = start.min(end);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("FPS");
+                        ui.add(egui::DragValue::new(&mut fps).range(1..=timeline::MAX_FPS));
+                        ui.checkbox(&mut looping, "ループ");
+                    });
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut mode, PlaybackMode::RealTime, "実時間");
+                        ui.selectable_value(&mut mode, PlaybackMode::FixedStep, "固定刻み");
+                    });
+                });
+                if let Ok(new_range) = FrameRange::new(start, end, fps)
+                    && (new_range != range
+                        || mode != self.timeline.mode()
+                        || looping != self.timeline.looping())
+                {
+                    self.timeline.configure(new_range, mode, looping);
+                    if self.timeline.frame().is_some() {
+                        self.queue_compute();
+                    }
+                }
+                let range = self.timeline.range();
+                let active = self.timeline.frame().is_some();
+                let mut frame = self.timeline.frame().unwrap_or(range.start());
+                ui.horizontal(|ui| {
+                    ui.label("フレーム");
+                    let changed = ui
+                        .add_enabled(
+                            !self.timeline.playing(),
+                            egui::DragValue::new(&mut frame).range(range.start()..=range.end()),
+                        )
+                        .changed();
+                    if changed && self.timeline.seek(frame).is_ok() {
+                        self.queue_compute();
+                    }
+                    ui.label(format!(
+                        "{:.3} 秒",
+                        f64::from(frame) / f64::from(range.fps())
+                    ));
+                });
+                let live = timeline::has_live_targets(&self.project.graph);
+                ui.horizontal_wrapped(|ui| {
+                    if self.timeline.playing() {
+                        if ui.button("一時停止").clicked() {
+                            self.timeline.pause();
+                        }
+                    } else if ui
+                        .add_enabled(live && !self.worker_failed, egui::Button::new("再生"))
+                        .clicked()
+                    {
+                        self.timeline.play(Instant::now());
+                        self.queue_compute();
+                    }
+                    if ui.button("停止 / 巻き戻し").clicked() {
+                        self.timeline.stop();
+                        self.queue_compute();
+                    }
+                    if ui.button("手入力に戻す").clicked() {
+                        self.timeline.manual();
+                        self.queue_compute();
+                    }
+                });
+                if !live {
+                    ui.label(
+                        "有効な未接続の時間入力がありません。タイマーの動作は 1 にしてください。",
+                    );
+                } else if !active {
+                    ui.label("手入力モード：保存された値を使用しています。");
+                }
+                ui.label("自動評価は最大 10 回/秒。計算中のフレームは蓄積しません。");
+                ui.label("未接続の時間入力のみ上書きし、作品ファイルは変更しません。");
+            });
+        if !open {
+            self.timeline.pause();
+        }
+        self.timeline_open = open;
     }
     fn import_panel(&mut self, ui: &mut egui::Ui, node: &Node) {
         let (task, hint) = match node.kind {
@@ -4697,6 +4844,8 @@ impl NodesApp {
                     self.close_unaccepted_import_picker();
                     self.project = recovery;
                     self.layers = layers::Layers::default();
+                    self.timeline = Timeline::default();
+                    self.timeline_open = false;
                     self.file_path = None;
                     self.stl_export.project_changed();
                     self.tutorial.project_changed();
@@ -4999,6 +5148,7 @@ impl eframe::App for NodesApp {
             self.shelf_panel(ctx);
         }
         self.statusbar(ctx);
+        self.timeline_window(ctx);
         self.show_partial_3dm_notice(ctx);
         let (library, workspace) = visible_panels(
             self.focus_mode,
