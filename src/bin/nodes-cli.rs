@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 #[path = "nodes_workflow/mod.rs"]
 mod workflow;
+mod scan_report;
 
 const CLI_VERSION: u32 = 1;
 // The graph API independently enforces the same request limit.
@@ -41,6 +42,7 @@ Usage:
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
+  nodes-cli recognize-scan INPUT.xyz TOLERANCE
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
@@ -52,6 +54,7 @@ Usage:
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
 or convert-ghx to limit cooperative graph evaluation (not file I/O).
+recognize-scan also accepts --timeout-ms to limit cooperative scan processing.
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
 A null release_channel means the executable alone does not verify its release channel.
@@ -69,6 +72,8 @@ GHX migration reports retain unsupported objects and unverified replacement cand
 Package commands inspect or copy data-only Cluster parts without evaluating them.
 vector-add accepts two arrays of f32 vectors (lhs and rhs). The gpu mode checks
 each result against the CPU and reports the backend that produced the output.
+recognize-scan returns analytic face parameters, residual summaries and editable support geometry;
+it does not reconstruct trim boundaries or automatically complete missing solids.
 Request limit: 1 MiB. Project and GHX limit: 8 MiB. Parent output directories must exist.
 ";
 
@@ -520,13 +525,20 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
+        | "unpack-part" | "vector-add" | "recognize-scan" => 2,
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "recognize-scan"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -683,6 +695,7 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
             }
             Ok(json!({"package": package.info()}))
         }
+        "recognize-scan" => scan_report::run(Path::new(&arguments[0]), &arguments[1], budget),
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
         _ => unreachable!(),

@@ -25,6 +25,7 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+mod lighting_controls;
 mod camera_navigation;
 use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
@@ -439,6 +440,7 @@ pub struct Viewport {
     pub overhang_limit_deg: f64,
     /// Use the z-buffer for solid surfaces (on by default).
     pub accurate_depth: bool,
+    lighting: lighting_controls::LightingPanel,
     /// Control net of the ケージ編集 node being edited (set by the app every frame).
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
@@ -493,6 +495,7 @@ impl Default for Viewport {
             overhang_preview: false,
             overhang_limit_deg: 45.0,
             accurate_depth: true,
+            lighting: lighting_controls::LightingPanel::default(),
             cage_overlay: None,
             cage_events: Vec::new(),
             yaw: -PI / 3.0,
@@ -1728,6 +1731,7 @@ impl Viewport {
                 }
             }
         });
+        self.lighting.controls(ui);
     }
 
     fn upload(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
@@ -2199,6 +2203,7 @@ impl Viewport {
         self.overhang_preview.hash(&mut h);
         self.overhang_limit_deg.to_bits().hash(&mut h);
         self.accurate_depth.hash(&mut h);
+        self.lighting.revision.hash(&mut h);
         scale.to_bits().hash(&mut h);
         h.finish()
     }
@@ -2230,6 +2235,14 @@ impl Viewport {
             mul(camera.right, -0.65),
         ));
         let specular_direction = normalize(add(light, camera.eye));
+        // Settings are validated transactionally; keep the original light for
+        // the default, unsupported area lights, or an invalid internal camera.
+        let lighting = self
+            .lighting
+            .settings
+            .compile(light, camera.eye)
+            .ok()
+            .flatten();
         let lod = self.scene.triangles.len() > LOD_MIN_TRIANGLES;
         let mut projected: Vec<_> = self
             .scene
@@ -2299,6 +2312,19 @@ impl Viewport {
                 let mut normal = triangle.normals[i];
                 if dot(normal, camera.eye) < 0.0 {
                     normal = mul(normal, -1.0);
+                }
+                if !self.wireframe
+                    && matches!(kind, SurfaceKind::Normal)
+                    && let Some(lighting) = &lighting
+                {
+                    let brightness = lighting.brightness(normal, triangle.p[i]);
+                    let base = surface_color(kind, dark, 1.0, false);
+                    let rgb = [base.r(), base.g(), base.b()];
+                    let rgb: [u8; 3] = std::array::from_fn(|j| {
+                        (f64::from(rgb[j]) * brightness[j]).clamp(0.0, 255.0) as u8
+                    });
+                    *color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    continue;
                 }
                 let diffuse = dot(normal, light).max(0.0);
                 let facing = dot(normal, camera.eye).abs().clamp(0.0, 1.0);
@@ -4780,6 +4806,67 @@ mod rendering_tests {
             node_id,
             selected: node_id == 1,
         }
+    }
+
+    #[test]
+    fn lighting_changes_projection_colors_without_rebuilding_geometry_or_picking() {
+        use nodes::lighting::{LightMode, LightingSettings};
+
+        let camera = camera(false);
+        let mut viewport = Viewport {
+            show_grid: false,
+            ..Default::default()
+        };
+        viewport.scene.triangles = vec![triangle(camera, [25.0; 3], 2)];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+        let old_hash = viewport.projection_hash(rect, true, 1.0);
+        let before = viewport.project(camera, rect, 1.0, true, old_hash);
+        let settings = LightingSettings {
+            mode: LightMode::Directional,
+            elevation_deg: 90.0,
+            color_srgb: [255, 0, 0],
+            ..Default::default()
+        };
+        viewport.lighting.apply(settings).unwrap();
+        let new_hash = viewport.projection_hash(rect, true, 1.0);
+        assert_ne!(old_hash, new_hash);
+        let after = viewport.project(camera, rect, 1.0, true, new_hash);
+        assert_eq!(before.raster_owners, after.raster_owners);
+        assert_eq!(before.raster_nodes, after.raster_nodes);
+        let image = after.image.as_ref().unwrap();
+        let pixel = image.pixels[20 * image.size[0] + 20];
+        assert!(pixel.r() > pixel.b());
+        assert_ne!(before.image.as_ref().unwrap().pixels, image.pixels);
+        assert_eq!(viewport.scene.triangles.len(), 1);
+        assert_eq!(viewport.generation, 0);
+
+        // The fallback triangle painter uses exactly the same lighting colors.
+        viewport.accurate_depth = false;
+        let painter = viewport.project(camera, rect, 1.0, true, new_hash);
+        let mesh = painter
+            .under
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .unwrap();
+        assert!(mesh.vertices.iter().all(|v| v.color.r() > v.color.b()));
+        assert_eq!(painter.triangles[0].node_id, 2);
+
+        // Diagnostic colors are not affected by the lighting panel.
+        viewport.accurate_depth = true;
+        viewport.scene.triangles[0].selected = true;
+        let selected = viewport.project(camera, rect, 1.0, true, new_hash);
+        viewport
+            .lighting
+            .apply(LightingSettings::default())
+            .unwrap();
+        let legacy = viewport.project(camera, rect, 1.0, true, old_hash);
+        assert_eq!(selected.image.unwrap().pixels, legacy.image.unwrap().pixels);
+        viewport.scene.triangles[0].selected = false;
+        let restored = viewport.project(camera, rect, 1.0, true, old_hash);
+        assert_eq!(before.image.unwrap().pixels, restored.image.unwrap().pixels);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Headless regression coverage for the actual numeric widgets used by both editors.
-use super::{InputSpec, NodeKind, parameter_drag_value, parameter_editor, parameter_track};
+use super::{
+    InputSpec, NodeKind, inspector_parameter_editor, parameter_drag_value, parameter_track,
+};
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug)]
@@ -30,7 +32,7 @@ fn frame(
             ui.spacing_mut().slider_width = 120.0;
             ui.spacing_mut().item_spacing.x = 8.0;
             response = Some(match editor {
-                Editor::Inspector => parameter_editor(ui, value, spec),
+                Editor::Inspector => inspector_parameter_editor(ui, value, spec),
                 Editor::CanvasTrack => ui.add(parameter_track(value, spec, false)),
                 Editor::CanvasNumber => ui.add(parameter_drag_value(value, spec)),
             });
@@ -517,4 +519,57 @@ fn inspector_number_row_keeps_its_own_range_when_consumers_conflict() {
     let input = &NodeKind::Number.spec().inputs[0];
     assert!(super::inspector_numeric_spec(&graph, graph.node(number).unwrap(), input).is_none());
     assert_eq!(type_value(Editor::Inspector, input, 1.0, "102.7"), 102.7);
+}
+
+#[test]
+fn inspector_text_does_not_publish_intermediate_digits() {
+    let context = egui::Context::default();
+    let spec = &NodeKind::Number.spec().inputs[0];
+    let mut value = 12.;
+    focus(&context, Editor::Inspector, spec, &mut value);
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    frame(
+        &context,
+        Editor::Inspector,
+        spec,
+        &mut value,
+        vec![
+            key(egui::Key::A, true, select_all),
+            key(egui::Key::A, false, select_all),
+            egui::Event::Text("4".into()),
+        ],
+    );
+    assert_eq!(value, 12.);
+    frame(
+        &context,
+        Editor::Inspector,
+        spec,
+        &mut value,
+        vec![egui::Event::Text("5".into())],
+    );
+    assert_eq!(value, 12.);
+    confirm(&context, Editor::Inspector, spec, &mut value);
+    assert_eq!(value, 45.);
+}
+
+#[test]
+fn inspector_invalid_expression_keeps_previous_value() {
+    let spec = &NodeKind::Number.spec().inputs[0];
+    assert_eq!(type_value(Editor::Inspector, spec, 12., "1/0"), 12.);
+    assert_eq!(type_value(Editor::Inspector, spec, 12., "invalid"), 12.);
+}
+
+#[test]
+fn inspector_unchanged_focus_preserves_out_of_range_value() {
+    let context = egui::Context::default();
+    let spec = &NodeKind::Number.spec().inputs[0];
+    let mut value = spec.max + 1.;
+    let original = value;
+    focus(&context, Editor::Inspector, spec, &mut value);
+    confirm(&context, Editor::Inspector, spec, &mut value);
+    assert_eq!(value.to_bits(), original.to_bits());
 }

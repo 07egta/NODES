@@ -1058,6 +1058,9 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Three-point orientation and affine matrix application, appended.
+    OrientThreePoints,
+    ApplyAffineMatrix,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1950,6 +1953,8 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::OrientThreePoints,
+            Self::ApplyAffineMatrix,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
