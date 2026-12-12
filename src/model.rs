@@ -1056,6 +1056,15 @@ pub enum NodeKind {
     Exact3dmImport,
     // Trim by another B-rep's face while keeping several picked regions, appended.
     ExactTrimRegions,
+    // Display-only ARGB numbers and curve annotations, appended.
+    DisplayColorSwatch,
+    DisplayColorRgb,
+    DisplayColorHsv,
+    DisplayColorGradient,
+    DisplayColorMix,
+    DisplayColorChannel,
+    DisplayNumericTag,
+    DisplayPointIndices,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
     // Typed input holders and bounded numeric selection (Params), appended.
@@ -1949,6 +1958,14 @@ impl NodeKind {
             Self::Weave,
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
+            Self::DisplayColorSwatch,
+            Self::DisplayColorRgb,
+            Self::DisplayColorHsv,
+            Self::DisplayColorGradient,
+            Self::DisplayColorMix,
+            Self::DisplayColorChannel,
+            Self::DisplayNumericTag,
+            Self::DisplayPointIndices,
             Self::ExactTrimByCurve,
             Self::ParamVector,
             Self::ParamSurface,
@@ -2666,6 +2683,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_display::spec(other))
                 .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))

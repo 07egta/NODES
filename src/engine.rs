@@ -1083,6 +1083,8 @@ pub(crate) fn evaluate_node(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_display::is_list_kind(node.kind) {
+                crate::gh_display::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_coordinates::is_list_kind(node.kind) {
                 crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
@@ -1389,6 +1391,7 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             crate::gh_coordinates::run_item(k, a, cancel)
         }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
+        k if crate::gh_display::is_item_kind(k) => crate::gh_display::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
         }
