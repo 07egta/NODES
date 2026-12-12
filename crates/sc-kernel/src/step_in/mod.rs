@@ -772,10 +772,27 @@ impl Reader {
 
     /// Representations of a product (its own shape representations and those linked to them).
     fn rep_closure(&self, roots: &[u64]) -> Vec<u64> {
-        let mut seen: Vec<u64> = Vec::new();
-        let mut stack: Vec<u64> = roots.to_vec();
+        const LINEAR_LIMIT: usize = 16;
+        let mut seen = Vec::new();
+        let mut visited = HashSet::new();
+        let mut stack = roots.to_vec();
         while let Some(r) = stack.pop() {
-            if seen.contains(&r) || seen.len() > 1024 {
+            // The legacy limit admits 1025 distinct IDs. Once reached, no
+            // remaining stack entry could be accepted, even if it is new.
+            if seen.len() > 1024 {
+                break;
+            }
+            // Small closures avoid allocating a second collection. Larger
+            // ones index the visited IDs without changing DFS output order.
+            let first_visit = if seen.len() < LINEAR_LIMIT {
+                !seen.contains(&r)
+            } else {
+                if visited.is_empty() {
+                    visited.extend(seen.iter().copied());
+                }
+                visited.insert(r)
+            };
+            if !first_visit {
                 continue;
             }
             seen.push(r);
@@ -1535,5 +1552,7 @@ impl StepReading {
 
 #[cfg(test)]
 mod conic_tests;
+#[cfg(test)]
+mod reference_lookup_tests;
 #[cfg(test)]
 mod tests;
