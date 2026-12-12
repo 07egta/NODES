@@ -132,6 +132,7 @@ impl LibraryPurpose {
             | MeshClosest
             | MeshSelfContact
             | MeshThicknessSample
+            | MeshMinThickness
             | MeshBedFit
             | MeshNonManifold
             | OverhangCheck
