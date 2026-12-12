@@ -1,7 +1,7 @@
 //! Native curve nodes. Single-output adapters for NODES's existing graph and data trees.
 //! The geometry module is independent of the renderer. Only explicitly marked preview operations
 //! use sampled polylines. Node labels and semantics are original, not GH file compatibility.
-use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve, Point3};
+use crate::curve_geometry::{self as cg, CurveGeometry, KnotSide, NurbsCurve, Point3};
 use crate::engine::{cancelled, num};
 use crate::model::*;
 use std::{f64::consts::TAU, sync::Arc};
@@ -12,6 +12,9 @@ const A: InputSpec = g("a", "始点 A", DataType::Point);
 const B: InputSpec = g("b", "終点 B", DataType::Point);
 const D: InputSpec = g("direction", "方向 (XYZ)", DataType::Point);
 const T: InputSpec = n("t", "パラメータ (0–1)", 0.5, 0., 1., 0.01);
+const T_NATIVE: InputSpec = n("t", "t (正規化/元の区間)", 0.5, -1e9, 1e9, 0.01);
+const NATIVE: InputSpec = i("native_domain", "元の区間 t (0:正規化 1:元)", 0., 0., 1.);
+const FRAME_MODE: InputSpec = i("frame_mode", "軸 (0:局所 1:Frenet)", 0., 0., 1.);
 const DEG: InputSpec = i("degree", "次数", 3., 1., 12.);
 const SEG: InputSpec = i("segments", "表示分割", 96., 4., 1024.);
 const RAD: InputSpec = n("radius", "半径", 30., 0.000001, 1000000., 0.5);
@@ -215,16 +218,16 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveEvaluate => spec!(
             "曲線を評価",
             "evaluate curve point on curve",
-            "正規化パラメータ0〜1の点。弧長の割合ではない。",
+            "通常は正規化 t=0〜1 の点。元の区間を1にすると、数値入力 t を元の向き付き区間で解釈します。弧長の割合ではありません。",
             Point,
-            [C, T]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveEvaluateLength => spec!(
             "弧長で評価",
             "evaluate length",
-            "始点からの弧長（実寸）で点を求める。",
+            "始点からの弧長 L で点を求めます。N=0 は実寸、N=1 は全長に対する割合0〜1。接線やパラメータは別ノードで取得してください。",
             Point,
-            [C, LEN]
+            [C, LEN, i("normalized", "N 正規化", 0., 0., 1.)]
         ),
         CurveClosestParameter => spec!(
             "曲線の最近接パラメータ",
@@ -258,28 +261,28 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         CurveTangent => spec!(
             "曲線の単位接線",
             "curve tangent",
-            "指定パラメータの単位接線をXYZとして返す。",
+            "指定 t の単位接線をXYZで返します。元の区間モードでは元のパラメータ t を数値入力します。",
             Point,
-            [C, T]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveCurvature => spec!(
             "曲率",
             "curve curvature",
-            "解析導関数から曲率の大きさを求める。角は片側微分。",
+            "解析導関数から曲率の大きさを求めます。角は片側微分。元の区間モードでは元のパラメータ t を数値入力します。",
             Number,
-            [C, T]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveTorsion => spec!(
             "ねじれ",
             "curve torsion frenet ねじれ 捩れ",
-            "曲線のねじれを解析的な3階導関数から求めます。滑らかな平面曲線は0です。曲率が0の点や、3階までの導関数が連続でない内部ノットでは計算できません。",
+            "曲線のねじれ T を解析的な3階導関数から求めます。滑らかな平面曲線は0。曲率0や非連続な内部ノットはエラー。元の区間モードでは元の t を使います。点 P は曲線を評価ノードで取得します。",
             Number,
-            [C, T]
+            [C, T_NATIVE, NATIVE]
         ),
         CurveDomain => spec!(
             "曲線の元の区間",
             "curve domain",
-            "基底の向き付きパラメータ区間の2端を返す。評価ノードの入力は正規化0〜1。",
+            "基底の向き付きパラメータ区間の2端を返す。評価ノードは正規化0〜1または元の区間を選択できます。",
             Number,
             [C]
         ),
@@ -378,17 +381,17 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
         ),
         CurveFrameX => spec!(
             "垂直断面 X 軸",
-            "perpendicular frame x",
-            "接線に直交する局所単位X軸（XYZ）。独立した断面軸で平行移動フレームではない。",
+            "perpendicular frame x frenet normal curvature frame",
+            "モード0は従来の局所単位X軸、1は解析微分によるFrenet法線 N。曲率方向が不定の点は1でエラー。元の区間も選択可。平面型やゼロねじれ輸送ではありません。",
             Point,
-            [C, T]
+            [C, T_NATIVE, FRAME_MODE, NATIVE]
         ),
         CurveFrameY => spec!(
             "垂直断面 Y 軸",
-            "perpendicular frame y",
-            "接線とX軸に直交する単位Y軸（XYZ）。",
+            "perpendicular frame y frenet binormal curvature frame",
+            "モード0は従来の局所単位Y軸、1はFrenet従法線 B。曲率方向が不定の点は1でエラー。元の区間も選択可。Planeの同時出力ではありません。",
             Point,
-            [C, T]
+            [C, T_NATIVE, FRAME_MODE, NATIVE]
         ),
         CurveLineLine => spec!(
             "線分・線分交点",
@@ -752,6 +755,51 @@ fn fixed_length_interval_count(length: f64, step: f64) -> usize {
     count
 }
 
+// Optional switches are appended to existing input lists; old calls and saved
+// graphs retain their original default behavior.
+fn optional_switch(a: &[&Value], at: usize) -> R<bool> {
+    if a.len() <= at {
+        return Ok(false);
+    }
+    match num(a, at)? {
+        0. => Ok(false),
+        1. => Ok(true),
+        _ => Err("モードは0または1にしてください。".into()),
+    }
+}
+
+fn evaluation_parameter(g: &CurveGeometry, a: &[&Value], mode_at: usize) -> R<f64> {
+    let t = num(a, 1)?;
+    if !optional_switch(a, mode_at)? {
+        return Ok(t);
+    }
+    let [start, end] = g.domain();
+    if !t.is_finite() || t < start.min(end) || t > start.max(end) {
+        return Err("曲線パラメータが元の区間外です。".into());
+    }
+    let span = end - start;
+    if !span.is_finite() || span == 0. {
+        return Err("曲線の元の区間が無効です。".into());
+    }
+    Ok(((t - start) / span).clamp(0., 1.))
+}
+
+// A Frenet frame is defined only at a regular point with nonzero curvature.
+// Scale both derivatives before taking the cross product; do not invent a
+// normal when the acceleration is indistinguishable from the tangent.
+fn frenet_axes(g: &CurveGeometry, t: f64) -> R<[Point3; 2]> {
+    let jet = g.derivative_jet(t, 2, KnotSide::Right)?;
+    let tangent = cg::unit(jet[1])?;
+    let acceleration = cg::unit(jet[2])?;
+    let cross = cg::cross(tangent, acceleration);
+    if cg::norm(cross) <= 64. * f64::EPSILON {
+        return Err("曲率方向が不定のためFrenet軸を計算できません。".into());
+    }
+    let binormal = cg::unit(cross)?;
+    let normal = cg::unit(cg::cross(binormal, tangent))?;
+    Ok([normal, binormal])
+}
+
 pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<Value>> {
     use NodeKind::*;
     cancelled(cancel)?;
@@ -839,13 +887,21 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
             let g = geometry(c)?;
             match k {
                 CurveLength => Value::Number(g.length_value(cancel)?),
-                CurveEvaluate => Value::Point(g.point(num(a, 1)?)?),
+                CurveEvaluate => Value::Point(g.point(evaluation_parameter(&g, a, 2)?)?),
                 CurveEvaluateLength | CurveMiddle => {
                     let tab = g.length_table(cancel)?;
                     let len = if k == CurveMiddle {
                         tab.total() / 2.
                     } else {
-                        num(a, 1)?
+                        let length = num(a, 1)?;
+                        if optional_switch(a, 2)? {
+                            if !(0. ..=1.).contains(&length) {
+                                return Err("正規化弧長 L は0〜1にしてください。".into());
+                            }
+                            length * tab.total()
+                        } else {
+                            length
+                        }
                     };
                     Value::Point(g.point(tab.parameter(&g, len, cancel)?)?)
                 }
@@ -859,9 +915,9 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                 }
                 CurveStart => Value::Point(g.point(0.)?),
                 CurveEnd => Value::Point(g.point(1.)?),
-                CurveTangent => Value::Point(g.tangent(num(a, 1)?)?),
-                CurveCurvature => Value::Number(g.curvature(num(a, 1)?)?),
-                CurveTorsion => Value::Number(g.torsion(num(a, 1)?)?),
+                CurveTangent => Value::Point(g.tangent(evaluation_parameter(&g, a, 2)?)?),
+                CurveCurvature => Value::Number(g.curvature(evaluation_parameter(&g, a, 2)?)?),
+                CurveTorsion => Value::Number(g.torsion(evaluation_parameter(&g, a, 2)?)?),
                 CurveDomain => return Ok(g.domain().into_iter().map(Value::Number).collect()),
                 CurveClosed => Value::Number(if g.closed()? { 1. } else { 0. }),
                 CurveDivide | CurveDivideLength => {
@@ -934,14 +990,20 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
                     }
                 }
                 CurveFrameX | CurveFrameY => {
-                    let z = g.tangent(num(a, 1)?)?;
-                    let helper = if z[2].abs() < 0.9 {
-                        [0., 0., 1.]
+                    let t = evaluation_parameter(&g, a, 3)?;
+                    if optional_switch(a, 2)? {
+                        let [normal, binormal] = frenet_axes(&g, t)?;
+                        Value::Point(if k == CurveFrameX { normal } else { binormal })
                     } else {
-                        [1., 0., 0.]
-                    };
-                    let x = cg::unit(cg::cross(helper, z))?;
-                    Value::Point(if k == CurveFrameX { x } else { cg::cross(z, x) })
+                        let z = g.tangent(t)?;
+                        let helper = if z[2].abs() < 0.9 {
+                            [0., 0., 1.]
+                        } else {
+                            [1., 0., 0.]
+                        };
+                        let x = cg::unit(cg::cross(helper, z))?;
+                        Value::Point(if k == CurveFrameX { x } else { cg::cross(z, x) })
+                    }
                 }
                 _ => return Err("リスト評価が必要な曲線ノードです。".into()),
             }
