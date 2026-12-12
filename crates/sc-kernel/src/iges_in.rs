@@ -617,8 +617,13 @@ impl<'a> Tr<'a> {
                 let Arc { c, rad, a0, a1 } = self.arc(seq)?;
                 let zt = c[2];
                 let at = |t: f64| x.point([c[0] + rad * t.cos(), c[1] + rad * t.sin(), zt]);
-                let z = unit(x.dir([0.0, 0.0, 1.0])).ok_or("degenerate arc frame")?;
                 let xa = unit(x.dir([1.0, 0.0, 0.0])).ok_or("degenerate arc frame")?;
+                let [xx, xy, xz] = xa;
+                let [yx, yy, yz] = unit(x.dir([0.0, 1.0, 0.0])).ok_or("degenerate arc frame")?;
+                // A STEP placement's Y is Z × X. Derive Z from the two transformed
+                // in-plane tangents so a left-handed IGES 124 placement does not
+                // turn the authored sweep into its complementary arc.
+                let z = unit([xy * yz - xz * yy, xz * yx - xx * yz, xx * yy - xy * yx]).ok_or("degenerate arc frame")?;
                 let ax = self.o.placement(x.point(c), z, xa);
                 let cid = self.o.add(format!("CIRCLE('',#{ax},{})", r(rad * x.scale())));
                 Ok(vec![Seg::along(cid, |t| at(a0 + (a1 - a0) * t))])

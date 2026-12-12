@@ -169,6 +169,72 @@ fn iges_file_placed(ents: &[(i64, i64, String, i64)]) -> String {
     out.join("\n")
 }
 
+fn transformed_circular_sector(matrices: &[(i64, &str, i64)], start: [f64; 2], end: [f64; 2]) -> String {
+    let mut ents: Vec<(i64, i64, String, i64)> = matrices.iter().map(|(form, p, xf)| (124, *form, (*p).into(), *xf)).collect();
+    let plane = 2 * ents.len() + 1;
+    let arc = plane + 2;
+    let last = arc + 2;
+    let first = last + 2;
+    let loop_id = first + 2;
+    let cos = loop_id + 2;
+    ents.extend([
+        (108, 0, "0.,0.,1.,0.,0,0.,0.,0.,0.".into(), 0),
+        (100, 0, "0.,0.,0.,10.,0.,0.,10.".into(), 2 * matrices.len() as i64 - 1),
+        (110, 0, format!("{},{},0.,30.,40.,0.", end[0], end[1]), 0),
+        (110, 0, format!("30.,40.,0.,{},{},0.", start[0], start[1]), 0),
+        (102, 0, format!("3,{arc},{last},{first}"), 0),
+        (142, 0, format!("0,{plane},0,{loop_id},2"), 0),
+        (144, 0, format!("{plane},1,0,{cos}"), 0),
+    ]);
+    let file = iges_file_placed(&ents);
+    let lines = file.lines().collect::<Vec<_>>();
+    let p = lines.iter().filter(|l| l.as_bytes().get(72) == Some(&b'P')).count();
+    let term = format!("S{:>7}G{:>7}D{:>7}P{:>7}", 1, 1, ents.len() * 2, p);
+    format!("{}\n{term:<72}T{:>7}\n", lines[..lines.len() - 1].join("\n"), 1)
+}
+
+#[test]
+fn mirror_circular_sector_keeps_iges_arc_interval() {
+    // IGES 124 form 0 is right-handed; form 1 is left-handed.
+    // The local arc keeps its +X→+Y interval despite either matrix's handedness.
+    let rotation = (0, "0.,-1.,0.,30.,1.,0.,0.,40.,0.,0.,1.,0.", 0);
+    let reflection = (1, "1.,0.,0.,30.,0.,-1.,0.,40.,0.,0.,1.,0.", 0);
+    let child_reflection = (1, "1.,0.,0.,0.,0.,-1.,0.,0.,0.,0.,1.,0.", 1);
+    for (case, matrices, start, end, min, max) in [
+        ("proper rotation", vec![rotation], [30.0, 50.0], [20.0, 40.0], [20.0, 40.0], [30.0, 50.0]),
+        ("one reflection", vec![reflection], [40.0, 40.0], [30.0, 30.0], [30.0, 30.0], [40.0, 40.0]),
+        ("two reflections", vec![reflection, child_reflection], [40.0, 40.0], [30.0, 50.0], [30.0, 40.0], [40.0, 50.0]),
+    ] {
+        let input = transformed_circular_sector(&matrices, start, end);
+        let imp = iges_import(&input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: area={:.8}, bounds={:?}, warnings={:?}", m.area, m.bbox, imp.warnings);
+        assert!(!body.closed && body.file_faces == 1, "{case}: {:?}", imp.warnings);
+        assert!(rel(m.area, 25.0 * std::f64::consts::PI) < 1e-3, "{case}: area={}", m.area);
+        assert!((m.bbox.min.x - min[0]).abs() < 1e-4 && (m.bbox.min.y - min[1]).abs() < 1e-4, "{case}");
+        assert!((m.bbox.max.x - max[0]).abs() < 1e-4 && (m.bbox.max.y - max[1]).abs() < 1e-4, "{case}");
+    }
+}
+
+#[test]
+fn mirror_circular_sector_solid_keeps_volume() {
+    for (case, input) in
+        [("control", include_str!("fixtures/control-quarter-solid.igs")), ("reflected", include_str!("fixtures/mirrored-quarter-solid.igs"))]
+    {
+        let imp = iges_import(input).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let [body] = imp.bodies.as_slice() else {
+            panic!("{case}: {:?}", imp.warnings);
+        };
+        let m = measure(&body.body).unwrap();
+        eprintln!("{case}: volume={}, closed={}, faces={}, warnings={:?}", m.volume, body.closed, body.file_faces, imp.warnings);
+        assert!(body.closed && body.file_faces == 5 && imp.warnings.is_empty(), "{case}: {:?}", imp.warnings);
+        assert!(rel(m.volume, 125.0 * std::f64::consts::PI) < 2e-3, "{case}: volume={}", m.volume);
+    }
+}
+
 /// A spherical cap written the way analytic IGES exports write one: a surface of revolution
 /// (120) whose generatrix is a short circular arc (100) centred on the axis, turned into the
 /// meridian plane by its transformation matrix (124), trimmed by a circle round the axis. The arc
