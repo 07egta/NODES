@@ -1,0 +1,30 @@
+name: AI client connection fixture (synthetic only)
+on:
+  pull_request:
+    paths:
+      - 'scripts/ai_client_connection_fixture.py'
+      - 'scripts/test_ai_client_connection_fixture.py'
+      - 'docs/development/AI_CLIENT_CONNECTION_FIXTURE.md'
+      - '.github/workflows/ai-client-connection-fixture.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact checkout
+        run: python -c "import os, subprocess; assert subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip() == os.environ['EXPECTED_SHA']"
+      - name: Test synthetic connection fixture
+        run: python scripts/test_ai_client_connection_fixture.py -v

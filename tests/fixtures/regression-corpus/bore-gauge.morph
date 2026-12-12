@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "name": "bore-gauge",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "circle",
+        "name": "circle",
+        "position": [
+          0,
+          0
+        ],
+        "params": {
+          "radius": 15,
+          "segments": 48
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "curve_length",
+        "name": "curve_length",
+        "position": [
+          260,
+          0
+        ],
+        "params": {},
+        "inputs": {
+          "curve": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "curve_divide",
+        "name": "curve_divide",
+        "position": [
+          520,
+          0
+        ],
+        "params": {
+          "count": 24
+        },
+        "inputs": {
+          "curve": 0
+        },
+        "preview": true
+      }
+    ],
+    "next_id": 3
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
