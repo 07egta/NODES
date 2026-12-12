@@ -1073,6 +1073,9 @@ pub enum NodeKind {
     // Dense row-major matrix operations, appended.
     MatrixAdd,
     MatrixDeterminant,
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1967,6 +1970,8 @@ impl NodeKind {
             Self::Percentile,
             Self::MatrixAdd,
             Self::MatrixDeterminant,
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {

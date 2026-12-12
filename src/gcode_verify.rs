@@ -2,7 +2,8 @@
 //! Not a general firmware interpreter or a certificate of machine safety.
 
 use crate::gcode_job::{
-    GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e,
+    Firmware, GcodeJob, MAX_OUTPUT_BYTES, Op, PathKind, ScriptMode, Stats, dist3, extrusion_e,
+    leveling_command, purge_span,
 };
 use std::io::Write;
 use std::path::Path;
@@ -76,26 +77,32 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
     let mut lines = code_lines(header);
     expect(&mut lines, "G21")?;
     expect(&mut lines, "G90")?;
-    if pr.heated {
-        expect(&mut lines, &format!("M140 S{:.0}", pf.bed_c))?;
-        expect(&mut lines, &format!("M104 S{:.0}", pf.nozzle_c))?;
-        expect(&mut lines, "M107")?;
-    }
-    expect(&mut lines, "G28")?;
-    if pr.heated {
-        expect(&mut lines, &format!("M190 S{:.0}", pf.bed_c))?;
-        expect(&mut lines, &format!("M109 S{:.0}", pf.nozzle_c))?;
+    // Same order as the writer in gcode_job: heat (wait for both), home, level.
+    let macros = pr.use_klipper_macros && pr.spec.firmware == Firmware::Klipper;
+    if macros {
+        expect(&mut lines, "PRINT_START")?;
+    } else {
+        if pr.heated {
+            expect(&mut lines, &format!("M140 S{:.0}", pf.bed_c))?;
+            expect(&mut lines, &format!("M104 S{:.0}", pf.nozzle_c))?;
+            expect(&mut lines, "M107")?;
+            expect(&mut lines, &format!("M190 S{:.0}", pf.bed_c))?;
+            expect(&mut lines, &format!("M109 S{:.0}", pf.nozzle_c))?;
+        }
+        expect(&mut lines, "G28")?;
+        if let Some(cmd) = leveling_command(pr.spec) {
+            expect(&mut lines, cmd)?;
+        }
     }
     expect(&mut lines, "G21")?;
     expect(&mut lines, "G90")?;
     expect(&mut lines, if pf.relative_e { "M83" } else { "M82" })?;
     expect(&mut lines, "G92 E0")?;
-    if pr.heated {
-        let x0 = 10.0_f64.min(pr.bed[0] / 2.0);
-        let x1 = 130.0_f64.min(pr.bed[0] - 10.0).max(x0);
+    if pr.heated && !macros {
+        let (x0, x1, purge_y) = purge_span(pr);
         let z = rounded(pf.layer_h, 3)?;
-        bounded([rounded(x0, 3)?, 4.0, z], pr.bed)?;
-        bounded([rounded(x1, 3)?, 4.0, z], pr.bed)?;
+        bounded([rounded(x0, 3)?, rounded(purge_y, 3)?, z], pr.bed)?;
+        bounded([rounded(x1, 3)?, rounded(purge_y, 3)?, z], pr.bed)?;
         let e = extrusion_e(x1 - x0, pf.width, pf.layer_h, pr.filament_d);
         if x1 <= x0 || rounded(e, 5)? <= 0.0 {
             return Err(fail("捨て打ち線の長さまたは押出量がゼロです。"));
@@ -103,14 +110,17 @@ fn verify_header(job: &GcodeJob, header: &str) -> Result<(), String> {
         expect(
             &mut lines,
             &format!(
-                "G0 X{x0:.3} Y4.000 Z{:.3} F{:.0}",
+                "G0 X{x0:.3} Y{purge_y:.3} Z{:.3} F{:.0}",
                 pf.layer_h,
                 pf.speed_travel * 60.0
             ),
         )?;
         expect(
             &mut lines,
-            &format!("G1 X{x1:.3} Y4.000 E{e:.5} F{:.0}", pf.speed_first * 60.0),
+            &format!(
+                "G1 X{x1:.3} Y{purge_y:.3} E{e:.5} F{:.0}",
+                pf.speed_first * 60.0
+            ),
         )?;
         expect(&mut lines, "G92 E0")?;
     }
