@@ -1646,6 +1646,9 @@ mod tests {
             bottom: 2,
             spacing: 1.0,
             inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         // Every layer: outer boundary (2 walls) and cavity boundary (2 walls).
@@ -1696,6 +1699,9 @@ mod tests {
             bottom: 0,
             spacing: 1.0,
             inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         for layer in two_loop_layers {
