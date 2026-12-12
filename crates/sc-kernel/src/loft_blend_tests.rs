@@ -308,11 +308,8 @@ fn four_sections_join_at_c3() {
         let p = |k: usize| sections[k][s].p;
         let d1 = (p(i + 1) - p(i - 1)) * (1.0 / (2.0 * h));
         let d2 = (p(i + 1) - p(i) * 2.0 + p(i - 1)) * (1.0 / (h * h));
-        let d3 = if i == 1 {
-            (p(0) * -1.0 + p(1) * 3.0 - p(2) * 3.0 + p(3)) * (1.0 / (h * h * h))
-        } else {
-            (p(0) - p(1) * 3.0 + p(2) * 3.0 - p(3)) * (1.0 / (h * h * h))
-        };
+        // Both one-sided choices use the same four positions; order them along the run.
+        let d3 = (p(3) - p(2) * 3.0 + p(1) * 3.0 - p(0)) * (1.0 / (h * h * h));
         assert!((left1 - d1).len() < 1e-7 * (1.0 + d1.len()), "the tangent is the secant: {left1:?} vs {d1:?}");
         assert!((left2 - d2).len() < 1e-4 * (1.0 + d2.len()), "the curvature is the second difference: {left2:?} vs {d2:?}");
         assert!((left3 - d3).len() < 2e-2 * (1.0 + d3.len()), "the change of curvature is the third difference: {left3:?} vs {d3:?}");

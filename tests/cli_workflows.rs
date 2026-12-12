@@ -491,6 +491,39 @@ fn explicit_mesh_output_roundtrips_stl_and_excludes_intermediate_meshes() {
 }
 
 #[test]
+fn stl_suffix_rejects_a_valid_morph_destination_without_replacing_it() {
+    let temporary = TemporaryDirectory::new();
+    let source = temporary.path("入力の 作品.MORPH");
+    let wrong = temporary.path("別の 作品.morph");
+    let wrong_new = temporary.path("ここには作らない.OBJ");
+    save_graph(&source, mesh_graph(true));
+    save_graph(&wrong, mesh_graph(false));
+    let original_source = fs::read(&source).unwrap();
+    let original_wrong = fs::read(&wrong).unwrap();
+
+    successful("validate", &[&wrong]);
+    for dest in [&wrong, &wrong_new] {
+        assert_eq!(
+            failed("export-stl", &[&source, dest])["code"],
+            "invalid_destination"
+        );
+    }
+    assert_eq!(fs::read(&wrong).unwrap(), original_wrong);
+    assert!(!wrong_new.exists());
+    successful("validate", &[&wrong]);
+
+    let uppercase = temporary.path("書き出し.STL");
+    let extensionless = temporary.path("拡張子なし");
+    successful("export-stl", &[&source, &uppercase]);
+    successful("export-stl", &[&source, &extensionless]);
+    assert_eq!(
+        fs::read(uppercase).unwrap(),
+        fs::read(extensionless).unwrap()
+    );
+    assert_eq!(fs::read(source).unwrap(), original_source);
+}
+
+#[test]
 fn export_rejects_missing_mixed_and_disabled_outputs_before_writing() {
     let temporary = TemporaryDirectory::new();
     let project = temporary.path("selection.morph");
@@ -764,6 +797,86 @@ fn timeout_never_replaces_outputs_of_evaluating_commands() {
     assert_eq!(response["error"]["code"], "usage");
 }
 
+fn utf16_le_request(document: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(
+        std::str::from_utf8(document)
+            .unwrap()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    bytes
+}
+
+#[test]
+fn bom_build_accepts_utf8_and_never_rewrites_rejected_outputs() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の 設計リクエスト.json");
+    let output = dir.path("出力.morph");
+    let document = include_bytes!("../examples/interop/ai-add.json");
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let built = successful("build", &[&request, &output]);
+    assert!(!built["evaluation"]["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+    let original = fs::read(&output).unwrap();
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("build", &[&request, &output])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&output).unwrap(), original);
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    for rejected in [
+        utf16_le_request(document),
+        [prefix.as_slice(), prefix.as_slice(), document.as_slice()].concat(),
+    ] {
+        fs::write(&request, &rejected).unwrap();
+        assert_eq!(
+            failed("build", &[&request, &output])["code"],
+            "invalid_request"
+        );
+        assert_eq!(fs::read(&output).unwrap(), original);
+        assert_eq!(fs::read(&request).unwrap(), rejected);
+    }
+}
+
+#[test]
+fn bom_vector_cpu_accepts_utf8_but_preserves_the_original_size_limit() {
+    let dir = TemporaryDirectory::new();
+    let request = dir.path("日本語の ベクトル入力.json");
+    let cpu = Path::new("cpu");
+    let document = br#"{"lhs":[[1,2,3]],"rhs":[[4,5,6]]}"#;
+    let prefix = b"\xef\xbb\xbf";
+    let mut bytes = [prefix.as_slice(), document.as_slice()].concat();
+    bytes.resize(1024 * 1024, b' ');
+    fs::write(&request, &bytes).unwrap();
+    let computed = successful("vector-add", &[&request, cpu]);
+    assert_eq!(computed["values"], json!([[5.0, 7.0, 9.0]]));
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    bytes.push(b' ');
+    fs::write(&request, &bytes).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "request_size"
+    );
+    assert_eq!(fs::read(&request).unwrap(), bytes);
+
+    let utf16 = utf16_le_request(document);
+    fs::write(&request, &utf16).unwrap();
+    assert_eq!(
+        failed("vector-add", &[&request, cpu])["code"],
+        "invalid_request"
+    );
+    assert_eq!(fs::read(&request).unwrap(), utf16);
+}
+
 #[test]
 fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     let dir = TemporaryDirectory::new();
@@ -792,4 +905,155 @@ fn console_vector_add_accepts_batch_and_rejects_invalid_input() {
     assert_eq!(empty["requested_mode"], "gpu");
     assert_eq!(empty["backend"], "cpu");
     assert!(empty["adapter"].is_null());
+}
+
+#[test]
+fn torsion_refuses_only_the_projected_nondifferentiable_knots_in_a_real_saved_graph() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/normalized-knot-torsion.morph");
+    let before = fs::read(&source).unwrap();
+    let validation = successful("validate", &[&source]);
+    assert_eq!(validation["project"]["node_count"], 42);
+    let error = failed("evaluate", &[&source]);
+    assert_eq!(error["code"], "evaluation_failed");
+    let failures = error["diagnostics"]["root_failures"].as_array().unwrap();
+    let mut actual = failures
+        .iter()
+        .map(|failure| {
+            assert_eq!(failure["node"]["kind"], "curve_torsion");
+            assert!(
+                failure["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("3階までの導関数の連続性を確認できない")
+            );
+            failure["node"]["id"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    // Each neighboring control must remain finite in its own span.
+    assert_eq!(actual, [37, 41]);
+    assert_eq!(fs::read(source).unwrap(), before);
+}
+
+// Exercise the same public Path boundaries from a real CLI process and a
+// material import, not an independent imitation of the production path code.
+#[test]
+fn unicode_space_and_long_paths_preserve_project_asset_and_output() {
+    let temp = TemporaryDirectory::new();
+    let ordinary = temp.path("設計 🧩　（Ａ） data");
+    fs::create_dir(&ordinary).unwrap();
+    let mut long = ordinary.clone();
+    for _ in 0..5 {
+        long.push(format!("素材 🧩 {}", "x".repeat(65)));
+    }
+    fs::create_dir_all(&long).unwrap();
+    #[cfg(windows)]
+    assert!(long.to_str().unwrap().encode_utf16().count() > 260);
+
+    for directory in [ordinary, long] {
+        let project_path = directory.join("作品 🧩　（Ａ） data.morph");
+        let asset_path = directory.join("素材 🧩　（Ａ） data.OBJ");
+        let output_path = directory.join("出力 🧩　（Ａ） data.STL");
+        let mut project = Project::new("path fixture", mesh_graph(true));
+        persistence::save(&project_path, &project).unwrap();
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+        let original = fs::read(&project_path).unwrap();
+        project.name = "更新 🧩".into();
+        persistence::save_with_backup(&project_path, &project).unwrap();
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+        let backup = directory
+            .join(".nodes-backups")
+            .join(project_path.file_name().unwrap())
+            .join("previous.morph");
+        assert_eq!(fs::read(backup).unwrap(), original);
+        assert_eq!(
+            successful("validate", &[&project_path])["project"]["name"],
+            project.name
+        );
+
+        fs::write(&asset_path, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let asset = nodes::import::read_file(asset_path.to_str().unwrap(), &|| false).unwrap();
+        assert_eq!(asset.vertices.len(), 3);
+        assert_eq!(asset.triangles.len(), 1);
+        let report = successful("export-stl", &[&project_path, &output_path]);
+        assert_eq!(report["triangles"], 12);
+        let mesh = nodes::import::read_file(output_path.to_str().unwrap(), &|| false).unwrap();
+        assert_eq!(mesh.triangles.len(), 12);
+        assert_eq!(fs::read(&output_path).unwrap().len(), 84 + 50 * 12);
+        assert_eq!(persistence::load(&project_path).unwrap(), project);
+    }
+}
+
+// A directory's Windows READONLY attribute is not a write-denying ACL.
+// Deny only create-file/create-directory rights on a freshly owned child,
+// without inheritance or recursion, then restore even if an assertion fails.
+#[cfg(windows)]
+struct WindowsDirectoryWriteDeny<'a>(&'a Path);
+
+#[cfg(windows)]
+impl Drop for WindowsDirectoryWriteDeny<'_> {
+    fn drop(&mut self) {
+        match Command::new("icacls.exe")
+            .arg(self.0)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output()
+        {
+            Ok(output) if output.status.success() => {}
+            result => eprintln!("Could not restore fixture directory ACL: {result:?}"),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_acl_denied_directory_allows_reads_but_refuses_save_and_export() {
+    let temp = TemporaryDirectory::new();
+    let folder = temp.path("読み取り専用 🧩 data");
+    fs::create_dir(&folder).unwrap();
+    let project_path = folder.join("作品.morph");
+    let asset_path = folder.join("素材.obj");
+    let existing_output = folder.join("出力.stl");
+    let new_output = folder.join("新規.stl");
+    let mut project = Project::new("original", mesh_graph(true));
+    persistence::save(&project_path, &project).unwrap();
+    fs::write(&asset_path, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    successful("export-stl", &[&project_path, &existing_output]);
+    let original = fs::read(&project_path).unwrap();
+    let original_output = fs::read(&existing_output).unwrap();
+
+    let deny = WindowsDirectoryWriteDeny(&folder);
+    let output = Command::new("icacls.exe")
+        .arg(&folder)
+        .args(["/deny", "*S-1-1-0:(WD,AD)"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "icacls deny failed: {output:?}");
+    let probe = folder.join("permission-probe");
+    let error = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(persistence::load(&project_path).unwrap(), project);
+    successful("validate", &[&project_path]);
+    let mesh = nodes::import::read_file(asset_path.to_str().unwrap(), &|| false).unwrap();
+    assert_eq!(mesh.triangles.len(), 1);
+
+    project.name = "must not overwrite".into();
+    assert!(persistence::save_with_backup(&project_path, &project).is_err());
+    assert!(persistence::save(&folder.join("新規.morph"), &project).is_err());
+    failed("export-stl", &[&project_path, &existing_output]);
+    failed("export-stl", &[&project_path, &new_output]);
+    assert_eq!(fs::read(&project_path).unwrap(), original);
+    assert_eq!(fs::read(&existing_output).unwrap(), original_output);
+    assert!(!new_output.exists());
+    assert!(!folder.join("新規.morph").exists());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+
+    drop(deny);
+    // Prove restoration rather than silently leaving an inaccessible fixture.
+    fs::write(&probe, b"restored").unwrap();
+    fs::remove_file(probe).unwrap();
 }
