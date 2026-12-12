@@ -45,6 +45,9 @@ const ITEM_KINDS: &[K] = &[
     K::CurveDashPattern,
     K::CurveContour,
     K::CurvePlaneIntersect,
+    K::CurvePlaneFramePoints,
+    K::CurvePlaneFrameParams,
+    K::CurvePlaneFrameUv,
     K::CurveSplitByPlane,
     K::CurveTrimEnds,
     K::CurveExtend,
@@ -240,10 +243,50 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurvePlaneIntersect => node_spec!(
             "曲線と平面の交点",
             "曲線",
+            "軸に垂直な平面（X・Y・Z = 位置）と曲線が交わる点を曲線順に返します。点列上の端点・接触点を含め、重複区間はエラーです。滑らかな曲線は点列近似なので全接触点の保証はありません。",
             "軸に垂直な平面（X・Y・Z = 位置）との交点・接点を、点列に沿った順で返します。平面と重なる区間は出入りの端だけ返し、全体が重なる場合は点を返しません。",
             "curve plane intersection crossing 交点 平面",
             Point,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
+        ),
+        K::CurvePlaneFramePoints => node_spec!(
+            "曲線と任意平面の交点候補",
+            "曲線",
+            "原点と X・Y 方向から平面を作り、曲線の点列上の交点候補を曲線順に返します。滑らかな曲線では近似で、重複区間はエラーです。",
+            "curve plane pcx intersection point arbitrary plane 平面 交点 任意",
+            Point,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
+        ),
+        K::CurvePlaneFrameParams => node_spec!(
+            "曲線と任意平面のパラメータ",
+            "曲線",
+            "任意平面の交点候補に対応する曲線の正規化パラメータ (0〜1)。近接点の復元誤差が許容差を超える場合はエラーです。",
+            "curve plane pcx intersection parameter t 平面 交差 パラメータ",
+            Number,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
+        ),
+        K::CurvePlaneFrameUv => node_spec!(
+            "曲線と任意平面の UV",
+            "曲線",
+            "任意平面上の交点候補を、指定した原点と直交化した X・Y 軸に沿う座標 (u, v, 0) として返します。単位はモデル単位です。",
+            "curve plane pcx intersection uv coordinates 平面 交差 座標",
+            Point,
+            [
+                CURVE,
+                g("origin", "平面の原点", DataType::Point),
+                g("x_axis", "平面の X 方向", DataType::Point),
+                g("y_axis", "平面の Y 方向", DataType::Point)
+            ]
         ),
         K::CurveSplitByPlane => node_spec!(
             "曲線を平面で分割",
@@ -967,6 +1010,96 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// The point-only intersection component, unlike the splitting/contour
+/// helper, must include on-plane vertices from either side exactly once.
+/// A nonzero coplanar segment cannot be represented as isolated point events.
+fn plane_point_events(
+    path: &[P],
+    signed_distance: impl Fn(P) -> f64,
+    tolerance: f64,
+    closed: bool,
+    stop: &dyn Fn() -> bool,
+) -> R<Vec<P>> {
+    let distance = |p| -> R<f64> {
+        let d = signed_distance(p);
+        if !d.is_finite() {
+            return Err("平面までの距離が無効です。".into());
+        }
+        Ok(if d.abs() <= tolerance { 0. } else { d })
+    };
+    let mut out = Vec::new();
+    for (k, &p) in path.iter().enumerate() {
+        cancelled(stop)?;
+        let fa = distance(p)?;
+        if fa == 0. && !(closed && k + 1 == path.len() && path.first() == Some(&p)) {
+            out.push(p);
+        }
+        if let Some(&q) = path.get(k + 1) {
+            let fb = distance(q)?;
+            if fa == 0. && fb == 0. {
+                return Err(
+                    "曲線と平面の重複区間は未対応です。交点だけでは表現できません。".into(),
+                );
+            }
+            if (fa < 0. && fb > 0.) || (fa > 0. && fb < 0.) {
+                out.push(lerp(p, q, fa / (fa - fb)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Use the existing curve sampling and parameter evaluator; do not imply
+/// certified root isolation for smooth curves or a native Plane value.
+fn framed_plane_intersection(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>> {
+    let c = curve_at(a, 0)?;
+    let origin = point_at_arg(a, 1)?;
+    let x0 = point_at_arg(a, 2)?;
+    let y0 = point_at_arg(a, 3)?;
+    if !finite_point(origin) || !finite_point(x0) || !finite_point(y0) {
+        return Err("平面の原点または軸が無効です。".into());
+    }
+    let x = unit(x0).ok_or("平面の X 方向が無効です。")?;
+    let y = unit(y0).ok_or("平面の Y 方向が無効です。")?;
+    let normal = unit(cross(x, y)).ok_or("平面の軸が平行です。")?;
+    let y = cross(normal, x);
+    let path = dense_path(c, stop)?;
+    let tolerance = crate::kernel_bridge::tol::ABS;
+    let hits = plane_point_events(
+        &path,
+        |p| dot(sub(p, origin), normal),
+        tolerance,
+        c.closed,
+        stop,
+    )?;
+    match kind {
+        K::CurvePlaneFramePoints => hits.into_iter().map(point_value).collect(),
+        K::CurvePlaneFrameUv => hits
+            .into_iter()
+            .map(|p| {
+                let r = sub(p, origin);
+                point_value([dot(r, x), dot(r, y), 0.])
+            })
+            .collect(),
+        K::CurvePlaneFrameParams => {
+            let g = crate::curve_nodes::geometry(c)?;
+            hits.into_iter()
+                .map(|p| {
+                    cancelled(stop)?;
+                    let t = g.closest_parameter(p, stop)?;
+                    let q = g.point(t)?;
+                    if !(0. ..=1.).contains(&t)
+                        || dist(p, q) > tolerance * 10.
+                        || dot(sub(q, origin), normal).abs() > tolerance * 10.
+                    {
+                        return Err("交点候補の曲線パラメータを許容差内で復元できません。".into());
+                    }
+                    Ok(Value::Number(t))
+                })
+                .collect()
+        }
+        _ => Err("不明な曲線・平面交差出力です。".into()),
+    }
 /// Discrete contacts along a sampled path. Crossing a segment interior or visiting
 /// an on-plane vertex are distinct cases; the latter must not depend on which
 /// half-space the neighboring segments occupy.
@@ -1806,10 +1939,15 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             let axis = axis_of(a, 1)?;
             let c = curve_at(a, 0)?;
             let path = dense_path(c, stop)?;
+            let position = num(a, 2)?;
+            plane_point_events(&path, |p| p[axis] - position, 0., c.closed, stop)?
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
                 .map(point_value)
                 .collect()
+        }
+        K::CurvePlaneFramePoints | K::CurvePlaneFrameParams | K::CurvePlaneFrameUv => {
+            framed_plane_intersection(kind, a, stop)
         }
         K::CurveSplitByPlane => {
             let axis = axis_of(a, 1)?;

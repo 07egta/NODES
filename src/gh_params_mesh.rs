@@ -71,6 +71,9 @@ const KINDS: &[K] = &[
     K::MeshFaceRange,
     K::MeshDecimate,
     K::MeshRayHits,
+    K::MeshRayFirst,
+    K::MeshRayHit,
+    K::BrepPlaneSectionApprox,
     K::MeshInclusion,
     K::MeshPlaneSection,
     K::MeshEvalPoint,
@@ -508,6 +511,42 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
                 g("mesh", "メッシュ", DataType::Mesh),
                 g("origin", "始点", DataType::Point),
                 g("direction", "方向 (XYZ)", DataType::Point)
+            ]
+        ),
+        K::MeshRayFirst => node_spec!(
+            "メッシュと光線の最初の交点",
+            "立体",
+            "半直線の始点から最も近い交点を1つ返します。交差なしは空です。三角面と同一平面内の光線は未分類です。全交点は従来のノードを使ってください。",
+            "mesh ray meshray first intersection raycast 光線 最初 交点",
+            DataType::Point,
+            [
+                g("mesh", "メッシュ", DataType::Mesh),
+                g("origin", "始点", DataType::Point),
+                g("direction", "方向 (XYZ)", DataType::Point)
+            ]
+        ),
+        K::MeshRayHit => node_spec!(
+            "メッシュと光線の交差判定",
+            "立体",
+            "半直線の三角面交点があれば 1、なければ 0。無効な入力はエラーです。同一平面内の光線の重複は未分類です。",
+            "mesh ray meshray hit boolean raycast 光線 交差 判定",
+            DataType::Number,
+            [
+                g("mesh", "メッシュ", DataType::Mesh),
+                g("origin", "始点", DataType::Point),
+                g("direction", "方向 (XYZ)", DataType::Point)
+            ]
+        ),
+        K::BrepPlaneSectionApprox => node_spec!(
+            "B-rep と平面の近似断面",
+            "立体",
+            "B-rep の表示メッシュを任意平面（原点と法線）で切った近似断面の折れ線です。厳密曲線、接触点、面の重複は未対応で、表示頂点と平面が許容差内で接触する場合はエラーを返します。",
+            "brep plane section sec approximate B-rep 平面 断面 交線 近似",
+            DataType::Curve,
+            [
+                g("brep", "B-rep", DataType::Brep),
+                g("origin", "平面の原点", DataType::Point),
+                g("normal", "平面の法線 (XYZ)", DataType::Point)
             ]
         ),
         K::MeshInclusion => node_spec!(
@@ -1911,18 +1950,63 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Va
             let mesh = mesh_ref(a)?;
             as_mesh(decimate(mesh, num(a, 1)?, stop)?, stop)
         }
-        K::MeshRayHits => {
+        K::MeshRayHits | K::MeshRayFirst | K::MeshRayHit => {
             let mesh = mesh_ref(a)?;
             let origin = pt(a, 1)?;
             let direction = unit(pt(a, 2)?).ok_or("方向が 0 です。向きを指定してください。")?;
+            if !finite_coords(origin) {
+                return Err("光線の始点が無効です。".into());
+            }
+            for (index, p) in mesh.vertices.iter().enumerate() {
+                if index.is_multiple_of(4096) {
+                    cancelled(stop)?;
+                }
+                if !finite_coords(*p) {
+                    return Err("メッシュに無効な頂点座標があります。".into());
+                }
+            }
             // Ray thresholds and shared-edge deduplication must use distances
             // in model units, independent of the supplied direction length.
             let hits = ray_hits(mesh, origin, direction, true, stop)?;
-            points_out(
-                hits.into_iter()
-                    .map(|t| add3(origin, scaled(direction, t)))
-                    .collect(),
-            )
+            match kind {
+                K::MeshRayFirst => points_out(
+                    hits.into_iter()
+                        .take(1)
+                        .map(|t| add3(origin, scaled(direction, t)))
+                        .collect(),
+                ),
+                K::MeshRayHit => number(if hits.is_empty() { 0. } else { 1. }),
+                _ => points_out(
+                    hits.into_iter()
+                        .map(|t| add3(origin, scaled(direction, t)))
+                        .collect(),
+                ),
+            }
+        }
+        K::BrepPlaneSectionApprox => {
+            let Some(Value::Brep(brep)) = a.first().copied() else {
+                return Err("B-rep を接続してください。".into());
+            };
+            let origin = pt(a, 1)?;
+            let normal = unit(pt(a, 2)?).ok_or("平面の法線が 0 です。")?;
+            let mesh = brep.preview();
+            checked_mesh(mesh, MAX_FACES)?;
+            // The mesh section adapter returns curves only and cannot distinguish
+            // a tangent point from a coplanar edge/face. Refuse those ambiguous
+            // configurations rather than silently report an empty section.
+            for (index, p) in mesh.vertices.iter().enumerate() {
+                if index.is_multiple_of(1024) {
+                    cancelled(stop)?;
+                }
+                let d = dot(sub(*p, origin), normal);
+                if !d.is_finite() {
+                    return Err("平面までの距離が無効です。".into());
+                }
+                if d.abs() <= crate::kernel_bridge::tol::ABS {
+                    return Err("断面平面と表示頂点が許容差内で接触しています。接触点・重複を含む厳密断面は未対応です。".into());
+                }
+            }
+            plane_section(mesh, origin, normal, stop)
         }
         K::MeshInclusion => {
             let mesh = mesh_ref(a)?;
