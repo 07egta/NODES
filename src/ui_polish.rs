@@ -777,34 +777,241 @@ impl PaletteCommand {
     }
 }
 
+/// Dense read-only index for the small, fixed command registries. Only the
+/// text is cached: availability and execution are still owned by the caller.
+pub(crate) struct CommandSearchIndex {
+    fields: Vec<CommandSearchFields>,
+}
+
+struct CommandSearchFields {
+    label: String,
+    keywords: String,
+}
+
+impl CommandSearchIndex {
+    pub(crate) fn new(fields: impl IntoIterator<Item = (&'static str, &'static str)>) -> Self {
+        Self {
+            fields: fields
+                .into_iter()
+                .map(|(label, keywords)| CommandSearchFields {
+                    label: normalize(label),
+                    keywords: normalize(keywords),
+                })
+                .collect(),
+        }
+    }
+
+    fn rank(
+        &self,
+        query: &str,
+        score: fn(&CommandSearchFields, &str) -> Option<i32>,
+    ) -> Vec<usize> {
+        let mut hits: Vec<_> = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(index, fields)| score(fields, query).map(|s| (s, index)))
+            .collect();
+        // The registry index is a unique tie-breaker; stable sorting is unnecessary.
+        hits.sort_unstable_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
+        hits.into_iter().map(|(_, index)| index).collect()
+    }
+
+    pub(crate) fn rank_desktop(&self, query: &str) -> Vec<usize> {
+        self.rank(query, CommandSearchFields::score_desktop)
+    }
+
+    fn rank_prefixed(&self, query: &str) -> Vec<usize> {
+        self.rank(query, CommandSearchFields::score_prefixed)
+    }
+}
+
+impl CommandSearchFields {
+    fn contains_token(&self, token: &str) -> bool {
+        self.label.contains(token) || self.keywords.contains(token)
+    }
+
+    fn score_desktop(&self, query: &str) -> Option<i32> {
+        if query.is_empty() {
+            Some(0)
+        } else if self.label == query {
+            Some(500)
+        } else if self.label.starts_with(query) {
+            Some(400)
+        } else if self.label.contains(query) {
+            Some(300)
+        } else if self.keywords.split_whitespace().any(|word| word == query) {
+            Some(250)
+        } else if self.keywords.contains(query) {
+            Some(150)
+        } else if query.split_whitespace().take(2).count() > 1
+            && query
+                .split_whitespace()
+                .all(|token| self.contains_token(token))
+        {
+            Some(100)
+        } else {
+            None
+        }
+    }
+
+    fn score_prefixed(&self, query: &str) -> Option<i32> {
+        if query.is_empty() {
+            Some(0)
+        } else if self.label == query {
+            Some(300)
+        } else if self.keywords.split_whitespace().any(|word| word == query) {
+            Some(200)
+        } else if query
+            .split_whitespace()
+            .all(|word| self.contains_token(word))
+        {
+            Some(100)
+        } else {
+            None
+        }
+    }
+}
+
 /// None means ordinary node search. No fuzzy matching for application actions:
 /// a typo must not silently select a different operation.
 pub fn rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+    static INDEX: OnceLock<CommandSearchIndex> = OnceLock::new();
     let normalized = normalize(query);
     let query = normalized.trim_start().strip_prefix('>')?.trim();
-    let mut scored = Vec::new();
-    for command in PaletteCommand::ALL {
-        let label = normalize(command.label());
-        let keywords = normalize(command.keywords());
-        let score = if query.is_empty() {
-            0
-        } else if label == query {
-            300
-        } else if keywords.split_whitespace().any(|word| word == query) {
-            200
-        } else if query
-            .split_whitespace()
-            .all(|word| label.contains(word) || keywords.contains(word))
-        {
-            100
-        } else {
-            continue;
-        };
-        scored.push((score, command));
+    if query.is_empty() {
+        return Some(PaletteCommand::ALL.to_vec());
     }
-    // Stable sort preserves the declared order on ties.
-    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    Some(scored.into_iter().map(|(_, command)| command).collect())
+    let index = INDEX.get_or_init(|| {
+        CommandSearchIndex::new(
+            PaletteCommand::ALL
+                .into_iter()
+                .map(|command| (command.label(), command.keywords())),
+        )
+    });
+    Some(
+        index
+            .rank_prefixed(query)
+            .into_iter()
+            .map(|row| PaletteCommand::ALL[row])
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn command_search_timing_summary(name: &str, samples: &mut [u128]) {
+    samples.sort_unstable();
+    let len = samples.len();
+    println!(
+        "{name}: samples={len}, p50={}ns, p95={}ns, max={}ns",
+        samples[(len - 1) / 2],
+        samples[(len * 95).div_ceil(100) - 1],
+        samples[len - 1],
+    );
+}
+
+#[cfg(test)]
+mod prefixed_command_search_tests {
+    use super::*;
+
+    /// None means ordinary node search. No fuzzy matching for application actions:
+    /// a typo must not silently select a different operation.
+    fn legacy_rank_commands(query: &str) -> Option<Vec<PaletteCommand>> {
+        let normalized = normalize(query);
+        let query = normalized.trim_start().strip_prefix('>')?.trim();
+        let mut scored = Vec::new();
+        for command in PaletteCommand::ALL {
+            let label = normalize(command.label());
+            let keywords = normalize(command.keywords());
+            let score = if query.is_empty() {
+                0
+            } else if label == query {
+                300
+            } else if keywords.split_whitespace().any(|word| word == query) {
+                200
+            } else if query
+                .split_whitespace()
+                .all(|word| label.contains(word) || keywords.contains(word))
+            {
+                100
+            } else {
+                continue;
+            };
+            scored.push((score, command));
+        }
+        // Stable sort preserves the declared order on ties.
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        Some(scored.into_iter().map(|(_, command)| command).collect())
+    }
+
+    #[test]
+    fn prefixed_index_preserves_legacy_order() {
+        let mut queries = vec![
+            "".to_owned(),
+            "save".to_owned(),
+            " > ".to_owned(),
+            "　＞　ＳＡＶＥ　".to_owned(),
+            "> ほぞん".to_owned(),
+            "> help 辞典".to_owned(),
+            "> savve".to_owned(),
+            "> 書き出し stl".to_owned(),
+            "> zzzzz".to_owned(),
+        ];
+        for command in PaletteCommand::ALL {
+            for field in [command.label(), command.keywords()] {
+                let normalized = normalize(field);
+                for token in normalized.split_whitespace() {
+                    queries.push(format!(">{token}"));
+                    for (offset, _) in token.char_indices().skip(1) {
+                        queries.push(format!(">{}", &token[..offset]));
+                        queries.push(format!(">{}", &token[offset..]));
+                    }
+                }
+            }
+        }
+        for query in queries {
+            assert_eq!(
+                rank_commands(&query),
+                legacy_rank_commands(&query),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "informational timing; run with --release --ignored --nocapture"]
+    fn prefixed_command_search_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let queries = [
+            ">s",
+            ">sa",
+            ">save",
+            ">保存",
+            "＞ＳＴＬ",
+            "> help 辞典",
+            ">書き出し",
+            ">zzz",
+        ];
+        let init = Instant::now();
+        let _ = black_box(rank_commands(">save"));
+        println!("prefixed first lookup: {}ns", init.elapsed().as_nanos());
+        let mut old = Vec::new();
+        let mut indexed = Vec::new();
+        for _ in 0..200 {
+            for query in queries {
+                let start = Instant::now();
+                let expected = black_box(legacy_rank_commands(black_box(query)));
+                old.push(start.elapsed().as_nanos());
+                let start = Instant::now();
+                let actual = black_box(rank_commands(black_box(query)));
+                indexed.push(start.elapsed().as_nanos());
+                assert_eq!(actual, expected);
+            }
+        }
+        command_search_timing_summary("prefixed full scan", &mut old);
+        command_search_timing_summary("prefixed index", &mut indexed);
+    }
 }
 
 /// Frequency-first browsing, with search relevance preserved as a filter.
@@ -1051,6 +1258,19 @@ pub fn save_hover_labels(on: bool) -> Result<(), String> {
         "hover_labels=on"
     } else {
         "hover_labels=off"
+    })
+}
+
+/// Missing and unrecognized values retain the historical animation behavior.
+pub fn load_reduce_motion(settings: &SettingsSnapshot) -> bool {
+    matches!(settings.get("reduce_motion").as_deref(), Some("on"))
+}
+
+pub fn save_reduce_motion(enabled: bool) -> Result<(), String> {
+    save_setting_line(if enabled {
+        "reduce_motion=on"
+    } else {
+        "reduce_motion=off"
     })
 }
 
@@ -1329,6 +1549,21 @@ mod tests {
         assert_eq!(find_in_graph(&graph, "境界"), vec![reroute]);
         assert_eq!(find_in_graph(&graph, "中継"), vec![reroute]);
         assert!(find_in_graph(&graph, "存在しない語ゼロ").is_empty());
+    }
+
+    #[test]
+    fn reduce_motion_defaults_off_for_legacy_or_invalid_settings() {
+        for text in [
+            "",
+            "theme=dark",
+            "reduce_motion=off",
+            "reduce_motion=unknown",
+        ] {
+            assert!(!load_reduce_motion(&SettingsSnapshot::from_text(text)));
+        }
+        assert!(load_reduce_motion(&SettingsSnapshot::from_text(
+            "theme=dark\nreduce_motion=on\n"
+        )));
     }
 
     #[test]
