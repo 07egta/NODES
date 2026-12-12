@@ -369,6 +369,8 @@ pub struct NodesApp {
     find_ime: bool,
     template_open: bool,
     help_open: bool,
+    /// Offline, self-contained Japanese operation manual.
+    manual_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
     /// The Gコード書き出し node whose file the picker is choosing.
@@ -563,6 +565,7 @@ impl NodesApp {
             palette_position: [0., 0.],
             template_open: false,
             help_open: false,
+            manual_open: false,
             gcode: GcodeDialog::default(),
             gcode_node: None,
             cage_edit: Default::default(),
@@ -2399,6 +2402,10 @@ impl NodesApp {
                             }
                             if ui.button("5ステップで覚える").clicked() {
                                 self.tutorial.start();
+                                ui.close();
+                            }
+                            if ui.button("操作マニュアル（オフライン）").clicked() {
+                                self.manual_open = true;
                                 ui.close();
                             }
                             if ui.button("ノード辞典  F1").clicked() {
@@ -4937,6 +4944,7 @@ impl eframe::App for NodesApp {
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
         self.help_dialog(ctx);
+        crate::operation_manual::show(ctx, &mut self.manual_open);
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
