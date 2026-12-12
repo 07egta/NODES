@@ -180,9 +180,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             [g("curve", "曲線", DataType::Curve)]
         ),
         CurveExplode => node_spec!(
-            "曲線を線分に分解",
+            "曲線を構成区間に分解",
             "曲線",
-            "折れ線を 1 本ずつの線分に分けます。閉じた曲線は最後の辺も出します。なめらかな曲線は表示用の点列で分けます。",
+            "折れ線を実際の区間に分け、閉じた曲線は最後の辺も出します。高次の精密曲線はそのまま返します。線分近似には先に折れ線変換を使ってください。",
             "explode segments polyline break 分解 線分 折れ線",
             DataType::Curve,
             [g("curve", "曲線", DataType::Curve)]
@@ -492,22 +492,49 @@ pub fn run_item(
         }
         CurveExplode => {
             let c = curve_of(a)?;
-            let points = &c.points;
             let mut out = Vec::new();
-            let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
-                if length(sub(q, p)) > EPS {
-                    out.extend(as_curve(vec![p, q], false)?);
+            if let Some(gm) = &c.geometry {
+                if !gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    // There is no composite smooth-curve representation here.
+                    // Returning one exact curve is preferable to inventing chords.
+                    return Ok(vec![Value::Curve(Arc::clone(c))]);
                 }
-                Ok(())
-            };
-            for pair in points.windows(2) {
-                cancelled(stop)?;
-                push(pair[0], pair[1])?;
+                for w in gm.breaks().windows(2) {
+                    cancelled(stop)?;
+                    let piece = gm.subcurve(w[0], w[1])?;
+                    let p = piece.point(0.)?;
+                    let q = piece.point(1.)?;
+                    if p != q {
+                        out.push(Value::Curve(Arc::new(Curve {
+                            points: vec![p, q],
+                            closed: false,
+                            geometry: Some(piece),
+                        })));
+                    }
+                }
+            } else {
+                let points = &c.points;
+                if points.len() < 2 || points.iter().any(|&p| !crate::engine::finite_point(p)) {
+                    return Err("分解する曲線の点が不足しているか、座標が無効です。".into());
+                }
+                let mut push = |p: [f64; 3], q: [f64; 3]| -> Result<(), String> {
+                    if p != q {
+                        out.extend(as_curve(vec![p, q], false)?);
+                    }
+                    Ok(())
+                };
+                for pair in points.windows(2) {
+                    cancelled(stop)?;
+                    push(pair[0], pair[1])?;
+                }
+                if c.closed
+                    && let (Some(last), Some(first)) = (points.last(), points.first())
+                {
+                    push(*last, *first)?;
+                }
             }
-            if c.closed
-                && let (Some(last), Some(first)) = (points.last(), points.first())
-            {
-                push(*last, *first)?;
+            if out.is_empty() {
+                return Err("分解できる長さのある区間がありません。".into());
             }
             Ok(out)
         }

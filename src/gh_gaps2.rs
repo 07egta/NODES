@@ -582,18 +582,31 @@ fn join_curves(
     tolerance: f64,
     stop: &dyn Fn() -> bool,
 ) -> Result<Vec<Value>, String> {
+    if !tolerance.is_finite() || tolerance < 0. {
+        return Err("結合の許容距離は0以上の有限値にしてください。".into());
+    }
     if list.len() > MAX_JOIN {
         return Err("つなぐ曲線が多すぎます（512 本まで）。".into());
     }
     let mut out = Vec::new();
     let mut pieces = Vec::new();
-    for v in list {
+    for (index, v) in list.iter().enumerate() {
+        cancelled(stop)?;
         let Value::Curve(c) = v else {
-            return Err("曲線のリストを接続してください。".into());
+            return Err(format!("入力 {} に曲線を接続してください。", index + 1));
         };
+        if c.points.len() < if c.closed { 3 } else { 2 }
+            || c.points.iter().any(|&p| !finite_point(p))
+            || c.points.iter().all(|p| p == &c.points[0])
+        {
+            return Err(format!(
+                "入力 {} の曲線が退化しているか座標が無効です。",
+                index + 1
+            ));
+        }
         if c.closed {
             out.push(v.clone());
-        } else if c.points.len() >= 2 {
+        } else {
             pieces.push(c);
         }
     }

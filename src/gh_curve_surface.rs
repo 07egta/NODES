@@ -249,7 +249,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::CurveTrimEnds => node_spec!(
             "曲線の両端を切り詰め",
             "曲線",
-            "曲線の始点側と終点側から、指定した長さずつを切り落とします。閉じた曲線は開いた曲線になります。",
+            "弧長で両端を切り詰め、元の精密曲線の基底を保持します。長さ0の指定は元の曲線を返します。",
             "trim curve ends shorten 切り詰め 端 トリム",
             Curve,
             [
@@ -273,7 +273,7 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PolylineFillet => node_spec!(
             "折れ線の角を丸める",
             "曲線",
-            "折れ線の角（頂点）を円弧で丸めます。隣の辺が短いときは、辺の半分までに半径を自動で小さくします。",
+            "折れ線の実際の角を円弧の分割点で丸めます（折れ線近似）。隣の辺が短い場合は半径を自動で縮めます。",
             "fillet polyline round corners 丸め フィレット 角",
             Curve,
             [
@@ -1598,17 +1598,42 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             Ok(out)
         }
         K::CurveTrimEnds => {
+            let c = curve_at(a, 0)?;
             let (cut_start, cut_end) = (num(a, 1)?, num(a, 2)?);
-            let path = dense_path(curve_at(a, 0)?, stop)?;
-            let cum = cumulative(&path);
-            let total = cum.last().copied().unwrap_or(0.);
-            if cut_start + cut_end >= total - 1e-9 {
+            if cut_start < 0. || cut_end < 0. {
+                return Err("切り詰める長さは0以上にしてください。".into());
+            }
+            let gm = crate::curve_nodes::geometry(c)?;
+            if cut_start == 0. && cut_end == 0. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
+            // The display polyline is not an arc-length oracle. Retain the source
+            // basis and use the kernel's arc-length inverse on the active interval.
+            let table = gm.length_table(stop)?;
+            let total = table.total();
+            let end_length = total - cut_end;
+            if !total.is_finite() || cut_start >= end_length {
                 return Err("切り詰める長さが曲線の長さ以上です。小さくしてください。".into());
             }
-            Ok(vec![poly_value(
-                sub_path(&path, &cum, cut_start, total - cut_end),
-                false,
-            )?])
+            let start = table.parameter(&gm, cut_start, stop)?;
+            let end = table.parameter(&gm, end_length, stop)?;
+            if start >= end {
+                return Err("残る曲線のパラメータ区間を表現できません。".into());
+            }
+            let trimmed = gm.subcurve(start, end)?;
+            let original_domain = gm.domain();
+            let trimmed_domain = trimmed.domain();
+            if (cut_start > 0. && original_domain[0] == trimmed_domain[0])
+                || (cut_end > 0. && original_domain[1] == trimmed_domain[1])
+            {
+                return Err("切り詰める長さがパラメータ精度より小さすぎます。".into());
+            }
+            let segments = if gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                1
+            } else {
+                DENSE
+            };
+            Ok(vec![geometry_curve(trimmed, segments, stop)?])
         }
         K::CurveExtend => {
             let c = curve_at(a, 0)?;
@@ -1645,10 +1670,40 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::PolylineFillet => {
             let c = curve_at(a, 0)?;
             let radius = num(a, 1)?;
-            let steps = num(a, 2)? as usize;
-            let v = vertices(c)?;
+            let steps = num(a, 2)?;
+            if radius < 0. {
+                return Err("フィレット半径は0以上にしてください。".into());
+            }
+            if steps.fract() != 0. || !(1. ..=64.).contains(&steps) {
+                return Err("円弧の分割数は1〜64の整数にしてください。".into());
+            }
+            if radius == 0. {
+                return Ok(vec![Value::clone(a[0])]);
+            }
+            let v = if let Some(gm) = &c.geometry {
+                if !gm.as_nurbs().is_some_and(|n| n.degree() == 1) {
+                    return Err(
+                        "折れ線フィレットは次数1の曲線専用です。近似する場合は先に折れ線へ変換してください。"
+                            .into(),
+                    );
+                }
+                // A degree-one preview can contain many extra display samples.
+                // Only actual knot boundaries are geometric corner candidates.
+                gm.preview(1, stop)?
+            } else {
+                vertices(c)?
+            };
+            if v.len() < if c.closed { 3 } else { 2 } {
+                return Err("フィレットに必要な頂点が不足しています。".into());
+            }
+            if v.iter().any(|p| !finite_point(*p))
+                || v.windows(2).any(|w| w[0] == w[1])
+                || (c.closed && v.first() == v.last())
+            {
+                return Err("フィレットの頂点に不正な座標または長さ0の辺があります。".into());
+            }
             let out = map_corners(&v, c.closed, |p, q, r| {
-                fillet_corner(p, q, r, radius, steps)
+                fillet_corner(p, q, r, radius, steps as usize)
             });
             Ok(vec![poly_value(out, c.closed)?])
         }
