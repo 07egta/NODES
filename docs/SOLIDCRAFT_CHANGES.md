@@ -87,6 +87,20 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 - 2026-11-29 (KERNEL EVOLUTION Ω03): `crates/sc-kernel/src/boolean_checked.rs` の既存の閉シェル検査を公開し、NODES の `kernel_bridge` / `kernel_ops` から再利用。表示メッシュの閉鎖性とネイティブ B-rep の閉シェルを区別し、Boolean・シェル・厚み付けの立体候補を検査する。依存・ライセンス変更なし。今回の変更は未ビルドであり、幾何の完全な妥当性証明ではない。詳細: [KERNEL_EVOLUTION_OMEGA03.md](development/KERNEL_EVOLUTION_OMEGA03.md)。
 
+## 2026-12-02 SolidCraft Forms の取り込み 段階 1（SubD プリミティブ）
+
+上流は SolidCraft の Forms ワークベンチ（`docs/forms.md`、MIT OR Apache-2.0）。このリポジトリでは
+上流のコードを写さず、既存の `src/subd.rs` の `Cage::build` を使って 2 つのプリミティブを追加しました。
+
+| 追加 | 場所 | 内容 |
+|---|---|---|
+| 平面ケージ (SubD) `SubdPlaneCage` | `src/subd.rs` `plane_cage`、`src/nurbs_nodes.rs` | 四角形の格子の平面。幅・奥行・分割数 |
+| 球ケージ (Quadball, SubD) `SubdQuadballCage` | `src/subd.rs` `quadball_cage`、`src/nurbs_nodes.rs` | 立方体 6 面を n×n の四角形に分け、球面へ投影。頂点 6n²+2 |
+
+- 上流の Forms にある Pipe, Torus, Tube は未実装（段階 1b）。四角形メッシュ入力は `Mesh` が三角形のみのため、型の拡張を伴う別設計。
+- 検証（ローカル）: `cargo test --test nurbs_kernel -- quadball plane_cage` 2 件成功、`node_access_contracts` と `node_package_tests` 成功。`cargo clippy --all-targets -- -D warnings` は `src/point_cloud.rs:516` と `src/curve_geometry.rs:578` の既存の警告（本変更では触れていないファイル。新しい clippy の既定値による）で停止。
+- NodeKind は末尾（`SurfaceUvCondition` の後）に追加。既存の ID と保存形式は変えない。
+
 ## 2026-11-29 NVIDIA KERNEL EVOLUTION Ω10
 
 | 日付 | ファイル | 変更 | 理由 |
