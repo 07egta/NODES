@@ -194,6 +194,22 @@ fn halton(mut i: usize, b: usize) -> f64 {
     r
 }
 
+/// Keep the original strict mismatch limit, using all scheduled samples as
+/// the denominator even when a candidate can already be rejected.
+fn membership_agrees(sample_count: usize, disagreements: impl Iterator<Item = bool>) -> bool {
+    let samples = sample_count.max(1) as f64;
+    let mut bad = 0;
+    for disagrees in disagreements {
+        if disagrees {
+            bad += 1;
+            if bad as f64 / samples >= 0.004 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Expected membership depends only on the two operand meshes, not on the
 /// candidate. Build it lazily and reuse it for successive retries in this call.
 struct MismatchSamples<'a> {
@@ -207,15 +223,14 @@ impl<'a> MismatchSamples<'a> {
         Self { a, b, op, expected: std::cell::OnceCell::new() }
     }
 
-    /// Fraction of points where the candidate disagrees with the operation.
-    fn mismatch(&self, result: &solidcraft_geom::Mesh) -> Option<f64> {
+    /// Validate candidate membership, or skip it when the mesh cap is exceeded.
+    fn agrees(&self, result: &solidcraft_geom::Mesh) -> Option<bool> {
         if self.a.triangles.len() + self.b.triangles.len() + result.triangles.len() > 60_000 {
             return None;
         }
         let expected = self.expected.get_or_init(|| self.operand_membership());
         let index = result.inside_index();
-        let bad = expected.iter().filter(|&&(p, want)| index.contains(p) != want).count();
-        Some(bad as f64 / expected.len().max(1) as f64)
+        Some(membership_agrees(expected.len(), expected.iter().map(|&(p, want)| index.contains(p) != want)))
     }
 
     fn operand_membership(&self) -> Vec<(Vec3, bool)> {
@@ -852,10 +867,7 @@ fn with_hollow_tool(a: &Body, b: &Body, op: BoolOp) -> Option<Option<Body>> {
         Some(r) => r.tessellate_with(t, true).ok()?,
         None => solidcraft_geom::Mesh::default(),
     };
-    MismatchSamples::new(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, op)
-        .mismatch(&mr)
-        .is_some_and(|f| f < 0.004)
-        .then_some(r)
+    MismatchSamples::new(&a.tessellate_with(t, true).ok()?, &b.tessellate_with(t, true).ok()?, op).agrees(&mr).unwrap_or(false).then_some(r)
 }
 
 /// [`with_hollow_tool`]'s booleans, with `b` as its outer shell's solid, then its voids'.
@@ -1241,7 +1253,7 @@ where
         if unfused(r) || crate::coplanar::has_skin(r, &mr) {
             return (false, v);
         }
-        let consistent = membership.as_ref().is_none_or(|samples| samples.mismatch(&mr).is_none_or(|f| f < 0.004));
+        let consistent = membership.as_ref().is_none_or(|samples| samples.agrees(&mr).unwrap_or(true));
         (consistent, v)
     };
     if refine {
@@ -2364,16 +2376,38 @@ mod shortcut_tests {
         for op in [BoolOp::Union, BoolOp::Cut, BoolOp::Intersect] {
             let check = MismatchSamples::new(&a, &b, op);
             assert!(check.expected.get().is_none());
-            assert_eq!(check.mismatch(&t), None);
+            assert_eq!(check.agrees(&t), None);
             assert!(check.expected.get().is_none());
             for candidate in [&empty, &a, &b] {
-                let expected = MismatchSamples::new(&a, &b, op).mismatch(candidate);
-                assert!(expected.is_some());
-                assert_eq!(check.mismatch(candidate), expected);
+                assert_eq!(check.agrees(candidate), Some(false));
                 assert_eq!(check.expected.get().unwrap().len(), 1200);
             }
-            assert_eq!(check.mismatch(&t), None);
+            assert_eq!(check.agrees(&t), None);
             assert_eq!(check.expected.get().unwrap().len(), 1200);
+        }
+
+        // Disjoint A - B is A. Reusing the same operand cache cannot make
+        // an empty second candidate agree with the first candidate's answer.
+        let away = box_mesh(Vec3::new(5., 1., 1.), Vec3::new(6., 3., 3.));
+        let cut = MismatchSamples::new(&a, &away, BoolOp::Cut);
+        assert_eq!(cut.agrees(&a), Some(true));
+        assert_eq!(cut.agrees(&empty), Some(false));
+        assert_eq!(cut.agrees(&a), Some(true));
+        assert_eq!(cut.expected.get().unwrap().len(), 300);
+    }
+
+    #[test]
+    fn membership_cutoff_stops_at_first_irreversible_rejection() {
+        for (total, first_rejection) in [(250, 1), (300, 2), (1200, 5)] {
+            let visited = std::cell::Cell::new(0);
+            let accepted = (0..total).map(|i| i < first_rejection - 1).inspect(|_| visited.set(visited.get() + 1));
+            assert!(membership_agrees(total, accepted));
+            assert_eq!(visited.get(), total);
+
+            visited.set(0);
+            let rejected = (0..total).map(|i| i < first_rejection).inspect(|_| visited.set(visited.get() + 1));
+            assert!(!membership_agrees(total, rejected));
+            assert_eq!(visited.get(), first_rejection);
         }
     }
 
