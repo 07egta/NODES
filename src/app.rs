@@ -8508,5 +8508,8 @@ mod checked_canvas_delete_tests {
 mod coordinates_product_ui_tests;
 
 #[cfg(test)]
+#[path = "first_launch_tests.rs"]
+mod first_launch_tests;
+#[cfg(test)]
 #[path = "wire_palette_ui_tests.rs"]
 mod wire_palette_ui_tests;
