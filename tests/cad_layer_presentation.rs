@@ -224,8 +224,7 @@ fn move_layer_preserves_ids_metadata_geometry_and_rejects_collisions() {
         line_type: Some(CadLineType::DashDot),
         ..Default::default()
     };
-    p.cad_set_layer_style("製品/外装", layer.clone())
-        .unwrap();
+    p.cad_set_layer_style("製品/外装", layer.clone()).unwrap();
     p.cad_set_layer_style("製品/外装/空", CadLayerStyle::default())
         .unwrap();
     let before = p.clone();

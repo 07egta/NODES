@@ -141,7 +141,10 @@ fn reassignment_and_reparenting_recheck_the_same_captured_id() {
     // Reparent an implicit ancestor beneath the locked layer, without
     // setting any object-local or child-local lock.
     p.cad_move_layer("自由", "固定/自由").unwrap();
-    assert_eq!(p.cad_scene.get(id).unwrap().metadata().layer, "固定/自由/部品");
+    assert_eq!(
+        p.cad_scene.get(id).unwrap().metadata().layer,
+        "固定/自由/部品"
+    );
     assert!(!p.cad_scene.get(id).unwrap().presentation().locked);
     assert!(!selectable(&p, captured));
     assert_blocked(&mut p, captured);
