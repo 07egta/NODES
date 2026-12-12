@@ -77,3 +77,54 @@ fn a_face_close_to_the_plane_but_off_it_is_not_moved() {
     let at = Plane::from_normal(Vec3::new(0.0, 0.0, 1.5), Vec3::Z).unwrap();
     assert!(crate::ops::off_plane(&plate, &at, true).is_some() && crate::ops::off_plane(&plate, &at, false).is_some());
 }
+
+/// [`plate`] with its groove's ceiling `off` from z = 1.5, split at z = 1.5: the face lies
+/// close to the plane but off it, so it bounds a real sliver of the part on its side, a skin
+/// over the groove below the plane or a slab of the groove above it (#2077). Each part ends in
+/// the plane and holds what the body has on its side.
+#[test]
+fn a_split_near_a_face_off_the_plane_is_exact() {
+    let (r, w) = (2.5f64, 4.0f64);
+    let h = w / 2.0;
+    let hole = std::f64::consts::PI * r * r;
+    let groove = w * 20.0 - (h * (r * r - h * h).sqrt() + r * r * (h / r).asin());
+    let plane = Plane::from_normal(Vec3::new(0.0, 0.0, 1.5), Vec3::Z).unwrap();
+    for off in [-3e-5, -1e-5, 1e-5] {
+        let p = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 20.0, 2.5)).unwrap();
+        let p = cut(&p, cylinder(Vec3::new(20.0, 10.0, -1.0), Vec3::Z, r, 5.0));
+        let b = cut(&p, box_solid(Vec3::new(20.0, 10.0 - h, -1.0), Vec3::new(41.0, 10.0 + h, 1.5 + off)));
+        let (parts, d) = crate::capture_boolean_diagnostics(|| split_by_plane(&b, &plane));
+        let parts = parts.unwrap();
+        assert_eq!(parts.len(), 2, "{off}");
+        // Above, then below.
+        let want = [800.0 - hole - off.max(0.0) * groove, 1.5 * (800.0 - hole - groove) - off.min(0.0) * groove];
+        for (part, want) in parts.iter().zip(want) {
+            let m = crate::measure(part).unwrap();
+            assert!(part.validity().is_empty(), "{off}");
+            assert!((m.volume - want).abs() < 0.02, "{off}: {} against {want}; {:?}", m.volume, d.summary());
+        }
+        let z: Vec<(f64, f64)> = parts.iter().map(|p| crate::measure(p).map(|m| (m.bbox.min.z, m.bbox.max.z)).unwrap()).collect();
+        assert!((z[0].0 - 1.5).abs() < 1e-6 && (z[1].1 - 1.5).abs() < 1e-6, "{off}: {z:?}; {:?}", d.summary());
+    }
+}
+
+/// A slab whose top is a little above the plane, by more than the body's tolerance: the part
+/// above is the sliver, not nothing, and the part below ends in the plane (#2077).
+#[test]
+fn a_sliver_above_the_plane_is_its_own_part() {
+    let plane = Plane::from_normal(Vec3::new(0.0, 0.0, 1.5), Vec3::Z).unwrap();
+    for off in [1e-3, 3e-5] {
+        let b = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 20.0, 1.5 + off)).unwrap();
+        let parts = split_by_plane(&b, &plane).unwrap();
+        assert_eq!(parts.len(), 2, "{off}");
+        let m: Vec<crate::BodyMeasure> = parts.iter().map(|p| crate::measure(p).unwrap()).collect();
+        assert!((m[0].volume - 800.0 * off).abs() < 1e-9 && (m[1].volume - 1200.0).abs() < 1e-9, "{off}: {} {}", m[0].volume, m[1].volume);
+        assert!((m[0].bbox.min.z - 1.5).abs() < 1e-9 && (m[0].bbox.max.z - 1.5 - off).abs() < 1e-9, "{off}: {:?}", m[0].bbox);
+        assert!((m[1].bbox.max.z - 1.5).abs() < 1e-9, "{off}: {:?}", m[1].bbox);
+    }
+    // Below the plane by as much, the slab is the part below, whole.
+    let b = box_solid(Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 20.0, 1.5 - 1e-3)).unwrap();
+    let parts = split_by_plane(&b, &plane).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert!((crate::measure(&parts[0]).unwrap().volume - 1199.2).abs() < 1e-9);
+}
