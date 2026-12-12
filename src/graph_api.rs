@@ -10,6 +10,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
+pub mod guarded;
+
 pub const API_VERSION: u32 = 1;
 pub const MAX_EDITS: usize = 8192;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;

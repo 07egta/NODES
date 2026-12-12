@@ -1,5 +1,7 @@
 //! Deterministic, bounded graph evaluation and procedural mesh construction.
 //! Cache keys deliberately exclude presentation-only state (name, position, preview).
+pub mod port_eval;
+
 use crate::data_tree as dt;
 use crate::model::*;
 use std::borrow::Cow;
@@ -1637,19 +1639,11 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         Mirror => mirror(shape(a)?, num(a, 1)? as usize, num(a, 2)? != 0., cancel),
-        Twist => {
-            let value = shape(a)?;
-            let (lo, hi) = z_bounds(value)?;
-            if hi - lo < 1e-9 {
-                return Err("ねじりには高さのある形状が必要です。先に押し出してください。".into());
-            }
-            let angle = num(a, 1)?.to_radians();
-            Ok(vec![map_shape(
-                value,
-                |p| rotate(p, angle * (p[2] - lo) / (hi - lo), 2),
-                cancel,
-            )?])
-        }
+        Twist => Ok(vec![crate::nodes_shape::deformation::legacy_twist(
+            shape(a)?,
+            num(a, 1)?.to_radians(),
+            cancel,
+        )?]),
         Wave => {
             let amp = num(a, 1)?;
             let wavelength = num(a, 2)?;
@@ -1960,22 +1954,6 @@ fn rotate_with_trig(p: [f64; 3], s: f64, c: f64, axis: usize) -> [f64; 3] {
         _ => [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]],
     }
 }
-fn z_bounds(v: &Value) -> Result<(f64, f64), String> {
-    let points: &[[f64; 3]] = match v {
-        Value::Point(p) => std::slice::from_ref(p),
-        Value::Curve(c) => &c.points,
-        Value::Mesh(m) => &m.vertices,
-        _ => return Err("形状を接続してください。".into()),
-    };
-    if points.is_empty() {
-        return Err("形状に頂点がありません。".into());
-    }
-    Ok(points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
-            (a.min(p[2]), b.max(p[2]))
-        }))
-}
 pub(crate) fn checked_size(vertices: usize, triangles: usize) -> Result<(), String> {
     if vertices > MAX_VERTICES || triangles > MAX_TRIANGLES {
         Err("形状が大きすぎます。分割数を減らしてください。".into())
@@ -1992,24 +1970,42 @@ fn cylinder(
     if segments < 3 {
         return Err("周の分割は 3 以上にしてください。".into());
     }
-    checked_size(
-        segments.saturating_mul(2).saturating_add(2),
-        segments.saturating_mul(4),
-    )?;
-    let mut m = Mesh::default();
-    for z in [0., height] {
-        cancelled(cancel)?;
-        for j in 0..segments {
-            let angle = TAU * j as f64 / segments as f64;
-            m.vertices
-                .push([radius * angle.cos(), radius * angle.sin(), z]);
+    if !radius.is_finite() || !height.is_finite() || radius <= 0. || height <= 0. {
+        return Err("半径と高さには正の有限値が必要です。".into());
+    }
+    let vertex_count = segments.saturating_mul(2).saturating_add(2);
+    let triangle_count = segments.saturating_mul(4);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // The two rings have identical XY positions. Reuse the first ring
+    // without changing the legacy vertex or triangle order.
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
         }
+        let angle = TAU * j as f64 / segments as f64;
+        m.vertices
+            .push([radius * angle.cos(), radius * angle.sin(), 0.]);
+    }
+    for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
+        let [x, y, _] = m.vertices[j];
+        m.vertices.push([x, y, height]);
     }
     let bottom = (segments * 2) as u32;
     m.vertices.push([0., 0., 0.]);
     let top = bottom + 1;
     m.vertices.push([0., 0., height]);
     for j in 0..segments {
+        if j % 512 == 0 {
+            cancelled(cancel)?;
+        }
         let a = j as u32;
         let b = ((j + 1) % segments) as u32;
         let c = a + segments as u32;
@@ -2096,23 +2092,34 @@ fn plane(
     if divisions < 1 {
         return Err("分割数は 1 以上にしてください。".into());
     }
+    if !width.is_finite() || !depth.is_finite() || width <= 0. || depth <= 0. {
+        return Err("幅と奥行には正の有限値が必要です。".into());
+    }
     let side = divisions.saturating_add(1);
-    checked_size(
-        side.saturating_mul(side),
-        divisions.saturating_mul(divisions).saturating_mul(2),
-    )?;
-    let mut m = Mesh::default();
+    let vertex_count = side.saturating_mul(side);
+    let triangle_count = divisions.saturating_mul(divisions).saturating_mul(2);
+    checked_size(vertex_count, triangle_count)?;
+    cancelled(cancel)?;
+    let mut m = Mesh {
+        vertices: Vec::with_capacity(vertex_count),
+        triangles: Vec::with_capacity(triangle_count),
+    };
+    // X is identical in every row. Keep the legacy arithmetic and order,
+    // reusing the first row rather than recomputing all X coordinates.
     for iy in 0..side {
         cancelled(cancel)?;
+        let y = -depth / 2. + depth * iy as f64 / divisions as f64;
         for ix in 0..side {
-            m.vertices.push([
-                -width / 2. + width * ix as f64 / divisions as f64,
-                -depth / 2. + depth * iy as f64 / divisions as f64,
-                0.,
-            ]);
+            let x = if iy == 0 {
+                -width / 2. + width * ix as f64 / divisions as f64
+            } else {
+                m.vertices[ix][0]
+            };
+            m.vertices.push([x, y, 0.]);
         }
     }
     for iy in 0..divisions {
+        cancelled(cancel)?;
         for ix in 0..divisions {
             let a = (iy * side + ix) as u32;
             let b = a + 1;
@@ -2984,6 +2991,178 @@ mod tests {
         closed_positive(&m);
         assert_eq!(m.vertices.len(), 48 * 23 + 2);
     }
+    #[test]
+    fn legacy_mesh_generation_plane_order_normals_and_boundary() {
+        for divisions in [1usize, 7, 128, 499] {
+            let m = plane(12., 8., divisions, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            let side = divisions + 1;
+            assert_eq!(m.vertices.len(), side * side);
+            assert_eq!(m.triangles.len(), 2 * divisions * divisions);
+            for (i, p) in m.vertices.iter().enumerate() {
+                let ix = i % side;
+                let iy = i / side;
+                assert_eq!(
+                    *p,
+                    [
+                        -6. + 12. * ix as f64 / divisions as f64,
+                        -4. + 8. * iy as f64 / divisions as f64,
+                        0.,
+                    ]
+                );
+            }
+            let mut edges = BTreeMap::<(u32, u32), usize>::new();
+            let mut area = 0.;
+            for (i, pair) in m.triangles.as_chunks::<2>().0.iter().enumerate() {
+                let a = ((i / divisions) * side + i % divisions) as u32;
+                let b = a + 1;
+                let c = a + side as u32;
+                let d = c + 1;
+                assert_eq!(pair, &[[a, b, c], [b, d, c]]);
+                for &t in pair {
+                    let [a, b, c] = t.map(|j| m.vertices[j as usize]);
+                    let normal = cross(sub(b, a), sub(c, a));
+                    assert!(normal[2] > 0.);
+                    area += normal[2] / 2.;
+                    for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                        *edges.entry((u.min(v), u.max(v))).or_default() += 1;
+                    }
+                }
+            }
+            assert!((area - 96.).abs() < 1e-7);
+            assert_eq!(edges.values().filter(|&&n| n == 1).count(), 4 * divisions);
+            assert!(edges.values().all(|&n| n == 1 || n == 2));
+            assert_eq!(m.vertices.len() + m.triangles.len(), edges.len() + 1);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_cylinder_order_caps_and_volume() {
+        for n in [3usize, 4, 17, 256, 4096] {
+            let m = cylinder(2., 3., n, &|| false).unwrap();
+            validate_mesh(&m, &|| false).unwrap();
+            closed_positive(&m);
+            assert_eq!(m.vertices.len(), 2 * n + 2);
+            assert_eq!(m.triangles.len(), 4 * n);
+            let bottom = (2 * n) as u32;
+            let top = bottom + 1;
+            assert_eq!(m.vertices[bottom as usize], [0., 0., 0.]);
+            assert_eq!(m.vertices[top as usize], [0., 0., 3.]);
+            let mut volume = 0.;
+            for j in 0..n {
+                let angle = TAU * j as f64 / n as f64;
+                assert_eq!(m.vertices[j], [2. * angle.cos(), 2. * angle.sin(), 0.]);
+                assert_eq!(m.vertices[n + j], [2. * angle.cos(), 2. * angle.sin(), 3.]);
+                let a = j as u32;
+                let b = ((j + 1) % n) as u32;
+                let c = a + n as u32;
+                let d = b + n as u32;
+                let faces = &m.triangles[4 * j..4 * j + 4];
+                assert_eq!(faces, &[[a, b, c], [b, d, c], [bottom, b, a], [top, c, d]]);
+                for (k, &t) in faces.iter().enumerate() {
+                    let [p, q, r] = t.map(|i| m.vertices[i as usize]);
+                    let normal = cross(sub(q, p), sub(r, p));
+                    match k {
+                        0 | 1 => assert!(dot(normal, [p[0], p[1], 0.]) > 0.),
+                        2 => assert!(normal[2] < 0.),
+                        3 => assert!(normal[2] > 0.),
+                        _ => unreachable!(),
+                    }
+                    volume += dot(p, cross(q, r)) / 6.;
+                }
+            }
+            let expected = n as f64 * 2. * 3. * (TAU / n as f64).sin();
+            assert!((volume - expected).abs() < expected * 1e-10);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_box_has_outward_faces() {
+        let m = box_mesh(2., 3., 4.);
+        validate_mesh(&m, &|| false).unwrap();
+        closed_positive(&m);
+        assert_eq!(m.vertices.len(), 8);
+        assert_eq!(m.triangles.len(), 12);
+        let center = [0., 0., 2.];
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            assert!(dot(cross(sub(b, a), sub(c, a)), sub(a, center)) > 0.);
+        }
+    }
+
+    #[test]
+    fn legacy_mesh_generation_invalid_counts_dimensions_and_face_phase_cancel() {
+        assert!(plane(1., 1., 0, &|| false).is_err());
+        assert!(plane(1., 1., usize::MAX, &|| false).is_err());
+        assert!(plane(1., 1., 500, &|| false).is_err());
+        assert!(plane(-1., 1., 1, &|| false).is_err());
+        assert!(plane(1., f64::NAN, 1, &|| false).is_err());
+        assert!(cylinder(1., 1., 2, &|| false).is_err());
+        assert!(cylinder(1., 1., usize::MAX, &|| false).is_err());
+        assert!(cylinder(0., 1., 3, &|| false).is_err());
+        assert!(cylinder(1., -1., 3, &|| false).is_err());
+        assert!(cylinder(f64::INFINITY, 1., 3, &|| false).is_err());
+        assert!(plane(1., 1., 4, &|| true).is_err());
+        assert!(cylinder(1., 1., 16, &|| true).is_err());
+
+        // Initial check + 17 vertex rows, followed by the first face row.
+        let calls = Cell::new(0);
+        assert!(
+            plane(12., 8., 16, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 19
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 19);
+
+        // Initial check + two polls in each 1024-vertex ring, then faces.
+        calls.set(0);
+        assert!(
+            cylinder(2., 3., 1024, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 6
+            })
+            .is_err()
+        );
+        assert_eq!(calls.get(), 6);
+    }
+
+    #[test]
+    #[ignore = "manual release timing; no machine-dependent assertion"]
+    fn legacy_mesh_generation_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for (label, size) in [("plane", 499), ("cylinder", 100_000)] {
+            let generate = || {
+                if label == "plane" {
+                    plane(100., 100., size, &|| false)
+                } else {
+                    cylinder(1000., 100., size, &|| false)
+                }
+                .unwrap()
+            };
+            let warm = generate();
+            validate_mesh(&warm, &|| false).unwrap();
+            let (vertices, triangles) = (warm.vertices.len(), warm.triangles.len());
+            drop(warm);
+            let mut times = Vec::with_capacity(7);
+            for _ in 0..7 {
+                let start = Instant::now();
+                let m = generate();
+                validate_mesh(&m, &|| false).unwrap();
+                times.push(start.elapsed());
+                black_box(m);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{label}: {vertices} vertices, {triangles} triangles, median {:?}",
+                times[3]
+            );
+        }
+    }
+
     #[test]
     fn concave_star_extrusion_has_expected_volume() {
         let mut g = Graph::default();

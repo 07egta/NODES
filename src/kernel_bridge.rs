@@ -1495,39 +1495,80 @@ pub fn chamfer(b: &BrepValue, distance: f64, only: &[usize], stop: Stop) -> R<Br
     solid_result("面取り", body, stop)
 }
 
-/// Hollow a solid with walls of `thickness`, removing the face with the given number, or by
-/// default the highest face (an open box or cup). `open = None` keeps every face (a sealed void).
+/// Hollow a solid, removing the given native face or the highest face. Positive thickness
+/// is inward; negative is outward and requires an opening. The legacy no-opening request
+/// is delegated unchanged to the inward kernel path.
 pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> R<BrepValue> {
     stopped(stop)?;
     if !b.native_is_closed() {
         return Err("シェル: 閉じた B-rep 立体を指定してください。".into());
     }
-    let t = positive("厚み", thickness)?;
+    let t = positive("厚みの絶対値", thickness.abs())?;
     require_closed_brep("シェル", b, stop)?;
     let faces = kernel("面の取得", stop, || {
         b.body().faces(tol::chord(b.body().size()))
     })?;
-    let open_at: Vec<Vec3> = match open {
+    let selected = match open {
+        Some(usize::MAX) => Some(
+            faces
+                .iter()
+                .filter(|f| f.area.is_finite() && f.area > 0.0)
+                .max_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
+                .ok_or("シェル: 開ける上面を特定できません。")?
+                .index,
+        ),
+        Some(i) if i >= b.face_count() => {
+            return Err(format!(
+                "シェル: 面番号 {i} はありません（0〜{} を指定してください）。",
+                b.face_count().saturating_sub(1)
+            ));
+        }
+        other => other,
+    };
+    if thickness < 0.0 {
+        let face = selected.ok_or("シェル: 外向きの厚みには開ける面を指定してください。")?;
+        return crate::kernel_ops::shell_faces(b, thickness, &[face], stop);
+    }
+    if let Some(face) = selected {
+        if b.face_count() == 1 {
+            return Err("シェル: 少なくとも1面を残してください。".into());
+        }
+        match kernel("シェル", stop, || {
+            sk::shell_convex_by_face_indices(b.body(), &[face], t)
+        }) {
+            Ok(body) => return crate::kernel_ops::shell_checked_result("シェル", body, stop),
+            Err(e) if e == STOPPED => return Err(e),
+            Err(e)
+                if e.contains("bodies with curved faces")
+                    || e.contains("shell and draft of non-convex bodies") =>
+            {
+                // Retain the existing non-convex/curved inward kernel path.
+            }
+            Err(e) if e.contains("selected opening is too narrow for the requested thickness") => {
+                return Err(
+                    "シェル: この厚みでは指定した面に開口が残りません。厚みを減らしてください。"
+                        .into(),
+                );
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let open_at: Vec<Vec3> = match selected {
         None => Vec::new(),
-        Some(usize::MAX) => faces
-            .iter()
-            .max_by(|x, y| x.centroid.z.total_cmp(&y.centroid.z))
-            .map(|f| vec![f.centroid])
-            .unwrap_or_default(),
-        Some(i) => vec![faces.get(i).map(|f| f.centroid).ok_or_else(|| {
-            format!(
-                "面番号 {i} はありません（0〜{} を指定してください）。",
-                faces.len().saturating_sub(1)
-            )
-        })?],
+        Some(i) => vec![
+            faces
+                .get(i)
+                .filter(|f| f.area.is_finite() && f.area > 0.0)
+                .map(|f| f.centroid)
+                .ok_or_else(|| format!("シェル: 面番号 {i} の位置を確認できません。"))?,
+        ],
     };
     match kernel("シェル", stop, || sk::shell(b.body(), &open_at, t)) {
-        Ok(body) => solid_result("シェル", body, stop),
+        Ok(body) => crate::kernel_ops::shell_checked_result("シェル", body, stop),
         Err(e) if e == STOPPED => Err(e),
         Err(planar) => {
             // Curved solids: take the open face away and thicken the rest inward.
-            let face = match open {
-                Some(usize::MAX) => crate::kernel_ops::top_face(b, stop)?,
+            let face = match selected {
                 Some(i) => i,
                 None => {
                     return Err(format!(
@@ -1535,8 +1576,13 @@ pub fn shell(b: &BrepValue, thickness: f64, open: Option<usize>, stop: Stop) -> 
                     ));
                 }
             };
-            crate::kernel_ops::shell_curved(b, t, face, stop)
-                .map_err(|curved| format!("{curved}（平面の方法でも失敗しました: {planar}）"))
+            crate::kernel_ops::shell_curved(b, t, face, stop).map_err(|curved| {
+                if curved == STOPPED {
+                    curved
+                } else {
+                    format!("{curved}（平面の方法でも失敗しました: {planar}）")
+                }
+            })
         }
     }
 }
@@ -2047,54 +2093,42 @@ pub fn curve_value(g: CurveGeometry, stop: Stop) -> R<Curve> {
     })
 }
 
-/// Rebuild a curve with `count` control points of `degree`, through points at equal arc length.
+pub mod curve_fit;
+
+/// Approximate the original mathematical curve in a chord-length-weighted
+/// least-squares sense. The existing Rebuild node still requests a fixed
+/// control count and degree; open endpoints and periodic closure are preserved.
 pub fn rebuild_curve(c: &Curve, count: usize, degree: usize, stop: Stop) -> R<Curve> {
-    if !(2..=128).contains(&count) || degree == 0 || degree >= count {
+    if !(2..=128).contains(&count)
+        || degree == 0
+        || degree > crate::curve_geometry::MAX_DEGREE
+        || degree >= count
+    {
         return Err("制御点数は 2〜128、次数は制御点数より小さくしてください。".into());
     }
-    let (_, closed) = curve_pieces(c, stop)?;
-    let pts = sample_curve(c, 16, stop)?;
-    // Cumulative length over the dense samples.
-    let mut acc = vec![0.];
-    for w in pts.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
-            continue;
-        };
-        let last = acc.last().copied().unwrap_or(0.);
-        acc.push(last + dist(*a, *b));
-    }
-    let total = acc.last().copied().unwrap_or(0.);
-    if total <= tol::ABS {
-        return Err("曲線に長さがありません。".into());
-    }
-    let n = if closed { count } else { count - 1 };
-    let mut out = Vec::with_capacity(count);
-    let mut j = 0usize;
-    for i in 0..count {
-        let s = total * i as f64 / n.max(1) as f64;
-        while j + 2 < acc.len() && acc.get(j + 1).is_some_and(|&x| x < s) {
-            j += 1;
-        }
-        let (a, b) = (
-            acc.get(j).copied().unwrap_or(0.),
-            acc.get(j + 1).copied().unwrap_or(total),
-        );
-        let t = if b > a {
-            ((s - a) / (b - a)).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let (Some(&pa), Some(&pb)) = (pts.get(j), pts.get(j + 1)) else {
-            continue;
-        };
-        out.push(add(pa, scale(sub(pb, pa), t)));
-    }
-    let nurbs = if closed {
-        NurbsCurve::uniform(out, degree, true)?
+    stopped(stop)?;
+    let geometry = if let Some(g) = &c.geometry {
+        g.clone()
     } else {
-        NurbsCurve::interpolate(&out, degree, stop)?
+        if c.points.len() > limits::MAX_PIECES + 1 {
+            return Err("曲線の点が多すぎます。".into());
+        }
+        CurveGeometry::nurbs(NurbsCurve::polyline(c.points.clone(), c.closed)?)
     };
-    curve_value(CurveGeometry::nurbs(nurbs), stop)
+    let periodic = c.closed || geometry.closed()?;
+    let result = curve_fit::fit_geometry(
+        &geometry,
+        curve_fit::FitOptions {
+            count,
+            degree,
+            periodic,
+            smoothing: 0.,
+            arc_length_weights: true,
+            max_error: None,
+        },
+        stop,
+    )?;
+    curve_value(CurveGeometry::nurbs(result.curve), stop)
 }
 
 /// Dense polyline of a curve with the piece parameter of every sample, for intersections.
