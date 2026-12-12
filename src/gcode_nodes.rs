@@ -1378,7 +1378,7 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert_eq!(KINDS.len(), 23);
+        assert_eq!(KINDS.len(), 24);
     }
 
     #[test]
@@ -1567,8 +1567,10 @@ mod tests {
             .unwrap()
             .params
             .extend([("layer_height".to_string(), 0.2)]);
+        let contour = g.add(K::GcodeContour, [0., 0.]).unwrap();
+        g.connect(slice, contour, "job").unwrap();
         let plan = g.add(K::GcodeColorPlan, [0., 0.]).unwrap();
-        g.connect(slice, plan, "job").unwrap();
+        g.connect(contour, plan, "job").unwrap();
         g.node_mut(plan).unwrap().params.extend([
             ("b1".to_string(), 2.),
             ("b2".to_string(), 4.),
