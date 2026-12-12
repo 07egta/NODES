@@ -1352,6 +1352,9 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
     let mut out = Mesh::default();
     let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
     let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+    // Repeated cells are common in duplicate-heavy vertex buffers. Only cache
+    // the last cell: bounded memory, no change to the quantization or ordering.
+    let mut previous: Option<([i64; 3], u32)> = None;
     for (k, p) in m.vertices.iter().enumerate() {
         if k % 512 == 0 {
             cancelled(cancel)?;
@@ -1361,12 +1364,15 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
             (p[1] / tolerance).round() as i64,
             (p[2] / tolerance).round() as i64,
         ];
-        let index = match cells.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = out.vertices.len() as u32;
-                out.vertices.push(*p);
-                cells.insert(key, index);
+        let index = match previous {
+            Some((last, index)) if last == key => index,
+            _ => {
+                let index = *cells.entry(key).or_insert_with(|| {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    index
+                });
+                previous = Some((key, index));
                 index
             }
         };
@@ -1799,5 +1805,219 @@ mod tests {
     fn segments_touch_detects_a_crossing_and_not_a_parallel_pair() {
         assert!(segments_touch([0., 0.], [2., 2.], [0., 2.], [2., 0.]));
         assert!(!segments_touch([0., 0.], [2., 0.], [0., 1.], [2., 1.]));
+    }
+}
+
+#[cfg(test)]
+mod weld_tests {
+    use super::*;
+
+    // Exact starting-main implementation, kept only as a regression/benchmark oracle.
+    fn weld_reference(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+        if !(tolerance.is_finite() && tolerance > 0.) {
+            return Err("許容差は 0 より大きくしてください。".into());
+        }
+        let mut out = Mesh::default();
+        let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+        for (k, p) in m.vertices.iter().enumerate() {
+            if k % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            let key = [
+                (p[0] / tolerance).round() as i64,
+                (p[1] / tolerance).round() as i64,
+                (p[2] / tolerance).round() as i64,
+            ];
+            let index = match cells.get(&key) {
+                Some(&index) => index,
+                None => {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    cells.insert(key, index);
+                    index
+                }
+            };
+            remap.push(index);
+        }
+        for t in &m.triangles {
+            let [Some(a), Some(b), Some(c)] = t.map(|v| remap.get(v as usize).copied()) else {
+                return Err("メッシュの頂点番号が無効です。".into());
+            };
+            if a != b && b != c && a != c {
+                out.triangles.push([a, b, c]);
+            }
+        }
+        validate_mesh(&out, cancel)?;
+        Ok(out)
+    }
+
+    // Disconnected, outward-oriented tetrahedra with three input copies per vertex.
+    // Grouped copies exercise locality; triangle soup exercises nonconsecutive reuse.
+    fn fixture(shells: usize, grouped: bool) -> Mesh {
+        let mut mesh = Mesh::default();
+        let faces = [[0usize, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        for i in 0..shells {
+            let x = i as f64 * 3.;
+            let points = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]];
+            let base = mesh.vertices.len();
+            let mut used = [0usize; 4];
+            if grouped {
+                for p in points {
+                    mesh.vertices.extend([p; 3]);
+                }
+            }
+            for face in faces {
+                let t = face.map(|j| {
+                    if grouped {
+                        let index = base + 3 * j + used[j];
+                        used[j] += 1;
+                        index as u32
+                    } else {
+                        let index = mesh.vertices.len() as u32;
+                        mesh.vertices.push(points[j]);
+                        index
+                    }
+                });
+                mesh.triangles.push(t);
+            }
+        }
+        mesh
+    }
+
+    fn assert_closed(mesh: &Mesh, shells: usize) {
+        assert_eq!(mesh.vertices.len(), shells * 4);
+        assert_eq!(mesh.triangles.len(), shells * 4);
+        let audit = crate::mesh_fabrication::audit(mesh, &|| false).unwrap();
+        assert!(audit.closed_oriented(), "{audit:?}");
+        assert_eq!(audit.isolated_vertices, 0);
+        assert_eq!(audit.duplicate_vertices, 0);
+    }
+
+    #[test]
+    fn weld_grouped_and_interleaved_topology() {
+        for grouped in [true, false] {
+            let input = fixture(16, grouped);
+            let reference = weld_reference(&input, 0.01, &|| false).unwrap();
+            let actual = weld(&input, 0.01, &|| false).unwrap();
+            assert_eq!(actual, reference);
+            assert_closed(&actual, 16);
+            assert_eq!(weld(&actual, 0.01, &|| false).unwrap(), actual);
+
+            let volume = crate::mesh_fabrication::signed_volume(&actual, &|| false).unwrap();
+            assert!((volume - 16. / 6.).abs() < 1e-12);
+
+            let mesh = Value::Mesh(Arc::new(input));
+            let tolerance = Value::Number(0.01);
+            let output = run_item(NodeKind::WeldMesh, &[&mesh, &tolerance], &|| false).unwrap();
+            assert_eq!(output, vec![Value::Mesh(Arc::new(actual))]);
+        }
+    }
+
+    #[test]
+    fn weld_preserves_rounded_cells_and_first_representative() {
+        // Adjacent rounded cells are not merged, even if closer than tolerance.
+        // The legacy operation is cell equivalence, not Euclidean-radius welding.
+        let mesh = Mesh {
+            vertices: vec![
+                [-0., 0., 0.],
+                [0., 0., 0.],
+                [0.49, 0., 0.],
+                [0.5, 0., 0.],
+                [0.51, 0., 0.],
+                [-0.49, 0., 0.],
+                [-0.5, 0., 0.],
+                [-0.51, 0., 0.],
+                [0.49, 0.49, 0.49],
+                [-0.49, -0.49, -0.49],
+            ],
+            triangles: vec![],
+        };
+        let actual = weld(&mesh, 1., &|| false).unwrap();
+        assert_eq!(actual, weld_reference(&mesh, 1., &|| false).unwrap());
+        assert_eq!(
+            actual.vertices,
+            vec![[-0., 0., 0.], [0.5, 0., 0.], [-0.5, 0., 0.]]
+        );
+        assert_eq!(actual.vertices[0][0].to_bits(), (-0.0_f64).to_bits());
+
+        // Saturating float-to-integer casts at extreme cell scales also remain
+        // identical to the existing implementation; no new numeric semantics.
+        let tiny = f64::MIN_POSITIVE;
+        assert_eq!(
+            weld(&mesh, tiny, &|| false),
+            weld_reference(&mesh, tiny, &|| false)
+        );
+    }
+
+    #[test]
+    fn weld_preserves_face_order_collapse_errors_and_cancellation() {
+        let mut input = fixture(1, true);
+        input.triangles.insert(1, [0, 1, 3]);
+        let actual = weld(&input, 0.01, &|| false).unwrap();
+        assert_eq!(
+            actual.triangles,
+            vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]
+        );
+        assert_eq!(actual, weld_reference(&input, 0.01, &|| false).unwrap());
+        assert_eq!(
+            weld(&input, 0.01, &|| true),
+            weld_reference(&input, 0.01, &|| true)
+        );
+        for tolerance in [0., -1., f64::NAN, f64::INFINITY] {
+            assert!(weld(&input, tolerance, &|| false).is_err());
+        }
+        input.triangles.push([0, 1, u32::MAX]);
+        assert!(weld(&input, 0.01, &|| false).is_err());
+        assert_eq!(
+            weld(&input, 0.01, &|| false),
+            weld_reference(&input, 0.01, &|| false)
+        );
+    }
+
+    #[test]
+    #[ignore = "opt-in release timing; compares exact starting-main implementation"]
+    fn weld_duplicate_heavy_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let grouped = fixture(20_000, true);
+        let soup = fixture(20_000, false);
+        let unique = weld_reference(&grouped, 0.01, &|| false).unwrap();
+        for (label, mesh) in [("grouped", grouped), ("soup", soup), ("unique", unique)] {
+            let reference = weld_reference(&mesh, 0.01, &|| false).unwrap();
+            assert_closed(&reference, 20_000);
+            assert_eq!(weld(&mesh, 0.01, &|| false).unwrap(), reference);
+            let mut before = Vec::new();
+            let mut after = Vec::new();
+            for round in 0..7 {
+                // Alternate order, time only the actual weld calls.
+                for baseline in [round % 2 == 0, round % 2 != 0] {
+                    let start = Instant::now();
+                    let result = if baseline {
+                        weld_reference(black_box(&mesh), 0.01, &|| false)
+                    } else {
+                        weld(black_box(&mesh), 0.01, &|| false)
+                    };
+                    let elapsed = start.elapsed();
+                    assert_eq!(result.unwrap(), reference);
+                    if baseline {
+                        before.push(elapsed);
+                    } else {
+                        after.push(elapsed);
+                    }
+                }
+            }
+            before.sort_unstable();
+            after.sort_unstable();
+            eprintln!(
+                "{label}: {} input vertices, {} faces; baseline {:?}, candidate {:?}, speedup {:.3}x",
+                mesh.vertices.len(),
+                mesh.triangles.len(),
+                before[3],
+                after[3],
+                before[3].as_secs_f64() / after[3].as_secs_f64(),
+            );
+        }
     }
 }
