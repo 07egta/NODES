@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cad_command_ui;
 mod cold_open;
 mod release_info;
 
@@ -346,6 +347,7 @@ pub struct NodesApp {
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
+    cad_commands: cad_command_ui::CommandUi,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
@@ -531,6 +533,7 @@ impl NodesApp {
             gcode: GcodeDialog::default(),
             gcode_node: None,
             cage_edit: Default::default(),
+            cad_commands: Default::default(),
             step_export: None,
             pending_3dm_export: None,
             partial_3dm_notices: Vec::new(),
@@ -1022,19 +1025,13 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::Export3dm => {
-                        let result = self.result_trees().and_then(|trees| {
-                            nodes::export_3dm::SceneSelection::from_trees(&trees)
-                        });
-                        match result {
-                            Ok(scene) => {
-                                self.pending_3dm_export = Some((path, scene));
-                                self.notify("3DM を書き出しています…", false);
-                                ctx.request_repaint();
-                            }
-                            Err(error) => self.notify(error, true),
+                    FileTask::Export3dm => match self.stage_3dm_export(path) {
+                        Ok(()) => {
+                            self.notify("3DM を書き出しています…", false);
+                            ctx.request_repaint();
                         }
-                    }
+                        Err(error) => self.notify(error, true),
+                    },
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
                         let id = self.gcode_node.take();
                         let result = id
@@ -1086,6 +1083,19 @@ impl NodesApp {
             }
         }
     }
+    fn stage_3dm_export(&mut self, path: PathBuf) -> Result<(), String> {
+        // A drop or widget edit can change the graph before the end-of-frame
+        // edit tracker queues its revision. Do not capture earlier geometry.
+        if !same_calculation(&self.edits.previous.graph, &self.project.graph) {
+            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+        }
+        let scene = self
+            .result_trees()
+            .and_then(|trees| nodes::export_3dm::SceneSelection::from_trees(&trees))?;
+        self.pending_3dm_export = Some((path, scene));
+        Ok(())
+    }
+
     fn finish_pending_3dm_export(&mut self) {
         let Some((path, scene)) = self.pending_3dm_export.take() else {
             return;
@@ -2134,6 +2144,11 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            if ui.button("直接モデリング…").clicked() {
+                                self.cad_commands.open();
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui
                                 .add_enabled(
                                     self.history.can_undo(),
@@ -4588,7 +4603,7 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input() && !self.cad_commands.is_open());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4605,6 +4620,7 @@ impl eframe::App for NodesApp {
             && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
+            && !self.cad_commands.is_open()
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4639,6 +4655,7 @@ impl eframe::App for NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
+            || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
         {
             self.command_palette.close();
@@ -4732,7 +4749,50 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        self.cad_commands.poll(ctx);
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.replaced_document_this_frame
+            || self.suppress_history
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            self.cad_commands.cancel();
+        } else if self.cad_commands.is_open() {
+            let evaluation = if self.cad_commands.needs_current_evaluation()
+                && !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph)
+            {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+            let selected = if self.canvas.selected.len() == 1 {
+                self.canvas.selected.iter().next().copied()
+            } else {
+                None
+            };
+            let at = self.canvas.center_for_add(&self.project);
+            if let Some(result) = self.cad_commands.show(
+                ctx,
+                &mut self.project.graph,
+                self.revision,
+                evaluation,
+                selected,
+                at,
+            ) {
+                match result {
+                    Ok(id) => {
+                        self.canvas.select_only(id);
+                        self.notify("コマンドを確定しました。", false);
+                    }
+                    Err(error) => self.notify(error, true),
+                }
+            }
+        }
         let allowed = self.coordinate_popup_allowed()
+            && !self.cad_commands.is_open()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
@@ -5544,6 +5604,77 @@ mod export_3dm_project_drop_tests {
         frame(&mut app, None);
         assert!(app.pending_3dm_export.is_none());
         assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
+    }
+
+    #[test]
+    fn accepting_3dm_destination_waits_for_same_frame_geometry_edits() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let input = root.0.join("Current.morph");
+        let target = root.0.join("Existing.3dm");
+        let mut graph = Graph::default();
+        let body = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let output = graph.add(NodeKind::Output, [210., 0.]).unwrap();
+        graph.connect(body, output, "geometry").unwrap();
+        persistence::save(&input, &Project::new("Current", graph)).unwrap();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new(&ctx, Some(input), Some(root.0.join("unused.png")));
+        let settle = |app: &mut NodesApp| {
+            app.edits = EditTracker::new(&app.project);
+            app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+            app.in_flight = None;
+            app.pending_compute = false;
+            app.result_revision = app.revision;
+        };
+
+        settle(&mut app);
+        app.project.graph.node_mut(body).unwrap().position = [95., 60.];
+        app.stage_3dm_export(target.clone()).unwrap();
+        app.finish_pending_3dm_export();
+        let before = std::fs::read(&target).unwrap();
+        assert!(before.starts_with(b"3D Geometry File Format "));
+
+        app.project
+            .graph
+            .node_mut(body)
+            .unwrap()
+            .params
+            .insert("width".into(), 80.);
+        assert!(!app.stale(), "the tracked revision has not changed yet");
+        let error = app.stage_3dm_export(target.clone()).unwrap_err();
+        assert!(error.contains("更新中"), "{error}");
+        assert!(app.pending_3dm_export.is_none());
+        app.finish_pending_3dm_export();
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+
+        settle(&mut app);
+        app.stage_3dm_export(target.clone()).unwrap();
+        let trees = app.result_trees().unwrap();
+        let meshes = nodes::export_3dm::meshes_from_trees(&trees);
+        let (lo, hi) = meshes[0]
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        assert!((hi - lo - 80.).abs() < 1e-9);
+        app.finish_pending_3dm_export();
+        assert_ne!(std::fs::read(target).unwrap(), before);
     }
 }
 

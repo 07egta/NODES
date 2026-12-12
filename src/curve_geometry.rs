@@ -19,7 +19,14 @@ pub const MAX_DEGREE: usize = 12;
 pub const MAX_CONTROLS: usize = 8193;
 pub const MAX_PREVIEW: usize = 4096;
 const MAX_QUAD_WORK: usize = 200_000;
+const ARC_INVERSE_STEPS: usize = 42;
+const DEFAULT_ARC_TOLERANCE: ArcTolerance = ArcTolerance {
+    absolute: 1e-9,
+    relative: 1e-9,
+};
 const ARC_NONCONVERGENCE: &str = "弧長計算が収束しません。曲線を分割してください。";
+
+pub mod control_edit;
 
 pub fn add(a: Point3, b: Point3) -> Point3 {
     std::array::from_fn(|i| a[i] + b[i])
@@ -1397,19 +1404,40 @@ impl CurveGeometry {
     }
 
     pub fn length_table(&self, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
+        self.length_table_with_tolerance(
+            DEFAULT_ARC_TOLERANCE.absolute,
+            DEFAULT_ARC_TOLERANCE.relative,
+            cancel,
+        )
+    }
+
+    /// Construct an arc-length estimate with the default or a stricter absolute
+    /// (model units) and relative quadrature tolerance. The absolute budget is
+    /// distributed over the normalized parameter interval. This is an adaptive
+    /// error estimate, not a certified bound. Exhausted work/depth still refuses.
+    pub fn length_table_with_tolerance(
+        &self,
+        absolute: f64,
+        relative: f64,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<LengthTable> {
         stopped(cancel)?;
+        if !(0.0..=DEFAULT_ARC_TOLERANCE.absolute).contains(&absolute)
+            || !(0.0..=DEFAULT_ARC_TOLERANCE.relative).contains(&relative)
+            || (absolute == 0. && relative == 0.)
+        {
+            return Err("弧長の許容誤差は既定値以下の有限な非負値にしてください。".into());
+        }
+        let tolerance = ArcTolerance { absolute, relative };
         if self.has_resolution_limited_quadratic_clock() {
             return Err("ノット区間が狭すぎて弧長の精度を確認できません。".into());
         }
         if let Some(n) = self.as_nurbs().filter(|n| n.degree() == 1) {
-            return self.linear_length_table(n, cancel);
+            return self.linear_length_table(n, tolerance, cancel);
         }
-        let mut table = LengthTable {
-            leaves: vec![],
-            total: 0.,
-        };
         let mut work = 0;
         let breaks = self.breaks();
+        let mut table = LengthTable::new(breaks.len().saturating_sub(1), tolerance);
         for w in breaks.windows(2) {
             stopped(cancel)?;
             let whole = self.gauss(w[0], w[1], &mut work)?;
@@ -1579,7 +1607,12 @@ impl CurveGeometry {
     /// Each degree-one rational span is a straight segment, even when the
     /// parameter speed is extremely uneven. Integrating its speed numerically
     /// can miss almost all its length near a tiny endpoint weight.
-    fn linear_length_table(&self, n: &NurbsCurve, cancel: &dyn Fn() -> bool) -> R<LengthTable> {
+    fn linear_length_table(
+        &self,
+        n: &NurbsCurve,
+        tolerance: ArcTolerance,
+        cancel: &dyn Fn() -> bool,
+    ) -> R<LengthTable> {
         let [a, b] = self.interval;
         let mut knots = vec![a, b];
         knots.extend(
@@ -1593,10 +1626,7 @@ impl CurveGeometry {
         if a > b {
             knots.reverse();
         }
-        let mut table = LengthTable {
-            leaves: Vec::with_capacity(knots.len() - 1),
-            total: 0.,
-        };
+        let mut table = LengthTable::new(knots.len() - 1, tolerance);
         for w in knots.windows(2) {
             stopped(cancel)?;
             let lo = (w[0] - a) / (b - a);
@@ -1609,17 +1639,7 @@ impl CurveGeometry {
             let p0 = checked(xyz(h0).map(|v| v / h0[3]))?;
             let p1 = checked(xyz(h1).map(|v| v / h1[3]))?;
             let len = norm(sub(p1, p0));
-            table.total += len;
-            if !table.total.is_finite() {
-                return Err("弧長が大きすぎます。".into());
-            }
-            table.leaves.push(LengthLeaf {
-                lo,
-                hi,
-                len,
-                end: table.total,
-                linear_weights: Some([h0[3], h1[3]]),
-            });
+            table.push_leaf(lo, hi, len, Some([h0[3], h1[3]]))?;
         }
         Ok(table)
     }
@@ -1660,22 +1680,19 @@ impl CurveGeometry {
         stopped(cancel)?;
         let [a, b] = interval;
         let m = (a + b) / 2.;
+        if !(a < m && m < b) {
+            return Err(ARC_NONCONVERGENCE.into());
+        }
         let left = self.gauss(a, m, work)?;
         let right = self.gauss(m, b, work)?;
         let sum = left + right;
-        if (sum - whole).abs() <= 1e-9 * (b - a) + 1e-9 * sum {
+        if !sum.is_finite() {
+            return Err("弧長が大きすぎます。".into());
+        }
+        let tolerance = table.tolerance.absolute * (b - a) + table.tolerance.relative * sum;
+        if (sum - whole).abs() <= tolerance {
             for (lo, hi, len) in [(a, m, left), (m, b, right)] {
-                table.total += len;
-                if !table.total.is_finite() {
-                    return Err("弧長が大きすぎます。".into());
-                }
-                table.leaves.push(LengthLeaf {
-                    lo,
-                    hi,
-                    len,
-                    end: table.total,
-                    linear_weights: None,
-                });
+                table.push_leaf(lo, hi, len, None)?;
             }
             Ok(())
         } else if depth == 12 {
@@ -1828,19 +1845,120 @@ struct LengthLeaf {
     // Degree-one spans have a closed-form arc-length inverse. Other spans use quadrature.
     linear_weights: Option<[f64; 2]>,
 }
+#[derive(Clone, Copy, Debug)]
+struct ArcTolerance {
+    absolute: f64,
+    relative: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct LengthTable {
     leaves: Vec<LengthLeaf>,
     total: f64,
+    sum: f64,
+    correction: f64,
+    tolerance: ArcTolerance,
 }
+
+/// Per-traversal scratch, never shared between geometries or global caches.
+/// A bisection midpoint at a given depth can be reused by the next target
+/// whenever it belongs to the same leaf and has the identical parameter bits.
+type ArcMidpoints = [Option<(u64, f64)>; ARC_INVERSE_STEPS];
+
+struct ArcInverseScratch {
+    leaf: Option<usize>,
+    midpoints: ArcMidpoints,
+}
+
+impl Default for ArcInverseScratch {
+    fn default() -> Self {
+        Self {
+            leaf: None,
+            midpoints: [None; ARC_INVERSE_STEPS],
+        }
+    }
+}
+
+pub(crate) struct LengthCursor<'a> {
+    table: &'a LengthTable,
+    curve: &'a CurveGeometry,
+    scratch: ArcInverseScratch,
+}
+
+impl LengthCursor<'_> {
+    pub(crate) fn parameter(&mut self, s: f64, cancel: &dyn Fn() -> bool) -> R<f64> {
+        self.table
+            .parameter_inner(self.curve, s, cancel, Some(&mut self.scratch))
+    }
+}
+
 impl LengthTable {
+    fn new(capacity: usize, tolerance: ArcTolerance) -> Self {
+        Self {
+            leaves: Vec::with_capacity(capacity),
+            total: 0.,
+            sum: 0.,
+            correction: 0.,
+            tolerance,
+        }
+    }
+
+    fn push_leaf(&mut self, lo: f64, hi: f64, len: f64, linear_weights: Option<[f64; 2]>) -> R<()> {
+        // Neumaier compensation: small positive spans are not repeatedly lost
+        // when the cumulative length has already become much larger than them.
+        let sum = self.sum + len;
+        let residual = if self.sum >= len {
+            (self.sum - sum) + len
+        } else {
+            (len - sum) + self.sum
+        };
+        let correction = self.correction + residual;
+        let total = sum + correction;
+        if !total.is_finite() || total < self.total {
+            return Err("弧長が大きすぎます。".into());
+        }
+        self.sum = sum;
+        self.correction = correction;
+        self.total = total;
+        self.leaves.push(LengthLeaf {
+            lo,
+            hi,
+            len,
+            end: total,
+            linear_weights,
+        });
+        Ok(())
+    }
+
     pub fn total(&self) -> f64 {
         self.total
     }
+
     /// Invert arc length using quadrature on the corresponding adaptive interval.
     /// Call with the same geometry used to create this table.
     pub fn parameter(&self, curve: &CurveGeometry, s: f64, cancel: &dyn Fn() -> bool) -> R<f64> {
+        self.parameter_inner(curve, s, cancel, None)
+    }
+
+    /// Reuse bounded inverse scratch for a sequence of lengths on this curve.
+    /// Repeated or unordered queries are also supported.
+    pub(crate) fn cursor<'a>(&'a self, curve: &'a CurveGeometry) -> LengthCursor<'a> {
+        LengthCursor {
+            table: self,
+            curve,
+            scratch: ArcInverseScratch::default(),
+        }
+    }
+
+    fn parameter_inner(
+        &self,
+        curve: &CurveGeometry,
+        s: f64,
+        cancel: &dyn Fn() -> bool,
+        scratch: Option<&mut ArcInverseScratch>,
+    ) -> R<f64> {
         check_t(s, 0., self.total)?;
+        stopped(cancel)?;
         if s == 0. {
             return Ok(0.);
         }
@@ -1849,9 +1967,14 @@ impl LengthTable {
         }
         let i = self.leaves.partition_point(|l| l.end < s);
         let leaf = self.leaves.get(i).ok_or("弧長の区間がありません。")?;
-        let target = s - (leaf.end - leaf.len);
+        // Use the actual stored prefix instead of subtracting two rounded
+        // numbers (end - len). Exact internal boundaries need no quadrature.
+        let start = if i == 0 { 0. } else { self.leaves[i - 1].end };
+        if s == leaf.end {
+            return Ok(leaf.hi);
+        }
+        let target = (s - start).clamp(0., leaf.len);
         if let Some([w0, w1]) = leaf.linear_weights {
-            stopped(cancel)?;
             if leaf.len == 0. {
                 return Ok(leaf.lo);
             }
@@ -1861,25 +1984,58 @@ impl LengthTable {
                 .mul_add(t, leaf.lo)
                 .clamp(leaf.lo, leaf.hi));
         }
-        if curve.as_nurbs().is_some_and(|spline| spline.degree() == 2)
-            && let Some(t) = try_arc_inverse(leaf, curve, target, cancel)?
-        {
+        // The existing bracket-checked predictor also applies to higher-degree
+        // NURBS and analytic helices. Uncertain predictions still bisect.
+        if let Some(t) = try_arc_inverse(leaf, curve, target, cancel)? {
             return Ok(t);
         }
-        let mut lo = leaf.lo;
-        let mut hi = leaf.hi;
-        let mut work = 0;
-        for _ in 0..42 {
-            stopped(cancel)?;
-            let mid = (lo + hi) / 2.;
-            if curve.gauss(leaf.lo, mid, &mut work)? < target {
-                lo = mid;
-            } else {
-                hi = mid;
+        let midpoints = scratch.map(|scratch| {
+            if scratch.leaf != Some(i) {
+                scratch.leaf = Some(i);
+                scratch.midpoints = [None; ARC_INVERSE_STEPS];
             }
-        }
-        Ok((lo + hi) / 2.)
+            &mut scratch.midpoints
+        });
+        let mut work = 0;
+        bisect_arc_inverse(leaf, curve, target, cancel, &mut work, midpoints)
     }
+}
+
+/// Use exactly the original bisection comparisons. Sharing an identical
+/// Gauss evaluation changes neither the bracket nor the returned parameter.
+fn bisect_arc_inverse(
+    leaf: &LengthLeaf,
+    curve: &CurveGeometry,
+    target: f64,
+    cancel: &dyn Fn() -> bool,
+    work: &mut usize,
+    midpoints: Option<&mut ArcMidpoints>,
+) -> R<f64> {
+    let mut lo = leaf.lo;
+    let mut hi = leaf.hi;
+    let mut samples = midpoints.map(|values| values.iter_mut());
+    for _ in 0..ARC_INVERSE_STEPS {
+        stopped(cancel)?;
+        let mid = (lo + hi) / 2.;
+        let length = if let Some(sample) = samples.as_mut().and_then(Iterator::next) {
+            match *sample {
+                Some((bits, length)) if bits == mid.to_bits() => length,
+                _ => {
+                    let length = curve.gauss(leaf.lo, mid, work)?;
+                    *sample = Some((mid.to_bits(), length));
+                    length
+                }
+            }
+        } else {
+            curve.gauss(leaf.lo, mid, work)?
+        };
+        if length < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((lo + hi) / 2.)
 }
 
 /// Predict with local speed, but accept only after quadrature brackets the same inverse to
@@ -1894,7 +2050,7 @@ fn try_arc_inverse(
         return Ok(None);
     }
     let span = leaf.hi - leaf.lo;
-    let width = span / (1_u64 << 42) as f64;
+    let width = span / (1_u64 << ARC_INVERSE_STEPS) as f64;
     let radius = width * 0.25;
     let (mut lo, mut hi) = (leaf.lo, leaf.hi);
     let (mut f_lo, mut f_hi) = (0., leaf.len);
@@ -2366,5 +2522,342 @@ mod exact_reparam_divisor_tests {
         let half = ExactReparamDivisor::new(0.5).unwrap();
         assert_eq!(half.quotient(f64::MAX), None);
         assert_eq!(half.quotient(-0.).unwrap().to_bits(), (-0_f64).to_bits());
+    }
+}
+
+#[cfg(test)]
+mod arc_length_batch_tests {
+    use super::*;
+
+    // Degree-elevated parabola C(v) = (v, a*(v-1/2)^2, 0), with a
+    // positive rational clock v = k*t/(1-t+k*t). Both locus and primitive
+    // are independent of the production NURBS derivative implementation.
+    fn parabola(a: f64, k: f64) -> CurveGeometry {
+        CurveGeometry::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![
+                    [0., a / 4., 0.],
+                    [1. / 3., -a / 12., 0.],
+                    [2. / 3., -a / 12., 0.],
+                    [1., a / 4., 0.],
+                ],
+                vec![1., k, k * k, k * k * k],
+                vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            )
+            .unwrap(),
+        )
+    }
+
+    fn primitive(a: f64, k: f64, t: f64) -> f64 {
+        let v = k * t / (1. - t + k * t);
+        let x = v - 0.5;
+        let u = 2. * a * x;
+        0.5 * x * u.hypot(1.) + u.asinh() / (4. * a)
+    }
+
+    #[test]
+    fn cubic_arc_length_and_division_match_analytic_primitive() {
+        for (a, k) in [(1., 1.), (32., 4.), (32., 0.25)] {
+            let basis = parabola(a, k);
+            for [start, end] in [[0., 1.], [1., 0.], [0.83, 0.17]] {
+                let curve = basis.subcurve(start, end).unwrap();
+                let table = curve.length_table(&|| false).unwrap();
+                let expected = (primitive(a, k, end) - primitive(a, k, start)).abs();
+                let tolerance = 2e-8 * expected.max(1.);
+                assert!((table.total() - expected).abs() <= tolerance);
+                let mut cursor = table.cursor(&curve);
+                let mut previous = 0.;
+                for i in 0..=512 {
+                    let s = if i == 512 {
+                        table.total()
+                    } else {
+                        table.total() * (i as f64 / 512.)
+                    };
+                    let t = cursor.parameter(s, &|| false).unwrap();
+                    let scalar = table.parameter(&curve, s, &|| false).unwrap();
+                    assert_eq!(t.to_bits(), scalar.to_bits());
+                    assert!(t >= previous && t <= 1.);
+                    previous = t;
+                    let native = start + (end - start) * t;
+                    let actual = (primitive(a, k, native) - primitive(a, k, start)).abs();
+                    assert!(
+                        (actual - expected * (i as f64 / 512.)).abs() <= tolerance,
+                        "a={a}, k={k}, interval={start}..{end}, sample={i}: {actual}"
+                    );
+                }
+                assert!(cursor.parameter(table.total() * 0.3, &|| true).is_err());
+                assert!(cursor.parameter(f64::NAN, &|| false).is_err());
+                assert!(cursor.parameter(-1., &|| false).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn straight_rational_curve_and_circular_arc_keep_exact_locus() {
+        let line = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                1,
+                vec![[0., 0., 0.], [3., 4., 0.]],
+                vec![1., 4.],
+                vec![0., 0., 1., 1.],
+            )
+            .unwrap(),
+        );
+        let table = line.length_table(&|| false).unwrap();
+        assert_eq!(table.total(), 5.);
+        let mut cursor = table.cursor(&line);
+        for i in 0..=512 {
+            let f = i as f64 / 512.;
+            let t = cursor.parameter(5. * f, &|| false).unwrap();
+            assert!(norm(sub(line.point(t).unwrap(), [3. * f, 4. * f, 0.])) < 1e-12);
+        }
+
+        let radius = 24.;
+        let arc =
+            CurveGeometry::arc([0.; 3], [radius, 0., 0.], [0., radius, 0.], 0., PI / 2.).unwrap();
+        let table = arc.length_table(&|| false).unwrap();
+        assert!((table.total() - radius * PI / 2.).abs() < 1e-8);
+        let mut cursor = table.cursor(&arc);
+        for i in (0..=512).rev() {
+            let f = i as f64 / 512.;
+            let t = cursor.parameter(table.total() * f, &|| false).unwrap();
+            let angle = f * PI / 2.;
+            let expected = [radius * angle.cos(), radius * angle.sin(), 0.];
+            assert!(norm(sub(arc.point(t).unwrap(), expected)) < 1e-7);
+        }
+    }
+
+    #[test]
+    fn multi_span_rational_curve_respects_knot_boundaries() {
+        // Two rational cubic Bezier spans with distinct clocks and a repeated
+        // interior knot. The curve is continuous but its tangent has a kink.
+        let a = 1.;
+        let b = 16.;
+        let k = 4.;
+        let q = 0.5;
+        let join = 0.2;
+        let offset = (a - b) / 4.;
+        let w = k * k * k;
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::new(
+                3,
+                vec![
+                    [0., a / 4., 0.],
+                    [1. / 3., -a / 12., 0.],
+                    [2. / 3., -a / 12., 0.],
+                    [1., a / 4., 0.],
+                    [1. + 1. / 3., offset - b / 12., 0.],
+                    [1. + 2. / 3., offset - b / 12., 0.],
+                    [2., a / 4., 0.],
+                ],
+                vec![1., k, k * k, w, w * q, w * q * q, w * q * q * q],
+                vec![0., 0., 0., 0., join, join, join, 1., 1., 1., 1.],
+            )
+            .unwrap(),
+        );
+        let first = primitive(a, k, 1.) - primitive(a, k, 0.);
+        let second = primitive(b, q, 1.) - primitive(b, q, 0.);
+        let table = curve.length_table(&|| false).unwrap();
+        assert!((table.total() - (first + second)).abs() < 1e-7);
+        let at_join = table.leaves.iter().find(|leaf| leaf.hi == join).unwrap();
+        assert!((at_join.end - first).abs() < 1e-8);
+        assert_eq!(
+            table.parameter(&curve, at_join.end, &|| false).unwrap(),
+            join
+        );
+        let mut cursor = table.cursor(&curve);
+        let mut previous = 0.;
+        for i in 0..=512 {
+            let fraction = i as f64 / 512.;
+            let t = cursor
+                .parameter(table.total() * fraction, &|| false)
+                .unwrap();
+            assert!(previous <= t);
+            previous = t;
+            let length = if t <= join {
+                primitive(a, k, t / join) - primitive(a, k, 0.)
+            } else {
+                first + primitive(b, q, (t - join) / (1. - join)) - primitive(b, q, 0.)
+            };
+            assert!((length - (first + second) * fraction).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn analytic_helix_has_constant_speed_in_both_directions() {
+        let radius = 3.;
+        let turns = 4.;
+        let rise = 5.;
+        let curve = CurveGeometry::helix(
+            [0.; 3],
+            [radius, 0., 0.],
+            [0., radius, 0.],
+            [0., 0., rise],
+            turns,
+            0.,
+        )
+        .unwrap();
+        let exact = (radius * TAU * turns).hypot(rise);
+        for g in [curve.clone(), curve.reversed()] {
+            let table = g.length_table(&|| false).unwrap();
+            assert!((table.total() - exact).abs() < 1e-10);
+            let mut cursor = table.cursor(&g);
+            for i in 0..=512 {
+                let f = i as f64 / 512.;
+                let t = cursor.parameter(table.total() * f, &|| false).unwrap();
+                assert!((t - f).abs() < 1e-11);
+            }
+        }
+    }
+
+    #[test]
+    fn stationary_cubic_retains_monotone_inverse() {
+        // x(t)=(t-1/2)^3+1/8. Its derivative vanishes at the middle,
+        // but it is monotone and its arc length is exactly x(t).
+        let curve = CurveGeometry::nurbs(
+            NurbsCurve::bezier(vec![
+                [0., 0., 0.],
+                [0.25, 0., 0.],
+                [0., 0., 0.],
+                [0.25, 0., 0.],
+            ])
+            .unwrap(),
+        );
+        let table = curve.length_table(&|| false).unwrap();
+        assert!((table.total() - 0.25).abs() < 1e-14);
+        let mut cursor = table.cursor(&curve);
+        for i in 0..=512 {
+            let s = table.total() * (i as f64 / 512.);
+            let t = cursor.parameter(s, &|| false).unwrap();
+            assert!((curve.point(t).unwrap()[0] - s).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn tighter_tolerance_and_compensated_prefix() {
+        let curve = parabola(1., 1.);
+        let normal = curve.length_table(&|| false).unwrap();
+        let tight = curve
+            .length_table_with_tolerance(1e-12, 1e-12, &|| false)
+            .unwrap();
+        let exact = primitive(1., 1., 1.) - primitive(1., 1., 0.);
+        assert!(tight.leaves.len() >= normal.leaves.len());
+        assert!((tight.total() - exact).abs() < 2e-11);
+        for [a, r] in [[0., 0.], [f64::NAN, 1e-9], [-1., 1e-9], [1., 1e-9]] {
+            assert!(curve.length_table_with_tolerance(a, r, &|| false).is_err());
+        }
+        assert!(
+            curve
+                .length_table_with_tolerance(1e-12, 1e-12, &|| true)
+                .is_err()
+        );
+
+        let mut table = LengthTable::new(9, DEFAULT_ARC_TOLERANCE);
+        let big = 2_f64.powi(53);
+        table.push_leaf(0., 1. / 9., big, None).unwrap();
+        for i in 1..9 {
+            table
+                .push_leaf(i as f64 / 9., (i + 1) as f64 / 9., 1., None)
+                .unwrap();
+        }
+        assert_eq!(table.total(), big + 8.);
+        assert!(table.leaves.windows(2).all(|w| w[0].end <= w[1].end));
+    }
+
+    #[test]
+    fn cached_bisection_reuses_samples_without_changing_any_bits() {
+        let curve = parabola(1., 1.);
+        let table = curve.length_table(&|| false).unwrap();
+        let leaf = &table.leaves[0];
+        let mut samples = [None; ARC_INVERSE_STEPS];
+        let mut cached_work = 0;
+        let mut plain_work = 0;
+        for i in 1..512 {
+            let target = leaf.len * i as f64 / 512.;
+            let mut work = 0;
+            let a = bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None).unwrap();
+            plain_work += work;
+            work = 0;
+            let b = bisect_arc_inverse(
+                leaf,
+                &curve,
+                target,
+                &|| false,
+                &mut work,
+                Some(&mut samples),
+            )
+            .unwrap();
+            cached_work += work;
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert!(
+            cached_work * 100 < plain_work * 85,
+            "cached {cached_work}, baseline {plain_work}"
+        );
+    }
+
+    #[test]
+    fn higher_degree_predictor_is_useful_and_bracket_checked() {
+        let curve = parabola(1., 1.);
+        let table = curve.length_table(&|| false).unwrap();
+        let mut accepted = 0;
+        for i in 1..512 {
+            let s = table.total() * i as f64 / 512.;
+            let j = table.leaves.partition_point(|leaf| leaf.end < s);
+            let leaf = &table.leaves[j];
+            let start = if j == 0 { 0. } else { table.leaves[j - 1].end };
+            let target = s - start;
+            if let Some(t) = try_arc_inverse(leaf, &curve, target, &|| false).unwrap() {
+                let mut work = 0;
+                let reference =
+                    bisect_arc_inverse(leaf, &curve, target, &|| false, &mut work, None).unwrap();
+                assert!((t - reference).abs() <= (leaf.hi - leaf.lo) / 2_f64.powi(41));
+                accepted += 1;
+            }
+        }
+        assert!(accepted >= 256, "accepted {accepted} of 511");
+    }
+
+    // Run explicitly in release mode; timing is diagnostic, never a flaky CI gate.
+    #[test]
+    #[ignore = "release-mode diagnostic benchmark"]
+    fn benchmark_cubic_arc_inverse_4096() {
+        use std::{hint::black_box, time::Instant};
+
+        let curve = parabola(32., 4.);
+        let start = Instant::now();
+        let table = curve.length_table(&|| false).unwrap();
+        eprintln!(
+            "arc table: {:?}, {} leaves",
+            start.elapsed(),
+            table.leaves.len()
+        );
+
+        let start = Instant::now();
+        for i in 1..4096 {
+            let s = table.total() * i as f64 / 4096.;
+            let j = table.leaves.partition_point(|leaf| leaf.end < s);
+            let leaf = &table.leaves[j];
+            let prefix = if j == 0 { 0. } else { table.leaves[j - 1].end };
+            let mut work = 0;
+            black_box(
+                bisect_arc_inverse(leaf, &curve, s - prefix, &|| false, &mut work, None).unwrap(),
+            );
+        }
+        let baseline = start.elapsed();
+        let start = Instant::now();
+        let mut cursor = table.cursor(&curve);
+        for i in 1..4096 {
+            black_box(
+                cursor
+                    .parameter(table.total() * i as f64 / 4096., &|| false)
+                    .unwrap(),
+            );
+        }
+        eprintln!(
+            "fixed bisection: {baseline:?}; checked batch: {:?}",
+            start.elapsed()
+        );
     }
 }

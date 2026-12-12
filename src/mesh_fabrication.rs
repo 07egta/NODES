@@ -954,8 +954,11 @@ pub fn run_list(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value
     for (k, v) in pts.iter().enumerate() {
         tick(k, stop)?;
         let Value::Point(p) = v else {
-            return Err("点リストが必要です。".into());
+            return Err(format!("頂点 {k} は点である必要があります。"));
         };
+        if !finite_point(*p) {
+            return Err(format!("頂点 {k} の座標が無効です。"));
+        }
         vertices.push(*p);
     }
     let mut triangles = Vec::with_capacity(ids.len() / 3);
@@ -963,11 +966,16 @@ pub fn run_list(lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value
         tick(k, stop)?;
         let mut t = [0; 3];
         for j in 0..3 {
-            let x = vs[j].number()?;
+            let x = vs[j]
+                .number()
+                .map_err(|_| format!("面 {k} の頂点番号 {j} は有限の数値が必要です。"))?;
             if x < 0. || x.fract() != 0. || x >= vertices.len() as f64 {
-                return Err("面番号が無効です。".into());
+                return Err(format!("面 {k} の頂点番号 {j} ({x}) が無効です。"));
             }
             t[j] = x as u32;
+        }
+        if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+            return Err(format!("面 {k} に同じ頂点番号が複数あります。"));
         }
         triangles.push(t);
     }
@@ -1512,6 +1520,69 @@ mod tests {
     fn no() -> bool {
         false
     }
+    #[test]
+    fn legacy_mesh_generation_construct_preserves_indices_and_winding() {
+        let points = [
+            [1., 2., 0.],
+            [4., 2., 0.],
+            [4., 5., 0.],
+            [1., 5., 0.],
+            [9., 9., 9.], // Keep the unused vertex; construction must not weld or compact.
+        ];
+        let vertices = points.map(Value::Point);
+        let indices = [2., 0., 1., 3., 0., 2.].map(Value::Number);
+        let out = run_list(&[&vertices, &indices], &no).unwrap();
+        let Value::Mesh(mesh) = &out[0] else {
+            panic!("expected constructed mesh");
+        };
+        assert_eq!(mesh.vertices.as_slice(), &points);
+        assert_eq!(mesh.triangles.as_slice(), &[[2, 0, 1], [3, 0, 2]]);
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
+            assert!(cross(sub(b, a), sub(c, a))[2] > 0.);
+        }
+
+        let reverse = [1., 0., 2.].map(Value::Number);
+        let out = run_list(&[&vertices, &reverse], &no).unwrap();
+        let Value::Mesh(mesh) = &out[0] else {
+            panic!("expected constructed mesh");
+        };
+        assert_eq!(mesh.triangles.as_slice(), &[[1, 0, 2]]);
+        let [a, b, c] = mesh.triangles[0].map(|i| mesh.vertices[i as usize]);
+        assert!(cross(sub(b, a), sub(c, a))[2] < 0.);
+    }
+
+    #[test]
+    fn legacy_mesh_generation_construct_invalid_inputs_are_rejected() {
+        let vertices = [[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]].map(Value::Point);
+        let valid = [0., 1., 2.].map(Value::Number);
+        assert!(run_list(&[&vertices, &[]], &no).is_err());
+        assert!(run_list(&[&vertices, &valid[..2]], &no).is_err());
+        assert!(run_list(&[&[], &valid], &no).is_err());
+        for bad in [-1., 0.5, 3., f64::NAN, f64::INFINITY] {
+            let indices = [0., 1., bad].map(Value::Number);
+            assert!(run_list(&[&vertices, &indices], &no).is_err());
+        }
+        let repeated = [0., 1., 1.].map(Value::Number);
+        assert!(
+            run_list(&[&vertices, &repeated], &no)
+                .unwrap_err()
+                .contains("面 0")
+        );
+        let mut invalid = vertices.clone();
+        invalid[1] = Value::Point([f64::NAN, 0., 0.]);
+        assert!(
+            run_list(&[&invalid, &valid], &no)
+                .unwrap_err()
+                .contains("頂点 1")
+        );
+        invalid[1] = Value::Number(5.);
+        assert!(run_list(&[&invalid, &valid], &no).is_err());
+        invalid[1] = Value::Point([0., 1., 0.]);
+        assert!(run_list(&[&invalid, &valid], &no).is_err());
+        assert!(run_list(&[&vertices, &valid], &|| true).is_err());
+    }
+
     #[test]
     fn closed_and_open() {
         let mut m = tetra();
