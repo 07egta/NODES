@@ -4,8 +4,9 @@
 //! checked before anything is allocated, coordinates must be finite, slices are read with
 //! `get`, and every failure is a Japanese message. Nothing here panics.
 //!
-//! STL and OBJ vertices are welded by position (quantized to 0.000001 mm), so a closed
-//! source becomes a closed indexed mesh. STL degenerate triangles are dropped;
+//! STL vertices (and OBJ vertices within a single object) are welded by position,
+//! quantized to 0.000001 mm. Explicit OBJ indices remain shared across objects.
+//! STL degenerate triangles are dropped;
 //! invalid or degenerate OBJ polygons are rejected instead of partly imported.
 //! 3MF preserves indexed geometry and converts its declared units to millimetres.
 mod rhino;
@@ -18,7 +19,7 @@ use crate::model::{MAX_TRIANGLES, MAX_VERTICES, Mesh};
 pub use crate::threemf_import::parse_3mf;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Largest file that is read at all (64 MiB).
@@ -92,6 +93,9 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
     }
     let format = format_of(Path::new(path))
         .ok_or("STL・OBJ・3MF・3DM 以外のファイルは読み込めません。拡張子を確認してください。")?;
+    if format == Format::Stl {
+        return read_stl_file(Path::new(path), cancel);
+    }
     let bytes = read_bounded_file(Path::new(path), cancel)
         .map_err(|error| file_read_message(error, "ファイル"))?;
     check_import_size(bytes.len())?;
@@ -108,6 +112,12 @@ pub fn read_file(path: &str, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> 
 /// handle against [`MAX_IMPORT_BYTES`]. `take(MAX_IMPORT_BYTES + 1)` lets an oversized file
 /// fail the size check instead of growing the buffer without bound.
 fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, FileReadError> {
+    let (file, _) = open_bounded_file(path, cancel)?;
+    read_bounded_bytes(file, cancel)
+}
+
+/// Validate the same handle from which we will read, not only the path.
+fn open_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<(File, u64), FileReadError> {
     if cancel() {
         return Err(FileReadError::Cancelled);
     }
@@ -127,7 +137,7 @@ fn read_bounded_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>, 
     if opened.len() > MAX_IMPORT_BYTES {
         return Err(FileReadError::TooLarge);
     }
-    read_bounded_bytes(file, cancel)
+    Ok((file, opened.len()))
 }
 
 /// The chunked read itself, separated so a test can observe how much was consumed before a
@@ -180,6 +190,48 @@ fn check_import_size(len: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Binary STL can be read directly from the opened handle. Retain the same
+/// length-based format detection as the in-memory parser, including binary
+/// headers beginning with "solid". Text falls back to the bounded text reader.
+fn read_stl_file(path: &Path, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    let (mut file, len) =
+        open_bounded_file(path, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    if len >= STL_HEADER_BYTES as u64 {
+        let mut header = [0u8; STL_HEADER_BYTES];
+        file.read_exact(&mut header).map_err(|_| BAD_FORMAT)?;
+        if let Some(count) = binary_stl_count_for_len(&header, len) {
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mesh = parse_binary_stl_records(
+                count,
+                |_| {
+                    let mut record = [0u8; STL_RECORD_BYTES];
+                    reader.read_exact(&mut record).map_err(|_| BAD_FORMAT)?;
+                    Ok(record)
+                },
+                cancel,
+            )?;
+            cancelled(cancel)?;
+            // Detect a file which grew after metadata was obtained. A partial
+            // record is rejected by read_exact; trailing bytes are not ignored.
+            let mut extra = [0u8; 1];
+            loop {
+                match reader.read(&mut extra) {
+                    Ok(0) => return Ok(mesh),
+                    Ok(_) => return Err(BAD_FORMAT.into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        cancelled(cancel)?;
+                    }
+                    Err(_) => return Err(BAD_FORMAT.into()),
+                }
+            }
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|_| BAD_FORMAT)?;
+    }
+    let bytes =
+        read_bounded_bytes(file, cancel).map_err(|error| file_read_message(error, "ファイル"))?;
+    parse_stl(&bytes, cancel)
+}
+
 /// Parses binary or ASCII STL. A file is binary when its size equals 84 + 50 × count
 /// (whatever its header says); otherwise try the ASCII STL grammar (including a UTF-8 BOM).
 pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
@@ -194,13 +246,36 @@ pub fn parse_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, String
 
 /// Triangle count from the binary header, if the file size agrees with it.
 fn binary_stl_count(bytes: &[u8]) -> Option<u32> {
-    let raw: [u8; 4] = <[u8; 4]>::try_from(bytes.get(80..84)?).ok()?;
+    binary_stl_count_for_len(bytes, bytes.len() as u64)
+}
+
+fn binary_stl_count_for_len(header: &[u8], len: u64) -> Option<u32> {
+    let raw: [u8; 4] = <[u8; 4]>::try_from(header.get(80..84)?).ok()?;
     let count = u32::from_le_bytes(raw);
     let expected = STL_HEADER_BYTES as u64 + STL_RECORD_BYTES as u64 * u64::from(count);
-    (expected == bytes.len() as u64).then_some(count)
+    (expected == len).then_some(count)
 }
 
 fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+    parse_binary_stl_records(
+        count,
+        |index| {
+            let start = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+            bytes
+                .get(start..start + STL_RECORD_BYTES)
+                .ok_or_else(|| BAD_FORMAT.to_owned())
+        },
+        cancel,
+    )
+}
+
+/// Both file and slice readers use identical welding, limits and validation.
+/// A record may be borrowed from memory or an owned fixed-size stack array.
+fn parse_binary_stl_records<R: AsRef<[u8]>>(
+    count: u32,
+    mut read_record: impl FnMut(usize) -> Result<R, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     if count == 0 {
         return Err("STL に三角形がありません。".into());
@@ -210,16 +285,26 @@ fn parse_binary_stl(bytes: &[u8], count: u32, cancel: &dyn Fn() -> bool) -> Resu
         return Err(TOO_MANY_TRIANGLES.into());
     }
     let mut builder = Builder::default();
+    // The length and face count have already been checked. Reserve only the
+    // triangle array: the number of distinct welded vertices is not known.
+    builder
+        .triangles
+        .try_reserve_exact(count)
+        .map_err(|_| "STL の面データ用メモリを確保できませんでした。")?;
     for index in 0..count {
         if index % CHECK_INTERVAL == 0 {
             cancelled(cancel)?;
         }
         // Each record is 12 bytes of normal (not used; normals are recomputed), then 3 corners.
-        let base = STL_HEADER_BYTES + index * STL_RECORD_BYTES;
+        let record = read_record(index)?;
+        let bytes = record.as_ref();
+        if bytes.len() != STL_RECORD_BYTES {
+            return Err(BAD_FORMAT.into());
+        }
         let corners = [
-            read_point(bytes, base + 12)?,
-            read_point(bytes, base + 24)?,
-            read_point(bytes, base + 36)?,
+            read_point(bytes, 12)?,
+            read_point(bytes, 24)?,
+            read_point(bytes, 36)?,
         ];
         // Ignore a degenerate stored facet before it can choose welding
         // representatives or turn into a visible face through earlier welds.
@@ -337,7 +422,7 @@ fn parse_ascii_stl(bytes: &[u8], cancel: &dyn Fn() -> bool) -> Result<Mesh, Stri
     builder.finish()
 }
 
-/// Parses OBJ `v` and `f` lines only. Simple planar polygons are ear-clipped with
+/// Parses OBJ `v` and `f` lines, with `o` scoping coordinate welding. Simple planar polygons are ear-clipped with
 /// their original winding; self-crossing, nonplanar and degenerate faces fail.
 /// Negative indices count back from the last vertex defined so far. A trailing
 /// backslash continues a statement on the next physical line. Other statements
@@ -358,6 +443,8 @@ fn parse_obj_with_budget(
     let text = String::from_utf8_lossy(bytes);
     let text = text.trim_start_matches('\u{feff}');
     let mut raw: Vec<[f64; 3]> = Vec::new();
+    // Explicit global indices remain shared, even when the object changes.
+    let mut source_to_vertex = Vec::new();
     let mut builder = Builder::default();
     let mut lines = text.lines().enumerate();
     while let Some((line_no, line)) = lines.next() {
@@ -387,9 +474,16 @@ fn parse_obj_with_budget(
                     statement.next_word()?.ok_or(BAD_NUMBER)?,
                 ];
                 raw.push(parse_xyz(coords.into_iter())?);
+                source_to_vertex.push(u32::MAX);
+            }
+            Some("o") if statement.next_word()?.is_some() => {
+                // Coordinates only weld within the active object. Dropping
+                // the current map also avoids rescanning large spare capacity.
+                builder.index = HashMap::new();
             }
             Some("f") => {
                 let mut corners: Vec<[f64; 3]> = Vec::new();
+                let mut source_indices = Vec::new();
                 while let Some(word) = statement.next_word()? {
                     if corners.len() >= crate::polygon_triangulation::MAX_POLYGON_VERTICES {
                         return Err("OBJ の1面の頂点数が上限（2048）を超えています。".into());
@@ -408,12 +502,12 @@ fn parse_obj_with_budget(
                         n if n > 0 => n - 1,
                         n => len + n,
                     };
-                    let point = usize::try_from(position)
+                    let source = usize::try_from(position)
                         .ok()
-                        .and_then(|p| raw.get(p))
-                        .copied()
+                        .filter(|&p| p < raw.len())
                         .ok_or("面が存在しない頂点を参照しています。")?;
-                    corners.push(point);
+                    corners.push(raw[source]);
+                    source_indices.push(source);
                 }
                 // A successful simple polygon yields exactly n - 2 triangles.
                 // Reject a face that cannot fit before doing expensive triangulation.
@@ -427,9 +521,11 @@ fn parse_obj_with_budget(
                 )
                 .map_err(|error| format!("OBJ の {} 行目: {error}", line_no + 1))?;
                 for triangle in triangles {
-                    let before = builder.triangles.len();
-                    builder.triangle(triangle.map(|index| corners[index]))?;
-                    if builder.triangles.len() == before {
+                    let [i, j, k] = triangle.map(|index| source_indices[index]);
+                    let a = builder.obj_corner(i, raw[i], &mut source_to_vertex)?;
+                    let b = builder.obj_corner(j, raw[j], &mut source_to_vertex)?;
+                    let c = builder.obj_corner(k, raw[k], &mut source_to_vertex)?;
+                    if !builder.push_triangle([a, b, c]) {
                         return Err(format!(
                             "OBJ の {} 行目: 頂点の結合後に退化する面があります。",
                             line_no + 1
@@ -528,10 +624,14 @@ struct Builder {
     triangles: Vec<[u32; 3]>,
 }
 
+fn weld_key(point: [f64; 3]) -> [i64; 3] {
+    point.map(|v| (v * WELD_SCALE).round() as i64)
+}
+
 impl Builder {
     /// Index of the welded vertex at `point`, and the stored position of that vertex.
     fn corner(&mut self, point: [f64; 3]) -> Result<(u32, [f64; 3]), String> {
-        let key = point.map(|v| (v * WELD_SCALE).round() as i64);
+        let key = weld_key(point);
         if let Some(&index) = self.index.get(&key) {
             let stored = self.vertices.get(index as usize).copied().ok_or(INTERNAL)?;
             return Ok((index, stored));
@@ -545,20 +645,45 @@ impl Builder {
         Ok((index, point))
     }
 
+    fn obj_corner(
+        &mut self,
+        source: usize,
+        point: [f64; 3],
+        remap: &mut [u32],
+    ) -> Result<(u32, [f64; 3]), String> {
+        let index = remap.get_mut(source).ok_or(INTERNAL)?;
+        if *index != u32::MAX {
+            // A face explicitly refers to an existing global vertex. Do not
+            // overwrite another already-mapped corner in the current object.
+            self.index.entry(weld_key(point)).or_insert(*index);
+            let stored = self
+                .vertices
+                .get(*index as usize)
+                .copied()
+                .ok_or(INTERNAL)?;
+            return Ok((*index, stored));
+        }
+        let corner = self.corner(point)?;
+        *index = corner.0;
+        Ok(corner)
+    }
+
     fn triangle(&mut self, points: [[f64; 3]; 3]) -> Result<(), String> {
         if self.triangles.len() >= MAX_TRIANGLES {
             return Err(TOO_MANY_TRIANGLES.into());
         }
         let [a, b, c] = points;
-        let (ia, pa) = self.corner(a)?;
-        let (ib, pb) = self.corner(b)?;
-        let (ic, pc) = self.corner(c)?;
-        // Corners that weld together, or a zero-area face, are dropped.
+        let points = [self.corner(a)?, self.corner(b)?, self.corner(c)?];
+        self.push_triangle(points);
+        Ok(())
+    }
+
+    fn push_triangle(&mut self, [(ia, pa), (ib, pb), (ic, pc)]: [(u32, [f64; 3]); 3]) -> bool {
         if ia == ib || ib == ic || ia == ic || length(cross(sub(pb, pa), sub(pc, pa))) < MIN_CROSS {
-            return Ok(());
+            return false;
         }
         self.triangles.push([ia, ib, ic]);
-        Ok(())
+        true
     }
 
     /// Keeps only the welded vertices that some triangle uses, numbered in order of first use.
@@ -568,23 +693,60 @@ impl Builder {
                 "読み込める三角形がありませんでした。面積がゼロの面だけの可能性があります。".into(),
             );
         }
-        let mut remap = vec![u32::MAX; self.vertices.len()];
-        let mut vertices: Vec<[f64; 3]> = Vec::new();
-        let mut triangles = Vec::with_capacity(self.triangles.len());
-        for tri in &self.triangles {
-            let mut out = [0u32; 3];
-            for (slot, &old) in out.iter_mut().zip(tri.iter()) {
-                let mapped = remap.get_mut(old as usize).ok_or(INTERNAL)?;
+        let Self {
+            index,
+            vertices,
+            mut triangles,
+        } = self;
+        // Welding is complete; do not retain the hash table while compacting.
+        drop(index);
+        // A validated binary header can reserve space for many degenerate
+        // facets. Avoid retaining disproportionate spare space in the result.
+        if triangles.capacity() > triangles.len().saturating_mul(2) {
+            triangles.shrink_to_fit();
+        }
+
+        // On ordinary nondegenerate inputs the insertion order is already the
+        // first-use order. Validate every index and return both buffers as-is.
+        let mut next = 0usize;
+        let mut ordered = true;
+        for &old in triangles.iter().flatten() {
+            let old = old as usize;
+            if old >= vertices.len() {
+                return Err(INTERNAL.into());
+            }
+            if old == next {
+                next += 1;
+            } else if old > next {
+                ordered = false;
+                break;
+            }
+        }
+        if ordered && next == vertices.len() {
+            return Ok(Mesh {
+                vertices,
+                triangles,
+            });
+        }
+
+        // Degenerate STL facets may have inserted unused vertices, or changed
+        // first-use order. Preserve the existing canonical ordering, but rewrite
+        // indices in place rather than allocating a second triangle buffer.
+        let mut remap = vec![u32::MAX; vertices.len()];
+        let mut compact = Vec::new();
+        for triangle in &mut triangles {
+            for slot in triangle {
+                let old = *slot as usize;
+                let mapped = remap.get_mut(old).ok_or(INTERNAL)?;
                 if *mapped == u32::MAX {
-                    *mapped = u32::try_from(vertices.len()).map_err(|_| INTERNAL)?;
-                    vertices.push(self.vertices.get(old as usize).copied().ok_or(INTERNAL)?);
+                    *mapped = u32::try_from(compact.len()).map_err(|_| INTERNAL)?;
+                    compact.push(vertices.get(old).copied().ok_or(INTERNAL)?);
                 }
                 *slot = *mapped;
             }
-            triangles.push(out);
         }
         Ok(Mesh {
-            vertices,
+            vertices: compact,
             triangles,
         })
     }
