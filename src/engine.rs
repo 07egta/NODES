@@ -1228,6 +1228,7 @@ fn preflight_run(
     remaining_items: usize,
 ) -> Result<(), String> {
     let (weight, items) = match kind {
+        NodeKind::OrientThreePoints | NodeKind::ApplyAffineMatrix => (shape(args)?.weight(), 1),
         NodeKind::LinearArray | NodeKind::RadialArray => {
             let count = num(args, 1)? as usize;
             (shape(args)?.weight().saturating_mul(count), count)
