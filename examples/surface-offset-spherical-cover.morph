@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "name": "球面カバー：法線オフセットと両側厚み（サンプル近似）",
+  "graph": {
+    "nodes": [
+      {
+        "id": 0,
+        "kind": "exact_sphere",
+        "name": "半径10 mmの球",
+        "position": [
+          20,
+          60
+        ],
+        "params": {
+          "radius": 10
+        },
+        "inputs": {},
+        "preview": false
+      },
+      {
+        "id": 1,
+        "kind": "exact_brep_faces",
+        "name": "曲面カバーの面を抽出",
+        "position": [
+          280,
+          60
+        ],
+        "params": {
+          "face": 0
+        },
+        "inputs": {
+          "brep": 0
+        },
+        "preview": false
+      },
+      {
+        "id": 2,
+        "kind": "exact_offset_selected_surface",
+        "name": "外側0.5 mm（許容差0.01）",
+        "position": [
+          540,
+          60
+        ],
+        "params": {
+          "face": 0,
+          "distance": 0.5,
+          "tolerance": 0.01
+        },
+        "inputs": {
+          "brep": 1
+        },
+        "preview": false
+      },
+      {
+        "id": 3,
+        "kind": "exact_thicken",
+        "name": "両側に合計1 mmの厚み",
+        "position": [
+          540,
+          300
+        ],
+        "params": {
+          "thickness": 1,
+          "both": 1
+        },
+        "inputs": {
+          "brep": 1
+        },
+        "preview": true
+      },
+      {
+        "id": 4,
+        "kind": "exact_brep_topology_closed",
+        "name": "閉じた立体か確認",
+        "position": [
+          800,
+          300
+        ],
+        "params": {},
+        "inputs": {
+          "brep": 3
+        },
+        "preview": false
+      }
+    ],
+    "next_id": 5
+  },
+  "pan": [
+    24,
+    80
+  ],
+  "zoom": 0.8
+}
