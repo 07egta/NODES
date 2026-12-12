@@ -402,6 +402,11 @@ pub enum NodeKind {
     CurveNurbs,
     CurveWeightedNurbs,
     CurveInterpolate,
+    CurveCircleInFrame,
+    CurveArcInFrame,
+    CurveEllipseInFrame,
+    CurveRectangleInFrame,
+    CurvePolygonInFrame,
     CurveLength,
     CurveEvaluate,
     CurveEvaluateLength,
@@ -1017,6 +1022,20 @@ pub enum NodeKind {
     SurfacePrincipalLines,
     SurfaceNormalCurvature,
     SurfaceUvCondition,
+    // Quaternion and coordinate adapters, appended.
+    QuaternionCoefficients,
+    QuaternionAxisAngle,
+    QuaternionYawPitchRoll,
+    QuaternionUnitize,
+    QuaternionInverse,
+    QuaternionMultiply,
+    QuaternionSlerp,
+    QuaternionDistance,
+    QuaternionRotatePoints,
+    QuaternionToYawPitchRoll,
+    PointToCylindrical,
+    PointToSpherical,
+    PlaneEquationAxis,
     // Support candidates for overhangs (`gh_params_mesh`), appended.
     MeshSupportColumns,
     // Curve torsion and surface U/V transpose, appended.
@@ -1042,8 +1061,23 @@ pub enum NodeKind {
     MeshCylinderGrid,
     MeshFromGrid,
     MeshConstructQuads,
+    // Typed input holders and bounded numeric selection (Params), appended.
+    ParamVector,
+    ParamSurface,
+    ParamBrep,
+    ParamSolid,
+    ParamGeometry,
+    ParamValueList,
+    // Read-only preview of the existing B-rep repair operation, appended.
+    ExactHealReport,
 }
 impl NodeKind {
+    /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
+    /// the node, while the value stored on the node itself stays whole.
+    pub(crate) fn rounds_wired_numbers(self) -> bool {
+        self == Self::ParamInteger
+    }
+
     /// Preserve the input keys used by the independent generative-design mission.
     /// ClosestPoint is one operation in the unified registry; canonical keys are
     /// candidates/queries. Unknown keys remain unknown and are still rejected.
@@ -1321,6 +1355,11 @@ impl NodeKind {
             Self::CurveNurbs,
             Self::CurveWeightedNurbs,
             Self::CurveInterpolate,
+            Self::CurveCircleInFrame,
+            Self::CurveArcInFrame,
+            Self::CurveEllipseInFrame,
+            Self::CurveRectangleInFrame,
+            Self::CurvePolygonInFrame,
             Self::CurveLength,
             Self::CurveEvaluate,
             Self::CurveEvaluateLength,
@@ -1888,6 +1927,19 @@ impl NodeKind {
             Self::PullCurveToMesh,
             Self::RemoteSend,
             Self::RemoteReceive,
+            Self::QuaternionCoefficients,
+            Self::QuaternionAxisAngle,
+            Self::QuaternionYawPitchRoll,
+            Self::QuaternionUnitize,
+            Self::QuaternionInverse,
+            Self::QuaternionMultiply,
+            Self::QuaternionSlerp,
+            Self::QuaternionDistance,
+            Self::QuaternionRotatePoints,
+            Self::QuaternionToYawPitchRoll,
+            Self::PointToCylindrical,
+            Self::PointToSpherical,
+            Self::PlaneEquationAxis,
             Self::MeshSupportColumns,
             Self::CurveTorsion,
             Self::SurfaceTranspose,
@@ -1903,6 +1955,13 @@ impl NodeKind {
             Self::MeshCylinderGrid,
             Self::MeshFromGrid,
             Self::MeshConstructQuads,
+            Self::ParamVector,
+            Self::ParamSurface,
+            Self::ParamBrep,
+            Self::ParamSolid,
+            Self::ParamGeometry,
+            Self::ParamValueList,
+            Self::ExactHealReport,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
@@ -2613,6 +2672,7 @@ impl NodeKind {
                 .or_else(|| crate::gh_gaps2::spec(other))
                 .or_else(|| crate::gh_sets::spec(other))
                 .or_else(|| crate::gh_params_mesh::spec(other))
+                .or_else(|| crate::gh_coordinates::spec(other))
                 .or_else(|| crate::gh_curve_surface::spec(other))
                 .or_else(|| crate::gh_flow::spec(other))
                 .or_else(|| crate::gh_maths::spec(other))
@@ -2841,7 +2901,7 @@ impl Graph {
             surviving.push(node);
         }
         self.nodes = surviving;
-        let Err(error) = self.topological_order() else {
+        let Err(error) = self.validate_topology() else {
             return Ok(());
         };
 
@@ -2904,7 +2964,7 @@ impl Graph {
             .ok_or("接続先が見つかりません。")?
             .inputs
             .insert(input.into(), from);
-        if let Err(e) = self.topological_order() {
+        if let Err(e) = self.validate_topology() {
             if let Some(n) = self.node_mut(to) {
                 match old {
                     Some(v) => {
@@ -2928,16 +2988,33 @@ impl Graph {
     /// Live nodes wired directly into a node in `ids` (one step upstream).
     /// `ids` itself is left out.
     pub fn direct_upstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
-        self.nodes
+        if ids.is_empty() {
+            return BTreeSet::new();
+        }
+        // Deduplicate candidates before checking existence. Walking the graph
+        // once more avoids a linear node lookup for every selected input.
+        let sources: BTreeSet<_> = self
+            .nodes
             .iter()
             .filter(|n| ids.contains(&n.id))
             .flat_map(|n| n.inputs.values().copied())
-            .filter(|id| !ids.contains(id) && self.node(*id).is_some())
+            .filter(|id| !ids.contains(id))
+            .collect();
+        if sources.is_empty() {
+            return sources;
+        }
+        self.nodes
+            .iter()
+            .map(|node| node.id)
+            .filter(|id| sources.contains(id))
             .collect()
     }
     /// Live nodes that take a wire from a node in `ids` (one step downstream).
     /// `ids` itself is left out.
     pub fn direct_downstream(&self, ids: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+        if ids.is_empty() {
+            return BTreeSet::new();
+        }
         self.nodes
             .iter()
             .filter(|n| !ids.contains(&n.id) && n.inputs.values().any(|s| ids.contains(s)))
@@ -3009,20 +3086,31 @@ impl Graph {
     }
 
     pub(crate) fn validate_with_cancel(&self, cancel: &dyn Fn() -> bool) -> Result<(), String> {
-        self.topological_order()?;
+        self.validate_topology()?;
         crate::annotations::validate(self)?;
         crate::baked::validate(self, cancel)?;
         crate::cluster::validate_graph(self)
     }
     pub fn topological_order(&self) -> Result<Vec<NodeId>, String> {
-        self.topological_nodes()
-            .map(|nodes| nodes.into_iter().map(|node| node.id).collect())
+        let (nodes, order) = self.topological_indices()?;
+        Ok(order.into_iter().map(|index| nodes[index].id).collect())
+    }
+
+    fn validate_topology(&self) -> Result<(), String> {
+        self.topological_indices().map(|_| ())
     }
 
     /// Validated topological order with direct node references. Evaluators must use this
     /// instead of repeatedly scanning `Graph::nodes` by id. The transient index does not
     /// alter the serialized graph or need invalidation after an edit.
     pub(crate) fn topological_nodes(&self) -> Result<Vec<&Node>, String> {
+        let (nodes, order) = self.topological_indices()?;
+        Ok(order.into_iter().map(|index| nodes[index]).collect())
+    }
+
+    // Keep validation, reference ordering and ID ordering on the same path.
+    // Validation-only callers need no materialized second ordering.
+    fn topological_indices(&self) -> Result<(Vec<&Node>, Vec<usize>), String> {
         if self.nodes.len() > MAX_NODES {
             return Err(format!("ノード数が上限 {MAX_NODES} を超えています。"));
         }
@@ -3037,7 +3125,7 @@ impl Graph {
             .last()
             .is_some_and(|node| node.id == (nodes.len() - 1) as NodeId);
         let mut indegree = vec![0; nodes.len()];
-        // Compact linked adjacency: two indices per wire and no allocation per parent.
+        // Compact linked adjacency: two indices per distinct parent-child pair.
         // Append in child-ID order to preserve the existing deterministic Kahn queue.
         let mut first = vec![usize::MAX; nodes.len()];
         let mut last = vec![usize::MAX; nodes.len()];
@@ -3051,7 +3139,6 @@ impl Graph {
                 nodes.binary_search_by_key(&source, |node| node.id).ok()
             }
         };
-        let mut parents: Vec<usize> = Vec::new();
         for (index, &node) in nodes.iter().enumerate() {
             if node.id >= self.next_id {
                 return Err("次のノード ID が無効です。".into());
@@ -3069,7 +3156,24 @@ impl Graph {
                     return Err(format!("「{}」のパラメータが無効です。", node.name));
                 }
             }
-            parents.clear();
+            // Children arrive in sorted ID order, so a parent's last edge is
+            // enough to identify another port from that parent to this child.
+            // Validate every actual wire, but release each dependency only once.
+            let mut append_parent = |parent: usize| {
+                let previous = last[parent];
+                if previous != usize::MAX && edges[previous].0 == index {
+                    return;
+                }
+                let edge = edges.len();
+                edges.push((index, usize::MAX));
+                if previous == usize::MAX {
+                    first[parent] = edge;
+                } else {
+                    edges[previous].1 = edge;
+                }
+                last[parent] = edge;
+                indegree[index] += 1;
+            };
             for (key, source) in &node.inputs {
                 let spec = specs
                     .iter()
@@ -3083,23 +3187,10 @@ impl Graph {
                         node.name, spec.label
                     ));
                 }
-                parents.push(parent);
+                append_parent(parent);
             }
             if let Some(&source) = remote.get(&node.id) {
-                parents.push(find_parent(source).ok_or("存在しないノードへの接続があります。")?);
-            }
-            for &parent in &parents {
-                // Count wires, so the same source feeding two ports is released twice.
-                // Visiting children by node ID also provides their stable enqueue order.
-                let edge = edges.len();
-                edges.push((index, usize::MAX));
-                if last[parent] == usize::MAX {
-                    first[parent] = edge;
-                } else {
-                    edges[last[parent]].1 = edge;
-                }
-                last[parent] = edge;
-                indegree[index] += 1;
+                append_parent(find_parent(source).ok_or("存在しないノードへの接続があります。")?);
             }
         }
 
@@ -3121,7 +3212,7 @@ impl Graph {
         if order.len() != self.nodes.len() {
             return Err("この接続は循環します。途中のノードへ戻る線はつなげません。".into());
         }
-        Ok(order.into_iter().map(|i| nodes[i]).collect())
+        Ok((nodes, order))
     }
 }
 pub(crate) fn valid_position(p: [f32; 2]) -> bool {
