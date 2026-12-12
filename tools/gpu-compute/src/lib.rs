@@ -556,3 +556,6 @@ mod tests {
         assert_eq!(f32::from_bits(words[15]), 12.);
     }
 }
+
+/// Bounded nearest-seed grid and point-cloud preview kernels.
+pub mod nearest;
