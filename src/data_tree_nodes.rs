@@ -1,5 +1,6 @@
 //! Single-output graph adapters for the data-tree API.
 //! Multiple-output operations remain in the public API until graph wiring has port IDs.
+mod tree_extract;
 use crate::data_tree as dt;
 use crate::engine::cancelled;
 use crate::gh_nodes::list_ops;
@@ -132,20 +133,21 @@ node!(
 node!(
     BRANCH,
     "指定した枝",
-    "パスの整数リストで指定した枝を取得します。",
-    "tree branch path 枝 取得",
+    "パス入力の各枝を1つのパスとして扱い、指定された枝を抽出します。元のパスを保持します。",
+    "tree branch path multiple sparse 枝 取得",
     &[TREE, g("path", "パスの整数リスト", DataType::Number)],
     DataType::Any
 );
 node!(
     ITEM,
     "ツリー項目",
-    "パスと番号で要素を取得します。",
-    "tree item path index 要素",
+    "複数のパスと番号から要素を取得します。折り返しを有効にすると、範囲外の番号を枝の長さで循環させます。",
+    "tree item path index wrap multiple 要素",
     &[
         TREE,
         g("path", "パスの整数リスト", DataType::Number),
-        i("index", "番号", 0., 0., LIMIT)
+        i("index", "番号", 0., -LIMIT, LIMIT),
+        i("wrap", "折り返す", 0., 0., 1.)
     ],
     DataType::Any
 );
@@ -493,6 +495,9 @@ fn partition_list(data: &Tree, sizes: &Tree, cancel: &dyn Fn() -> bool) -> Resul
 }
 
 pub fn run_tree(node: &Node, inputs: &[Tree], cancel: &dyn Fn() -> bool) -> Result<Tree, String> {
+    if matches!(node.kind, NodeKind::TreeBranch | NodeKind::TreeItem) {
+        return tree_extract::run(node, inputs, cancel);
+    }
     use NodeKind::*;
     cancelled(cancel)?;
     // Keep the former two-input public adapter contract for PruneTree.
