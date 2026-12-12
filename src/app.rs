@@ -3217,7 +3217,7 @@ impl NodesApp {
             crate::gcode_ui::script_editor(ui, &mut self.project.graph, id);
         }
         if node.kind == NodeKind::TextPanel {
-            crate::text_ui::panel_editor(ui, &mut self.project.graph, id);
+            crate::text_ui::panel_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if node.kind == NodeKind::GcodeWrite {
             let job = self.gcode_node_job(id).ok();
