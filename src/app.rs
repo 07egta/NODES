@@ -33,6 +33,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+mod cad_command_ui;
 mod cold_open;
 mod release_info;
 
@@ -48,6 +49,16 @@ struct ComputeResult {
     evaluation: Evaluation,
     diagnostics: DiagnosticReport,
 }
+// The worker may terminate without publishing a result (including on unwind).
+// Wake the UI after its result sender has been dropped, not before.
+struct WakeOnWorkerExit<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for WakeOnWorkerExit<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 struct Worker {
     sender: LatestSender<ComputeRequest>,
     receiver: LatestReceiver<ComputeResult>,
@@ -64,6 +75,10 @@ impl Worker {
         let _ = std::thread::Builder::new()
             .name("nodes-evaluator".into())
             .spawn(move || {
+                let _wake_on_exit = WakeOnWorkerExit(|| ctx.request_repaint());
+                // Drop this local before the wake guard so the UI can observe
+                // Disconnected even when an evaluation unwinds.
+                let result_sender = results;
                 let mut evaluator = Evaluator::default();
                 while let Ok(request) = requests.recv() {
                     if revision.load(Ordering::Relaxed) != request.revision {
@@ -86,7 +101,7 @@ impl Worker {
                         if revision.load(Ordering::Relaxed) != request.revision {
                             continue;
                         }
-                        if results
+                        if result_sender
                             .send(ComputeResult {
                                 revision: request.revision,
                                 evaluation: result,
@@ -261,10 +276,34 @@ fn adoptable_result(
     }
 }
 
+const COMPUTE_SUBMIT_INTERVAL: Duration = Duration::from_millis(35);
+const RECOVERY_INTERVAL: Duration = Duration::from_secs(20);
+
 /// Keeping one snapshot in flight is what lets a drag coalesce into the next
 /// request instead of cancelling the running one on every frame.
 fn may_submit(pending_compute: bool, in_flight: Option<u64>, elapsed: Duration) -> bool {
-    pending_compute && in_flight.is_none() && elapsed >= Duration::from_millis(35)
+    pending_compute && in_flight.is_none() && elapsed >= COMPUTE_SUBMIT_INTERVAL
+}
+
+/// Only the debounce deadline needs a timer. An in-flight worker wakes the
+/// UI when publishing its result or exiting; an idle worker blocks on recv.
+fn compute_wake_delay(
+    pending_compute: bool,
+    in_flight: Option<u64>,
+    elapsed: Duration,
+) -> Option<Duration> {
+    (pending_compute && in_flight.is_none())
+        .then(|| COMPUTE_SUBMIT_INTERVAL.saturating_sub(elapsed))
+}
+
+fn toast_wake_delay(error: bool, elapsed: Duration) -> Option<Duration> {
+    Duration::from_secs(if error { 9 } else { 4 })
+        .checked_sub(elapsed)
+        .filter(|remaining| !remaining.is_zero())
+}
+
+fn recovery_wake_delay(dirty: bool, elapsed: Duration) -> Option<Duration> {
+    dirty.then(|| RECOVERY_INTERVAL.saturating_sub(elapsed))
 }
 
 /// Ordinary edits coalesce while a snapshot runs. A document boundary clears
@@ -346,6 +385,7 @@ pub struct NodesApp {
     /// The Gコード書き出し node whose file the picker is choosing.
     gcode_node: Option<NodeId>,
     cage_edit: crate::cage_edit::CageEdit,
+    cad_commands: cad_command_ui::CommandUi,
     /// STEP export node and graph revision captured when its picker opens.
     step_export: Option<(NodeId, u64)>,
     /// Selected geometry waiting for the 3DM write, after the status toast paints.
@@ -414,6 +454,7 @@ impl NodesApp {
         ui_polish::set_nav_preset(ui_polish::load_nav_preset(&settings));
         ui_polish::set_hover_labels(ui_polish::load_hover_labels(&settings));
         theme::configure(&cc.egui_ctx, theme_mode);
+        theme::set_reduce_motion(&cc.egui_ctx, ui_polish::load_reduce_motion(&settings));
         let ui_scale = if screenshot.is_some() {
             1.
         } else {
@@ -531,6 +572,7 @@ impl NodesApp {
             gcode: GcodeDialog::default(),
             gcode_node: None,
             cage_edit: Default::default(),
+            cad_commands: Default::default(),
             step_export: None,
             pending_3dm_export: None,
             partial_3dm_notices: Vec::new(),
@@ -664,11 +706,7 @@ impl NodesApp {
                 self.last_submit = Instant::now();
             } else {
                 self.mark_worker_failed();
-                return;
             }
-        }
-        if self.stale() {
-            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
     fn mark_worker_failed(&mut self) {
@@ -1022,19 +1060,13 @@ impl NodesApp {
                             Err(e) => self.notify(e, true),
                         }
                     }
-                    FileTask::Export3dm => {
-                        let result = self.result_trees().and_then(|trees| {
-                            nodes::export_3dm::SceneSelection::from_trees(&trees)
-                        });
-                        match result {
-                            Ok(scene) => {
-                                self.pending_3dm_export = Some((path, scene));
-                                self.notify("3DM を書き出しています…", false);
-                                ctx.request_repaint();
-                            }
-                            Err(error) => self.notify(error, true),
+                    FileTask::Export3dm => match self.stage_3dm_export(path) {
+                        Ok(()) => {
+                            self.notify("3DM を書き出しています…", false);
+                            ctx.request_repaint();
                         }
-                    }
+                        Err(error) => self.notify(error, true),
+                    },
                     FileTask::ExportGcode if self.gcode_node.is_some() => {
                         let id = self.gcode_node.take();
                         let result = id
@@ -1086,6 +1118,19 @@ impl NodesApp {
             }
         }
     }
+    fn stage_3dm_export(&mut self, path: PathBuf) -> Result<(), String> {
+        // A drop or widget edit can change the graph before the end-of-frame
+        // edit tracker queues its revision. Do not capture earlier geometry.
+        if !same_calculation(&self.edits.previous.graph, &self.project.graph) {
+            return Err("形状を更新中です。更新が終わってから書き出してください。".into());
+        }
+        let scene = self
+            .result_trees()
+            .and_then(|trees| nodes::export_3dm::SceneSelection::from_trees(&trees))?;
+        self.pending_3dm_export = Some((path, scene));
+        Ok(())
+    }
+
     fn finish_pending_3dm_export(&mut self) {
         let Some((path, scene)) = self.pending_3dm_export.take() else {
             return;
@@ -2134,6 +2179,11 @@ impl NodesApp {
                             }
                         });
                         ui.menu_button("編集", |ui| {
+                            if ui.button("直接モデリング…").clicked() {
+                                self.cad_commands.open();
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui
                                 .add_enabled(
                                     self.history.can_undo(),
@@ -2697,7 +2747,7 @@ impl NodesApp {
                     if self.worker_failed {
                         ui.colored_label(theme::error(), "計算停止 · 保存して再起動してください");
                     } else if self.stale() {
-                        ui.spinner();
+                        // A static busy indicator does not drive the render loop.
                         ui.label(theme::small("計算中…"))
                             .on_hover_text("つなぐ・数値を変えると自動で計算し直します");
                     } else if let Some(e) = &self.evaluation {
@@ -4560,7 +4610,7 @@ impl NodesApp {
         self.values_open = open;
     }
     fn save_recovery(&mut self) {
-        if !self.dirty || self.last_autosave.elapsed() < Duration::from_secs(20) {
+        if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
         let result = (|| {
@@ -4588,7 +4638,7 @@ impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input() && !self.cad_commands.is_open());
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4605,6 +4655,7 @@ impl eframe::App for NodesApp {
             && self.external_open_failure.is_none()
             && !self.palette_open
             && !self.command_palette.open
+            && !self.cad_commands.is_open()
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
@@ -4639,6 +4690,7 @@ impl eframe::App for NodesApp {
             || !self.recovery.is_empty()
             || self.external_open_failure.is_some()
             || self.file_picker.is_some()
+            || self.cad_commands.is_open()
             || ctx.input(|input| input.viewport().close_requested())
         {
             self.command_palette.close();
@@ -4658,7 +4710,16 @@ impl eframe::App for NodesApp {
         self.persist_workspace();
         self.shortcuts_dialog(ctx);
         self.template_dialog(ctx);
-        match self.tutorial.show(ctx, &self.project.graph) {
+        let tutorial_evaluation =
+            if !self.stale() && same_calculation(&self.edits.previous.graph, &self.project.graph) {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+        match self
+            .tutorial
+            .show(ctx, &self.project.graph, tutorial_evaluation)
+        {
             Some(crate::tutorial::Action::Examples) => self.template_open = true,
             Some(crate::tutorial::Action::NewPractice) => {
                 self.request(PendingAction::New, ctx);
@@ -4732,7 +4793,50 @@ impl eframe::App for NodesApp {
             self.request(PendingAction::Open(path), ctx);
         }
         self.file_dialog(ctx);
+        self.cad_commands.poll(ctx);
+        if self.confirm_action.is_some()
+            || !self.recovery.is_empty()
+            || self.external_open_failure.is_some()
+            || self.file_picker.is_some()
+            || self.replaced_document_this_frame
+            || self.suppress_history
+            || ctx.input(|input| input.viewport().close_requested())
+        {
+            self.cad_commands.cancel();
+        } else if self.cad_commands.is_open() {
+            let evaluation = if self.cad_commands.needs_current_evaluation()
+                && !self.stale()
+                && same_calculation(&self.edits.previous.graph, &self.project.graph)
+            {
+                self.evaluation.as_ref()
+            } else {
+                None
+            };
+            let selected = if self.canvas.selected.len() == 1 {
+                self.canvas.selected.iter().next().copied()
+            } else {
+                None
+            };
+            let at = self.canvas.center_for_add(&self.project);
+            if let Some(result) = self.cad_commands.show(
+                ctx,
+                &mut self.project.graph,
+                self.revision,
+                evaluation,
+                selected,
+                at,
+            ) {
+                match result {
+                    Ok(id) => {
+                        self.canvas.select_only(id);
+                        self.notify("コマンドを確定しました。", false);
+                    }
+                    Err(error) => self.notify(error, true),
+                }
+            }
+        }
         let allowed = self.coordinate_popup_allowed()
+            && !self.cad_commands.is_open()
             && !self.suppress_history
             && !ctx.input(|i| i.viewport().close_requested());
         if !allowed {
@@ -4786,8 +4890,29 @@ impl eframe::App for NodesApp {
             self.save(save_as);
             ctx.request_repaint();
         }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.apply_departing_gcode_drafts(ctx);
+            if self.dirty {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_action = Some(PendingAction::Exit);
+            }
+        }
+        self.save_recovery();
+        if let Some(remaining) = recovery_wake_delay(self.dirty, self.last_autosave.elapsed()) {
+            ctx.request_repaint_after(remaining);
+        }
+        // Schedule after all edit, undo, document replacement and close paths.
+        // An edit in this frame must not wait for another input event.
+        if let Some(remaining) = compute_wake_delay(
+            self.pending_compute,
+            self.in_flight,
+            self.last_submit.elapsed(),
+        ) {
+            ctx.request_repaint_after(remaining);
+        }
+        // Render notifications generated by recovery in this same update.
         if let Some((text, error, start)) = &self.toast
-            && start.elapsed() < Duration::from_secs(if *error { 9 } else { 4 })
+            && let Some(remaining) = toast_wake_delay(*error, start.elapsed())
         {
             egui::Area::new(egui::Id::new("toast"))
                 .anchor(egui::Align2::CENTER_BOTTOM, [0., -45.])
@@ -4810,18 +4935,7 @@ impl eframe::App for NodesApp {
                             }));
                         });
                 });
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            self.apply_departing_gcode_drafts(ctx);
-            if self.dirty {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm_action = Some(PendingAction::Exit);
-            }
-        }
-        self.save_recovery();
-        if self.dirty {
-            ctx.request_repaint_after(Duration::from_secs(20));
+            ctx.request_repaint_after(remaining);
         }
         if let Some(path) = self.screenshot.clone() {
             for event in ctx.input(|i| i.events.clone()) {
@@ -5544,6 +5658,77 @@ mod export_3dm_project_drop_tests {
         frame(&mut app, None);
         assert!(app.pending_3dm_export.is_none());
         assert_eq!(std::fs::read(target).unwrap().as_slice(), sentinel);
+    }
+
+    #[test]
+    fn accepting_3dm_destination_waits_for_same_frame_geometry_edits() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(
+            std::env::temp_dir().join(format!("nodes-3dm-edit-{}-{stamp}", std::process::id())),
+        );
+        std::fs::create_dir(&root.0).unwrap();
+        let input = root.0.join("Current.morph");
+        let target = root.0.join("Existing.3dm");
+        let mut graph = Graph::default();
+        let body = graph.add(NodeKind::Box, [0., 0.]).unwrap();
+        let output = graph.add(NodeKind::Output, [210., 0.]).unwrap();
+        graph.connect(body, output, "geometry").unwrap();
+        persistence::save(&input, &Project::new("Current", graph)).unwrap();
+        let ctx = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = NodesApp::new(&ctx, Some(input), Some(root.0.join("unused.png")));
+        let settle = |app: &mut NodesApp| {
+            app.edits = EditTracker::new(&app.project);
+            app.evaluation = Some(Evaluator::default().evaluate(&app.project.graph, &|| false));
+            app.in_flight = None;
+            app.pending_compute = false;
+            app.result_revision = app.revision;
+        };
+
+        settle(&mut app);
+        app.project.graph.node_mut(body).unwrap().position = [95., 60.];
+        app.stage_3dm_export(target.clone()).unwrap();
+        app.finish_pending_3dm_export();
+        let before = std::fs::read(&target).unwrap();
+        assert!(before.starts_with(b"3D Geometry File Format "));
+
+        app.project
+            .graph
+            .node_mut(body)
+            .unwrap()
+            .params
+            .insert("width".into(), 80.);
+        assert!(!app.stale(), "the tracked revision has not changed yet");
+        let error = app.stage_3dm_export(target.clone()).unwrap_err();
+        assert!(error.contains("更新中"), "{error}");
+        assert!(app.pending_3dm_export.is_none());
+        app.finish_pending_3dm_export();
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+
+        settle(&mut app);
+        app.stage_3dm_export(target.clone()).unwrap();
+        let trees = app.result_trees().unwrap();
+        let meshes = nodes::export_3dm::meshes_from_trees(&trees);
+        let (lo, hi) = meshes[0]
+            .vertices
+            .iter()
+            .map(|p| p[0])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        assert!((hi - lo - 80.).abs() < 1e-9);
+        app.finish_pending_3dm_export();
+        assert_ne!(std::fs::read(target).unwrap(), before);
     }
 }
 
