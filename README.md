@@ -2,15 +2,15 @@
 
 **ノードをつないで、形を作る。** 日本語を中心にした、独立型デスクトップのパラメトリックCADです。Rhino・Grasshopperのインストールやログインは不要で、基本のモデリング、保存、書き出しはオフラインで利用できます。
 
-現在のΩ開発は [feat/nodes-omega-geometry](https://github.com/07egta/NODES/tree/feat/nodes-omega-geometry) と [Draft PR #16](https://github.com/07egta/NODES/pull/16) で進めています。以前の統合成果・関連PRの履歴も保全しています。**開発版であり、Grasshopperの完全互換版ではありません。** 最新の実行結果、既知の制限、再開手順は [TEST_RESULTS.md](TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。
+現在のΩ開発は [feat/nodes-omega-geometry](https://github.com/07egta/NODES/tree/feat/nodes-omega-geometry) と [Draft PR #16](https://github.com/07egta/NODES/pull/16) で進めています。以前の統合成果・関連PRの履歴も保全しています。**開発版であり、Grasshopperの完全互換版ではありません。** 最新の実行結果、既知の制限、再開手順は [TEST_RESULTS.md](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) と [開発チェックポイント](docs/development/STATUS.md) を参照してください。
 
-[使い方](docs/USER_GUIDE_JA.md) · [ノード対応表](NODE_COVERAGE.md) · [設計](docs/ARCHITECTURE.md) · [実装言語方針](docs/LANGUAGE_POLICY.md) · [ロードマップ](ROADMAP.md) · [CI](https://github.com/07egta/NODES/actions)
+[使い方](docs/USER_GUIDE_JA.md) · [ノード対応表](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) · [設計](docs/ARCHITECTURE.md) · [実装言語方針](docs/LANGUAGE_POLICY.md) · [ロードマップ](https://github.com/07egta/NODES/blob/main/ROADMAP.md) · [CI](https://github.com/07egta/NODES/actions)
 
 ## 実装言語
 
 **本体はRust。必要な補助部分にだけ、少量の他言語を使います。** GUI・ノード評価・Data Tree・幾何処理・保存・CLIはRustで開発し、既存のeframe/eguiによるネイティブUIを継続します。
 
-開発用のPython/PowerShellと、ユーザーが使う制限付きRhaiスクリプト機能は維持します。通常のアプリ利用にPython、Node.js、.NETのインストールは要求しません。適用範囲と例外の扱いは [実装言語方針](docs/LANGUAGE_POLICY.md)、開発エージェント向けの引き継ぎは [AGENTS.md](AGENTS.md) に記録しています。
+開発用のPython/PowerShellと、ユーザーが使う制限付きRhaiスクリプト機能は維持します。通常のアプリ利用にPython、Node.js、.NETのインストールは要求しません。適用範囲と例外の扱いは [実装言語方針](docs/LANGUAGE_POLICY.md)、開発エージェント向けの引き継ぎは [AGENTS.md](https://github.com/07egta/NODES/blob/main/AGENTS.md) に記録しています。
 
 ## 入手する
 
@@ -30,11 +30,11 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 4. 保存操作から編集可能な `.morph` グラフを残します。配布サンプルとは別名で保存すると元の作例を維持できます。
 5. メッシュをSTLで書き出し、外部スライサーで寸法・向き・造形条件を確認します。
 
-3D画面はドラッグで回転、ホイールでズームします。全体表示は `F`、操作を戻すには `Ctrl+Z`、やり直すには `Ctrl+Y`。ノードごとの表示切り替え、値・データツリーの確認、エラー表示、辞典も利用できます。詳細は [日本語操作ガイド](docs/USER_GUIDE_JA.md) を参照してください。
+3D画面はドラッグで回転、ホイールでズームします。`Alt`＋ドラッグの矩形選択は、左から右で完全内包、右から左で交差を選び、`Shift`で追加、`Ctrl`で除外できます。全体表示は `F`、操作を戻すには `Ctrl+Z`、やり直すには `Ctrl+Y`。ノードごとの表示切り替え、値・データツリーの確認、エラー表示、辞典も利用できます。詳細は [日本語操作ガイド](docs/USER_GUIDE_JA.md) を参照してください。
 
 ![c44a897aのLinux実画面: 半径30のSphereを保存して再起動し、数値と接続を確認](docs/development/screenshots/linux-exact-radius-reopened.png)
 
-上の画像はc44a897aのLinuxバイナリを実行して撮影しました。新規Sphereの半径25、直接入力30で寸法60 × 60 × 60 mm、30.123456のフォーカス離脱後の保持、半径500、Undo、保存・終了・再起動・再編集・STL出力を確認しています。表示だけで25を25.1へ変えてしまう不具合を修正し、実画面と4件のheadless egui回帰で再検証しました。以前のInspectorフォーカス・行間修正の実画面も [保存](docs/development/screenshots/linux-after-inspector-layout.png) しています。最新Windowsの画面操作と広いDPIの検証は残っています。[数値入力の実操作記録](docs/development/NUMERIC_INPUT_VALIDATION.json) / [検証結果](TEST_RESULTS.md)
+上の画像はc44a897aのLinuxバイナリを実行して撮影しました。新規Sphereの半径25、直接入力30で寸法60 × 60 × 60 mm、30.123456のフォーカス離脱後の保持、半径500、Undo、保存・終了・再起動・再編集・STL出力を確認しています。表示だけで25を25.1へ変えてしまう不具合を修正し、実画面と4件のheadless egui回帰で再検証しました。以前のInspectorフォーカス・行間修正の実画面も [保存](docs/development/screenshots/linux-after-inspector-layout.png) しています。最新Windowsの画面操作と広いDPIの検証は残っています。[数値入力の実操作記録](docs/development/NUMERIC_INPUT_VALIDATION.json) / [検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md)
 
 > **曲線・メッシュ修復・曲げなどの追加分（18種類、作品例11・12）の確認状況：** コンパイルもテスト実行もしていません。CIが最初の確認になります。対応表は [Grasshopperとの対応](docs/GH_COVERAGE.md) を、使い方は [使い方](docs/USER_GUIDE_JA.md) の「曲線・メッシュ・形の追加分」を参照してください。
 
@@ -42,7 +42,7 @@ WindowsでランタイムDLLが見つからない場合は、[Microsoft公式の
 
 ## 現在の実装範囲
 
-Cluster を含む **370 種類**のノードが登録されています。このうち **精密曲面**には SolidCraft の機能を使う 33 種類があります。機能ごとの範囲は [ノード対応表](NODE_COVERAGE.md) と [精密形状の範囲](docs/NURBS_ROADMAP.md) に記載しています。
+配布物の `nodes-cli.exe catalog` は、重複のない **723 種類**のノード `kind`（15 カテゴリ）を返します。これは CLI の許可リストであり、GUI の登録数や完全実装数、Grasshopper との互換性を示すものではありません。GUI 側の登録数と完全実装の内訳は未集計です。**精密曲面**には SolidCraft の機能を使う 33 種類があります。機能ごとの範囲は [ノード対応表](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) と [精密形状の範囲](docs/NURBS_ROADMAP.md) に記載しています。
 
 | 分野 | 実装した機能 | 主な制限 |
 |---|---|---|
@@ -56,8 +56,8 @@ Cluster を含む **370 種類**のノードが登録されています。この
 | 生成デザイン | グリッド、2D Voronoi/Delaunay/Convex Hull、配置、場、ノイズ、変形 | 3D Voronoi、一般Morph/Flow/最適化は未完成 |
 | 編集・表示 | 日本語/英語検索、`Ctrl+Shift+P` の操作検索、最近使ったノード、Undo/Redo、複数選択、整列、グループ、注釈、ツリー表示、ライト/ダーク | 大規模画面のフレーム時間、各DPI、Intel Arc、最新Windows GUIの計測は未実施 |
 | 操作盤 | よく使う数値ノードを一画面に登録し、値の変更・並び替え・作品への保存 | 数値ノードのみ。古い実行ファイルは操作盤付き作品を開けない |
-| ファイル | native JSON、STL/OBJ、STEP、試験的3MF、3DM（メッシュ + 平面B-repの書き出し・平面B-repの読み込み）、限定GHX解析/変換 | GH binary、IGES/glTFは未対応。3DM の B-rep は平面・1シェル・1体まで。STEP は精密曲面のノードから読み書き |
-| 3DM（メッシュ + 平面B-rep） | メッシュと平面 B-rep を Rhino 7 互換（archive 70）の `.3dm` へ書き出し、平面 B-rep を `3DM B-rep 読み込み` ノードで読み込む。単位は mm | 曲面/NURBS B-rep、複数シェル、複数B-repは未対応。Rhino 実機での表示・保存の確認は未実施 |
+| ファイル | native JSON、STL/OBJ、STEP、試験的3MF、3DM（メッシュ + 平面B-repの書き出し・平面B-repの読み込み）、限定GHX解析/変換 | GH binary、IGES/glTFは未対応。3DM の B-rep は平面・1シェル単位で複数ボディに対応し、曲面/NURBS と複数シェルは未対応。STEP は精密曲面のノードから読み書き |
+| 3DM（メッシュ + 平面B-rep） | メッシュと平面 B-rep を Rhino 7 互換（archive 70）の `.3dm` へ書き出し、平面 B-rep を `3DM B-rep 読み込み` ノードで読み込む。単位は mm。B-rep を含む書き出しは B-rep 1,024 体・メッシュ 4,096 件・64 MiB まで（未対応/空 B-rep も入力上限に数える）。メッシュのみは従来どおり | 曲面/NURBS B-rep、複数シェルは未対応。複数ボディは同時に書き出し・読み込みできるが、読み戻し順はアーカイブ識別子順になる。Rhino 実機での表示・保存の確認は未実施 |
 | 拡張・自動化 | 制限付きRhai、数式、Cluster、安全なJSONグラフAPI | 外部プラグインABI、GH Script互換、一般MCPサーバーは未完成 |
 
 > **ノードの選び方（ノード棚・アイコン・★お気に入り・おすすめ次のノード・Space で検索）の確認状況：** コンパイルもテスト実行もしていません。CIが最初の確認になります。カテゴリ分け・候補の絞り込み・お気に入りの保存形式の単体テストを `src/node_shelf.rs` に、アイコン表の確認を `src/node_icons.rs` に書きましたが、実行はしていません。使い方は [使い方](docs/USER_GUIDE_JA.md) の「ノードの選び方」を参照してください。
@@ -68,7 +68,7 @@ Cluster を含む **370 種類**のノードが登録されています。この
 
 ## 編集できる作例
 
-`examples/` に編集できるグラフがあります。花器、ハニカム、Voronoi、ラティス、建築外装、らせん階段、曲線・曲面、NURBS、曲率比較、曲面編み（`loom-vase.morph` / `loom-shell.morph` / `loom-ring.morph`）などを含みます。各グラフのパラメータ変更、保存・再読み込み、再評価を確認する統合テストを追加しています。実際に成功したテストの範囲は [TEST_RESULTS.md](TEST_RESULTS.md) を参照してください。
+`examples/` に編集できるグラフがあります。花器、ハニカム、Voronoi、ラティス、建築外装、らせん階段、曲線・曲面、NURBS、曲率比較、曲面編み（`loom-vase.morph` / `loom-shell.morph` / `loom-ring.morph`）などを含みます。各グラフのパラメータ変更、保存・再読み込み、再評価を確認する統合テストを追加しています。実際に成功したテストの範囲は [TEST_RESULTS.md](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) を参照してください。
 
 数値を変えると影響先だけを再計算します。10,000ノードの検証では、中間ノードの編集で下流5,000ノードだけを再計算する契約を確認します。ヘッドレス計算の測定と、GUIの体感速度・メモリ使用量は別に評価しています。
 
@@ -76,7 +76,7 @@ Cluster を含む **370 種類**のノードが登録されています。この
 
 - **Rust 1.100.0** をCIで使用します。`Cargo.toml` の宣言下限は1.88ですが、固定された依存関係全体の1.88でのビルドは未確認です。
 - Windows MSVCではVisual Studio C++ Build ToolsとWindows SDKが必要です。[Rust公式の手順](https://rust-lang.github.io/rustup/installation/windows.html)
-- Linuxのデスクトップ用開発パッケージは [CI workflow](.github/workflows/windows.yml) を参照してください。
+- Linuxのデスクトップ用開発パッケージは [CI workflow](https://github.com/07egta/NODES/blob/main/.github/workflows/windows.yml) を参照してください。
 - 初回の依存取得にはネット接続が必要な場合があります。実行時の基本機能にクラウドサービスは必要ありません。
 
 ```powershell
@@ -87,7 +87,7 @@ cargo test --all-targets --locked
 cargo build --release --locked --bins
 ```
 
-Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱の `Cargo.lock` を維持します。ビルドを簡略化する [scripts/build-windows.ps1](scripts/build-windows.ps1) もあります。実行したコマンドと環境は [検証結果](TEST_RESULTS.md) に記録しています。
+Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱の `Cargo.lock` を維持します。ビルドを簡略化する [scripts/build-windows.ps1](https://github.com/07egta/NODES/blob/main/scripts/build-windows.ps1) もあります。実行したコマンドと環境は [検証結果](https://github.com/07egta/NODES/blob/main/TEST_RESULTS.md) に記録しています。
 
 ## オフラインCLI
 
@@ -98,8 +98,8 @@ Windowsの生成先は `target\release\NODES.exe` です。`--locked` は同梱�
 ## ドキュメントとライセンス
 
 - [開発を再開する](docs/development/STATUS.md)
-- [実装構成](docs/ARCHITECTURE.md) / [ロードマップ](ROADMAP.md)
-- [対応・検証の数え方](NODE_COVERAGE.md) / [公式資料の調査記録](docs/compatibility/REFERENCE_NOTES.md)
+- [実装構成](docs/ARCHITECTURE.md) / [ロードマップ](https://github.com/07egta/NODES/blob/main/ROADMAP.md)
+- [対応・検証の数え方](https://github.com/07egta/NODES/blob/main/NODE_COVERAGE.md) / [公式資料の調査記録](docs/compatibility/REFERENCE_NOTES.md)
 - [日本語操作ガイド](docs/USER_GUIDE_JA.md) / [保存・出力の仕様](docs/IO_NOTES.md)
 - [依存関係の監査範囲と未確認事項](docs/DEPENDENCIES.md)
 - [第三者ライセンス・出典](docs/THIRD_PARTY_NOTICES.md)

@@ -5,7 +5,6 @@
 
 use crate::model::{Graph, Mesh, NodeId, Tree, Value};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -121,7 +120,17 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -183,10 +192,21 @@ pub fn decode_project(bytes: &[u8]) -> Result<Project, String> {
     struct Header {
         schema_version: u32,
     }
-    // Read only the envelope first so future schemas get an explicit version error.
-    let header: Header = serde_json::from_slice(bytes).map_err(parse_error)?;
-    check_schema_version(header.schema_version)?;
-    let mut project: Project = serde_json::from_slice(bytes).map_err(parse_error)?;
+    // Parse the project once on the common path. A future schema that no longer
+    // fits `Project` is still recognized from its lightweight envelope below, so
+    // it keeps the explicit version error instead of a confusing structural one.
+    let mut project: Project = match serde_json::from_slice::<Project>(bytes) {
+        Ok(project) => project,
+        Err(error) => {
+            let header: Header = match serde_json::from_slice::<Header>(bytes) {
+                Ok(header) => header,
+                Err(_) => return Err(parse_error(error)),
+            };
+            check_schema_version(header.schema_version)?;
+            return Err(parse_error(error));
+        }
+    };
+    check_schema_version(project.schema_version)?;
     crate::compatibility::normalize_legacy_inputs(&mut project.graph)?;
     project.validate()?;
     Ok(project)
@@ -563,68 +583,8 @@ pub fn same_parameter_bits(a: &Graph, b: &Graph) -> bool {
             .all(|(a, b)| same_parameter_bits(&a.graph, &b.graph))
 }
 
-/// Call checkpoint immediately before an actual document edit.
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-}
-
-impl History {
-    pub fn checkpoint(&mut self, project: &Project) {
-        self.store_checkpoint(Cow::Borrowed(project));
-    }
-
-    /// Accept a pre-edit snapshot that the editor no longer needs to retain.
-    pub fn checkpoint_owned(&mut self, project: Project) {
-        self.store_checkpoint(Cow::Owned(project));
-    }
-
-    fn store_checkpoint(&mut self, project: Cow<'_, Project>) {
-        if self.undo.last().is_none_or(|previous| {
-            previous != project.as_ref() || !same_parameter_bits(&previous.graph, &project.graph)
-        }) {
-            self.undo.push(project.into_owned());
-            if self.undo.len() > HISTORY_LIMIT {
-                self.undo.remove(0);
-            }
-        }
-        self.redo.clear();
-    }
-
-    pub fn undo(&mut self, project: &mut Project) -> bool {
-        self.undo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the redo stack without cloning it.
-    pub fn undo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let previous = self.undo.pop()?;
-        self.redo.push(std::mem::replace(project, previous));
-        self.redo.last()
-    }
-
-    pub fn redo(&mut self, project: &mut Project) -> bool {
-        self.redo_replacing(project).is_some()
-    }
-
-    /// Returns the replaced project from the undo stack without cloning it.
-    pub fn redo_replacing(&mut self, project: &mut Project) -> Option<&Project> {
-        let next = self.redo.pop()?;
-        self.undo.push(std::mem::replace(project, next));
-        self.undo.last()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-}
+mod history;
+pub use history::{History, same_history_document};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportReport {
@@ -775,6 +735,27 @@ fn mesh_stats_of(
     skipped: usize,
     coordinates: TopologyCoordinates,
 ) -> Result<ExportReport, String> {
+    mesh_stats_with::<crate::mesh_fabrication::TopologyKeys>(
+        all_meshes,
+        skipped,
+        coordinates,
+        crate::mesh_fabrication::audit_topology,
+    )
+}
+
+/// The welded-vertex audit used by the topology checks.
+type TopologyAudit =
+    fn(usize, &[[u32; 3]], &dyn Fn() -> bool) -> Result<crate::mesh_fabrication::Audit, String>;
+
+/// `mesh_stats_of` with a chosen weld-map hasher and topology audit. The
+/// report never depends on map iteration order; tests compare it with std's
+/// randomly seeded SipHash and the previous hash-map audit.
+fn mesh_stats_with<S: std::hash::BuildHasher + Default>(
+    all_meshes: &[&Mesh],
+    skipped: usize,
+    coordinates: TopologyCoordinates,
+    audit: TopologyAudit,
+) -> Result<ExportReport, String> {
     let binary_stl = matches!(coordinates, TopologyCoordinates::BinaryStl);
     let mut invalid_model_faces = 0;
     let mut collapsed_stl_face = false;
@@ -782,7 +763,7 @@ fn mesh_stats_of(
         skipped_values: skipped,
         ..ExportReport::default()
     };
-    let mut welded: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut welded: HashMap<[i64; 3], usize, S> = HashMap::default();
     let mut faces = Vec::with_capacity(all_meshes.iter().map(|mesh| mesh.triangles.len()).sum());
     let mut minimum = [f64::INFINITY; 3];
     let mut maximum = [f64::NEG_INFINITY; 3];
@@ -866,7 +847,7 @@ fn mesh_stats_of(
                 .into(),
         );
     }
-    let topology = crate::mesh_fabrication::audit_topology(welded.len(), &faces, &|| false)?;
+    let topology = audit(welded.len(), &faces, &|| false)?;
     report.open_edges = topology.boundary_edges;
     report.non_manifold_edges = topology.non_manifold_edges;
     report.non_manifold_vertices = topology.non_manifold_vertices;
@@ -896,42 +877,68 @@ fn degenerate_model_message(faces: usize) -> String {
     format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
 }
 
-fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = mesh_stats(trees)?;
-    if report.degenerate_triangles > 0 {
-        return Err(degenerate_model_message(report.degenerate_triangles));
+// The print-export dialog already owns its prepared meshes. Borrow them rather
+// than cloning their vertex and triangle arrays into temporary graph values.
+fn body_refs(bodies: &[Mesh]) -> Result<Vec<&Mesh>, String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
     }
-    Ok(report)
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    Ok(bodies.iter().collect())
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let (all_meshes, skipped) = meshes(trees)?;
+    export_stl_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_stl_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_stl_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_stl_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
     // Use one topology audit at the same coordinate precision as the bytes.
     // Only actual malformed/collapsed source or f32 faces prevent the write:
     // open or non-manifold shells still export with an accurate report.
-    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
         header[..label.len()].copy_from_slice(label);
         file.write_all(&header)?;
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
-        for mesh in &all_meshes {
+        for mesh in all_meshes {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
                 let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
-                for value in n.map(|v| (v / length) as f32) {
-                    file.write_all(&value.to_le_bytes())?;
+                // One complete 50-byte facet per buffered write, including the
+                // zero attribute count. No allocation or per-float writes.
+                let mut record = [0u8; 50];
+                let values = n
+                    .map(|v| (v / length) as f32)
+                    .into_iter()
+                    .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    chunk.copy_from_slice(&value.to_le_bytes());
                 }
-                for point in [a, b, c] {
-                    for value in point {
-                        file.write_all(&(value as f32).to_le_bytes())?;
-                    }
-                }
-                file.write_all(&0u16.to_le_bytes())?;
+                file.write_all(&record)?;
             }
         }
         Ok(())
@@ -940,8 +947,23 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
+    let (all_meshes, skipped) = meshes(trees)?;
+    export_obj_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_obj_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_obj_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_obj_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::Model)?;
+    if report.degenerate_triangles > 0 {
+        return Err(degenerate_model_message(report.degenerate_triangles));
+    }
     atomic_write(path, |file| {
         writeln!(
             file,
@@ -969,6 +991,70 @@ pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
         Ok(())
     })?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod mesh_stats_reference {
+    use super::*;
+    use crate::mesh_fabrication::audit_topology_hashed;
+    use std::collections::hash_map::RandomState;
+
+    /// The pre-CSR report path: std SipHash maps for welding and topology.
+    fn reference(meshes: &[&Mesh], coordinates: TopologyCoordinates) -> ExportReport {
+        mesh_stats_with::<RandomState>(meshes, 0, coordinates, audit_topology_hashed::<RandomState>)
+            .unwrap()
+    }
+
+    fn assert_same(meshes: &[&Mesh]) {
+        for coordinates in [TopologyCoordinates::Model, TopologyCoordinates::BinaryStl] {
+            let report = mesh_stats_of(meshes, 0, coordinates).unwrap();
+            let expected = reference(meshes, coordinates);
+            assert_eq!(report, expected);
+            // Same floating-point summation order, so the volume is bit-identical.
+            assert_eq!(
+                report.signed_volume_mm3.to_bits(),
+                expected.signed_volume_mm3.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn stock_example_reports_match_the_hash_map_reference() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        for name in ["01.morph", "02.morph", "05.morph"] {
+            let project = load(&root.join(name)).unwrap();
+            let evaluation =
+                crate::engine::Evaluator::default().evaluate(&project.graph, &|| false);
+            let trees: Vec<Tree> = evaluation
+                .outputs
+                .into_values()
+                .filter_map(Result::ok)
+                .collect();
+            let (meshes, _) = meshes(&trees).unwrap();
+            let triangles: usize = meshes.iter().map(|mesh| mesh.triangles.len()).sum();
+            assert!(triangles >= 96, "{name}");
+            assert_same(&meshes);
+            for mesh in &meshes {
+                assert_same(&[*mesh]);
+            }
+        }
+    }
+
+    #[test]
+    fn welded_touching_and_open_meshes_match_the_hash_map_reference() {
+        let square = |x: f64| Mesh {
+            vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x + 1., 1., 0.], [x, 1., 0.]],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        // Two separately indexed squares weld along x = 1, and a reversed copy
+        // of the first square overlaps it.
+        let mut reversed = square(0.);
+        reversed.triangles = vec![[0, 2, 1], [0, 3, 2]];
+        let (a, b) = (square(0.), square(1.));
+        assert_same(&[&a, &b, &reversed]);
+        let report = mesh_stats_of(&[&a, &b], 0, TopologyCoordinates::Model).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges), (6, 0));
+    }
 }
 
 #[cfg(test)]
