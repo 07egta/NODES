@@ -976,28 +976,49 @@ fn export_obj_meshes(
             file,
             "# NODES OBJ\n# Units: millimeters\n# Triangulated mesh geometry"
         )?;
+        use std::fmt::Write as _;
+
+        // Format into one reusable text chunk instead of forwarding each
+        // formatted fragment to the I/O writer. Keep the same f64 Display
+        // representation, record order, offsets and atomic staging.
+        let mut chunk = String::with_capacity(OBJ_TEXT_CHUNK_BYTES + 1024);
         let mut offset = 1usize;
         for (object, mesh) in all_meshes.iter().enumerate() {
-            writeln!(file, "o NODES_{}", object + 1)?;
+            writeln!(chunk, "o NODES_{}", object + 1).map_err(std::io::Error::other)?;
+            flush_obj_text_chunk(file, &mut chunk)?;
             for point in &mesh.vertices {
                 // Preserve the validated binary64 coordinates on text round-trip.
                 // Fixed decimals can flatten valid thin triangles after checking.
-                writeln!(file, "v {} {} {}", point[0], point[1], point[2])?;
+                writeln!(chunk, "v {} {} {}", point[0], point[1], point[2])
+                    .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             for t in &mesh.triangles {
                 writeln!(
-                    file,
+                    chunk,
                     "f {} {} {}",
                     t[0] as usize + offset,
                     t[1] as usize + offset,
                     t[2] as usize + offset
-                )?;
+                )
+                .map_err(std::io::Error::other)?;
+                flush_obj_text_chunk(file, &mut chunk)?;
             }
             offset += mesh.vertices.len();
         }
-        Ok(())
+        file.write_all(chunk.as_bytes())
     })?;
     Ok(report)
+}
+
+const OBJ_TEXT_CHUNK_BYTES: usize = 64 * 1024;
+
+fn flush_obj_text_chunk(file: &mut impl Write, chunk: &mut String) -> std::io::Result<()> {
+    if chunk.len() >= OBJ_TEXT_CHUNK_BYTES {
+        file.write_all(chunk.as_bytes())?;
+        chunk.clear();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
