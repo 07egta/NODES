@@ -1058,6 +1058,8 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // GH1 Curve Extremes: plane-normal high/low selections (single-output compatibility mode).
+    CurveExtremes,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1950,6 +1952,7 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::CurveExtremes,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
