@@ -13,8 +13,8 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
-    Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
+    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preview,
+    Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
 };
 use crate::model::{
     DataType as D, InputSpec, Mesh, Node, NodeKind as K, NodeSpec, Tree, Value, g, i, n,
@@ -86,7 +86,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
             "printer preset bambu a1 mini flashforge tronxy moore marlin gcode プリンタ 機種 ベッド",
             Gcode,
             [
-                i("preset", "機種（0〜4）", 0., 0., 4.),
+                i(
+                    "preset",
+                    "機種（番号。表の順）",
+                    0.,
+                    0.,
+                    (crate::printer_presets::PRINTERS.len() - 1) as f64
+                ),
                 n("bed_x", "ベッドX（0=機種の値）", 0., 0., 1000., 1.),
                 n("bed_y", "ベッドY（0=機種の値）", 0., 0., 1000., 1.),
                 n("bed_z", "ベッド高さ（0=機種の値）", 0., 0., 1000., 1.),
@@ -791,9 +797,10 @@ fn require_paths(job: &GcodeJob) -> Result<(), String> {
 }
 
 fn printer(inputs: &[Tree]) -> Result<Tree, String> {
-    let preset =
-        Preset::from_index(index_of(inputs, 0)?).ok_or("機種は 0〜4 で指定してください。")?;
-    let mut printer = Printer::from_preset(preset);
+    let spec = crate::printer_presets::by_index(index_of(inputs, 0)?).ok_or(
+        "機種は 0〜(機種の数-1) で指定してください。機種の番号は説明の一覧を見てください。",
+    )?;
+    let mut printer = Printer::from_spec(spec);
     for (axis, index) in [(0usize, 1usize), (1, 2), (2, 3)] {
         let v = scalar(inputs, index)?;
         if v > 0.0
@@ -1363,6 +1370,7 @@ pub fn span(path: &PathSeg) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gcode_job::Preset;
     use crate::model::Graph;
 
     fn never() -> bool {

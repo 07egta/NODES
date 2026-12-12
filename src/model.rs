@@ -1067,6 +1067,9 @@ pub enum NodeKind {
     ParamValueList,
     // Read-only preview of the existing B-rep repair operation, appended.
     ExactHealReport,
+    // GH2 Surface Domains, with a separate legacy V adapter.
+    SurfaceDomain,
+    SurfaceDomainV,
     // G-code path and travel optimisation (`gcode_job`), appended.
     GcodeOptimize,
 }
@@ -1959,6 +1962,8 @@ impl NodeKind {
             Self::ParamGeometry,
             Self::ParamValueList,
             Self::ExactHealReport,
+            Self::SurfaceDomain,
+            Self::SurfaceDomainV,
             Self::GcodeOptimize,
         ]
     }
