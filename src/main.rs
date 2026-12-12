@@ -294,3 +294,4 @@ fn export_demos(dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod search_port_contract_tests;
+mod visual_regression_tests;
