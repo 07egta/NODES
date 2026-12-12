@@ -1,0 +1,186 @@
+[
+  {
+    "name": "wrap_offsets_and_duplicate_indices",
+    "list": [
+      10,
+      20,
+      30,
+      40
+    ],
+    "indices": [
+      0,
+      3,
+      0,
+      -1
+    ],
+    "wrap": true,
+    "expected": {
+      "0": [
+        10,
+        40,
+        10,
+        40
+      ],
+      "1": [
+        20,
+        10,
+        20,
+        10
+      ],
+      "2": [
+        30,
+        20,
+        30,
+        20
+      ],
+      "-2": [
+        30,
+        20,
+        30,
+        20
+      ],
+      "-1": [
+        40,
+        30,
+        40,
+        30
+      ]
+    }
+  },
+  {
+    "name": "wrap_false_first",
+    "list": [
+      10,
+      20
+    ],
+    "indices": [
+      0
+    ],
+    "wrap": false,
+    "expected": {
+      "0": [
+        10
+      ],
+      "1": [
+        20
+      ],
+      "2": null,
+      "-2": null,
+      "-1": null
+    }
+  },
+  {
+    "name": "wrap_false_last",
+    "list": [
+      10,
+      20,
+      30
+    ],
+    "indices": [
+      2
+    ],
+    "wrap": false,
+    "expected": {
+      "0": [
+        30
+      ],
+      "1": null,
+      "2": null,
+      "-2": [
+        10
+      ],
+      "-1": [
+        20
+      ]
+    }
+  },
+  {
+    "name": "negative_index_no_wrap",
+    "list": [
+      10,
+      20,
+      30
+    ],
+    "indices": [
+      -1
+    ],
+    "wrap": false,
+    "expected": {
+      "0": null,
+      "1": [
+        10
+      ],
+      "2": [
+        20
+      ],
+      "-2": null,
+      "-1": null
+    }
+  },
+  {
+    "name": "empty_list_nodes_policy",
+    "list": [],
+    "indices": [
+      0
+    ],
+    "wrap": true,
+    "expected": {
+      "0": [],
+      "1": [],
+      "2": [],
+      "-2": [],
+      "-1": []
+    }
+  },
+  {
+    "name": "empty_indices_nodes_policy",
+    "list": [
+      10,
+      20
+    ],
+    "indices": [],
+    "wrap": false,
+    "expected": {
+      "0": [],
+      "1": [],
+      "2": [],
+      "-2": [],
+      "-1": []
+    }
+  },
+  {
+    "name": "signed_integer_boundaries",
+    "list": [
+      10,
+      20,
+      30
+    ],
+    "indices": [
+      -9223372036854776000,
+      9223372036854775000
+    ],
+    "wrap": true,
+    "expected": {
+      "0": [
+        20,
+        20
+      ],
+      "1": [
+        30,
+        30
+      ],
+      "2": [
+        10,
+        10
+      ],
+      "-2": [
+        30,
+        30
+      ],
+      "-1": [
+        10,
+        10
+      ]
+    }
+  }
+]
