@@ -1420,7 +1420,7 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert_eq!(KINDS.len(), 23);
+        assert_eq!(KINDS.len(), 24);
     }
 
     #[test]
