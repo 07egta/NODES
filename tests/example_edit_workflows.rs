@@ -52,6 +52,7 @@ macro_rules! example_cases {
 
 example_cases! {
     (beginner_proportional_display_stand, "beginner/proportional-display-stand.morph", 0, "value", 60.0, 3, Mesh, true),
+    (beginner_first_tutorial_box_fillet, "beginner/first-tutorial-box-fillet.morph", 0, "width", 50.0, 2, Brep, false),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),
     (light_ring, "02.morph", 1, "x", 75.0, 3, Mesh, true),
     (star_totem, "03.morph", 1, "height", 120.0, 3, Mesh, false),
