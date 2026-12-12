@@ -1670,8 +1670,14 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
             )?])
         }
         Rotate => {
-            let rad = num(a, 1)?.to_radians();
+            let angle = num(a, 1)?;
+            let rad = angle.to_radians();
             let axis = num(a, 2)? as usize;
+            // Whole turns are the identity. A residual sine at 360 degrees
+            // can otherwise push valid boundary coordinates beyond 1e9.
+            if angle % 360. == 0. {
+                return Ok(vec![map_affine_shape(shape(a)?, |p| p, cancel)?]);
+            }
             Ok(vec![map_affine_shape(
                 shape(a)?,
                 axis_rotation(rad, axis),
