@@ -115,7 +115,10 @@ fn check_native(path: &Path) {
             &[0, 0, 0, 0, 1, 0, 0, 0, 255, 255, 0, 0]
         };
         assert_eq!(&doc.buffers()[0][start..start + len], expected);
-        assert_eq!(j["bufferViews"][i * 2]["byteOffset"].as_u64().unwrap() % 4, 0);
+        assert_eq!(
+            j["bufferViews"][i * 2]["byteOffset"].as_u64().unwrap() % 4,
+            0
+        );
     }
 }
 
