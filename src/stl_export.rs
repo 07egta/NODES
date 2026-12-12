@@ -2,6 +2,7 @@
 //! body splitting, pre-export checks, and file writing (binary/ASCII STL, 3MF, OBJ).
 //! Pure logic with no egui; the dialog lives in the app binary (`stl_export_ui.rs`).
 
+use crate::mesh_geometry_checks::{mesh_contact_site, nonadjacent_contact_site};
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,9 @@ pub struct ExportOptions {
     pub max_size_mm: f64,
     /// 3MF / PLY only: give each body its own colour (fixed palette).
     pub color_bodies: bool,
+    /// Refuse to prepare the bodies when a body touches itself or two bodies touch or
+    /// overlap. Off by default: the checks then only warn.
+    pub refuse_contacts: bool,
 }
 
 impl Default for ExportOptions {
@@ -87,6 +91,7 @@ impl Default for ExportOptions {
             split_bodies: false,
             max_size_mm: DEFAULT_MAX_SIZE_MM,
             color_bodies: false,
+            refuse_contacts: false,
         }
     }
 }
@@ -692,6 +697,12 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
             }
         }
     }
+    if options.refuse_contacts && !bodies.is_empty() {
+        let found = contact_findings(&bodies, &|| false)?;
+        if found.self_contacts > 0 || found.overlaps > 0 || found.pairs_skipped {
+            return Err("部品の中の接触または部品同士の接触・重なりがあるため、書き出しを止めました。「接触・重なりがあれば書き出さない」を外すか、形状を直してください。".into());
+        }
+    }
     if options.place_on_bed
         && let Some((lo, hi)) = bounds(&bodies)
     {
@@ -872,6 +883,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
     } else {
         check(Level::Ok, "小さすぎない", "1 mm 以上の大きさがあります。")
     });
+    checks.extend(contact_checks(bodies, &|| false));
     let oversize = stats.size_mm.iter().any(|s| *s > max_size_mm);
     checks.push(if oversize {
         check(
@@ -889,6 +901,126 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
         )
     });
     Ok((checks, stats))
+}
+
+/// Bodies above this count skip the pairwise contact test, which grows with the square of the count.
+pub const MAX_PAIR_BODIES: usize = 48;
+
+/// Contacts found before writing. Approximate: see `mesh_geometry_checks`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactFindings {
+    /// Triangle pairs of one body without a shared vertex index (points and edges count).
+    pub self_contacts: usize,
+    /// Body index and approximate place (mm) of the first self contact.
+    pub self_at: Option<(usize, [f64; 3])>,
+    /// Triangle pairs of two different bodies (points and edges count).
+    pub overlaps: usize,
+    /// Body indices and approximate place (mm) of the first overlap.
+    pub overlap_at: Option<(usize, usize, [f64; 3])>,
+    /// True when there are too many bodies for the pairwise test, so overlaps are not known.
+    pub pairs_skipped: bool,
+}
+
+/// Self contact inside each body, then contact between each pair of bodies.
+/// Budget exhaustion returns an error; no partial count is reported.
+pub fn contact_findings(
+    bodies: &[Mesh],
+    stop: &dyn Fn() -> bool,
+) -> Result<ContactFindings, String> {
+    let mut found = ContactFindings::default();
+    for (k, body) in bodies.iter().enumerate() {
+        let (count, at) = nonadjacent_contact_site(body, stop)?;
+        found.self_contacts += count;
+        if found.self_at.is_none()
+            && let Some(p) = at
+        {
+            found.self_at = Some((k, p));
+        }
+    }
+    if bodies.len() > MAX_PAIR_BODIES {
+        found.pairs_skipped = true;
+        return Ok(found);
+    }
+    for (i, a) in bodies.iter().enumerate() {
+        for (offset, b) in bodies[i + 1..].iter().enumerate() {
+            let (count, at) = mesh_contact_site(a, b, stop)?;
+            found.overlaps += count;
+            if found.overlap_at.is_none()
+                && let Some(p) = at
+            {
+                found.overlap_at = Some((i, i + 1 + offset, p));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn place_mm(p: [f64; 3]) -> String {
+    format!("({:.1}, {:.1}, {:.1}) mm 付近", p[0], p[1], p[2])
+}
+
+/// Traffic-light rows for self contact and contact between bodies. A failed or
+/// skipped search is shown as not decided, never as clear.
+pub fn contact_checks(bodies: &[Mesh], stop: &dyn Fn() -> bool) -> Vec<Check> {
+    let found = match contact_findings(bodies, stop) {
+        Ok(found) => found,
+        Err(reason) => {
+            return vec![check(
+                Level::Warn,
+                "部品の接触・重なり",
+                format!(
+                    "未判定です（{reason}）。形状を簡略化するか、部品を分けて確認してください。"
+                ),
+            )];
+        }
+    };
+    let self_row = if found.self_contacts == 0 {
+        check(
+            Level::Ok,
+            "部品の中で面が接触しない",
+            "共有頂点のない面同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .self_at
+            .map(|(k, p)| format!("部品 {}、{}", k + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品の中で面が接触しない",
+            format!(
+                "共有頂点のない面同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.self_contacts
+            ),
+        )
+    };
+    let pair_row = if found.pairs_skipped {
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!("部品が {MAX_PAIR_BODIES} 個を超えるため、部品同士の接触は未判定です。"),
+        )
+    } else if found.overlaps == 0 {
+        check(
+            Level::Ok,
+            "部品同士が接触・重ならない",
+            "部品同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .overlap_at
+            .map(|(a, b, p)| format!("部品 {} と {}、{}", a + 1, b + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!(
+                "部品同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.overlaps
+            ),
+        )
+    };
+    vec![self_row, pair_row]
 }
 
 /// Refuses meshes with degenerate faces for the formats written here. Returns the triangle count.
@@ -1020,15 +1152,65 @@ fn export_parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+// Match the single-file persistence writer's refusal of read-only, non-regular
+// and symbolic-link targets. Remember the observed state across staging so
+// that a newly created or visibly changed destination is not silently replaced.
+#[derive(Debug, PartialEq, Eq)]
+enum DestinationState {
+    Missing,
+    Existing {
+        len: u64,
+        modified: SystemTime,
+        created: Option<SystemTime>,
+        #[cfg(unix)]
+        device: u64,
+        #[cfg(unix)]
+        inode: u64,
+    },
+}
+
+fn inspect_destination(path: &Path) -> Result<DestinationState, String> {
+    if path.file_name().is_none() {
+        return Err("保存先のファイル名を指定してください。".into());
+    }
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err("保存先には通常のファイル名を指定してください。".into());
+            }
+            if metadata.permissions().readonly() {
+                return Err("保存先は読み取り専用です。別名で保存してください。".into());
+            }
+            let modified = metadata
+                .modified()
+                .map_err(|error| format!("保存先の更新日時を確認できませんでした: {error}"))?;
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            Ok(DestinationState::Existing {
+                len: metadata.len(),
+                modified,
+                created: metadata.created().ok(),
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DestinationState::Missing),
+        Err(error) => Err(format!("保存先を確認できませんでした: {error}")),
+    }
+}
+
 struct PreparedOutput {
     destination: PathBuf,
+    original: DestinationState,
     stage: PathBuf,
     triangles: usize,
     committed: bool,
 }
 
 impl PreparedOutput {
-    fn reserve(destination: PathBuf) -> Result<Self, String> {
+    fn reserve(destination: PathBuf, original: DestinationState) -> Result<Self, String> {
         let parent = export_parent(&destination);
         for _ in 0..32 {
             let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1049,6 +1231,7 @@ impl PreparedOutput {
                     drop(file);
                     return Ok(Self {
                         destination,
+                        original,
                         stage,
                         triangles: 0,
                         committed: false,
@@ -1084,24 +1267,24 @@ fn prepare_split(
         .map(|index| numbered_path(path, index + 1, bodies.len()))
         .collect();
     // Reject predictable destination failures before preparing or replacing any file.
+    let mut originals = Vec::with_capacity(targets.len());
     for target in &targets {
-        if target.file_name().is_none() || target.is_dir() {
-            return Err(WriteFailure::at(
-                target,
-                "保存先にはフォルダーではなくファイル名を指定してください。",
-            ));
-        }
         if !export_parent(target).is_dir() {
             return Err(WriteFailure::at(
                 target,
                 "保存先のフォルダーが見つかりません。",
             ));
         }
+        originals.push(
+            inspect_destination(target).map_err(|message| WriteFailure::at(target, message))?,
+        );
     }
     let mut prepared = Vec::with_capacity(bodies.len());
     let mut triangles = 0usize;
-    for (index, (target, body)) in targets.into_iter().zip(bodies).enumerate() {
-        let mut output = PreparedOutput::reserve(target.clone())
+    for (index, ((target, original), body)) in
+        targets.into_iter().zip(originals).zip(bodies).enumerate()
+    {
+        let mut output = PreparedOutput::reserve(target.clone(), original)
             .map_err(|message| WriteFailure::at(&target, message))?;
         // Reuse the exact writer/validator for each format. It finishes its
         // atomic write to our owned stage, leaving all destinations untouched.
@@ -1124,19 +1307,45 @@ fn prepare_split(
 fn commit_prepared(prepared: Vec<PreparedOutput>) -> Result<WriteSummary, WriteFailure> {
     let mut completed = WriteSummary::default();
     for mut output in prepared {
-        // Same-directory std::fs::rename replaces existing regular files on
-        // Windows and Unix, as in persistence::atomic_write. Never delete the
-        // destination first; locked files must remain intact on failure.
-        if let Err(error) = fs::rename(&output.stage, &output.destination) {
+        // Recheck immediately before publication. This is not a filesystem
+        // compare-and-swap for existing files: a non-cooperating writer can
+        // still change an existing target between the check and rename.
+        let current = inspect_destination(&output.destination);
+        let publication = match current {
+            Ok(state) if state == output.original => match state {
+                DestinationState::Missing => {
+                    // Publish completed bytes without clobbering a file that
+                    // appeared after the check. No unsafe rename fallback on
+                    // filesystems that do not support hard links.
+                    fs::hard_link(&output.stage, &output.destination).map_err(|error| {
+                        format!(
+                            "新しい保存先を安全に確定できませんでした。既存ファイルとの競合、権限、またはファイルシステムを確認してください: {error}"
+                        )
+                    })
+                    // Drop removes only our staging link; the destination
+                    // retains the already flushed bytes.
+                }
+                DestinationState::Existing { .. } => {
+                    // Never unlink the destination before attempting rename.
+                    fs::rename(&output.stage, &output.destination)
+                        .map(|()| output.committed = true)
+                        .map_err(|error| {
+                            format!(
+                                "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
+                            )
+                        })
+                }
+            },
+            Ok(_) => Err("書き出し準備中に保存先が変更されました。再度確認してください。".into()),
+            Err(message) => Err(message),
+        };
+        if let Err(message) = publication {
             return Err(WriteFailure {
                 completed,
                 failed_path: Some(output.destination.clone()),
-                message: format!(
-                    "保存先を更新できませんでした。別のアプリで開いていないか確認してください: {error}"
-                ),
+                message,
             });
         }
-        output.committed = true;
         #[cfg(unix)]
         if let Ok(directory) = fs::File::open(export_parent(&output.destination)) {
             let _ = directory.sync_all();
@@ -1156,9 +1365,9 @@ fn write_file(
 ) -> Result<usize, String> {
     match format {
         OutputFormat::StlBinary => {
-            persistence::export_stl(path, &to_trees(bodies)).map(|r| r.triangles)
+            persistence::export_stl_bodies(path, bodies).map(|r| r.triangles)
         }
-        OutputFormat::Obj => persistence::export_obj(path, &to_trees(bodies)).map(|r| r.triangles),
+        OutputFormat::Obj => persistence::export_obj_bodies(path, bodies).map(|r| r.triangles),
         OutputFormat::StlAscii => {
             let triangles = ensure_writable(bodies)?;
             write_ascii(path, bodies)?;
@@ -1166,17 +1375,12 @@ fn write_file(
         }
         OutputFormat::ThreeMf => {
             let triangles = ensure_writable(bodies)?;
-            let bytes = if color_bodies {
-                encode_3mf_colored(bodies)?
-            } else {
-                encode_3mf(bodies)?
-            };
+            let bytes = encode_3mf_inner(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
         OutputFormat::Ply => {
-            let triangles = ensure_writable(bodies)?;
-            let bytes = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
+            let (bytes, triangles) = encode_ply_at(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
@@ -1212,7 +1416,7 @@ const RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships x
 /// A mesh containing nested shells remains a single object. This does not detect
 /// shell nesting, self-intersection or geometric overlap between model objects.
 pub fn encode_3mf(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, false)
+    encode_3mf_inner(bodies, false, 0)
 }
 
 /// Fixed colours (R, G, B) given to bodies in order, repeating after the last one.
@@ -1233,10 +1437,14 @@ pub const BODY_PALETTE: [[u8; 3]; 8] = [
 /// Whether a slicer maps these colours to filaments has not been checked on a real
 /// printer or slicer.
 pub fn encode_3mf_colored(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, true)
+    encode_3mf_inner(bodies, true, 0)
 }
 
-fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
+fn encode_3mf_inner(
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> Result<Vec<u8>, String> {
     ensure_writable(bodies)?;
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
@@ -1248,8 +1456,11 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
     let material_id = bodies.len() + 1;
     if colored {
         model.push_str(&format!("  <basematerials id=\"{material_id}\">\n"));
-        for index in 0..bodies.len() {
-            let [r, g, b] = BODY_PALETTE[index % BODY_PALETTE.len()];
+        let colors = BODY_PALETTE
+            .iter()
+            .cycle()
+            .skip(palette_start % BODY_PALETTE.len());
+        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
             model.push_str(&format!(
                 "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>\n",
                 index + 1
@@ -1311,25 +1522,15 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
 /// each vertex carries the body's `BODY_PALETTE` colour as `red green blue` (uchar).
 /// Bodies are written one after another; vertices are not merged between bodies.
 pub fn encode_ply(bodies: &[Mesh], color_bodies: bool) -> Result<Vec<u8>, String> {
-    encode_ply_at(bodies, color_bodies, 0)
+    encode_ply_at(bodies, color_bodies, 0).map(|(bytes, _)| bytes)
 }
 
 fn encode_ply_at(
     bodies: &[Mesh],
     color_bodies: bool,
     palette_start: usize,
-) -> Result<Vec<u8>, String> {
-    ensure_writable(bodies)?;
-    let mut vertex_total = 0usize;
-    let mut face_total = 0usize;
-    for body in bodies {
-        vertex_total = vertex_total
-            .checked_add(body.vertices.len())
-            .ok_or("頂点が多すぎます。")?;
-        face_total = face_total
-            .checked_add(body.triangles.len())
-            .ok_or("面が多すぎます。")?;
-    }
+) -> Result<(Vec<u8>, usize), String> {
+    let (vertex_total, face_total) = persistence::indexed_mesh_export_counts(bodies)?;
     if u32::try_from(vertex_total).is_err() || u32::try_from(face_total).is_err() {
         return Err("PLY に書ける頂点・面の数を超えました。".into());
     }
@@ -1370,7 +1571,7 @@ fn encode_ply_at(
         let count = u32::try_from(body.vertices.len()).map_err(|_| "頂点が多すぎます。")?;
         offset = offset.checked_add(count).ok_or("頂点が多すぎます。")?;
     }
-    Ok(out)
+    Ok((out, face_total))
 }
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -1536,6 +1737,9 @@ pub fn launch_slicer(exe: &Path, file: &Path) -> Result<(), String> {
     if !exe.is_file() {
         return Err("スライサーの exe が見つかりません。選び直してください。".into());
     }
+    if !file.is_file() {
+        return Err("書き出したファイルが見つかりません。もう一度書き出してください。".into());
+    }
     slicer_command(exe, file)
         .spawn()
         .map(|_child| ())
@@ -1626,5 +1830,229 @@ mod batch_commit_tests {
         assert!(targets[1].is_dir());
         assert_eq!(fs::read(&targets[2]).unwrap(), b"EXISTING");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 3);
+    }
+
+    // Every fault is deterministic: no timing sleeps or administrator rights.
+    struct FaultFixture {
+        root: PathBuf,
+        base: PathBuf,
+        source: PathBuf,
+        targets: Vec<PathBuf>,
+        bodies: Vec<Mesh>,
+    }
+
+    impl FaultFixture {
+        fn new() -> Self {
+            let root = loop {
+                let sequence = EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "nodes-export-fault-{}-{sequence}",
+                    std::process::id()
+                ));
+                match fs::create_dir(&path) {
+                    Ok(()) => break path,
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => panic!("fixture directory: {error}"),
+                }
+            };
+            let base = root.join("parts.stl");
+            let source = root.join("original.morph");
+            fs::write(&source, b"SOURCE PROJECT SENTINEL").unwrap();
+            let targets = (1..=3)
+                .map(|index| numbered_path(&base, index, 3))
+                .collect();
+            let mesh = Mesh {
+                vertices: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+            };
+            Self {
+                root,
+                base,
+                source,
+                targets,
+                bodies: vec![mesh; 3],
+            }
+        }
+
+        fn prepare(&self) -> Result<Vec<PreparedOutput>, WriteFailure> {
+            prepare_split(OutputFormat::StlBinary, &self.base, &self.bodies, false)
+        }
+
+        fn assert_source_and_no_stages(&self) {
+            assert_eq!(fs::read(&self.source).unwrap(), b"SOURCE PROJECT SENTINEL");
+            for entry in fs::read_dir(&self.root).unwrap() {
+                let path = entry.unwrap().path();
+                assert!(
+                    path == self.source || self.targets.contains(&path) || path == self.base,
+                    "unexpected staging file: {}",
+                    path.display()
+                );
+            }
+            for body in &self.bodies {
+                assert_eq!(
+                    body.vertices,
+                    vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+                );
+                assert_eq!(
+                    body.triangles,
+                    vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+                );
+            }
+        }
+    }
+
+    impl Drop for FaultFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn split_read_only_target_refuses_entire_preparation() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = fixture.prepare();
+        fs::set_permissions(target, original).unwrap();
+        let Err(error) = result else {
+            panic!("read-only destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        for target in &fixture.targets {
+            assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        }
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_new_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CONCURRENT OUTPUT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.completed.triangles, 4);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap().len(), 84 + 4 * 50);
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CONCURRENT OUTPUT");
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_changed_existing_destination_is_not_overwritten() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"OLD").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        fs::write(&fixture.targets[1], b"CHANGED CONTENT").unwrap();
+        let error = commit_prepared(prepared).unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert_eq!(fs::read(&fixture.targets[1]).unwrap(), b"CHANGED CONTENT");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"OLD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_late_read_only_target_preserves_remaining_files() {
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let original = fs::metadata(target).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(target, read_only).unwrap();
+        let result = commit_prepared(prepared);
+        fs::set_permissions(target, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn split_locked_windows_destination_preserves_remaining_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = FaultFixture::new();
+        for target in &fixture.targets {
+            fs::write(target, b"EXISTING").unwrap();
+        }
+        let prepared = fixture.prepare().unwrap();
+        let target = &fixture.targets[1];
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(target)
+            .unwrap();
+        let result = commit_prepared(prepared);
+        drop(lock);
+        let error = result.unwrap_err();
+        assert_eq!(error.completed.files, vec![fixture.targets[0].clone()]);
+        assert_eq!(error.failed_path.as_ref(), Some(target));
+        assert_eq!(fs::read(target).unwrap(), b"EXISTING");
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"EXISTING");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_missing_parent_does_not_create_files_or_touch_source() {
+        let fixture = FaultFixture::new();
+        let missing = fixture.root.join("missing").join("parts.stl");
+        let error = write_bodies_detailed(OutputFormat::StlBinary, &missing, &fixture.bodies, true)
+            .unwrap_err();
+        assert!(error.completed.files.is_empty());
+        assert!(!missing.parent().unwrap().exists());
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[test]
+    fn split_abandoning_prepared_batch_preserves_all_destinations() {
+        let fixture = FaultFixture::new();
+        fs::write(&fixture.targets[0], b"KEEP FIRST").unwrap();
+        fs::write(&fixture.targets[2], b"KEEP THIRD").unwrap();
+        // Models abandoning a prepared operation before its commit boundary,
+        // not a new interactive cancellation mechanism.
+        drop(fixture.prepare().unwrap());
+        assert_eq!(fs::read(&fixture.targets[0]).unwrap(), b"KEEP FIRST");
+        assert!(!fixture.targets[1].exists());
+        assert_eq!(fs::read(&fixture.targets[2]).unwrap(), b"KEEP THIRD");
+        fixture.assert_source_and_no_stages();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn split_rejects_symlink_without_touching_its_referent() {
+        let fixture = FaultFixture::new();
+        std::os::unix::fs::symlink(&fixture.source, &fixture.targets[1]).unwrap();
+        let Err(error) = fixture.prepare() else {
+            panic!("symbolic-link destination accepted");
+        };
+        assert!(error.completed.files.is_empty());
+        assert_eq!(error.failed_path.as_ref(), Some(&fixture.targets[1]));
+        assert!(
+            fs::symlink_metadata(&fixture.targets[1])
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!fixture.targets[0].exists());
+        assert!(!fixture.targets[2].exists());
+        fixture.assert_source_and_no_stages();
     }
 }

@@ -1,10 +1,12 @@
 //! Node adapters for the mathematical surface kernel. One output per node
 //! because the current graph schema has one output per node.
-use crate::curve_geometry::{CurveGeometry, NurbsCurve};
+use crate::curve_geometry::{self as cg, CurveGeometry, NurbsCurve};
 use crate::engine::{as_mesh, cancelled, num, shape};
 use crate::model::{DataType as D, NodeKind as K, NodeSpec, Value, g, i, n};
 use crate::surface_kernel::{ClosedSolid, NurbsSurface, Surface, SurfaceValue};
 use std::sync::Arc;
+
+pub mod brep_edges;
 
 pub const KINDS: &[K] = &[
     K::PlaneSurface,
@@ -44,6 +46,7 @@ pub const KINDS: &[K] = &[
     K::SurfaceNormalCurvature,
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
+    K::SurfaceTranspose,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -121,10 +124,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::EvaluateSurface => spec!(
             "曲面上の点",
-            "正規化されたU/Vで曲面上の点を評価します。",
-            "evaluate surface uv point evalsrf",
+            "曲面上の点を評価します。UVモード0は正規化0〜1、1は非周期NURBSの元の節点領域。表現できない変換はエラー。解析曲面は両モードとも0〜1。",
+            "evaluate surface uv point evalsrf native domain",
             Point,
-            [S, U, V]
+            [
+                S,
+                n("u", "U", 0.5, -1e9, 1e9, 0.01),
+                n("v", "V", 0.5, -1e9, 1e9, 0.01),
+                i("uv_mode", "UV領域 (0:正規化 1:元の節点)", 0., 0., 1.)
+            ]
         ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
@@ -207,6 +215,13 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("t", "ノット", 0.5, 0., 1., 0.01)
             ]
         ),
+        K::SurfaceTranspose => spec!(
+            "曲面 U と V の入れ替え",
+            "NURBSまたは平面の U と V の向きを入れ替えます。新しい曲面の点は元の曲面の(v, u)の点と一致します。回転体は未対応。",
+            "surface transpose swap uv 転置 入れ替え",
+            Surface,
+            [S]
+        ),
         K::SurfaceIsoCurve => spec!(
             "曲面の等値曲線",
             "UまたはVを固定した精密曲線。表示分割と独立したNURBSを保持。解析曲面の円弧パラメータは角度と異なります。",
@@ -221,13 +236,15 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         ),
         K::DivideSurface => spec!(
             "曲面を点に分割",
-            "均等なUV格子上の点のリスト。面積の均等分割ではありません。",
-            "divide surface grid uv 点格子",
+            "UV格子をU優先・V内側の順で返します。分割モード0は従来の点数、1は区間数（両端を含む）。出力0:点、1:法線、2:UV、3:単位U軸、4:直交Y軸。Plane型や同時出力ではありません。",
+            "divide surface surface frames grid uv normal 点格子",
             Point,
             [
                 S,
-                i("u_count", "U点数", 8., 2., 32.),
-                i("v_count", "V点数", 8., 2., 32.)
+                i("u_count", "U 数", 8., 1., 32.),
+                i("v_count", "V 数", 8., 1., 32.),
+                i("segments_mode", "数え方 (0:点 1:区間)", 0., 0., 1.),
+                i("output_mode", "出力 (0:点 1:N 2:uv 3:X 4:Y)", 0., 0., 4.)
             ]
         ),
         K::SurfaceMesh => spec!(
@@ -365,6 +382,61 @@ pub fn spec(kind: K) -> &'static NodeSpec {
         _ => unreachable!("non-surface node"),
     }
 }
+// Convert native knots to the existing normalized evaluation contract.
+// A multi-span chart is evaluated through native knots by the current kernel.
+// Refuse a lossy round trip instead of evaluating a different narrow knot cell.
+fn native_evaluation_axis(t: f64, knots: &[f64], p: usize, n: usize) -> Result<f64, String> {
+    let (lo, hi) = (knots[p], knots[n]);
+    if !(lo..=hi).contains(&t) {
+        return Err("U/V が元の節点領域の範囲外です。".into());
+    }
+    if t == lo {
+        return Ok(0.);
+    }
+    if t == hi {
+        return Ok(1.);
+    }
+    let span = hi - lo;
+    let uv = (t - lo) / span;
+    if uv > 0. && uv < 1. {
+        // The kernel evaluates these full-span Bernstein charts directly
+        // in normalized coordinates, without a native round trip.
+        if matches!((n, p), (2, 1) | (3, 2)) {
+            return Ok(uv);
+        }
+        // Division and multiplication can round in opposite directions.
+        for candidate in [uv, uv.next_down(), uv.next_up()] {
+            if candidate > 0. && candidate < 1. && lo + span * candidate == t {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("元のUVを正規化領域で安全に表現できません。".into())
+}
+
+fn evaluate_point_uv(s: &Surface, u: f64, v: f64, mode: f64) -> Result<[f64; 3], String> {
+    let (u, v) = match mode {
+        0. => (u, v),
+        1. => match s.exact_form()? {
+            crate::surface_kernel::ExactSurface::Nurbs {
+                nu,
+                nv,
+                pu,
+                pv,
+                ku,
+                kv,
+                ..
+            } => (
+                native_evaluation_axis(u, &ku, pu, nu)?,
+                native_evaluation_axis(v, &kv, pv, nv)?,
+            ),
+            _ => (u, v),
+        },
+        _ => return Err("UV領域モードは0または1にしてください。".into()),
+    };
+    Ok(s.evaluate(u, v)?.point)
+}
+
 fn surface<'a>(a: &[&'a Value]) -> Result<&'a Surface, String> {
     match shape(a)? {
         Value::Surface(s) => Ok(s.geometry()),
@@ -416,17 +488,21 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         K::FrustumSurface => made(Surface::frustum(num(a, 0)?, num(a, 1)?, num(a, 2)?)?, stop),
         K::SphereSurface => made(Surface::sphere(num(a, 0)?)?, stop),
         K::TorusSurface => made(Surface::torus(num(a, 0)?, num(a, 1)?)?, stop),
-        K::EvaluateSurface => Ok(vec![Value::Point(
-            surface(a)?.evaluate(num(a, 1)?, num(a, 2)?)?.point,
-        )]),
+        K::EvaluateSurface => Ok(vec![Value::Point(evaluate_point_uv(
+            surface(a)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            if a.len() > 3 { num(a, 3)? } else { 0. },
+        )?)]),
         K::SurfaceDirection => {
             let s = surface(a)?;
             let u = num(a, 1)?;
             let v = num(a, 2)?;
-            let p = match num(a, 3)? as usize {
-                0 => s.normal(u, v)?,
-                1 => s.evaluate(u, v)?.du,
-                _ => s.evaluate(u, v)?.dv,
+            let p = match num(a, 3)? {
+                0. => s.normal(u, v)?,
+                1. => s.evaluate(u, v)?.du,
+                2. => s.evaluate(u, v)?.dv,
+                _ => return Err("曲面方向は0、1、2のいずれかにしてください。".into()),
             };
             Ok(vec![Value::Point(p)])
         }
@@ -497,6 +573,7 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             surface(a)?.insert_nurbs_knot(num(a, 1)? == 0., num(a, 2)?, stop)?,
             stop,
         ),
+        K::SurfaceTranspose => made(surface(a)?.transposed()?, stop),
         K::SurfaceIsoCurve => Ok(vec![Value::Curve(Arc::new(surface(a)?.iso_curve(
             num(a, 1)? == 0.,
             num(a, 2)?,
@@ -505,15 +582,44 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         )?))]),
         K::DivideSurface => {
             let s = surface(a)?;
-            let (nu, nv) = (num(a, 1)? as usize, num(a, 2)? as usize);
+            let segments = match if a.len() > 3 { num(a, 3)? } else { 0. } {
+                0. => false,
+                1. => true,
+                _ => return Err("数え方は0または1にしてください。".into()),
+            };
+            let mode = if a.len() > 4 { num(a, 4)? } else { 0. };
+            if !matches!(mode, 0. | 1. | 2. | 3. | 4.) {
+                return Err("出力モードは0〜4の整数にしてください。".into());
+            }
+            let grid_count = |value: f64| -> Result<usize, String> {
+                let min = if segments { 1. } else { 2. };
+                if !(min..=32.).contains(&value) || value.fract() != 0. {
+                    return Err("格子の数を許容範囲内の整数にしてください。".into());
+                }
+                Ok(value as usize + usize::from(segments))
+            };
+            let (nu, nv) = (grid_count(num(a, 1)?)?, grid_count(num(a, 2)?)?);
             let mut out = Vec::with_capacity(nu * nv);
             for u in 0..nu {
-                cancelled(stop)?;
                 for v in 0..nv {
-                    out.push(Value::Point(
-                        s.evaluate(u as f64 / (nu - 1) as f64, v as f64 / (nv - 1) as f64)?
-                            .point,
-                    ));
+                    cancelled(stop)?;
+                    let (uu, vv) = (u as f64 / (nu - 1) as f64, v as f64 / (nv - 1) as f64);
+                    let point = match mode {
+                        0. => s.evaluate(uu, vv)?.point,
+                        1. => s.normal(uu, vv)?,
+                        2. => [uu, vv, 0.],
+                        3. | 4. => {
+                            let z = s.normal(uu, vv)?;
+                            let x = cg::unit(s.evaluate(uu, vv)?.du)?;
+                            if mode == 3. {
+                                x
+                            } else {
+                                cg::unit(cg::cross(z, x))?
+                            }
+                        }
+                        _ => unreachable!("validated grid output mode"),
+                    };
+                    out.push(Value::Point(point));
                 }
             }
             Ok(out)

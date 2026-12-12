@@ -254,8 +254,6 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "cadmpeg-codec-rhino"
 version = "0.6.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc9f134b98b6cb4aa9b32237596d4db9ad657c1b81c05265841447b4d164ba83"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -1920,13 +1918,16 @@ dependencies = [
  "manifold-rust",
  "miniz_oxide 0.9.1",
  "rapier3d-f64",
+ "rayon",
  "rhai",
  "serde",
  "serde_json",
+ "sha2",
  "solidcraft-geom",
  "solidcraft-kernel",
  "solidcraft-sketch",
  "spade",
+ "ttf-parser",
  "wgpu",
  "xml-rs 1.0.0",
 ]
@@ -2934,9 +2935,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3101,6 +3102,7 @@ dependencies = [
 name = "solidcraft-kernel"
 version = "0.26.0"
 dependencies = [
+ "flate2",
  "log",
  "rayon",
  "serde",

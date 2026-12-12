@@ -1,12 +1,17 @@
 //! Read-only Grasshopper XML inspection and deliberately narrow, explicit conversion.
 //! No Rhino SDK, script execution, network access or plugin loading.
+
+pub mod endpoint_migration;
+
 use crate::model::{Graph, MAX_NODES, NodeId, NodeKind};
 use crate::persistence::{self, Project};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Write};
+use std::ops::Deref;
 use std::path::Path;
+use std::sync::Arc;
 use xml::reader::{EventReader, XmlEvent};
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -23,12 +28,26 @@ const OLD_SUBTRACT: &str = "2c56ab33-c7cc-4129-886c-d5856b714010";
 const OLD_MULTIPLY: &str = "b8963bb1-aa57-476e-a20e-ed6cf635a49c";
 type Res<T> = Result<T, String>;
 
+// The parsed tree is immutable once an element closes. Object and port
+// details must still serialize in full, but they can share the same subtree.
 #[derive(Clone, Debug, Serialize)]
-struct Element {
+#[serde(transparent)]
+struct Element(Arc<ElementData>);
+
+#[derive(Debug, Serialize)]
+struct ElementData {
     tag: String,
     attributes: BTreeMap<String, String>,
     text: String,
     children: Vec<Element>,
+}
+
+impl Deref for Element {
+    type Target = ElementData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Element {
@@ -110,7 +129,7 @@ fn xml_tree(bytes: &[u8]) -> Res<Element> {
     if source.contains('\0') || source.contains("<!DOCTYPE") || source.contains("<!ENTITY") {
         return Err("NUL, DTD and entity declarations are forbidden".into());
     }
-    let mut stack: Vec<Element> = Vec::new();
+    let mut stack: Vec<ElementData> = Vec::new();
     let mut root = None;
     let mut count = 0usize;
     for event in EventReader::new(bytes) {
@@ -139,7 +158,7 @@ fn xml_tree(bytes: &[u8]) -> Res<Element> {
                         return Err("invalid or duplicate XML attribute".into());
                     }
                 }
-                stack.push(Element {
+                stack.push(ElementData {
                     tag: name.local_name,
                     attributes: attrs,
                     text: String::new(),
@@ -147,7 +166,7 @@ fn xml_tree(bytes: &[u8]) -> Res<Element> {
                 });
             }
             XmlEvent::EndElement { .. } => {
-                let elem = stack.pop().ok_or("unbalanced XML")?;
+                let elem = Element(Arc::new(stack.pop().ok_or("unbalanced XML")?));
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(elem);
                 } else if root.replace(elem).is_some() {
@@ -156,7 +175,12 @@ fn xml_tree(bytes: &[u8]) -> Res<Element> {
             }
             XmlEvent::Characters(s) | XmlEvent::CData(s) | XmlEvent::Whitespace(s) => {
                 if let Some(e) = stack.last_mut() {
-                    e.text.push_str(&s);
+                    // Reuse the parser's owned buffer for the first text event.
+                    if e.text.is_empty() {
+                        e.text = s;
+                    } else {
+                        e.text.push_str(&s);
+                    }
                 } else if !s.trim().is_empty() {
                     return Err("text outside archive".into());
                 }
@@ -355,7 +379,7 @@ fn candidate(guid: &str) -> Option<NodeKind> {
 }
 
 // Both layouts are observed in public GHX examples. Do not guess when mixed.
-fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>)> {
+fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>, bool)> {
     let (parent, input, output) = if let Some(data) = c.chunk("ParameterData")? {
         if c.chunks()
             .any(|e| matches!(e.name(), "param_input" | "param_output"))
@@ -375,16 +399,18 @@ fn component_ports(c: &Element) -> Res<(Vec<Port>, Vec<Port>)> {
     };
     let inputs = collect_ports(input)?;
     let outputs = collect_ports(output)?;
+    let mut explicit_output_count = false;
     if input == "InputParam" {
         for (key, len) in [("InputCount", inputs.len()), ("OutputCount", outputs.len())] {
-            if let Some(value) = parent.field(key)?
-                && value.parse::<usize>().ok() != Some(len)
-            {
-                return Err(format!("inconsistent {key}"));
+            if let Some(value) = parent.field(key)? {
+                if value.parse::<usize>().ok() != Some(len) {
+                    return Err(format!("inconsistent {key}"));
+                }
+                explicit_output_count |= key == "OutputCount";
             }
         }
     }
-    Ok((inputs, outputs))
+    Ok((inputs, outputs, explicit_output_count))
 }
 
 fn numeric_source(kind: NodeKind) -> bool {
@@ -427,7 +453,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
         return Err("inconsistent ObjectCount".into());
     }
     allowed(collection, &["ObjectCount"], &["Object"])?;
-    let mut objects = Vec::new();
+    let mut objects = Vec::with_capacity(entries.len());
     let mut diagnostics = Vec::new();
     for (index, obj) in entries.into_iter().enumerate() {
         let c = obj.chunk("Container")?.ok_or("missing object Container")?;
@@ -440,14 +466,17 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             .unwrap_or("")
             .to_string();
         let nickname = c.field("NickName")?.unwrap_or("").to_string();
-        let (mut inputs, mut outputs) = component_ports(c)?;
+        let (mut inputs, mut outputs, explicit_output_count) = component_ports(c)?;
         let group_members = refs(c, "ID", "ID_Count")?;
         // Stand-alone parameter objects identify their sources/outputs by their own GUID.
         let direct_sources = refs(c, "Source", "SourceCount")?;
         if !direct_sources.is_empty() {
             inputs.push(port(c, None)?);
         }
-        if outputs.is_empty() && name != "Group" {
+        // A modern component's declared zero outputs must not synthesize its
+        // instance GUID as a port. Keep the implicit standalone format when
+        // no explicit count is available.
+        if outputs.is_empty() && !explicit_output_count && name != "Group" {
             let mut standalone = port(c, None)?;
             standalone.sources.clear();
             outputs.push(standalone);
@@ -481,26 +510,30 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             details: obj.clone(),
         });
     }
+    // Reports retain only the object subtrees, not archive-level metadata.
+    // Port details share the same allocations as their parent object.
+    drop(root);
     let mut all_ids = BTreeSet::new();
     let mut output_owner = BTreeMap::new();
     for object in &objects {
-        if !all_ids.insert(object.instance_guid.clone()) {
+        if !all_ids.insert(object.instance_guid.as_str()) {
             return Err("duplicate object GUID".into());
         }
         for p in object.inputs.iter().chain(&object.outputs) {
-            if p.index.is_some() && !all_ids.insert(p.instance_guid.clone()) {
+            if p.index.is_some() && !all_ids.insert(p.instance_guid.as_str()) {
                 return Err("duplicate port GUID".into());
             }
         }
         for p in &object.outputs {
             if output_owner
-                .insert(p.instance_guid.clone(), (object.index, p.index))
+                .insert(p.instance_guid.as_str(), (object.index, p.index))
                 .is_some()
             {
                 return Err("duplicate output GUID".into());
             }
         }
     }
+    drop(all_ids);
     let mut connections = Vec::new();
     let mut parents: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); objects.len()];
     for obj in &objects {
@@ -509,7 +542,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
                 if connections.len() >= MAX_WIRES {
                     return Err("too many GHX wires".into());
                 }
-                let owner = output_owner.get(source_guid).copied();
+                let owner = output_owner.get(source_guid.as_str()).copied();
                 if let Some((i, _)) = owner {
                     parents[obj.index].insert(i);
                 } else {
@@ -529,6 +562,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             }
         }
     }
+    drop(output_owner);
     // Iterative cycle detection, including unsupported nodes where wires are known.
     let mut indegree: Vec<_> = parents.iter().map(BTreeSet::len).collect();
     let mut after = vec![Vec::new(); objects.len()];
@@ -537,6 +571,7 @@ pub fn inspect(bytes: &[u8]) -> Res<Report> {
             after[source].push(child);
         }
     }
+    drop(parents);
     let mut queue: VecDeque<_> = indegree
         .iter()
         .enumerate()
@@ -1026,6 +1061,33 @@ mod tests {
     const SAMPLE: &[u8] = include_bytes!("../examples/interop/scalar-point.ghx");
 
     #[test]
+    fn report_details_share_immutable_xml_subtrees() {
+        let report = inspect(SAMPLE).unwrap();
+        let slider = &report.objects[0];
+        let container = slider.details.chunk("Container").unwrap().unwrap();
+        assert!(Arc::ptr_eq(&container.0, &slider.outputs[0].details.0));
+
+        let component = &report.objects[1];
+        let container = component.details.chunk("Container").unwrap().unwrap();
+        let (inputs, outputs, _) = component_ports(container).unwrap();
+        assert!(!inputs.is_empty());
+        assert!(!outputs.is_empty());
+        assert_eq!(inputs.len(), component.inputs.len());
+        assert_eq!(outputs.len(), component.outputs.len());
+        for (archived, retained) in inputs
+            .iter()
+            .chain(&outputs)
+            .zip(component.inputs.iter().chain(&component.outputs))
+        {
+            assert!(Arc::ptr_eq(&archived.details.0, &retained.details.0));
+            assert_eq!(
+                serde_json::to_value(&archived.details).unwrap(),
+                serde_json::to_value(&retained.details).unwrap()
+            );
+        }
+    }
+
+    #[test]
     fn source_and_port_identity_and_scalar_evaluation() {
         let report = inspect(SAMPLE).unwrap();
         assert_eq!(report.objects.len(), 2);
@@ -1092,6 +1154,33 @@ mod tests {
         );
         assert!(inspect(bad_types.as_bytes()).is_ok());
         assert!(convert(bad_types.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn explicit_zero_output_count_does_not_resolve_an_instance_guid_as_a_wire() {
+        let xml = include_bytes!("../tests/fixtures/ghx-explicit-zero-output.ghx");
+        let report = inspect(xml).unwrap();
+        assert_eq!(report.source_xml.as_bytes(), xml);
+        assert_eq!(report.objects.len(), 2);
+        assert!(report.objects[0].outputs.is_empty());
+        assert_eq!(report.connections.len(), 1);
+        let wire = &report.connections[0];
+        assert_eq!(wire.source_guid, report.objects[0].instance_guid);
+        assert_eq!(wire.source_object, None);
+        assert_eq!(wire.target_object, 1);
+        assert_eq!(wire.target_port, Some(0));
+        assert_eq!(report.summary.resolved_connections, 0);
+        assert_eq!(report.summary.unresolved_connections, 1);
+        assert!(convert(xml).is_err());
+
+        // The existing stand-alone slider is still a real instance-GUID port.
+        let standalone = inspect(SAMPLE).unwrap();
+        assert_eq!(standalone.objects[0].outputs.len(), 1);
+        assert_eq!(
+            standalone.objects[0].outputs[0].instance_guid,
+            standalone.objects[0].instance_guid
+        );
+        assert_eq!(standalone.summary.resolved_connections, 1);
     }
 
     #[test]

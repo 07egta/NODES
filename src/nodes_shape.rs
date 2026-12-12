@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+pub mod deformation;
+
 /// Longest curve the quadratic self-intersection check will examine.
 const MAX_OFFSET_POINTS: usize = 2_000;
 /// Copies made by 格子配列 for one item.
@@ -549,6 +551,9 @@ pub fn run_item(
     match kind {
         ArcCurve => {
             let radius = num(a, 0)?;
+            if radius <= 0. {
+                return Err("半径は正の値にしてください。".into());
+            }
             let start = num(a, 1)?.to_radians();
             let end = num(a, 2)?.to_radians();
             let segments = num(a, 3)?.round() as usize;
@@ -660,7 +665,9 @@ pub fn run_item(
                 return Err("メッシュを接続してください。".into());
             };
             let levels = num(a, 1)?.round() as usize;
-            as_mesh(subdivide(m, levels, cancel)?, cancel)
+            let mesh = subdivide(m, levels, cancel)?;
+            validate_mesh(&mesh, cancel)?;
+            Ok(vec![Value::Mesh(mesh)])
         }
         WeldMesh => {
             let Value::Mesh(m) = shape(a)? else {
@@ -694,68 +701,21 @@ pub fn run_item(
                 area,
             ])
         }
-        TaperScale => {
-            let value = shape(a)?;
-            let (lo, hi) = bounds_along(value, 2)?;
-            if hi - lo < 1e-9 {
-                return Err(
-                    "テーパーには高さのある形状が必要です。先に押し出してください。".into(),
-                );
-            }
-            let (base, top) = (num(a, 1)?, num(a, 2)?);
-            let shaped = map_shape(
-                value,
-                |p| {
-                    let t = ((p[2] - lo) / (hi - lo)).clamp(0., 1.);
-                    let s = base + (top - base) * t;
-                    [p[0] * s, p[1] * s, p[2]]
-                },
-                cancel,
-            )?;
-            Ok(vec![shaped])
-        }
+        TaperScale => Ok(vec![deformation::legacy_taper(
+            shape(a)?,
+            num(a, 1)?,
+            num(a, 2)?,
+            cancel,
+        )?]),
         Bend => {
-            let value = shape(a)?;
             let angle = num(a, 1)?.to_radians();
             let around = (num(a, 2)?.round().max(0.) as usize).min(2);
-            if angle.abs() < 1e-9 {
-                return Ok(vec![value.clone()]);
-            }
-            // Bending about the `around` axis: the length runs along `along`, and the
-            // bend centre is at the middle of the `across` axis.
-            let along = (around + 2) % 3;
-            let across = (around + 1) % 3;
-            let (lo, hi) = bounds_along(value, along)?;
-            if hi - lo < 1e-9 {
-                return Err("曲げには長さのある形状が必要です。".into());
-            }
-            let (min_w, max_w) = bounds_along(value, across)?;
-            let centre = (min_w + max_w) / 2.;
-            let half = (max_w - min_w) / 2.;
-            let sign = angle.signum();
-            let radius = (hi - lo) / angle.abs();
-            if radius <= half + 1e-9 {
-                return Err("曲げ角が大きすぎて形が折り重なります。角度を小さくするか、曲げる軸を変えてください。".into());
-            }
-            let shaped = map_shape(
-                value,
-                |p| {
-                    let u = p[along] - lo;
-                    let w = sign * (p[across] - centre);
-                    let rho = radius - w;
-                    let phi = u / radius;
-                    // radius - rho * cos(phi) = radius * (1 - cos(phi)) + w * cos(phi).
-                    // The right-hand side avoids subtracting two huge, nearly equal
-                    // numbers when the angle is small and the radius is large.
-                    let half_sin = (phi / 2.).sin();
-                    let mut q = p;
-                    q[along] = lo + rho * phi.sin();
-                    q[across] = centre + sign * (2. * radius * half_sin * half_sin + w * phi.cos());
-                    q
-                },
+            Ok(vec![deformation::legacy_bend(
+                shape(a)?,
+                angle,
+                around,
                 cancel,
-            )?;
-            Ok(vec![shaped])
+            )?])
         }
         GridArray3d => {
             let value = shape(a)?;
@@ -819,18 +779,6 @@ fn value_points(v: &Value) -> Result<&[[f64; 3]], String> {
 }
 
 /// Smallest and largest coordinate along `axis` (0 = X, 1 = Y, 2 = Z).
-fn bounds_along(v: &Value, axis: usize) -> Result<(f64, f64), String> {
-    let points = value_points(v)?;
-    if points.is_empty() {
-        return Err("形状に頂点がありません。".into());
-    }
-    Ok(points
-        .iter()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p[axis]), hi.max(p[axis]))
-        }))
-}
-
 /// Removes repeated consecutive points (and the repeated last point of a closed curve).
 fn clean_path(points: &[[f64; 3]], closed: bool) -> Vec<[f64; 3]> {
     let mut out: Vec<[f64; 3]> = Vec::with_capacity(points.len());
@@ -1204,14 +1152,17 @@ fn offset_closed(
 // ------------------------------------------------------------------ mesh helpers
 
 /// Midpoint subdivision: each triangle becomes four, sharing edge midpoints.
-fn subdivide(m: &Mesh, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+fn subdivide(m: &Arc<Mesh>, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Arc<Mesh>, String> {
     if levels > 3 {
         return Err("細分化は 3 段階までです。".into());
     }
-    let mut current = m.clone();
+    // The incoming Value already owns an immutable mesh. Borrow it for the first
+    // step and own only the newly generated meshes for subsequent steps.
+    let mut current = None;
     for _ in 0..levels {
         cancelled(cancel)?;
-        let mut edges: Vec<(u32, u32)> = current
+        let source = current.as_ref().unwrap_or(m.as_ref());
+        let mut edges: Vec<(u32, u32)> = source
             .triangles
             .iter()
             .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
@@ -1219,20 +1170,25 @@ fn subdivide(m: &Mesh, levels: usize, cancel: &dyn Fn() -> bool) -> Result<Mesh,
             .collect();
         edges.sort_unstable();
         edges.dedup();
-        checked_size(
-            current.vertices.len().saturating_add(edges.len()),
-            current.triangles.len().saturating_mul(4),
-        )?;
-        current = subdivide_once(&current, cancel)?;
+        let vertex_count = source.vertices.len().saturating_add(edges.len());
+        checked_size(vertex_count, source.triangles.len().saturating_mul(4))?;
+        // The edge list was only needed for admission and exact capacity.
+        drop(edges);
+        current = Some(subdivide_once(source, vertex_count, cancel)?);
     }
-    Ok(current)
+    Ok(current.map_or_else(|| Arc::clone(m), Arc::new))
 }
 
-fn subdivide_once(m: &Mesh, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+fn subdivide_once(
+    m: &Mesh,
+    vertex_count: usize,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Mesh, String> {
     let mut out = Mesh {
-        vertices: m.vertices.clone(),
+        vertices: Vec::with_capacity(vertex_count),
         triangles: Vec::with_capacity(m.triangles.len().saturating_mul(4)),
     };
+    out.vertices.extend_from_slice(&m.vertices);
     let mut midpoints: HashMap<(u32, u32), u32> = HashMap::new();
     for (k, t) in m.triangles.iter().enumerate() {
         if k % 512 == 0 {
@@ -1352,24 +1308,31 @@ fn weld(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, Str
     let mut out = Mesh::default();
     let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
     let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+    // Consecutive identical coordinates have the same cell for any valid
+    // tolerance. Reuse their ID without division, rounding or hashing.
+    // Float equality handles signed zero; NaN takes the original path.
+    let mut previous: Option<(&[f64; 3], u32)> = None;
     for (k, p) in m.vertices.iter().enumerate() {
         if k % 512 == 0 {
             cancelled(cancel)?;
         }
-        let key = [
-            (p[0] / tolerance).round() as i64,
-            (p[1] / tolerance).round() as i64,
-            (p[2] / tolerance).round() as i64,
-        ];
-        let index = match cells.get(&key) {
-            Some(&index) => index,
-            None => {
-                let index = out.vertices.len() as u32;
-                out.vertices.push(*p);
-                cells.insert(key, index);
-                index
+        let index = match previous {
+            Some((point, index)) if p == point => index,
+            _ => {
+                let key = [
+                    (p[0] / tolerance).round() as i64,
+                    (p[1] / tolerance).round() as i64,
+                    (p[2] / tolerance).round() as i64,
+                ];
+                // Entry avoids a second lookup for each new cell.
+                *cells.entry(key).or_insert_with(|| {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    index
+                })
             }
         };
+        previous = Some((p, index));
         remap.push(index);
     }
     for t in &m.triangles {
@@ -1581,6 +1544,50 @@ fn gyroid(
 
 pub(crate) const EMPTY_SCALAR_BOUNDARY: &str = "指定範囲に陰関数の境界が見つかりません。";
 
+const MAX_SCALAR_RES: usize = 64;
+
+// All three axes of mesh_scalar_field have the same origin, pitch and count.
+// Cache the exact point_at expression (not repeated addition) and its box clip.
+fn scalar_sample_axis(lattice: &Lattice, extent: f64) -> [(f64, f64); MAX_SCALAR_RES + 2] {
+    let mut axis = [(0., 0.); MAX_SCALAR_RES + 2];
+    for (i, entry) in axis.iter_mut().take(lattice.dims[0]).enumerate() {
+        let p = lattice.origin[0] + (i as f64 - 0.5) * lattice.step[0];
+        *entry = (p, p.abs() - extent);
+    }
+    axis
+}
+
+fn fill_scalar_plane(
+    lattice: &mut Lattice,
+    axis: &[(f64, f64)],
+    z: usize,
+    field: &impl Fn([f64; 3]) -> Result<f64, String>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let side = axis.len();
+    let plane = side * side;
+    let start = (z % 2) * plane;
+    let (pz, cz) = axis[z];
+    // Visit the same z/y/x order, but write directly to the contiguous ring slot.
+    for (row, &(py, cy)) in lattice.values[start..start + plane]
+        .chunks_exact_mut(side)
+        .zip(axis)
+    {
+        cancelled(cancel)?;
+        for (slot, &(px, cx)) in row.iter_mut().zip(axis) {
+            let clip = cx.max(cy).max(cz);
+            let f = field([px, py, pz])?;
+            if !f.is_finite() || f.abs() > 1e100 {
+                return Err("陰関数が有限の評価範囲を超えました。".into());
+            }
+            let v = f.max(clip);
+            // Consistent tie policy avoids an exactly zero endpoint.
+            *slot = if v.abs() < 1e-9 { 1e-9 } else { v };
+        }
+    }
+    Ok(())
+}
+
 /// Mesh a scalar field in a centered cube, using two sampled planes and a rolling
 /// edge-vertex cache. Negative is inside. The bounding cube clips the field, with
 /// one exterior sample layer to close surfaces that meet its walls.
@@ -1591,7 +1598,10 @@ pub(crate) fn mesh_scalar_field(
     field: impl Fn([f64; 3]) -> Result<f64, String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Mesh, String> {
-    if !extent.is_finite() || !(0.1..=1000.).contains(&extent) || !(8..=64).contains(&res) {
+    if !extent.is_finite()
+        || !(0.1..=1000.).contains(&extent)
+        || !(8..=MAX_SCALAR_RES).contains(&res)
+    {
         return Err("陰関数の範囲または分解能が無効です。".into());
     }
     let side = res + 2;
@@ -1602,32 +1612,13 @@ pub(crate) fn mesh_scalar_field(
         dims: [side; 3],
         values: vec![0.; 2 * plane],
     };
-    let fill = |grid: &mut Lattice, z: usize| -> Result<(), String> {
-        for y in 0..side {
-            cancelled(cancel)?;
-            for x in 0..side {
-                let p = grid.point_at(x, y, z);
-                let clip = p
-                    .into_iter()
-                    .map(|v| v.abs() - extent)
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let f = field(p)?;
-                if !f.is_finite() || f.abs() > 1e100 {
-                    return Err("陰関数が有限の評価範囲を超えました。".into());
-                }
-                let v = f.max(clip);
-                let slot = grid.index(x, y, z) % grid.values.len();
-                // Consistent tie policy avoids an exactly zero endpoint.
-                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
-            }
-        }
-        Ok(())
-    };
-    fill(&mut lattice, 0)?;
+    let axis = scalar_sample_axis(&lattice, extent);
+    let axis = &axis[..side];
+    fill_scalar_plane(&mut lattice, axis, 0, &field, cancel)?;
     let mut mesh = Mesh::default();
     let mut ids: HashMap<(usize, usize), u32> = HashMap::new();
     for z in 0..side - 1 {
-        fill(&mut lattice, z + 1)?;
+        fill_scalar_plane(&mut lattice, axis, z + 1, &field, cancel)?;
         for y in 0..side - 1 {
             cancelled(cancel)?;
             for x in 0..side - 1 {
@@ -1778,6 +1769,225 @@ fn push_oriented(mesh: &mut Mesh, tri: [u32; 3], outside: [f64; 3]) {
 mod tests {
     use super::*;
 
+    fn scalar_test_grid(extent: f64, res: usize) -> Lattice {
+        let side = res + 2;
+        Lattice {
+            origin: [-extent; 3],
+            step: [2. * extent / res as f64; 3],
+            dims: [side; 3],
+            values: vec![0.; 2 * side * side],
+        }
+    }
+
+    // The pinned main implementation, retained only as an independent oracle.
+    fn fill_scalar_plane_reference(
+        grid: &mut Lattice,
+        extent: f64,
+        z: usize,
+        field: &impl Fn([f64; 3]) -> Result<f64, String>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let side = grid.dims[0];
+        for y in 0..side {
+            cancelled(cancel)?;
+            for x in 0..side {
+                let p = grid.point_at(x, y, z);
+                let clip = p
+                    .into_iter()
+                    .map(|v| v.abs() - extent)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let f = field(p)?;
+                if !f.is_finite() || f.abs() > 1e100 {
+                    return Err("陰関数が有限の評価範囲を超えました。".into());
+                }
+                let v = f.max(clip);
+                let slot = grid.index(x, y, z) % grid.values.len();
+                grid.values[slot] = if v.abs() < 1e-9 { 1e-9 } else { v };
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_plane_matches_legacy_ring_bits_and_order() {
+        use std::cell::Cell;
+
+        for (extent, res) in [(0.1, 8), (3.7, 17), (1000., 64)] {
+            let mut actual = scalar_test_grid(extent, res);
+            let mut reference = scalar_test_grid(extent, res);
+            let side = res + 2;
+            let axis = scalar_sample_axis(&actual, extent);
+            let axis = &axis[..side];
+            let calls = Cell::new(0);
+            let field = |p: [f64; 3]| {
+                Ok(if p[0] < -extent * 0.5 {
+                    -1e-12
+                } else if p[0] > extent * 0.5 {
+                    1e-12
+                } else {
+                    p[0] + 2. * p[1] - 3. * p[2]
+                })
+            };
+            for z in 0..side {
+                let checked = |p: [f64; 3]| {
+                    let i = calls.get();
+                    let expected =
+                        reference.point_at(i % side, (i / side) % side, i / (side * side));
+                    assert_eq!(p.map(f64::to_bits), expected.map(f64::to_bits));
+                    calls.set(i + 1);
+                    field(p)
+                };
+                fill_scalar_plane(&mut actual, axis, z, &checked, &|| false).unwrap();
+                fill_scalar_plane_reference(&mut reference, extent, z, &field, &|| false).unwrap();
+                assert!(
+                    actual
+                        .values
+                        .iter()
+                        .zip(&reference.values)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "extent={extent}, res={res}, z={z}"
+                );
+            }
+            assert_eq!(calls.get(), side * side * side);
+        }
+    }
+
+    #[test]
+    fn scalar_plane_preserves_failure_and_cancellation_order() {
+        use std::cell::Cell;
+
+        // An invalid sample, an explicit field error, or cancellation mid-plane.
+        for mode in 0..5 {
+            let run = |legacy| {
+                let extent = 3.7;
+                let mut grid = scalar_test_grid(extent, 8);
+                let axis = scalar_sample_axis(&grid, extent);
+                let calls = Cell::new(0);
+                let polls = Cell::new(0);
+                let field = |p: [f64; 3]| {
+                    let i = calls.get();
+                    calls.set(i + 1);
+                    if i == 13 {
+                        match mode {
+                            0 => return Ok(f64::NAN),
+                            1 => return Ok(f64::INFINITY),
+                            2 => return Ok(1e101),
+                            3 => return Err("field failure".into()),
+                            _ => {}
+                        }
+                    }
+                    Ok(p[0] - p[1] + p[2])
+                };
+                let cancel = || {
+                    let i = polls.get();
+                    polls.set(i + 1);
+                    mode == 4 && i == 2
+                };
+                let result = if legacy {
+                    fill_scalar_plane_reference(&mut grid, extent, 1, &field, &cancel)
+                } else {
+                    fill_scalar_plane(&mut grid, &axis[..10], 1, &field, &cancel)
+                };
+                (
+                    result,
+                    calls.get(),
+                    polls.get(),
+                    grid.values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                )
+            };
+            let expected = run(true);
+            assert!(expected.0.is_err());
+            assert_eq!(run(false), expected);
+            assert_eq!(expected.1, if mode == 4 { 20 } else { 14 });
+        }
+    }
+
+    #[test]
+    fn scalar_grid_rejects_extreme_inputs_before_evaluation() {
+        for res in [0, 1, 7, 65, usize::MAX] {
+            let result = mesh_scalar_field(1., res, |_| panic!("invalid grid sampled"), &|| false);
+            assert!(result.is_err());
+        }
+        for extent in [0., -1., f64::NAN, f64::INFINITY, f64::MAX] {
+            let result =
+                mesh_scalar_field(extent, 8, |_| panic!("invalid extent sampled"), &|| false);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "informational release-mode sampler benchmark; run explicitly"]
+    fn scalar_grid_sampling_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        println!(
+            "field,res,samples,legacy_ms,cached_ms,legacy_ring_bytes,cached_ring_plus_axis_bytes"
+        );
+        for res in [8, 16, 24, 32, 48, 64] {
+            let extent = 3.7;
+            let side = res + 2;
+            let repeats = (300_000 / (side * side * side)).max(2);
+            for expensive in [false, true] {
+                let field = |p: [f64; 3]| {
+                    Ok(if expensive {
+                        p[0].hypot(p[1]).hypot(p[2]) - 1.1
+                    } else {
+                        p[0] + 2. * p[1] - 3. * p[2]
+                    })
+                };
+                let time = |legacy| {
+                    let start = Instant::now();
+                    for _ in 0..repeats {
+                        let mut grid = scalar_test_grid(extent, res);
+                        if legacy {
+                            for z in 0..side {
+                                fill_scalar_plane_reference(&mut grid, extent, z, &field, &|| {
+                                    false
+                                })
+                                .unwrap();
+                                black_box(&grid.values);
+                            }
+                        } else {
+                            let axis = scalar_sample_axis(&grid, extent);
+                            for z in 0..side {
+                                fill_scalar_plane(&mut grid, &axis[..side], z, &field, &|| false)
+                                    .unwrap();
+                                black_box(&grid.values);
+                            }
+                        }
+                    }
+                    start.elapsed().as_secs_f64() * 1000. / repeats as f64
+                };
+                // Warm up and alternate execution order to reduce systematic bias.
+                black_box(time(true));
+                black_box(time(false));
+                let (mut old, mut new) = (Vec::new(), Vec::new());
+                for trial in 0..9 {
+                    if trial % 2 == 0 {
+                        old.push(time(true));
+                        new.push(time(false));
+                    } else {
+                        new.push(time(false));
+                        old.push(time(true));
+                    }
+                }
+                old.sort_by(f64::total_cmp);
+                new.sort_by(f64::total_cmp);
+                let ring = scalar_test_grid(extent, res).values.capacity() * size_of::<f64>();
+                let axis = size_of::<[(f64, f64); MAX_SCALAR_RES + 2]>();
+                let name = if expensive { "sphere" } else { "linear" };
+                println!(
+                    "{name},{res},{},{:.6},{:.6},{ring},{}",
+                    side * side * side,
+                    old[4],
+                    new[4],
+                    ring + axis
+                );
+            }
+        }
+    }
+
     #[test]
     fn unknown_kinds_are_not_claimed_here() {
         assert!(!is_list_kind(NodeKind::Add));
@@ -1799,5 +2009,188 @@ mod tests {
     fn segments_touch_detects_a_crossing_and_not_a_parallel_pair() {
         assert!(segments_touch([0., 0.], [2., 2.], [0., 2.], [2., 0.]));
         assert!(!segments_touch([0., 0.], [2., 0.], [0., 1.], [2., 1.]));
+    }
+
+    // Frozen starting-main implementation for complete output comparison.
+    fn weld_reference(m: &Mesh, tolerance: f64, cancel: &dyn Fn() -> bool) -> Result<Mesh, String> {
+        if !(tolerance.is_finite() && tolerance > 0.) {
+            return Err("許容差は 0 より大きくしてください。".into());
+        }
+        let mut out = Mesh::default();
+        let mut cells: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut remap: Vec<u32> = Vec::with_capacity(m.vertices.len());
+        for (k, p) in m.vertices.iter().enumerate() {
+            if k % 512 == 0 {
+                cancelled(cancel)?;
+            }
+            let key = [
+                (p[0] / tolerance).round() as i64,
+                (p[1] / tolerance).round() as i64,
+                (p[2] / tolerance).round() as i64,
+            ];
+            let index = match cells.get(&key) {
+                Some(&index) => index,
+                None => {
+                    let index = out.vertices.len() as u32;
+                    out.vertices.push(*p);
+                    cells.insert(key, index);
+                    index
+                }
+            };
+            remap.push(index);
+        }
+        for t in &m.triangles {
+            let [Some(a), Some(b), Some(c)] = t.map(|v| remap.get(v as usize).copied()) else {
+                return Err("メッシュの頂点番号が無効です。".into());
+            };
+            if a != b && b != c && a != c {
+                out.triangles.push([a, b, c]);
+            }
+        }
+        validate_mesh(&out, cancel)?;
+        Ok(out)
+    }
+
+    fn weld_fixture(count: usize, grouped: bool) -> Mesh {
+        let mut mesh = Mesh::default();
+        let faces: [[usize; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+        for i in 0..count {
+            let x = 3. * i as f64;
+            let corners = [[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]];
+            if grouped {
+                let base = mesh.vertices.len() as u32;
+                for p in corners {
+                    mesh.vertices.extend([p; 3]);
+                }
+                let mut used = [0_u32; 4];
+                for face in faces {
+                    mesh.triangles.push(face.map(|v| {
+                        let index = base + 3 * v as u32 + used[v];
+                        used[v] += 1;
+                        index
+                    }));
+                }
+            } else {
+                for face in faces {
+                    let base = mesh.vertices.len() as u32;
+                    mesh.vertices.extend(face.map(|v| corners[v]));
+                    mesh.triangles.push([base, base + 1, base + 2]);
+                }
+            }
+        }
+        mesh
+    }
+
+    #[test]
+    fn weld_cell_boundaries_first_representative_and_face_order() {
+        let mesh = Mesh {
+            vertices: vec![
+                [-0., 0., 0.],
+                [0., 0., 0.],
+                [0.49, 0.49, 0.49],
+                [0.5, 0., 0.],
+                [-0.5, 0., 0.],
+                [0., 2., 0.],
+            ],
+            triangles: vec![[1, 3, 5], [0, 1, 5], [2, 5, 4]],
+        };
+        let out = weld(&mesh, 1., &|| false).unwrap();
+        assert_eq!(out, weld_reference(&mesh, 1., &|| false).unwrap());
+        assert_eq!(
+            out.vertices,
+            vec![[-0., 0., 0.], [0.5, 0., 0.], [-0.5, 0., 0.], [0., 2., 0.]]
+        );
+        assert_eq!(out.vertices[0][0].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(out.triangles, vec![[0, 1, 3], [0, 3, 2]]);
+    }
+
+    #[test]
+    fn weld_duplicate_tetrahedra_keep_sharp_faces_and_closed_topology() {
+        for grouped in [false, true] {
+            let mesh = weld_fixture(64, grouped);
+            let out = weld(&mesh, 0.01, &|| false).unwrap();
+            assert_eq!(out, weld_reference(&mesh, 0.01, &|| false).unwrap());
+            assert_eq!(out.vertices.len(), 64 * 4);
+            assert_eq!(out.triangles.len(), 64 * 4);
+            let report = crate::mesh_fabrication::audit(&out, &|| false).unwrap();
+            assert!(report.closed_oriented());
+            assert_eq!(report.non_manifold_edges, 0);
+            assert_eq!(report.non_manifold_vertices, 0);
+            assert_eq!(report.boundary_edges, 0);
+            let volume = crate::mesh_fabrication::signed_volume(&out, &|| false).unwrap();
+            assert!((volume - 64. / 6.).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn weld_matches_reference_for_empty_saturated_and_invalid_inputs() {
+        let empty = Mesh::default();
+        let mesh = Mesh {
+            vertices: vec![[1., 2., 3.], [1., 2., 3.], [2., 3., 4.], [-1., 0., 0.]],
+            triangles: vec![],
+        };
+        for tolerance in [0., -1., f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, 0.01] {
+            for input in [&empty, &mesh] {
+                assert_eq!(
+                    weld(input, tolerance, &|| false),
+                    weld_reference(input, tolerance, &|| false)
+                );
+            }
+        }
+        let mut invalid = weld_fixture(1, true);
+        invalid.triangles.push([0, 1, u32::MAX]);
+        assert_eq!(
+            weld(&invalid, 0.01, &|| false),
+            weld_reference(&invalid, 0.01, &|| false)
+        );
+        assert!(weld(&invalid, 0.01, &|| false).is_err());
+        assert!(weld(&mesh, 0.01, &|| true).is_err());
+    }
+
+    // cargo test --release --locked --lib weld_duplicate_mesh_benchmark -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn weld_duplicate_mesh_benchmark() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for grouped in [false, true] {
+            for count in [1_000, 20_000] {
+                let mesh = weld_fixture(count, grouped);
+                let expected = weld_reference(&mesh, 0.01, &|| false).unwrap();
+                assert_eq!(weld(&mesh, 0.01, &|| false).unwrap(), expected);
+                let mut baseline = Vec::new();
+                let mut candidate = Vec::new();
+                for round in 0..7 {
+                    // Alternate order to reduce cache/thermal ordering bias.
+                    for optimized in [round % 2 == 0, round % 2 != 0] {
+                        let start = Instant::now();
+                        let out = if optimized {
+                            weld(black_box(&mesh), 0.01, &|| false)
+                        } else {
+                            weld_reference(black_box(&mesh), 0.01, &|| false)
+                        }
+                        .unwrap();
+                        let elapsed = start.elapsed();
+                        assert_eq!(black_box(&out), &expected);
+                        if optimized {
+                            candidate.push(elapsed);
+                        } else {
+                            baseline.push(elapsed);
+                        }
+                    }
+                }
+                baseline.sort_unstable();
+                candidate.sort_unstable();
+                println!(
+                    "grouped={grouped} vertices={} faces={} unique={} baseline_ms={:.3} candidate_ms={:.3}",
+                    mesh.vertices.len(),
+                    mesh.triangles.len(),
+                    expected.vertices.len(),
+                    baseline[3].as_secs_f64() * 1000.,
+                    candidate[3].as_secs_f64() * 1000.,
+                );
+            }
+        }
     }
 }

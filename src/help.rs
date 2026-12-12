@@ -4,9 +4,10 @@
 //! still get a page; they fall back to [`FALLBACK_TIP`] until someone writes one.
 use crate::{theme, ui_polish};
 use eframe::egui::{self, Align, Layout, RichText};
-use nodes::model::{DataType, NodeKind};
+use nodes::model::{DataType, InputSpec, NodeKind};
+use nodes::multi_port::{OutputPort, PRIMARY_PORT, declared_outputs};
 
-pub const FALLBACK_TIP: &str = "このノードの使い方のヒントはまだありません。上の説明と入力の一覧を参考に、作品例のグラフにつないで値を少しずつ変えてみてください。";
+pub const FALLBACK_TIP: &str = "このノードの個別の使い方のヒントはまだ登録されていません。上の説明と入出力の一覧を確認してください。";
 
 const TIPS: &[(NodeKind, &str)] = &[
     (
@@ -15,7 +16,7 @@ const TIPS: &[(NodeKind, &str)] = &[
     ),
     (
         NodeKind::MeshExactContactPairs,
-        "三角形同士の点・辺・共面の接触を認証された符号で判定します。公差を使う近似版とは異なり、わずかな隙間でも接触とはみなしません。入力の測定誤差、包含、交線、Booleanは判定しません。",
+        "三角形同士の点・辺・共面の接触を認証された符号で判定します。許容差を使う近似版とは異なり、わずかな隙間でも接触とはみなしません。入力の測定誤差、包含、交線、ブーリアン演算は判定しません。",
     ),
     (
         NodeKind::MeshOrthogonalUnion,
@@ -191,11 +192,11 @@ const TIPS: &[(NodeKind, &str)] = &[
     ),
     (
         NodeKind::Flatten,
-        "ツリー（複数の枝）を 1 本のリストにまとめます。ロフトやまとめる前に枝を揃えたいときに使います。",
+        "データツリー（複数のブランチ）を 1 本のリストにフラット化します。ロフトやまとめる前に枝を揃えたいときに使います。",
     ),
     (
         NodeKind::Graft,
-        "各要素を別々の枝に分けます。リストどうしを「全部の組み合わせ」ではなく枝ごとに処理したいときに使います。",
+        "各要素を別々のブランチに分けます（グラフト）。リストどうしを「全部の組み合わせ」ではなく枝ごとに処理したいときに使います。",
     ),
     (
         NodeKind::Output,
@@ -309,7 +310,7 @@ fn type_hint(kind: DataType) -> &'static str {
         DataType::Curve => "曲線",
         DataType::Mesh => "メッシュ",
         DataType::Geometry => "形状（点・曲線・メッシュ）",
-        DataType::Any => "なんでも",
+        DataType::Any => "データ（種類は処理による）",
         DataType::Surface => "数学曲面（メッシュとは別）",
         DataType::Solid => "閉じたB-rep立体",
         DataType::DisplayGeometry => "表示可能な形状（出力）",
@@ -335,14 +336,117 @@ fn matches(kind: NodeKind, query: &str) -> bool {
     q.split_whitespace().all(|word| description.contains(word))
 }
 
-/// Small worked examples for the beginner lesson; other kinds get a clearly
-/// labelled input guide generated from their spec, not an execution guarantee.
-pub fn example(kind: NodeKind) -> String {
-    match kind {
-        NodeKind::Box => return "幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 の直方体メッシュ。底は Z = 0。".into(),
-        NodeKind::Move => return "箱の出力を「形状」につなぐ。X = 20、Y = Z = 0。出力: X 方向に 20 移動した箱。大きさは変わりません。".into(),
-        NodeKind::Output => return "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。".into(),
+// Units are presentation metadata only. InputSpec has no unit field: use
+// explicit annotations first and only a small, source-verified set of exceptions.
+// A numeric port without a documented unit is not necessarily dimensionless.
+const UNKNOWN_UNIT: &str = "記載なし";
+const NON_NUMERIC_UNIT: &str = "—（数値以外）";
+
+fn input_unit(kind: NodeKind, input: &InputSpec) -> &'static str {
+    if input.kind == DataType::Any {
+        return UNKNOWN_UNIT;
+    }
+    if input.kind != DataType::Number {
+        return NON_NUMERIC_UNIT;
+    }
+    let annotation = input
+        .label
+        .strip_suffix(')')
+        .or_else(|| input.label.strip_suffix('）'))
+        .and_then(|label| label.rsplit_once(['(', '（']))
+        .map(|(_, unit)| unit);
+    match annotation {
+        Some("rad" | "ラジアン") => return "rad（ラジアン）",
+        Some("deg" | "度") => return "度（°）",
+        Some("mm" | "ミリメートル") => return "mm",
         _ => {}
+    }
+    use NodeKind::*;
+    // Point's spec explicitly documents mm; the basic geometry operations use
+    // the same model coordinates (README's sphere dimension example is in mm).
+    // Angle exceptions follow the evaluator's degree-to-radian conversions.
+    match (kind, input.key) {
+        (Point | Move, "x" | "y" | "z")
+        | (Box, "width" | "depth" | "height")
+        | (Circle | Sphere, "radius") => "mm（モデル座標）",
+        (Rotate | Twist | Revolve | RadialArray, "angle")
+        | (Sine | Wave, "phase")
+        | (Radians, "x") => "度（°）",
+        (Degrees, "x") => "rad（ラジアン）",
+        (Scale, "factor") | (ScaleXyz, "sx" | "sy" | "sz") => "なし（倍率）",
+        (Rotate, "axis") => "なし（選択番号）",
+        (Circle, "segments") | (RadialArray, "count") => "個",
+        _ => UNKNOWN_UNIT,
+    }
+}
+
+fn input_detail(kind: NodeKind, input: &InputSpec) -> String {
+    let settings = match input.default {
+        Some(value) => format!(
+            "既定値: {}  /  設定範囲: {} 〜 {}{}",
+            trim_number(value),
+            trim_number(input.min),
+            trim_number(input.max),
+            if input.integer { "（整数）" } else { "" }
+        ),
+        None => "既定値なし（接続・設定を確認）".to_owned(),
+    };
+    format!(
+        "型: {}  /  単位: {}  /  {}",
+        type_hint(input.kind),
+        input_unit(kind, input),
+        settings
+    )
+}
+
+fn output_unit(kind: NodeKind, port: &OutputPort) -> &'static str {
+    // Do not extrapolate units from another port, e.g. the Point representation
+    // also backs vectors whose components need not be lengths.
+    match (kind, port.id, port.kind) {
+        (NodeKind::Point, _, _) => "mm（座標）",
+        (NodeKind::Degrees, PRIMARY_PORT, DataType::Number) => "度（°）",
+        (NodeKind::Radians, PRIMARY_PORT, DataType::Number) => "rad（ラジアン）",
+        (_, _, DataType::Number | DataType::Any) => UNKNOWN_UNIT,
+        _ => NON_NUMERIC_UNIT,
+    }
+}
+
+fn output_detail(kind: NodeKind, port: &OutputPort) -> String {
+    format!(
+        "{}（{}）  /  型: {}  /  単位: {}",
+        port.label,
+        if port.id == PRIMARY_PORT {
+            "主出力"
+        } else {
+            "補助出力"
+        },
+        type_hint(port.kind),
+        output_unit(kind, port)
+    )
+}
+
+fn worked_example(kind: NodeKind) -> Option<&'static str> {
+    match kind {
+        NodeKind::Box => {
+            Some("幅・奥行・高さを 40 にする。出力: 40 × 40 × 40 mm の直方体メッシュ。底は Z = 0。")
+        }
+        NodeKind::Move => Some(
+            "箱の出力を「形状」につなぐ。X = 20 mm、Y = Z = 0。出力: X 方向に 20 mm 移動した箱。大きさは変わりません。",
+        ),
+        NodeKind::Output => Some(
+            "移動の出力を「形状」につなぐ。出力: 完成形。STL ファイルは別途、書き出し画面から保存します。",
+        ),
+        NodeKind::Point => Some("X = 10、Y = 20、Z = 0 mm にする。出力: 点 (10, 20, 0)。"),
+        NodeKind::Add => Some("A = 2、B = 3 にする。出力: 数値 5。"),
+        _ => None,
+    }
+}
+
+/// Worked examples are explicitly authored; everything else is a setup guide
+/// from the registered inputs, never a promise that the defaults can evaluate.
+pub fn example(kind: NodeKind) -> String {
+    if let Some(text) = worked_example(kind) {
+        return text.into();
     }
     let spec = kind.spec();
     let mut wired: Vec<&str> = Vec::new();
@@ -350,101 +454,82 @@ pub fn example(kind: NodeKind) -> String {
     for input in spec.inputs {
         match input.default {
             Some(d) => {
-                if set.len() < 4 {
-                    set.push(format!("{} = {}", input.label, trim_number(d)));
-                }
+                set.push(format!("{} = {}", input.label, trim_number(d)));
             }
             None => wired.push(input.label),
         }
     }
     let mut text = String::new();
-    if wired.is_empty() && set.is_empty() {
-        text.push_str("入力なしで、そのまま使えます。");
+    if spec.inputs.is_empty() {
+        text.push_str("登録上の入力はありません。ノード固有の設定が必要な場合があります。");
     } else {
         if !wired.is_empty() {
             text.push_str(&format!("既定値がない入力: {}。", wired.join("・")));
         }
         if !set.is_empty() {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&format!("初期値の例: {}。", set.join("、")));
+            text.push_str(&format!("登録済みの既定値: {}。", set.join("、")));
         }
     }
-    text.push_str(&format!(" 出力: {}。", type_hint(spec.output)));
+    text.push_str(" 出力の型は上の登録情報を参照してください。個別の実行例は未登録です。");
     text
 }
 
 /// The help page of one node kind, built from its spec.
 pub fn node_page(ui: &mut egui::Ui, kind: NodeKind) {
     let spec = kind.spec();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         theme::pill(ui, spec.category, theme::category_color(spec.category));
         ui.label(RichText::new(spec.label).strong().size(17.));
     });
     ui.add_space(4.);
+    ui.label(RichText::new("説明").strong());
     ui.label(spec.description);
     ui.add_space(8.);
     ui.label(RichText::new("入力").strong());
+    if kind == NodeKind::Cluster {
+        ui.label(theme::small(
+            "登録上の入力枠です。実際の入力は部品の定義ごとに異なります。",
+        ));
+    }
     if spec.inputs.is_empty() {
-        ui.label(theme::small("入力はありません。"));
+        ui.label(theme::small("登録上の入力はありません。"));
     } else {
-        egui::Grid::new(("help_inputs", spec.label))
-            .num_columns(4)
-            .striped(true)
-            .spacing([12., 4.])
-            .show(ui, |ui| {
-                ui.label(theme::small("名前"));
-                ui.label(theme::small("種類"));
-                ui.label(theme::small("既定値"));
-                ui.label(theme::small("範囲"));
-                ui.end_row();
-                for (index, input) in spec.inputs.iter().enumerate() {
-                    ui.label(RichText::new(input.label).size(12.));
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(type_hint(input.kind))
-                                .size(11.)
-                                .color(theme::teal()),
-                        );
-                        if let Some(access) = nodes::node_access::for_input(kind, index) {
-                            ui.label(theme::small(access.label()))
-                                .on_hover_text(access.description());
-                        }
-                    });
-                    match input.default {
-                        Some(d) => {
-                            ui.label(RichText::new(trim_number(d)).size(11.));
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} 〜 {}{}",
-                                    trim_number(input.min),
-                                    trim_number(input.max),
-                                    if input.integer { "（整数）" } else { "" }
-                                ))
-                                .size(11.)
-                                .color(theme::muted()),
-                            );
-                        }
-                        None => {
-                            ui.label(RichText::new("—").size(11.).color(theme::muted()));
-                            ui.label(RichText::new("既定値なし").size(11.).color(theme::muted()));
-                        }
-                    }
-                    ui.end_row();
+        // A wrapped per-port layout avoids a wide grid for long Japanese labels,
+        // access descriptions, precise numeric bounds and small help windows.
+        for (index, input) in spec.inputs.iter().enumerate() {
+            ui.push_id(("help_input", index), |ui| {
+                ui.label(RichText::new(input.label).strong().size(12.));
+                ui.label(theme::small(input_detail(kind, input)));
+                if let Some(access) = nodes::node_access::for_input(kind, index) {
+                    ui.label(theme::small(format!(
+                        "処理: {} — {}",
+                        access.label(),
+                        access.description()
+                    )));
                 }
             });
+            ui.add_space(3.);
+        }
         ui.label(theme::small(
-            "既定値がある数値入力は、線をつながないときにノード上の値を使います。Item・List・Tree などの処理方法は入力ごとに異なります。種類の説明にカーソルを合わせて確認できます。",
+            "既定値がある数値入力は、線をつながないときにノード上の値を使います。設定範囲は登録上の値です。",
         ));
     }
     ui.add_space(8.);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("出力").strong());
-        ui.label(RichText::new(type_hint(spec.output)).color(theme::teal()));
-    });
-    ui.add_space(4.);
-    let example_heading = if matches!(kind, NodeKind::Box | NodeKind::Move | NodeKind::Output) {
+    ui.label(RichText::new("出力").strong());
+    let ports = declared_outputs(kind);
+    for port in &ports {
+        ui.label(theme::small(output_detail(kind, port)));
+    }
+    if ports.len() > 1 {
+        ui.label(theme::small(
+            "補助出力は登録されたポートです。接続・表示方法は対応するポート編集画面の仕様に従います。",
+        ));
+    }
+    ui.label(theme::small(
+        "単位「記載なし」は単位不明を表し、無次元とは限りません。登録情報は実行成功や他製品との完全互換を保証しません。",
+    ));
+    ui.add_space(8.);
+    let example_heading = if worked_example(kind).is_some() {
         "小さな実習"
     } else {
         "入出力の手がかり（実行例ではありません）"
@@ -521,33 +606,41 @@ impl HelpWindow {
             .resizable(true)
             .default_size([760., 540.])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("さがす: 円 / twist / 並べる")
-                            .desired_width(220.),
-                    );
-                    if ui.small_button("データの形について").clicked() {
-                        self.kind = None;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(theme::small("オフラインで読めます · F1"));
-                    });
-                });
+                let search_changed = ui
+                    .horizontal(|ui| {
+                        let changed = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("さがす: 円 / twist / 並べる")
+                                    .desired_width(220.),
+                            )
+                            .changed();
+                        if ui.small_button("データの形について").clicked() {
+                            self.kind = None;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(theme::small("オフラインで読めます · F1"));
+                        });
+                        changed
+                    })
+                    .inner;
                 ui.separator();
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(200.);
-                        egui::ScrollArea::vertical()
+                        let mut index = egui::ScrollArea::vertical()
                             .id_salt("help_index")
                             .max_height(440.)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.index(ui));
+                            .auto_shrink([false, false]);
+                        if search_changed {
+                            index = index.vertical_scroll_offset(0.);
+                        }
+                        index.show(ui, |ui| self.index(ui));
                     });
                     ui.separator();
                     ui.vertical(|ui| {
                         egui::ScrollArea::vertical()
-                            .id_salt("help_page")
+                            .id_salt(("help_page", self.kind.map(|kind| kind as usize)))
                             .max_height(440.)
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.kind {
@@ -569,7 +662,7 @@ impl HelpWindow {
         add
     }
     fn index(&mut self, ui: &mut egui::Ui) {
-        let mut kinds: Vec<NodeKind> = NodeKind::all()
+        let mut kinds: Vec<NodeKind> = NodeKind::library()
             .iter()
             .copied()
             .filter(|k| matches(*k, &self.search))
@@ -610,6 +703,185 @@ impl HelpWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct IndexFixture {
+        ctx: egui::Context,
+        help: HelpWindow,
+    }
+
+    impl IndexFixture {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::configure(&ctx, theme::Mode::Melt);
+            let mut help = HelpWindow::default();
+            help.open_index();
+            Self { ctx, help }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    assert!(self.help.show(ctx).is_none());
+                },
+            )
+        }
+        fn steady(&mut self) -> egui::FullOutput {
+            for _ in 0..25 {
+                self.frame(vec![]);
+            }
+            self.frame(vec![])
+        }
+        fn click(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+        fn search_position(&mut self) -> egui::Pos2 {
+            let frame = self.steady();
+            find_text(&frame, "さがす: 円 / twist / 並べる", None)
+                .expect("actual dictionary search field")
+        }
+        fn scroll_index(&mut self, search: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(
+                search + egui::vec2(0., 160.),
+            )]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -2600.),
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            self.steady();
+        }
+    }
+
+    fn find_text(
+        output: &egui::FullOutput,
+        label: &str,
+        font_size: Option<f32>,
+    ) -> Option<egui::Pos2> {
+        fn in_shape(
+            shape: &egui::Shape,
+            clip: egui::Rect,
+            label: &str,
+            size: Option<f32>,
+        ) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t)
+                    if t.galley.text() == label
+                        && size.is_none_or(|size| {
+                            t.galley
+                                .job
+                                .sections
+                                .first()
+                                .is_some_and(|s| s.format.font_id.size == size)
+                        }) =>
+                {
+                    let pos = t.visual_bounding_rect().center();
+                    clip.contains(pos).then_some(pos)
+                }
+                egui::Shape::Vec(items) => {
+                    items.iter().find_map(|s| in_shape(s, clip, label, size))
+                }
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|s| in_shape(&s.shape, s.clip_rect, label, font_size))
+    }
+
+    fn first_match(query: &str) -> NodeKind {
+        NodeKind::all()
+            .iter()
+            .copied()
+            .filter(|k| matches(*k, query))
+            .min_by_key(|k| {
+                CATEGORY_ORDER
+                    .iter()
+                    .position(|c| *c == k.spec().category)
+                    .unwrap_or(CATEGORY_ORDER.len())
+            })
+            .expect("test query must return nodes")
+    }
+
+    #[test]
+    fn typing_a_common_japanese_search_reveals_first_matching_dictionary_row() {
+        let mut h = IndexFixture::new();
+        let search = h.search_position();
+        let first = first_match("").spec().label;
+        assert!(find_text(&h.steady(), first, Some(12.)).is_some());
+        h.scroll_index(search);
+        assert!(
+            find_text(&h.steady(), first, Some(12.)).is_none(),
+            "idle frame must keep index scroll"
+        );
+
+        let query = "形";
+        assert!(
+            NodeKind::all()
+                .iter()
+                .filter(|k| matches(**k, query))
+                .count()
+                > 40
+        );
+        let kind = first_match(query);
+        h.click(search);
+        h.frame(vec![egui::Event::Paste(query.into())]);
+        assert_eq!(h.help.search, query);
+        let pos = find_text(&h.steady(), kind.spec().label, Some(12.))
+            .expect("a changed search must show its first result, not an old scroll location");
+        h.click(pos);
+        assert_eq!(h.help.kind, Some(kind));
+    }
+
+    #[test]
+    fn clearing_a_long_result_list_by_keyboard_returns_to_start() {
+        let mut h = IndexFixture::new();
+        let search = h.search_position();
+        h.click(search);
+        h.frame(vec![egui::Event::Paste("形".into())]);
+        assert_eq!(h.help.search, "形");
+        h.scroll_index(search);
+        let first = first_match("").spec().label;
+        assert!(find_text(&h.steady(), first, Some(12.)).is_none());
+
+        h.click(search);
+        h.frame(vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::CTRL,
+            },
+            egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: Some(egui::Key::Backspace),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert!(h.help.search.is_empty());
+        assert!(
+            find_text(&h.steady(), first, Some(12.)).is_some(),
+            "clearing must return to first dictionary row"
+        );
+    }
+
     #[test]
     fn every_listed_kind_has_a_page_and_a_tip() {
         for kind in NodeKind::all() {
@@ -645,3 +917,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "help_display_tests.rs"]
+mod display_tests;

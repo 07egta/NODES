@@ -110,6 +110,105 @@ fn scalar(evaluation: &Evaluation, node: NodeId) -> f64 {
     *value
 }
 
+// Unlike the shared-widget fixtures, these drive the real canvas, its
+// parameter storage boundary, and a downstream evaluator on the same graph.
+#[test]
+fn canvas_invalid_numeric_text_never_changes_graph_or_downstream_result() {
+    for inherited in [true, false] {
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+        let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
+        graph.connect(number, add, "a").unwrap();
+        graph.node_mut(add).unwrap().params.insert("b".into(), 2.);
+        let original = if inherited { 1. } else { -12.5 };
+        let params = &mut graph.node_mut(number).unwrap().params;
+        if inherited {
+            params.remove("value");
+        } else {
+            params.insert("value".into(), original);
+        }
+        let mut test = CanvasTest::new(graph, 1.);
+        let before = test.project.graph.clone();
+        let mut evaluator = Evaluator::default();
+        let select_all = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        for text in [
+            "NaN",
+            "inf",
+            "-inf",
+            "Infinity",
+            "-Infinity",
+            "1e999",
+            "-1e999",
+            "1e-",
+            "x+2",
+            "1/0",
+        ] {
+            test.focus_number(number, 0);
+            test.frame(vec![
+                key(egui::Key::A, true, select_all),
+                key(egui::Key::A, false, select_all),
+                egui::Event::Text(text.into()),
+            ]);
+            for confirm in [false, true] {
+                if confirm {
+                    test.confirm();
+                }
+                assert_eq!(test.project.graph, before, "{text}, confirm={confirm}");
+                assert!(persistence::same_parameter_bits(
+                    &before,
+                    &test.project.graph
+                ));
+                let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+                assert_eq!(scalar(&evaluation, number), original, "{text}");
+                assert_eq!(scalar(&evaluation, add), original + 2., "{text}");
+            }
+        }
+        // A rejected edit must not create an explicit override of an inherited
+        // default, and the next valid edit must still reach the downstream node.
+        assert_eq!(
+            test.project.graph.node(number).unwrap().params.get("value"),
+            if inherited { None } else { Some(&original) }
+        );
+        test.focus_number(number, 0);
+        test.enter("-2.5e-1");
+        let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&evaluation, number), -0.25);
+        assert_eq!(scalar(&evaluation, add), 1.75);
+    }
+}
+
+#[test]
+fn canvas_finite_numeric_entry_propagates_only_metadata_bounded_values() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let add = graph.add(NodeKind::Add, [380., 40.]).unwrap();
+    graph.connect(number, add, "a").unwrap();
+    graph.node_mut(add).unwrap().params.insert("b".into(), 2.);
+    let mut test = CanvasTest::new(graph, 1.);
+    let mut evaluator = Evaluator::default();
+    for (text, expected) in [
+        ("-12.5", -12.5_f64),
+        (".125", 0.125),
+        ("-1.25e-1", -0.125),
+        ("2.5E+1", 25.),
+        ("2e6", 1e6),
+        ("-2e6", -1e6),
+    ] {
+        test.focus_number(number, 0);
+        test.enter(text);
+        let stored = test.project.graph.node(number).unwrap().params["value"];
+        assert_eq!(stored.to_bits(), expected.to_bits(), "{text}");
+        assert!(stored.is_finite(), "{text}");
+        let evaluation = evaluator.evaluate(&test.project.graph, &|| false);
+        assert_eq!(scalar(&evaluation, number), expected, "{text}");
+        assert_eq!(scalar(&evaluation, add), expected + 2., "{text}");
+    }
+}
+
 #[test]
 fn canvas_number_entry_recalculates_signed_zero_and_supports_undo_redo() {
     let mut graph = Graph::default();
@@ -392,6 +491,46 @@ fn secondary_drag_on_a_node_does_not_move_it_or_start_a_wire() {
     }
 }
 
+#[test]
+fn fixed_pointer_does_not_shrink_a_canvas_slider_range() {
+    let mut graph = Graph::default();
+    let sphere = graph.add(NodeKind::Sphere, [40., 40.]).unwrap();
+    graph
+        .node_mut(sphere)
+        .unwrap()
+        .params
+        .insert("radius".into(), 600.);
+    let mut test = CanvasTest::new(graph, 1.);
+    test.frame(vec![]);
+    let anchor = input_pos(
+        test.project.graph.node(sphere).unwrap(),
+        0,
+        test.canvas.last_rect.unwrap(),
+        test.project.pan,
+        test.project.zoom,
+    );
+    let from = anchor + egui::vec2(140., 0.);
+    let to = anchor + egui::vec2(125., 0.);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    test.frame(vec![egui::Event::PointerMoved(from)]);
+    test.frame(vec![press(from, true)]);
+    test.frame(vec![egui::Event::PointerMoved(to)]);
+    let get = |test: &CanvasTest| test.project.graph.node(sphere).unwrap().params["radius"];
+    let dragged = get(&test);
+    assert!(dragged > 120. && dragged < 600.);
+    for _ in 0..6 {
+        test.frame(vec![]);
+        assert_eq!(get(&test), dragged);
+    }
+    test.frame(vec![press(to, false)]);
+    assert_eq!(get(&test), dragged);
+}
+
 fn text_paint(shape: &egui::Shape, expected: &str) -> Option<egui::Color32> {
     match shape {
         egui::Shape::Text(text) if text.galley.text() == expected => {
@@ -470,4 +609,246 @@ fn default_value_is_muted_but_readable_when_the_widget_is_idle() {
     let surface = ctx.style().visuals.widgets.inactive.weak_bg_fill;
     assert!(visible_contrast(passive_default, surface) >= 4.5);
     assert!(visible_contrast(passive_default, surface) < visible_contrast(overridden, surface));
+}
+
+#[test]
+fn canvas_numeric_edits_follow_the_downstream_contract() {
+    // A Number wired only into a 0.05..0.8 relative-wall input must not accept
+    // the generic ±1,000,000 range on the canvas.
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 0.22);
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("102.7");
+    let params = &test.project.graph.node(number).unwrap().params;
+    assert_eq!(params["value"], 0.8);
+    assert!(
+        !params.contains_key("wall"),
+        "the canvas must keep writing Number's own value key"
+    );
+
+    // Integer contracts round direct entry as well as clamping it.
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let sphere = graph.add(NodeKind::Sphere, [400., 40.]).unwrap();
+    graph.connect(number, sphere, "segments").unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("500");
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"],
+        192.
+    );
+}
+
+#[test]
+fn canvas_numeric_downstream_contract_does_not_clamp_a_loaded_value() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let shell = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    graph.connect(number, shell, "wall").unwrap();
+    graph
+        .node_mut(number)
+        .unwrap()
+        .params
+        .insert("value".into(), 1.0);
+    let mut test = CanvasTest::new(graph, 1.);
+    for _ in 0..3 {
+        test.frame(vec![]);
+    }
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"].to_bits(),
+        1.0_f64.to_bits()
+    );
+    test.focus_number(number, 0);
+    test.confirm();
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"].to_bits(),
+        1.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn canvas_numeric_conflicting_downstream_contracts_keep_the_wide_range() {
+    let mut graph = Graph::default();
+    let number = graph.add(NodeKind::Number, [40., 40.]).unwrap();
+    let first = graph.add(NodeKind::BioCoiledShell, [400., 40.]).unwrap();
+    let second = graph.add(NodeKind::BioCoiledShell, [760., 40.]).unwrap();
+    graph.connect(number, first, "wall").unwrap();
+    graph.connect(number, second, "turns").unwrap();
+    let mut test = CanvasTest::new(graph, 1.);
+    test.focus_number(number, 0);
+    test.enter("102.7");
+    assert_eq!(
+        test.project.graph.node(number).unwrap().params["value"],
+        102.7
+    );
+}
+
+// RawInput takes logical points, just like the native integration. The physical
+// pixel rounding below is an independent fixture, not a second DPI transform
+// in the production canvas.
+fn hidpi_frame(
+    ctx: &egui::Context,
+    canvas: &mut GraphCanvas,
+    project: &mut Project,
+    native_scale: f32,
+    effective_scale: f32,
+    physical_size: Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            Pos2::ZERO,
+            physical_size / effective_scale,
+        )),
+        events,
+        ..Default::default()
+    };
+    raw.viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(native_scale);
+    ctx.run(raw, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.add_space(30.);
+            canvas.show(ui, project, None, false);
+        });
+    })
+}
+
+#[test]
+fn hidpi_canvas_painted_header_and_click_agree_across_scale_transitions() {
+    let ctx = egui::Context::default();
+    let mut graph = Graph::default();
+    let first = graph.add(NodeKind::Number, [30., 65.]).unwrap();
+    let second = graph.add(NodeKind::Number, [300., 65.]).unwrap();
+    let mut project = Project::new("HiDPI canvas", graph);
+    let mut canvas = GraphCanvas::default();
+    project.pan = [17., -9.];
+    canvas.select_only(second);
+    let mut target = first;
+    for app_scale in [1., 1.25] {
+        ctx.set_zoom_factor(app_scale);
+        // Reuse the context and canvas, including the return to the first DPI.
+        for (native_scale, physical_size) in [
+            (1., egui::vec2(1600., 1000.)),
+            (1.25, egui::vec2(1920., 1080.)),
+            (1.5, egui::vec2(1800., 1200.)),
+            (2., egui::vec2(1920., 1200.)),
+            (1., egui::vec2(1600., 1000.)),
+        ] {
+            let effective_scale = native_scale * app_scale;
+            for zoom in [0.8, 1.2] {
+                project.zoom = zoom;
+                let pan = project.pan;
+                let mut frame = |events| {
+                    hidpi_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        native_scale,
+                        effective_scale,
+                        physical_size,
+                        events,
+                    )
+                };
+                // Let egui apply its pending zoom factor and lay out widgets.
+                frame(vec![]);
+                let painted = frame(vec![]);
+                assert!((ctx.pixels_per_point() - effective_scale).abs() < 0.001);
+                let rect = canvas.last_rect.unwrap();
+                let node = project.graph.node(target).unwrap();
+                let world = node.position;
+                // Expected header in points, independently of to_screen().
+                let min = rect.min + egui::vec2(world[0] * zoom + pan[0], world[1] * zoom + pan[1]);
+                let expected = Rect::from_min_size(min, egui::vec2(WIDTH, HEADER) * zoom);
+                assert!(painted.shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape, Shape::Rect(shape)
+                        if shape.rect.min.distance(expected.min) < 0.01
+                            && shape.rect.max.distance(expected.max) < 0.01
+                            && clipped.clip_rect.contains(expected.center()))
+                }));
+                let inside = min + egui::vec2(55., 18.) * zoom;
+                let pixels = inside.to_vec2() * effective_scale;
+                let click = egui::pos2(
+                    pixels.x.round() / effective_scale,
+                    pixels.y.round() / effective_scale,
+                );
+                assert!(rect.contains(click));
+                let hit = canvas.world_at(&project, click).unwrap();
+                // Half a physical pixel per axis, plus float arithmetic.
+                let tolerance = 0.5 / effective_scale / zoom + 0.001;
+                assert!((hit[0] - (world[0] + 55.)).abs() <= tolerance);
+                assert!((hit[1] - (world[1] + 18.)).abs() <= tolerance);
+
+                hidpi_frame(
+                    &ctx,
+                    &mut canvas,
+                    &mut project,
+                    native_scale,
+                    effective_scale,
+                    physical_size,
+                    vec![egui::Event::PointerMoved(click)],
+                );
+                for pressed in [true, false] {
+                    hidpi_frame(
+                        &ctx,
+                        &mut canvas,
+                        &mut project,
+                        native_scale,
+                        effective_scale,
+                        physical_size,
+                        vec![egui::Event::PointerButton {
+                            pos: click,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        }],
+                    );
+                }
+                assert_eq!(canvas.selected, BTreeSet::from([target]));
+                assert_eq!(project.graph.node(target).unwrap().position, world);
+                assert_eq!((project.pan, project.zoom), (pan, zoom));
+                target = if target == first { second } else { first };
+            }
+        }
+    }
+}
+
+#[test]
+fn hidpi_canvas_zoom_anchor_stays_within_one_physical_pixel() {
+    for native_scale in [1., 1.25, 1.5, 2.] {
+        for app_scale in [1., 1.25] {
+            let scale = native_scale * app_scale;
+            let rect = Rect::from_min_size(egui::pos2(73., 51.), egui::vec2(1400., 900.) / scale);
+            for (zoom, scroll) in [(0.8, 120.), (1.2, -100.), (2.5, 500.), (0.1, -500.)] {
+                let mut project = Project::new("HiDPI zoom", Graph::default());
+                project.pan = [31., -47.];
+                project.zoom = zoom;
+                for anchor in [rect.center(), rect.min + egui::vec2(65., 90.)] {
+                    let pixel = anchor.to_vec2() * scale;
+                    let pointer = egui::pos2(pixel.x.round() / scale, pixel.y.round() / scale);
+                    let world = [
+                        (pointer.x - rect.min.x - project.pan[0]) / project.zoom,
+                        (pointer.y - rect.min.y - project.pan[1]) / project.zoom,
+                    ];
+                    zoom_about(&mut project, rect, pointer, scroll);
+                    let displayed = to_screen(world, rect, project.pan, project.zoom);
+                    assert!(
+                        displayed.distance(pointer) * scale < 1.,
+                        "DPI {native_scale}, app scale {app_scale}, zoom {zoom}, scroll {scroll}"
+                    );
+                    assert!((0.1..=2.5).contains(&project.zoom));
+                }
+            }
+        }
+    }
 }

@@ -1,14 +1,14 @@
 //! The Japanese STL / 3MF / OBJ export dialog. Logic lives in `nodes::stl_export`.
 
-use crate::file_picker::FileTask;
+use crate::file_picker::{FileTask, export_destination_exists};
 use crate::theme;
 use eframe::egui::{self, Align2, Color32, RichText};
 use nodes::model::{Mesh, NodeId, Tree};
 use nodes::stl_export::{
     BodyStats, Check, ExportOptions, Level, OutputFormat, RepairReport, StoredSettings,
     WriteFailure, WriteSummary, check_bodies, config_path, default_file_name, detect_slicer,
-    gather_meshes, launch_slicer, load_stored, prepare_bodies, repair_meshes, save_stored,
-    write_bodies_colored,
+    gather_meshes, launch_slicer, load_stored, numbered_path, prepare_bodies, repair_meshes,
+    save_stored, write_bodies_colored,
 };
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -64,6 +64,12 @@ struct ExportKey {
     repaired: bool,
 }
 
+struct SplitOverwrite {
+    key: ExportKey,
+    base: PathBuf,
+    existing: Vec<PathBuf>,
+}
+
 #[derive(Clone, Debug)]
 struct Analysis {
     checks: Vec<Check>,
@@ -92,6 +98,7 @@ pub struct StlExportUi {
     repair: Option<RepairState>,
     analysis: Option<(ExportKey, Result<Analysis, String>)>,
     pending_export: Option<ExportKey>,
+    split_overwrite: Option<SplitOverwrite>,
     stored: StoredSettings,
     config: Option<PathBuf>,
     settings_loaded: bool,
@@ -117,6 +124,7 @@ impl StlExportUi {
             repair: None,
             analysis: None,
             pending_export: None,
+            split_overwrite: None,
             stored: StoredSettings::default(),
             config: None,
             settings_loaded: false,
@@ -327,6 +335,7 @@ impl StlExportUi {
 
     pub fn cancel_picker(&mut self) {
         self.pending_export = None;
+        self.split_overwrite = None;
     }
 
     pub fn project_changed(&mut self) {
@@ -346,12 +355,100 @@ impl StlExportUi {
         if let (Some(pending), Ok(current)) = (pending, self.export_key(sources))
             && pending == current
         {
+            self.review_split_destination(sources, base, pending, false);
+        } else {
+            self.changed_export_notice();
+        }
+    }
+
+    fn changed_export_notice(&mut self) {
+        self.say(
+            "書き出す形状や設定が変わりました。内容を確認してからもう一度書き出してください。",
+            true,
+        );
+    }
+
+    fn existing_split_destinations(
+        &self,
+        sources: &StlSources,
+        base: &Path,
+        include_single_base: bool,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut existing = Vec::new();
+        if !self.options.split_bodies {
+            // Ordinary picker approval covers this exact base. Quick export
+            // bypasses the picker and must check even a single-file destination.
+            if include_single_base && export_destination_exists(base)? {
+                existing.push(base.to_path_buf());
+            }
+            return Ok(existing);
+        }
+        let (bodies, _) = self.prepared(sources)?;
+        if bodies.len() <= 1 && !include_single_base {
+            // The ordinary picker already owns overwrite confirmation for this
+            // exact unnumbered base. Quick export bypasses that picker.
+            return Ok(existing);
+        }
+        for index in 1..=bodies.len() {
+            let target = numbered_path(base, index, bodies.len());
+            if export_destination_exists(&target)? {
+                existing.push(target);
+            }
+        }
+        Ok(existing)
+    }
+
+    fn review_split_destination(
+        &mut self,
+        sources: &StlSources,
+        base: &Path,
+        key: ExportKey,
+        quick: bool,
+    ) {
+        let existing = match self.existing_split_destinations(sources, base, quick) {
+            Ok(existing) => existing,
+            Err(error) => {
+                self.say(error, true);
+                return;
+            }
+        };
+        let previously_written = if quick && !existing.is_empty() {
+            let last_files: std::collections::HashSet<_> =
+                self.last_files.iter().map(PathBuf::as_path).collect();
+            existing
+                .iter()
+                .all(|path| last_files.contains(path.as_path()))
+        } else {
+            false
+        };
+        if existing.is_empty() || previously_written {
             self.export_to(sources, base);
         } else {
-            self.say(
-                "書き出す形状や設定が変わりました。内容を確認してからもう一度書き出してください。",
-                true,
-            );
+            self.open = true;
+            self.split_overwrite = Some(SplitOverwrite {
+                key,
+                base: base.to_owned(),
+                existing,
+            });
+        }
+    }
+
+    fn approve_split_overwrite(&mut self, sources: &StlSources) {
+        let Some(review) = self.split_overwrite.take() else {
+            return;
+        };
+        if self.export_key(sources).as_ref() != Ok(&review.key) {
+            self.changed_export_notice();
+            return;
+        }
+        match self.existing_split_destinations(sources, &review.base, true) {
+            Ok(existing) if existing == review.existing || existing.is_empty() => {
+                self.export_to(sources, &review.base);
+            }
+            Ok(existing) => {
+                self.split_overwrite = Some(SplitOverwrite { existing, ..review });
+            }
+            Err(error) => self.say(error, true),
         }
     }
 
@@ -417,13 +514,19 @@ impl StlExportUi {
 
     /// Re-exports to the remembered file (hot reload for the slicer). Opens the picker if none.
     pub fn quick(&mut self, sources: &StlSources) -> Option<UiRequest> {
+        if self.split_overwrite.is_some() {
+            return None;
+        }
         let reusable = self
             .project_destination
             .clone()
             .filter(|p| has_extension(p, self.options.format.extension()));
         match reusable {
             Some(base) => {
-                self.export_to(sources, &base);
+                match self.export_key(sources) {
+                    Ok(key) => self.review_split_destination(sources, &base, key, true),
+                    Err(error) => self.say(error, true),
+                }
                 None
             }
             None => self.pick_request(sources),
@@ -452,7 +555,7 @@ impl StlExportUi {
             Ok(()) => {
                 self.stored.slicer_exe = Some(exe);
                 self.persist();
-                self.say("スライサーで開きました。", false);
+                self.say("スライサーを起動しました。", false);
             }
             Err(error) => self.say(error, true),
         }
@@ -521,19 +624,56 @@ impl StlExportUi {
             });
         if !open {
             self.open = false;
+            self.split_overwrite = None;
         }
         request
     }
 
     fn body(&mut self, ui: &mut egui::Ui, sources: &StlSources) -> Option<UiRequest> {
+        if let Some(review) = &self.split_overwrite {
+            ui.heading("書き出し先を上書きしますか？");
+            ui.label(format!(
+                "既存の {} 個のファイルが置き換わります。",
+                review.existing.len()
+            ));
+            ui.add(
+                egui::Label::new(
+                    review
+                        .base
+                        .parent()
+                        .unwrap_or(Path::new(""))
+                        .display()
+                        .to_string(),
+                )
+                .truncate(),
+            );
+            for path in review.existing.iter().take(8) {
+                ui.label(display_name(path));
+            }
+            if review.existing.len() > 8 {
+                ui.label(format!("ほか {} 個", review.existing.len() - 8));
+            }
+            ui.separator();
+            let (approve, cancel) = ui
+                .horizontal(|ui| {
+                    (
+                        ui.button("上書きして書き出す").clicked(),
+                        ui.button("キャンセル").clicked(),
+                    )
+                })
+                .inner;
+            if approve {
+                self.approve_split_overwrite(sources);
+            } else if cancel {
+                self.split_overwrite = None;
+                self.say("書き出しをキャンセルしました。", false);
+            }
+            return None;
+        }
         let mut action: Option<Action> = None;
         let mut request: Option<UiRequest> = None;
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("対象").strong());
-            ui.radio_value(&mut self.mode, SourceMode::Output, "完成形（出力ノード）");
-            ui.radio_value(&mut self.mode, SourceMode::Selected, "選択ノード");
-        });
+        source_mode_row(ui, &mut self.mode);
 
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("形式").strong());
@@ -632,6 +772,10 @@ impl StlExportUi {
             &mut self.options.split_bodies,
             "離れた部品ごとに別ファイルにする（部品が複数あるとき）",
         );
+        ui.checkbox(
+            &mut self.options.refuse_contacts,
+            "接触・重なりがあれば書き出さない（既定は警告のみ。近似判定）",
+        );
         if matches!(
             self.options.format,
             OutputFormat::ThreeMf | OutputFormat::Ply
@@ -717,20 +861,21 @@ impl StlExportUi {
                         ui.end_row();
                     });
                 has_error = analysis.checks.iter().any(|c| c.level == Level::Error);
-                let (verdict, color) = if has_error {
+                let (level, verdict) = if has_error {
                     (
+                        Level::Error,
                         "印刷には向かない箇所があります。「自動修復」を試してから書き出してください。",
-                        theme::error(),
                     )
                 } else if analysis.checks.iter().any(|c| c.level == Level::Warn) {
-                    ("注意があります。内容を確認してください。", warning_color())
+                    (Level::Warn, "注意があります。内容を確認してください。")
                 } else {
                     (
+                        Level::Ok,
                         "この検査では問題は見つかりませんでした。自己交差・最小肉厚は未検査です。",
-                        theme::teal(),
                     )
                 };
-                ui.colored_label(color, verdict);
+                let (label, color) = check_presentation(level);
+                ui.colored_label(color, format!("{label}：{verdict}"));
                 for check in analysis.checks.iter().filter(|c| c.level != Level::Ok) {
                     check_row(ui, check);
                 }
@@ -742,7 +887,7 @@ impl StlExportUi {
                 }
             }
             Err(error) => {
-                ui.colored_label(theme::error(), error);
+                ui.colored_label(theme::error(), format!("検査未完了：{error}"));
                 ui.label(theme::small(
                     "立体を作り、「出力」ノードにつないでください。",
                 ));
@@ -776,18 +921,40 @@ impl StlExportUi {
     }
 }
 
-fn check_row(ui: &mut egui::Ui, check: &Check) {
-    let color = match check.level {
-        Level::Ok => theme::teal(),
-        Level::Warn => warning_color(),
-        Level::Error => theme::error(),
-    };
+fn source_mode_row(ui: &mut egui::Ui, mode: &mut SourceMode) {
     ui.horizontal_wrapped(|ui| {
-        ui.colored_label(color, "●");
+        ui.label(RichText::new("対象").strong());
+        ui.radio_value(mode, SourceMode::Output, "完成形（出力ノード）");
+        ui.radio_value(mode, SourceMode::Selected, "選択ノード");
+        // Read the mode after the controls so the text updates on the same frame.
+        ui.label(theme::small(match *mode {
+            SourceMode::Output => "選択中：完成形",
+            SourceMode::Selected => "選択中：選択ノード",
+        }));
+    });
+}
+
+/// The same explicit severity is shown in the summary and each detail row.
+/// Keep the existing palette; text, not hue, distinguishes the three states.
+fn check_presentation(level: Level) -> (&'static str, Color32) {
+    match level {
+        Level::Ok => ("正常", theme::teal()),
+        Level::Warn => ("警告", warning_color()),
+        Level::Error => ("エラー", theme::error()),
+    }
+}
+
+fn check_row(ui: &mut egui::Ui, check: &Check) {
+    let (label, color) = check_presentation(check.level);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(label).strong().color(color));
         ui.label(RichText::new(check.title).strong());
         ui.add(egui::Label::new(theme::small(check.detail.as_str())).wrap());
     });
 }
+
+#[cfg(test)]
+mod status_display_tests;
 
 #[cfg(test)]
 mod tests {
@@ -931,5 +1098,294 @@ mod tests {
         assert!(dialog.quick(&first).is_some());
         assert!(!path.exists());
         std::fs::remove_dir(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod split_overwrite_tests {
+    use super::*;
+    use nodes::model::Value;
+    use std::sync::Arc;
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(case: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("nodes-stl-review-{case}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn split_sources(dir: &Path) -> StlSources {
+        let trees = [0., 3.]
+            .into_iter()
+            .map(|x| {
+                let mesh = Mesh {
+                    vertices: vec![[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.]],
+                    triangles: vec![[0, 1, 2]],
+                };
+                Tree::single(Value::Mesh(Arc::new(mesh)))
+            })
+            .collect();
+        StlSources {
+            output: Ok(trees),
+            selected: Ok(Vec::new()),
+            selection: vec![],
+            output_follows_selection: false,
+            revision: 1,
+            base_name: "part".to_owned(),
+            start_dir: dir.to_path_buf(),
+        }
+    }
+
+    fn split_ui() -> StlExportUi {
+        let mut ui = StlExportUi::new();
+        ui.load_settings_from(None);
+        ui.open_dialog();
+        ui.options.split_bodies = true;
+        ui
+    }
+
+    #[test]
+    fn normal_split_picker_waits_to_replace_the_actual_numbered_files() {
+        let dir = Temp::new("confirm");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"old first").unwrap();
+        std::fs::write(&second, b"old second").unwrap();
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing,
+            [first.clone(), second.clone()]
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"old first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"old second");
+        assert!(!ui.take_output_stl_success());
+        assert!(ui.quick(&src).is_none());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old first");
+
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        for path in [&first, &second] {
+            assert!(
+                std::fs::read(path)
+                    .unwrap()
+                    .starts_with(b"NODES binary STL")
+            );
+        }
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+    }
+
+    #[test]
+    fn new_collision_and_changed_export_key_cannot_pass_old_approval() {
+        let dir = Temp::new("stale");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"old first").unwrap();
+        let mut src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&first)
+        );
+
+        std::fs::write(&second, b"late second").unwrap();
+        ui.approve_split_overwrite(&src);
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing,
+            [first.clone(), second.clone()]
+        );
+        assert_eq!(std::fs::read(&first).unwrap(), b"old first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"late second");
+
+        src.revision += 1;
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"late second");
+        assert!(!ui.take_output_stl_success());
+
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.split_overwrite.is_some());
+        ui.cancel_picker();
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert_eq!(std::fs::read(&second).unwrap(), b"late second");
+    }
+
+    #[test]
+    fn new_split_targets_and_deliberate_quick_reexport_preserve_behavior() {
+        let dir = Temp::new("new");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+        for path in [&first, &second] {
+            assert!(
+                std::fs::read(path)
+                    .unwrap()
+                    .starts_with(b"NODES binary STL")
+            );
+        }
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_cannot_replace_a_new_numbered_destination_without_review() {
+        let dir = Temp::new("quick-new-target");
+        let base = dir.0.join("part.stl");
+        let third = dir.0.join("part_03.stl");
+        let mut src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+
+        std::fs::write(&third, b"unrelated third").unwrap();
+        src.output
+            .as_mut()
+            .unwrap()
+            .push(Tree::single(Value::Mesh(Arc::new(Mesh {
+                vertices: vec![[6., 0., 0.], [7., 0., 0.], [6., 1., 0.]],
+                triangles: vec![[0, 1, 2]],
+            }))));
+        src.revision += 1;
+        assert!(ui.quick(&src).is_none());
+        assert!(
+            ui.split_overwrite
+                .as_ref()
+                .unwrap()
+                .existing
+                .contains(&third)
+        );
+        assert_eq!(std::fs::read(&third).unwrap(), b"unrelated third");
+        assert!(!ui.take_output_stl_success());
+        ui.cancel_picker();
+    }
+
+    #[test]
+    fn split_enabled_quick_after_shrink_reviews_the_unknown_base() {
+        let dir = Temp::new("quick-shrink");
+        let base = dir.0.join("part.stl");
+        let mut src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+
+        std::fs::write(&base, b"unrelated base").unwrap();
+        src.output.as_mut().unwrap().truncate(1);
+        src.revision += 1;
+        assert!(ui.quick(&src).is_none());
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&base)
+        );
+        assert_eq!(std::fs::read(&base).unwrap(), b"unrelated base");
+        assert!(!ui.take_output_stl_success());
+        ui.approve_split_overwrite(&src);
+        assert!(ui.take_output_stl_success());
+        assert!(
+            std::fs::read(&base)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
+        assert_eq!(ui.last_files.as_slice(), std::slice::from_ref(&base));
+
+        // After this project explicitly wrote the base, hot reload is one step again.
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none() && ui.take_output_stl_success());
+    }
+
+    #[test]
+    fn quick_after_disabling_split_requires_approval_for_unwritten_base() {
+        let dir = Temp::new("quick-disable-split");
+        let base = dir.0.join("part.stl");
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+        assert!(ui.pick_request(&src).is_some());
+        ui.finish_picker(&src, &base);
+        assert!(ui.take_output_stl_success());
+        assert!(!base.exists());
+
+        std::fs::write(&base, b"unrelated base").unwrap();
+        ui.options.split_bodies = false;
+        assert!(ui.quick(&src).is_none());
+        assert_eq!(
+            ui.split_overwrite.as_ref().unwrap().existing.as_slice(),
+            std::slice::from_ref(&base)
+        );
+        ui.cancel_picker();
+        ui.approve_split_overwrite(&src);
+        assert_eq!(std::fs::read(&base).unwrap(), b"unrelated base");
+        assert!(!ui.take_output_stl_success());
+
+        assert!(ui.quick(&src).is_none());
+        ui.approve_split_overwrite(&src);
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+        assert!(
+            std::fs::read(&base)
+                .unwrap()
+                .starts_with(b"NODES binary STL")
+        );
+        assert!(ui.quick(&src).is_none());
+        assert!(ui.split_overwrite.is_none());
+        assert!(ui.take_output_stl_success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_numbered_targets_are_refused_before_review_and_rechecked_before_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Temp::new("readonly");
+        let base = dir.0.join("part.stl");
+        let first = dir.0.join("part_01.stl");
+        let second = dir.0.join("part_02.stl");
+        std::fs::write(&first, b"keep first").unwrap();
+        std::fs::write(&second, b"keep second").unwrap();
+        let src = split_sources(&dir.0);
+        let mut ui = split_ui();
+
+        for lock_after_review in [false, true] {
+            let orig_mode = if lock_after_review { 0o644 } else { 0o444 };
+            std::fs::set_permissions(&second, std::fs::Permissions::from_mode(orig_mode)).unwrap();
+            assert!(ui.pick_request(&src).is_some());
+            ui.finish_picker(&src, &base);
+            assert_eq!(ui.split_overwrite.is_some(), lock_after_review);
+            if lock_after_review {
+                std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o444)).unwrap();
+                ui.approve_split_overwrite(&src);
+            }
+            assert!(ui.split_overwrite.is_none());
+            assert!(ui.take_notice().unwrap().0.contains("読み取り専用"));
+            assert_eq!(std::fs::read(&first).unwrap(), b"keep first");
+            assert_eq!(std::fs::read(&second).unwrap(), b"keep second");
+            assert!(std::fs::metadata(&second).unwrap().permissions().readonly());
+            assert!(!ui.take_output_stl_success());
+        }
     }
 }

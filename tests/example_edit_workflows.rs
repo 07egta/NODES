@@ -51,6 +51,7 @@ macro_rules! example_cases {
 }
 
 example_cases! {
+    (beginner_proportional_display_stand, "beginner/proportional-display-stand.morph", 0, "value", 60.0, 3, Mesh, true),
     (twisted_vase, "01.morph", 0, "height", 112.0, 2, Mesh, true),
     (light_ring, "02.morph", 1, "x", 75.0, 3, Mesh, true),
     (star_totem, "03.morph", 1, "height", 120.0, 3, Mesh, false),
@@ -71,6 +72,7 @@ example_cases! {
     (offset_preview, "curves/14-offset-preview.morph", 1, "distance", 5.0, 1, Curve, false),
     (line_intersection, "curves/15-line-intersection.morph", 2, "x", -10.0, 6, Point, false),
     (trimmed_loft, "curves/16-trim-loft.morph", 1, "end", 72.0, 4, Mesh, false),
+    (analytic_ring_offset, "curves/17-analytic-ring-offset.morph", 0, "radius", 30.0, 2, Curve, false),
     (twisted_tower, "generative/01-twisted-tower.morph", 1, "height", 180.0, 4, Mesh, false),
     (voronoi_lamp, "generative/02-voronoi-lamp.morph", 2, "radius", 32.0, 3, Curve, false),
     (wave_facade, "generative/03-wave-facade.morph", 2, "amplitude", 12.0, 4, Mesh, true),
@@ -101,6 +103,7 @@ example_cases! {
     (nurbs_panel, "surface-panel.morph", 0, "rise", 32.0, 2, Surface, false),
     (ruled_surface, "surface-ruled.morph", 0, "height", 28.0, 3, Surface, false),
     (optimization_bounded_search, "optimization/01-bounded-search.morph", 2, "upper", 12.0, 2, Number, false),
+    (printable_desk_token, "printable/desk-token-24x18x6.morph", 0, "width", 30.0, 1, Mesh, true),
     (revolved_nurbs_vase, "surface-vase.morph", 0, "middle", 42.0, 2, Surface, false),
     (mesh_topology_laboratory, "mesh-fabrication/topology-laboratory.morph", 0, "width", 48.0, 5, Mesh, false),
     (math_catenoid, "mathematical/catenoid.morph", 0, "radius", 28.0, 1, Mesh, false),
@@ -118,6 +121,7 @@ example_cases! {
     (implicit_lattice, "implicit/lattice.morph", 0, "strut_radius", 5.0, 1, Mesh, false),
     (implicit_metaballs, "implicit/metaballs.morph", 0, "radius", 15.0, 1, Mesh, false),
     (implicit_perlin, "implicit/perlin.morph", 0, "amplitude", 7.0, 1, Mesh, false),
+    (implicit_rounded_box_intersection, "implicit/rounded-box-intersection.morph", 0, "round_intersection", 0.0, 1, Mesh, false),
     (implicit_schwarz_d, "implicit/schwarz-d.morph", 0, "band", 0.55, 1, Mesh, false),
     (implicit_schwarz_p, "implicit/schwarz-p.morph", 0, "band", 0.5, 1, Mesh, false),
     (implicit_smooth_difference, "implicit/smooth-difference.morph", 0, "smoothness", 4.0, 1, Mesh, false),
@@ -139,6 +143,9 @@ example_cases! {
     (reality_accessory, "reality/14-accessory.morph", 0, "major", 12.0, 2, Mesh, true),
     (reality_mathematical_knot, "reality/15-mathematical-knot.morph", 0, "minor", 10.0, 2, Mesh, true),
     (omega_expansion11_brep_edit, "omega-expansion11-brep-edit.morph", 0, "width", 50.0, 2, Point, false),
+    (loom_vase, "loom-vase.morph", 0, "value", 2.0, 6, Mesh, false),
+    (loom_shell, "loom-shell.morph", 0, "value", 3.0, 6, Mesh, false),
+    (loom_ring, "loom-ring.morph", 0, "value", 1.0, 6, Mesh, false),
 }
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -496,6 +503,45 @@ fn triangle_bounds(meshes: &[&Mesh]) -> [[f64; 3]; 2] {
         }
     }
     bounds
+}
+
+// The tutorial's dimensions are independently calculated, not copied from a
+// generated STL or from the evaluator. Reuse the evaluator across edits.
+#[test]
+fn beginner_proportional_display_stand_dimensions() {
+    let mut project =
+        persistence::load(&examples_root().join("beginner/proportional-display-stand.morph"))
+            .unwrap();
+    let mut evaluator = Evaluator::default();
+    let cases = [
+        (40.0, 0.5, 12.0, [[-20.0, -10.0, 0.0], [20.0, 10.0, 12.0]]),
+        (60.0, 0.5, 12.0, [[-30.0, -15.0, 0.0], [30.0, 15.0, 12.0]]),
+        (60.0, 0.75, 12.0, [[-30.0, -22.5, 0.0], [30.0, 22.5, 12.0]]),
+        (60.0, 0.75, 20.0, [[-30.0, -22.5, 0.0], [30.0, 22.5, 20.0]]),
+    ];
+    for (width, ratio, height, bounds) in cases {
+        for (id, key, value) in [(0, "value", width), (1, "b", ratio), (2, "height", height)] {
+            project
+                .graph
+                .node_mut(id)
+                .unwrap()
+                .params
+                .insert(key.into(), value);
+        }
+        project.validate().unwrap();
+        let result = evaluator.evaluate(&project.graph, &|| false);
+        assert!(!result.cancelled);
+        assert_eq!(result.outputs.len(), 4);
+        assert!(result.outputs.values().all(Result::is_ok));
+        let output = result.outputs[&3].as_ref().unwrap();
+        assert_eq!(output.item_count(), 1);
+        let Value::Mesh(mesh) = output.branches.values().flatten().next().unwrap() else {
+            panic!("expected a single mesh from the tutorial");
+        };
+        assert_eq!(mesh.vertices.len(), 8);
+        assert_eq!(mesh.triangles.len(), 12);
+        assert_eq!(triangle_bounds(&[mesh.as_ref()]), bounds);
+    }
 }
 
 fn verify_stl_roundtrip(tree: &Tree, directory: &Path, fixture: Fixture) {

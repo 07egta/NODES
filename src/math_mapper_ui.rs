@@ -2,7 +2,23 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use nodes::{math_nodes::mapper, model::Node};
 
-const MODES: [&str; 6] = ["線形", "ベジェ", "正弦", "余弦", "ガウス", "指数"];
+// The indices are the evaluator's existing numeric mode keys, not translated IDs.
+// Keep the Japanese label compact; expose English separately rather than forcing
+// a long bilingual string into the narrow combo box.
+const MODE_LABELS: [(&str, &str); 6] = [
+    ("線形", "Linear"),
+    ("ベジェ", "Cubic Bezier"),
+    ("正弦", "Sine"),
+    ("余弦", "Cosine easing"),
+    ("ガウス", "Gaussian"),
+    ("指数", "Exponential"),
+];
+const UNKNOWN_MODE: (&str, &str) = ("未対応", "Unsupported mode");
+const TITLE: &str = "グラフマッパー（Graph Mapper）";
+
+fn mode_label(mode: usize) -> (&'static str, &'static str) {
+    MODE_LABELS.get(mode).copied().unwrap_or(UNKNOWN_MODE)
+}
 
 fn read(node: &Node, key: &str, fallback: f64) -> f64 {
     node.params.get(key).copied().unwrap_or(fallback)
@@ -16,17 +32,20 @@ fn position(rect: Rect, x: f64, y: f64) -> Pos2 {
 
 pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     ui.separator();
-    ui.label("グラフマッパー • 0–1");
-    let mut mode = read(node, "mode", 1.0) as usize;
+    ui.add(egui::Label::new(TITLE).wrap());
+    ui.small("入力・出力: 0〜1");
+    let displayed_mode = read(node, "mode", 1.0) as usize;
+    let mut mode = displayed_mode;
     if !node.inputs.contains_key("mode") {
         egui::ComboBox::from_id_salt(("mapper_mode", node.id))
-            .selected_text(MODES.get(mode).copied().unwrap_or("不明"))
+            .selected_text(mode_label(mode).0)
             .show_ui(ui, |ui| {
-                for (i, label) in MODES.iter().enumerate() {
-                    ui.selectable_value(&mut mode, i, *label);
+                for (i, &(ja, en)) in MODE_LABELS.iter().enumerate() {
+                    ui.selectable_value(&mut mode, i, ja).on_hover_text(en);
                 }
             });
-        if mode < MODES.len() {
+        ui.add(egui::Label::new(egui::RichText::new(mode_label(mode).1).small()).wrap());
+        if mode != displayed_mode {
             node.params.insert("mode".into(), mode as f64);
         }
     }
@@ -108,6 +127,21 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
         }
     }
     if mode == 1 {
+        // Apply the reset before painting so the handles, curve and readout all
+        // represent the same parameters in the click's release frame.
+        if !connected && ui.small_button("制御点をリセット").clicked() {
+            for (axis, key, value) in [
+                (0, "x1", 0.25),
+                (1, "y1", 0.1),
+                (2, "x2", 0.75),
+                (3, "y2", 0.9),
+            ] {
+                if c[axis] != value {
+                    c[axis] = value;
+                    node.params.insert(key.into(), value);
+                }
+            }
+        }
         for k in 0..2 {
             let p = position(rect, c[k * 2], c[k * 2 + 1]);
             let endpoint = if k == 0 {
@@ -117,11 +151,6 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
             };
             painter.line_segment([endpoint, p], Stroke::new(1.0_f32, fg.gamma_multiply(0.5)));
             painter.circle_filled(p, 5.0, Color32::from_rgb(235, 176, 92));
-        }
-        if !connected && ui.small_button("制御点をリセット").clicked() {
-            for (key, value) in [("x1", 0.25), ("y1", 0.1), ("x2", 0.75), ("y2", 0.9)] {
-                node.params.insert(key.into(), value);
-            }
         }
     }
     let color = Color32::from_rgb(74, 170, 157);
@@ -137,11 +166,178 @@ pub fn show(ui: &mut egui::Ui, node: &mut Node) {
     }
     if !node.inputs.contains_key("x") && !connected {
         let x = read(node, "x", 0.5);
-        if let Ok(y) = mapper(x, mode, c) {
-            let p = position(rect, x, y);
-            painter.line_segment([position(rect, x, 0.0), p], Stroke::new(1.0_f32, color));
-            painter.circle_filled(p, 4.0, color);
-            ui.small(format!("x = {x:.3} → y = {y:.3}"));
+        match mapper(x, mode, c) {
+            Ok(y) => {
+                let p = position(rect, x, y);
+                painter.line_segment([position(rect, x, 0.0), p], Stroke::new(1.0_f32, color));
+                painter.circle_filled(p, 4.0, color);
+                ui.small(format!("x = {x:.3} → y = {y:.3}"));
+            }
+            Err(message) => {
+                ui.small(format!("x = {x:.3}: {message}"));
+            }
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, FullOutput, Modifiers, PointerButton, RawInput};
+    use nodes::model::{Graph, NodeKind};
+
+    fn mapper_with(mode: Option<f64>) -> Node {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::GraphMapper, [0., 0.]).unwrap();
+        let mut node = graph.node(id).unwrap().clone();
+        node.params.remove("mode");
+        if let Some(value) = mode {
+            node.params.insert("mode".into(), value);
+        }
+        node
+    }
+
+    fn frame(ctx: &egui::Context, node: &mut Node, events: Vec<Event>) -> FullOutput {
+        frame_with_width(ctx, node, events, 420.)
+    }
+
+    fn frame_with_width(
+        ctx: &egui::Context,
+        node: &mut Node,
+        events: Vec<Event>,
+        width: f32,
+    ) -> FullOutput {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| show(ui, node));
+            },
+        )
+    }
+
+    fn click(ctx: &egui::Context, node: &mut Node, label: &str) {
+        fn locate(shape: &egui::Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| locate(s, label)),
+                _ => None,
+            }
+        }
+        frame(ctx, node, vec![]);
+        let output = frame(ctx, node, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let pos = locate(&s.shape, label)?;
+                s.clip_rect.contains(pos).then_some(pos)
+            })
+            .expect("mapper mode label is not visible");
+        frame(ctx, node, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                node,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    #[test]
+    fn every_evaluator_mode_has_its_own_japanese_and_english_translation() {
+        // Independent contract for the six persisted numeric keys, including order.
+        let expected = [
+            ("線形", "Linear"),
+            ("ベジェ", "Cubic Bezier"),
+            ("正弦", "Sine"),
+            ("余弦", "Cosine easing"),
+            ("ガウス", "Gaussian"),
+            ("指数", "Exponential"),
+        ];
+        assert_eq!(MODE_LABELS.len(), expected.len());
+        for (key, pair) in expected.into_iter().enumerate() {
+            assert_eq!(mode_label(key), pair, "missing or wrong translation: {key}");
+            assert!(!pair.0.trim().is_empty() && !pair.1.trim().is_empty());
+        }
+        assert_eq!(mode_label(6), ("未対応", "Unsupported mode"));
+        assert_eq!(mode_label(usize::MAX), mode_label(6));
+    }
+
+    #[test]
+    fn bilingual_title_and_selected_english_name_fit_narrow_inspector() {
+        fn find_text(shape: &egui::Shape, text: &str) -> Option<Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find_text(s, text)),
+                _ => None,
+            }
+        }
+
+        for width in [180., 240.] {
+            let ctx = egui::Context::default();
+            crate::theme::configure(&ctx, crate::theme::Mode::Melt);
+            let mut node = mapper_with(Some(1.0));
+            let before = node.clone();
+            frame_with_width(&ctx, &mut node, vec![], width);
+            let output = frame_with_width(&ctx, &mut node, vec![], width);
+            for text in ["グラフマッパー（Graph Mapper）", "Cubic Bezier"] {
+                assert!(
+                    output.shapes.iter().any(|shape| {
+                        find_text(&shape.shape, text)
+                            .is_some_and(|bounds| shape.clip_rect.expand(2.).contains_rect(bounds))
+                    }),
+                    "translation not fully visible at {width} pt: {text}"
+                );
+            }
+            assert_eq!(node, before);
+        }
+    }
+
+    #[test]
+    fn merely_viewing_default_mapper_does_not_store_a_parameter() {
+        let ctx = egui::Context::default();
+        let mut node = mapper_with(None);
+        let before = node.clone();
+        for _ in 0..3 {
+            frame(&ctx, &mut node, vec![]);
+        }
+        assert_eq!(
+            node, before,
+            "viewing an inherited mode must not edit the document"
+        );
+    }
+
+    #[test]
+    fn merely_viewing_fractional_mapper_mode_keeps_the_existing_value() {
+        let mut node = mapper_with(Some(1.375));
+        let before = node.clone();
+        frame(&egui::Context::default(), &mut node, vec![]);
+        assert_eq!(
+            node, before,
+            "reading a preset index must not round the stored mode"
+        );
+    }
+
+    #[test]
+    fn choosing_a_new_mapper_mode_still_changes_the_parameter() {
+        let ctx = egui::Context::default();
+        let mut node = mapper_with(None);
+        click(&ctx, &mut node, "ベジェ");
+        click(&ctx, &mut node, "ガウス");
+        assert_eq!(node.params.get("mode"), Some(&4.));
+    }
+}
+
+#[cfg(test)]
+mod operation_fixtures;
