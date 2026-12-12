@@ -663,8 +663,34 @@ impl GraphCanvas {
             .map(|r| to_world(screen, r, p.pan, p.zoom))
     }
     pub fn select_only(&mut self, id: NodeId) {
-        self.selected.clear();
+        self.clear_selection();
         self.selected.insert(id);
+    }
+
+    /// Selection is transient canvas state, not an edit to the project graph.
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    pub(crate) fn select_all(&mut self, graph: &Graph) {
+        // Include off-screen nodes and discard any stale IDs.
+        self.selected = graph.nodes.iter().map(|node| node.id).collect();
+    }
+
+    /// Plain clicks replace the selection; Shift toggles membership.
+    /// Shift on empty space preserves the selection. This policy applies
+    /// only to discrete node/empty-canvas clicks, not drag or wire gestures.
+    fn apply_node_click(&mut self, target: Option<NodeId>, shift: bool) {
+        match (target, shift) {
+            (Some(id), true) => {
+                if !self.selected.remove(&id) {
+                    self.selected.insert(id);
+                }
+            }
+            (Some(id), false) => self.select_only(id),
+            (None, false) => self.clear_selection(),
+            (None, true) => {}
+        }
     }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
@@ -1265,9 +1291,7 @@ impl GraphCanvas {
         self.draw_groups(ui, &painter, p, rect, pan_active);
         self.draw_notes(ui, &painter, p, rect, pan_active);
         if response.clicked() && !card_under && !self.wire_drag {
-            if !primary_click_has_shift(ui, &response) {
-                self.selected.clear();
-            }
+            self.apply_node_click(None, primary_click_has_shift(ui, &response));
             if self.connecting.take().is_none() {
                 self.box_start = None;
             }
@@ -1577,13 +1601,7 @@ impl GraphCanvas {
                     body.clone().on_hover_text("ノード · 中継点");
                 }
                 if body.clicked() && !over_map {
-                    if primary_click_has_shift(ui, &body) {
-                        if !self.selected.remove(&n.id) {
-                            self.selected.insert(n.id);
-                        }
-                    } else {
-                        self.select_only(n.id);
-                    }
+                    self.apply_node_click(Some(n.id), primary_click_has_shift(ui, &body));
                 }
                 if body.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                     if !selected {
@@ -1785,13 +1803,7 @@ impl GraphCanvas {
                 Sense::click_and_drag(),
             );
             if hr.clicked() && !over_map {
-                if primary_click_has_shift(ui, &hr) {
-                    if !self.selected.remove(&n.id) {
-                        self.selected.insert(n.id);
-                    }
-                } else {
-                    self.select_only(n.id);
-                }
+                self.apply_node_click(Some(n.id), primary_click_has_shift(ui, &hr));
             }
             if hr.drag_started_by(egui::PointerButton::Primary) && !pan_active && !over_map {
                 if !selected {
@@ -4760,6 +4772,62 @@ mod premium_tests {
                 "{kind:?} at {zoom}"
             );
         }
+    }
+
+    #[test]
+    fn node_selection_toggle_and_replace_are_identical_across_card_types() {
+        for (kind, zoom, dx) in [
+            (NodeKind::Number, 1., 35.),
+            (NodeKind::Number, 0.3, 35.),
+            (NodeKind::Reroute, 0.7, DOT_W / 2.),
+        ] {
+            let (ctx, mut canvas, mut project, first, second) =
+                canvas_selection_fixture(kind, zoom);
+            let original = project.graph.clone();
+            let pos = to_screen(
+                [340. + dx, 120. + DOT_H / 2.],
+                canvas.last_rect.unwrap(),
+                project.pan,
+                zoom,
+            );
+            for (shift, expected) in [
+                (true, BTreeSet::from([first, second])),
+                (true, BTreeSet::from([first])),
+                (true, BTreeSet::from([first, second])),
+                (false, BTreeSet::from([second])),
+                (true, BTreeSet::new()),
+            ] {
+                // Allow one ordinary repaint between clicks.
+                wire_frame(&ctx, &mut canvas, &mut project, false, vec![]);
+                canvas_selection_click(&ctx, &mut canvas, &mut project, pos, shift, !shift);
+                assert_eq!(canvas.selected, expected, "{kind:?} at {zoom}");
+                assert_eq!(project.graph, original);
+            }
+        }
+    }
+
+    #[test]
+    fn node_selection_all_replaces_stale_ids_and_handles_empty_graph() {
+        let mut graph = Graph::default();
+        let first = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let removed = graph.add(NodeKind::Number, [100., 100.]).unwrap();
+        let distant = graph.add(NodeKind::Number, [100_000., 100_000.]).unwrap();
+        let mut canvas = GraphCanvas::default();
+        canvas.select_only(removed);
+        graph.remove(removed);
+        let original = graph.clone();
+        for _ in 0..2 {
+            canvas.select_all(&graph);
+            assert_eq!(canvas.selected, BTreeSet::from([first, distant]));
+            assert_eq!(graph, original);
+        }
+        canvas.select_all(&Graph::default());
+        assert!(canvas.selected.is_empty());
+        canvas.select_all(&graph);
+        canvas.clear_selection();
+        canvas.clear_selection();
+        assert!(canvas.selected.is_empty());
+        assert_eq!(graph, original);
     }
 
     #[test]
