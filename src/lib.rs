@@ -101,6 +101,7 @@ pub mod raster;
 pub mod reconstruction;
 pub mod remote_nodes;
 pub mod robust_geometry;
+pub mod scan_recognition;
 pub mod scientific;
 pub mod script;
 pub mod shape_history;
