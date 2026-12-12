@@ -1,0 +1,1774 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "addition.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Addition",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "add",
+          "params": {
+            "a": 7,
+            "b": 5
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              12
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "addition.signed",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Addition",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "add",
+          "params": {
+            "a": -7,
+            "b": 2
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              -5
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "subtraction.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Subtraction",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "subtract",
+          "params": {
+            "a": 2,
+            "b": 7
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              -5
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "multiplication.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Multiplication",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "multiply",
+          "params": {
+            "a": -4,
+            "b": 2.5
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              -10
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "division.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Division",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "divide",
+          "params": {
+            "a": 7,
+            "b": 2
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              3.5
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "absolute.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Absolute",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "abs",
+          "params": {
+            "value": -3.5
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              3.5
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "power.scalar",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Power",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-maths.html",
+        "note": "Explicit finite operands; elementary arithmetic. Output paths/defaults and GH runtime diagnostics not inferred."
+      },
+      "graph": {
+        "target": {
+          "kind": "power",
+          "params": {
+            "base": 2,
+            "exponent": 3
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              8
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "addition.longest",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Addition",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/",
+        "note": "The shorter list repeats its last item; only ordered values asserted because GH output path construction has not been captured."
+      },
+      "graph": {
+        "target": {
+          "kind": "add",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "a",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    1,
+                    2,
+                    3
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "port": "b",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    10,
+                    20
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              11,
+              22,
+              23
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "division.zero.nodes-policy",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Division",
+      "evidence": {
+        "kind": "nodes_policy",
+        "note": "NODES explicitly rejects zero divisors. GH warning/error/null output semantics require a real run."
+      },
+      "graph": {
+        "target": {
+          "kind": "divide",
+          "params": {
+            "a": 7,
+            "b": 0
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "error",
+            "contains": "ゼロ"
+          }
+        }
+      ]
+    },
+    {
+      "id": "division.zero.gh",
+      "family": "GH1",
+      "category": "Maths",
+      "component": "Division",
+      "evidence": {
+        "kind": "pending",
+        "reason": "Capture actual runtime severity, null/empty output and branch behavior for divisor zero; no GH execution available."
+      },
+      "graph": null,
+      "outputs": []
+    },
+    {
+      "id": "slider.explicit",
+      "family": "GH1",
+      "category": "Params",
+      "component": "Number Slider",
+      "evidence": {
+        "kind": "nodes_policy",
+        "note": "The NODES numeric source emits the explicitly configured number. Slider ranges, rounding, digits and UI behavior are not compared."
+      },
+      "graph": {
+        "target": {
+          "kind": "number",
+          "params": {
+            "value": 2.75
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "N",
+          "port": 0,
+          "expected": {
+            "kind": "exact_tree",
+            "branches": [
+              {
+                "path": [
+                  0
+                ],
+                "items": [
+                  2.75
+                ]
+              }
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "panel.unicode",
+      "family": "GH1",
+      "category": "Params",
+      "component": "Panel",
+      "evidence": {
+        "kind": "pending",
+        "reason": "Needs GH text/multiline/null fixture and a native text-output observation adapter."
+      },
+      "graph": null,
+      "outputs": []
+    },
+    {
+      "id": "series.descending",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Series",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+        "note": "Explicit start, step, and count; arithmetic progression in original order. Branch path not asserted."
+      },
+      "graph": {
+        "target": {
+          "kind": "series",
+          "params": {
+            "start": 5,
+            "step": -2,
+            "count": 4
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "S",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              5,
+              3,
+              1,
+              -1
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "range.inclusive",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Range",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+        "note": "N equal intervals on [0,1] produce N+1 endpoints. NODES GH-specific range adapter, not the legacy count-based range."
+      },
+      "graph": {
+        "target": {
+          "kind": "gh_range",
+          "params": {
+            "start": 0,
+            "end": 1,
+            "steps": 4
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              0,
+              0.25,
+              0.5,
+              0.75,
+              1
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "range.descending",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Range",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+        "note": "Explicit decreasing interval 1 to -1 and 4 divisions; direction and endpoint inclusion asserted. Actual GH reversed-domain handling still unmeasured."
+      },
+      "graph": {
+        "target": {
+          "kind": "gh_range",
+          "params": {
+            "start": 1,
+            "end": -1,
+            "steps": 4
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "R",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              1,
+              0.5,
+              0,
+              -0.5,
+              -1
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "reverse.ordered",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Reverse List",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+        "note": "Reverse the supplied list, retaining duplicates; output path not asserted."
+      },
+      "graph": {
+        "target": {
+          "kind": "reverse_list",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "list",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    9,
+                    2,
+                    2,
+                    5
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "L",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              5,
+              2,
+              2,
+              9
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "length.duplicates",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "List Length",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+        "note": "Count every input item including duplicates; output path not asserted."
+      },
+      "graph": {
+        "target": {
+          "kind": "list_length",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "list",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    9,
+                    2,
+                    2,
+                    5
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "L",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              4
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "flatten.ordered",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Flatten Tree",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://mcneel.github.io/grasshopper-api-docs/api/grasshopper/html/T_Grasshopper_Kernel_Data_IGH_Structure.htm",
+        "note": "Flatten combines branches into one ordered sequence. Exact default GH component path is unmeasured; path expectation is a separate NODES policy case."
+      },
+      "graph": {
+        "target": {
+          "kind": "flatten",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    2,
+                    1
+                  ],
+                  "items": [
+                    3,
+                    1
+                  ]
+                },
+                {
+                  "path": [
+                    5
+                  ],
+                  "items": []
+                },
+                {
+                  "path": [
+                    9,
+                    2
+                  ],
+                  "items": [
+                    7,
+                    8
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "T",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              3,
+              1,
+              7,
+              8
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "flatten.path.nodes-policy",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Flatten Tree",
+      "evidence": {
+        "kind": "nodes_policy",
+        "note": "NODES default Flatten path is {0}; exact GH component path not captured. Retain the separate NODES tree contract."
+      },
+      "graph": {
+        "target": {
+          "kind": "flatten",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    2,
+                    1
+                  ],
+                  "items": [
+                    3,
+                    1
+                  ]
+                },
+                {
+                  "path": [
+                    5
+                  ],
+                  "items": []
+                },
+                {
+                  "path": [
+                    9,
+                    2
+                  ],
+                  "items": [
+                    7,
+                    8
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "T",
+          "port": 0,
+          "expected": {
+            "kind": "exact_tree",
+            "branches": [
+              {
+                "path": [
+                  0
+                ],
+                "items": [
+                  3,
+                  1,
+                  7,
+                  8
+                ]
+              }
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "graft.nonempty",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Graft Tree",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://mcneel.github.io/grasshopper-api-docs/api/grasshopper/html/T_Grasshopper_Kernel_Data_IGH_Structure.htm",
+        "note": "Child paths append the item index. Explicit nonempty branches avoid ambiguous GH null/empty-mode settings."
+      },
+      "graph": {
+        "target": {
+          "kind": "graft",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    2
+                  ],
+                  "items": [
+                    3,
+                    1
+                  ]
+                },
+                {
+                  "path": [
+                    9
+                  ],
+                  "items": [
+                    7
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "T",
+          "port": 0,
+          "expected": {
+            "kind": "exact_tree",
+            "branches": [
+              {
+                "path": [
+                  2,
+                  0
+                ],
+                "items": [
+                  3
+                ]
+              },
+              {
+                "path": [
+                  2,
+                  1
+                ],
+                "items": [
+                  1
+                ]
+              },
+              {
+                "path": [
+                  9,
+                  0
+                ],
+                "items": [
+                  7
+                ]
+              }
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "graft.empty.nodes-policy",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Graft Tree",
+      "evidence": {
+        "kind": "nodes_policy",
+        "note": "NODES retains empty branch [5]; actual GH component empty-branch mode must be captured separately."
+      },
+      "graph": {
+        "target": {
+          "kind": "graft",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    2
+                  ],
+                  "items": [
+                    3,
+                    1
+                  ]
+                },
+                {
+                  "path": [
+                    5
+                  ],
+                  "items": []
+                },
+                {
+                  "path": [
+                    9
+                  ],
+                  "items": [
+                    7
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "T",
+          "port": 0,
+          "expected": {
+            "kind": "exact_tree",
+            "branches": [
+              {
+                "path": [
+                  2,
+                  0
+                ],
+                "items": [
+                  3
+                ]
+              },
+              {
+                "path": [
+                  2,
+                  1
+                ],
+                "items": [
+                  1
+                ]
+              },
+              {
+                "path": [
+                  5
+                ],
+                "items": []
+              },
+              {
+                "path": [
+                  9,
+                  0
+                ],
+                "items": [
+                  7
+                ]
+              }
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "dispatch.two-ports",
+      "family": "GH1",
+      "category": "Sets",
+      "component": "Dispatch",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/completeIndex.html",
+        "note": "Alternating explicit Boolean mask, normalized to NODES numeric 1/0. Compare A and B independently and in declared GH output order; tree paths unmeasured."
+      },
+      "graph": {
+        "target": {
+          "kind": "set_dispatch",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "list",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    10,
+                    20,
+                    30,
+                    40,
+                    50
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "port": "pattern",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    1,
+                    0,
+                    1,
+                    0,
+                    1
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "A",
+          "port": 1,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              10,
+              30,
+              50
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "B",
+          "port": 2,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              20,
+              40
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "construct-point.explicit",
+      "family": "GH1",
+      "category": "Vector",
+      "component": "Construct Point",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/addons/grasshopper-vector.html",
+        "note": "Explicit x,y,z; exact coordinate tuple. No default assumptions."
+      },
+      "graph": {
+        "target": {
+          "kind": "point",
+          "params": {
+            "x": 2,
+            "y": -3,
+            "z": 4.5
+          },
+          "baked": null
+        },
+        "inputs": []
+      },
+      "outputs": [
+        {
+          "name": "Pt",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              [
+                2,
+                -3,
+                4.5
+              ]
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "construct-point.matching",
+      "family": "GH1",
+      "category": "Vector",
+      "component": "Construct Point",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://developer.rhino3d.com/guides/grasshopper/gh-algorithms-and-data-structures/data-structures/",
+        "note": "Explicit coordinate lists use longest matching with singleton Y and Z; only ordered coordinates asserted."
+      },
+      "graph": {
+        "target": {
+          "kind": "point",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "x",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    1,
+                    3,
+                    5
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "port": "y",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    4
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "port": "z",
+            "source": {
+              "kind": "number",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    -1,
+                    -2
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "Pt",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              [
+                1,
+                4,
+                -1
+              ],
+              [
+                3,
+                4,
+                -2
+              ],
+              [
+                5,
+                4,
+                -2
+              ]
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "curve-length.3-4-5",
+      "family": "GH1",
+      "category": "Curve",
+      "component": "Length",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshoppercurve/length.html",
+        "note": "Analytic length of the explicit straight segment is 5; the NODES baked curve represents that segment."
+      },
+      "graph": {
+        "target": {
+          "kind": "curve_length",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "curve",
+            "source": {
+              "kind": "circle",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "polyline": [
+                        [
+                          0,
+                          0,
+                          0
+                        ],
+                        [
+                          3,
+                          4,
+                          0
+                        ]
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "L",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              5
+            ],
+            "abs_tol": 1e-10,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "curve-length.polyline",
+      "family": "GH1",
+      "category": "Curve",
+      "component": "Length",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshoppercurve/length.html",
+        "note": "Two straight segments of lengths 3 and 4; analytic total 7. No smooth-curve inference."
+      },
+      "graph": {
+        "target": {
+          "kind": "curve_length",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "curve",
+            "source": {
+              "kind": "circle",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "polyline": [
+                        [
+                          0,
+                          0,
+                          0
+                        ],
+                        [
+                          3,
+                          0,
+                          0
+                        ],
+                        [
+                          3,
+                          4,
+                          0
+                        ]
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "L",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              7
+            ],
+            "abs_tol": 1e-10,
+            "rel_tol": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "curve-fillet.tangent",
+      "family": "GH1",
+      "category": "Curve",
+      "component": "Fillet",
+      "evidence": {
+        "kind": "pending",
+        "reason": "Issue #405. Need actual radius/tangency and multi-output/invalid geometry captures; no expectation fabricated."
+      },
+      "graph": null,
+      "outputs": []
+    },
+    {
+      "id": "surface-area.rectangle",
+      "family": "GH1",
+      "category": "Surface",
+      "component": "Area",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshoppersurface/area.html",
+        "note": "Analytic 4×6 planar rectangle. NODES SurfaceArea observes only area; GH centroid output is explicitly unobserved."
+      },
+      "graph": {
+        "target": {
+          "kind": "surface_area",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "surface",
+            "source": {
+              "kind": "plane_surface",
+              "params": {
+                "width": 4,
+                "depth": 6
+              },
+              "baked": null
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "A",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              24
+            ],
+            "abs_tol": 1e-9,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "C",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Centroid port not mapped in this case."
+          }
+        }
+      ]
+    },
+    {
+      "id": "surface-frames.periodic",
+      "family": "GH1",
+      "category": "Surface",
+      "component": "Surface Frames",
+      "evidence": {
+        "kind": "pending",
+        "reason": "Issue #405. Capture real UV domain, seam and frame orientation, and extend observation to typed planes."
+      },
+      "graph": null,
+      "outputs": []
+    },
+    {
+      "id": "mesh-deconstruct.vertices",
+      "family": "GH1",
+      "category": "Mesh",
+      "component": "Deconstruct Mesh",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshoppermesh/deconstructMesh.html",
+        "note": "Explicit triangle; compare vertices in supplied order only. Face types, colors and vector normals are not compared."
+      },
+      "graph": {
+        "target": {
+          "kind": "mesh_vertices",
+          "params": {},
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "mesh",
+            "source": {
+              "kind": "box",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "mesh": {
+                        "vertices": [
+                          [
+                            0,
+                            0,
+                            0
+                          ],
+                          [
+                            4,
+                            0,
+                            0
+                          ],
+                          [
+                            0,
+                            3,
+                            0
+                          ]
+                        ],
+                        "triangles": [
+                          [
+                            0,
+                            1,
+                            2
+                          ]
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "V",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                0
+              ],
+              [
+                0,
+                3,
+                0
+              ]
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "F",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Typed mesh faces not observed."
+          }
+        },
+        {
+          "name": "C",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Vertex color not observed."
+          }
+        },
+        {
+          "name": "N",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Typed vector normals not observed."
+          }
+        }
+      ]
+    },
+    {
+      "id": "line-line.crossing",
+      "family": "GH1",
+      "category": "Intersect",
+      "component": "Line | Line",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshopperintersect/lineLine.html",
+        "note": "Two coplanar finite segments cross at (1,1,0). The GH output list is declared, but only pA is mapped to NODES finite intersection point."
+      },
+      "graph": {
+        "target": {
+          "kind": "curve_line_line",
+          "params": {
+            "tolerance": 0.000001
+          },
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "a",
+            "source": {
+              "kind": "circle",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "polyline": [
+                        [
+                          0,
+                          0,
+                          0
+                        ],
+                        [
+                          2,
+                          2,
+                          0
+                        ]
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "port": "b",
+            "source": {
+              "kind": "circle",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    {
+                      "polyline": [
+                        [
+                          0,
+                          2,
+                          0
+                        ],
+                        [
+                          2,
+                          0,
+                          0
+                        ]
+                      ],
+                      "closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "tA",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Parameter not mapped."
+          }
+        },
+        {
+          "name": "tB",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Parameter not mapped."
+          }
+        },
+        {
+          "name": "pA",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              [
+                1,
+                1,
+                0
+              ]
+            ],
+            "abs_tol": 1e-9,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "pB",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Second closest/intersection point not mapped."
+          }
+        }
+      ]
+    },
+    {
+      "id": "move.point",
+      "family": "GH1",
+      "category": "Transform",
+      "component": "Move",
+      "evidence": {
+        "kind": "public_spec",
+        "url": "https://grasshopperdocs.com/components/grasshoppertransform/move.html",
+        "note": "Translate explicit point by vector (4,-2,3), encoded as NODES XYZ controls. Geometry output only; GH transform output unobserved."
+      },
+      "graph": {
+        "target": {
+          "kind": "move",
+          "params": {
+            "x": 4,
+            "y": -2,
+            "z": 3
+          },
+          "baked": null
+        },
+        "inputs": [
+          {
+            "port": "geometry",
+            "source": {
+              "kind": "point",
+              "params": {},
+              "baked": [
+                {
+                  "path": [
+                    0
+                  ],
+                  "items": [
+                    [
+                      1,
+                      2,
+                      3
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "outputs": [
+        {
+          "name": "G",
+          "port": 0,
+          "expected": {
+            "kind": "ordered_items",
+            "items": [
+              [
+                5,
+                0,
+                6
+              ]
+            ],
+            "abs_tol": 0,
+            "rel_tol": 0
+          }
+        },
+        {
+          "name": "X",
+          "port": null,
+          "expected": {
+            "kind": "unobserved",
+            "reason": "Transform matrix output not observed."
+          }
+        }
+      ]
+    },
+    {
+      "id": "custom-preview.color",
+      "family": "GH1",
+      "category": "Display",
+      "component": "Custom Preview",
+      "evidence": {
+        "kind": "pending",
+        "reason": "Needs independent renderer/color/preview observation; a geometric or registry test is not display evidence."
+      },
+      "graph": null,
+      "outputs": []
+    },
+    {
+      "id": "gh2.nurbs-curve",
+      "family": "GH2",
+      "category": "Curve",
+      "component": "NURBS Curve",
+      "evidence": {
+        "kind": "pending",
+        "reason": "GH2 build-specific control-point/weight/knot and actual outputs are not captured; never reuse GH1 results."
+      },
+      "graph": null,
+      "outputs": []
+    }
+  ]
+}

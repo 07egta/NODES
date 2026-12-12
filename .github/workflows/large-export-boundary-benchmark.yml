@@ -1,0 +1,109 @@
+name: Large export boundary benchmark
+
+# Isolated evidence job; no production, shared Check, or auto-merge edits.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'examples/large_export_boundary_benchmark.rs'
+      - '.github/workflows/large-export-boundary-benchmark.yml'
+      - 'docs/development/LARGE_EXPORT_BOUNDARY_BENCHMARK.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: large-export-boundary-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) {
+            throw 'Incorrect benchmark checkout'
+          }
+          "NODES_BENCH_SHA=$actual" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Install Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Restore existing build cache (read only)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-quality-v1-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_TOOLCHAIN }}-release-v1-
+      - name: Build and smoke test
+        shell: pwsh
+        run: |
+          cargo test --locked --example large_export_boundary_benchmark
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke test failed' }
+          cargo build --locked --example large_export_boundary_benchmark
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Run isolated dev-profile measurements
+        shell: pwsh
+        run: |
+          $binary = Join-Path $PWD 'target/debug/examples/large_export_boundary_benchmark'
+          if ($IsWindows) { $binary += '.exe' }
+          $evidence = Join-Path $PWD 'large-export-boundary.jsonl'
+          foreach ($side in @(224, 448)) {
+            foreach ($format in @('stl', 'obj', 'ply')) {
+              foreach ($mode in @('combined', 'split')) {
+                foreach ($repeat in 1..3) {
+                  $line = & $binary $format "$side" $mode
+                  if ($LASTEXITCODE -ne 0) { throw "Export failed: $format $side $mode" }
+                  $row = $line | ConvertFrom-Json
+                  if ($row.sha -ne $env:NODES_BENCH_SHA -or $row.output_bytes -le 0) {
+                    throw 'Invalid benchmark evidence'
+                  }
+                  $row | Add-Member -NotePropertyName repeat -NotePropertyValue $repeat
+                  $row | ConvertTo-Json -Compress | Add-Content -Encoding utf8 $evidence
+                  Write-Output $line
+                }
+              }
+            }
+          }
+          if (@(Get-Content $evidence).Count -ne 36) { throw 'Incomplete benchmark matrix' }
+      - name: Upload SHA-bound measurement rows
+        if: ${{ always() && hashFiles('large-export-boundary.jsonl') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: large-export-boundary-${{ matrix.os }}-${{ github.event.pull_request.head.sha }}
+          path: large-export-boundary.jsonl
+          if-no-files-found: error
+          retention-days: 14
