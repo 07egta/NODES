@@ -71,7 +71,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正弦",
                 category: "数値",
-                description: "双曲線正弦。",
+                description: "双曲線正弦。全実数で定義される奇関数で、単調増加します。周期はありません。",
                 keywords: "sinh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -82,7 +82,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線余弦",
                 category: "数値",
-                description: "双曲線余弦。",
+                description: "双曲線余弦。全実数で定義される偶関数で、x = 0 で最小値 1。周期はありません。",
                 keywords: "cosh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -93,7 +93,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "双曲線正接",
                 category: "数値",
-                description: "双曲線正接。",
+                description: "双曲線正接。全実数で定義され、値域は (-1, 1)。±1 へ漸近します。周期はありません。",
                 keywords: "tanh",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -126,9 +126,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆正弦の主値をラジアンで返します（[-π/2, π/2]）。",
                 keywords: "asin arcsin",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -137,9 +137,9 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆余弦",
                 category: "数値",
-                description: "[-1,1] からラジアンへ。",
+                description: "[-1,1] の逆余弦の主値をラジアンで返します（[0, π]）。",
                 keywords: "acos arccos",
-                inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
+                inputs: &[n("x", "値", 0.0, -1.0, 1.0, 0.01)],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -148,7 +148,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "逆正接",
                 category: "数値",
-                description: "ラジアンで返します。",
+                description: "有限実数の逆正接の主値をラジアンで返します（(-π/2, π/2)）。",
                 keywords: "atan arctan",
                 inputs: &[n("x", "値", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -159,7 +159,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正弦 (rad)",
                 category: "数値",
-                description: "ラジアンの正弦。旧 Sine 波形ノードはそのまま。",
+                description: "ラジアンの正弦。周期は 2π、値域は [-1,1]。旧 Sine 波形ノードはそのまま。",
                 keywords: "sin sine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -170,7 +170,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "余弦 (rad)",
                 category: "数値",
-                description: "ラジアンの余弦。",
+                description: "ラジアンの余弦。周期は 2π、値域は [-1,1]。",
                 keywords: "cos cosine radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -181,7 +181,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "正接 (rad)",
                 category: "数値",
-                description: "ラジアンの正接。極ではエラー。",
+                description: "ラジアンの正接。周期は π。極の近傍では大きな有限値になりえます。",
                 keywords: "tan tangent radians",
                 inputs: &[n("angle", "角度 (rad)", 0.0, -1e12, 1e12, 0.01)],
                 output: DataType::Number,
@@ -192,7 +192,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "二引数逆正接",
                 category: "数値",
-                description: "Y, X から符号付きラジアンを返す。原点では未定義。",
+                description: "Y, X から主値 [-π, π] の符号付きラジアンを返す。原点では未定義。",
                 keywords: "atan2 angle",
                 inputs: &[
                     n("y", "Y", 0.0, -1e12, 1e12, 0.01),
@@ -224,7 +224,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
                 keywords: "log ln logarithm",
                 inputs: &[
                     n("x", "真数", 1.0, -1e12, 1e12, 0.01),
-                    n("base", "底", E, 0.000000001, 1e12, 0.01),
+                    n("base", "底", E, 0.0, 1e12, 0.01),
                 ],
                 output: DataType::Number,
             };
@@ -460,11 +460,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 AND",
                 category: "数値",
-                description: "両方が 1 なら 1。",
-                keywords: "and logic",
+                description: "0 は偽、0 以外の有限数は真。A と B が両方真なら 1。",
+                keywords: "and boolean logic true false nonzero 論理 積",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -474,11 +474,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 OR",
                 category: "数値",
-                description: "一方以上が 1 なら 1。",
-                keywords: "or logic",
+                description: "0 は偽、0 以外の有限数は真。A または B が真なら 1。",
+                keywords: "or boolean logic true false nonzero 論理 和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -488,11 +488,11 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 XOR",
                 category: "数値",
-                description: "片方だけが 1 なら 1。",
-                keywords: "xor logic",
+                description: "0 は偽、0 以外の有限数は真。A と B の真偽が異なる場合に 1。",
+                keywords: "xor boolean logic true false nonzero 論理 排他的論理和",
                 inputs: &[
-                    i("a", "A (0/1)", 0.0, 0.0, 1.0),
-                    i("b", "B (0/1)", 1.0, 0.0, 1.0),
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
                 ],
                 output: DataType::Number,
             };
@@ -502,9 +502,51 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "論理 NOT",
                 category: "数値",
-                description: "0 と 1 を反転。",
-                keywords: "not logic",
-                inputs: &[i("x", "値 (0/1)", 0.0, 0.0, 1.0)],
+                description: "0 は 1、0 以外の有限数は 0 に反転。",
+                keywords: "not boolean logic true false nonzero 論理 否定",
+                inputs: &[n("x", "値 (0/非0)", 0.0, -1e12, 1e12, 1.0)],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNand => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NAND",
+                category: "数値",
+                description: "AND の否定。A と B が両方真のとき 0、それ以外は 1。",
+                keywords: "nand boolean logic not and nonzero 論理 否定積",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolNor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 NOR",
+                category: "数値",
+                description: "OR の否定。A と B が両方偽のとき 1、それ以外は 0。",
+                keywords: "nor boolean logic not or nonzero 論理 否定和",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
+                output: DataType::Number,
+            };
+            Some(&SPEC)
+        }
+        BoolXnor => {
+            static SPEC: NodeSpec = NodeSpec {
+                label: "論理 XNOR",
+                category: "数値",
+                description: "A と B の真偽が同じなら 1、異なるなら 0。",
+                keywords: "xnor equivalence boolean logic nonzero 論理 同値",
+                inputs: &[
+                    n("a", "A (0/非0)", 0.0, -1e12, 1e12, 1.0),
+                    n("b", "B (0/非0)", 1.0, -1e12, 1e12, 1.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -989,14 +1031,15 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
         }
         Lerp => {
             static SPEC: NodeSpec = NodeSpec {
-                label: "線形補間",
+                label: "数値補間",
                 category: "数値",
-                description: "A から B へ t で補間。範囲外は外挿。",
-                keywords: "lerp interpolate",
+                description: "A から B へ補間。方式0は範囲外を外挿する線形補間。方式1〜3はEase In / Out / In-Outでtを0〜1に固定。",
+                keywords: "lerp interpolate easing ease-in ease-out ease-in-out",
                 inputs: &[
                     n("a", "A", 0.0, -1e12, 1e12, 0.01),
                     n("b", "B", 1.0, -1e12, 1e12, 0.01),
                     n("t", "t", 0.0, -1e12, 1e12, 0.01),
+                    i("mode", "方式 (0:線形 1:In 2:Out 3:In-Out)", 0.0, 0.0, 3.0),
                 ],
                 output: DataType::Number,
             };
@@ -1006,9 +1049,16 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "滑らかな補間",
                 category: "数値",
-                description: "0〜1 で 3t² − 2t³。外側は端点に固定。",
-                keywords: "smoothstep ease",
-                inputs: &[n("t", "t", 0.0, -1e12, 1e12, 0.01)],
+                description: "x0〜x1をy0〜y1へ滑らかに補間。次数3/5/7を選択し、範囲外は対応する端点に固定。x0とx1は異なる値が必要。",
+                keywords: "smoothstep smootherstep smootheststep interpolation",
+                inputs: &[
+                    n("t", "入力 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x0", "開始 X", 0.0, -1e12, 1e12, 0.01),
+                    n("x1", "終了 X", 1.0, -1e12, 1e12, 0.01),
+                    n("y0", "開始 Y", 0.0, -1e12, 1e12, 0.01),
+                    n("y1", "終了 Y", 1.0, -1e12, 1e12, 0.01),
+                    i("degree", "次数 (3/5/7)", 3.0, 3.0, 7.0),
+                ],
                 output: DataType::Number,
             };
             Some(&SPEC)
@@ -1017,7 +1067,7 @@ pub fn spec(kind: NodeKind) -> Option<&'static NodeSpec> {
             static SPEC: NodeSpec = NodeSpec {
                 label: "3次ベジェ補間",
                 category: "数値",
-                description: "4つの数値制御点を de Casteljau 法で評価。",
+                description: "4つの数値制御点を de Casteljau 法で評価。tは0〜1に固定し、端点はP0/P3に一致。制御点が単調なら出力も単調。",
                 keywords: "bezier cubic interpolate",
                 inputs: &[
                     n("a", "P0", 0.0, -1e12, 1e12, 0.01),
@@ -1360,6 +1410,18 @@ fn unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     let w = v.map(|x| x / m);
     Ok(w.map(|x| x / norm(w)))
 }
+// Both plane intersection outputs use the same axis and angular rejection.
+// n and m have been scaled by exact powers of two by angle_direction.
+// |n x m| / |n| is the component of m along (axis x unit(n)), so
+// computing it without another nearly cancelling dot preserves shallow angles.
+fn plane_intersection_axis(n: [f64; 3], m: [f64; 3]) -> Result<([f64; 3], f64), String> {
+    let d = compensated_cross(n, m);
+    let transverse = norm(d) / norm(n);
+    if transverse / norm(m) <= 1e-12 {
+        return Err("平面が平行または一致しています。".into());
+    }
+    Ok((unit(d)?, transverse))
+}
 fn rotate(v: [f64; 3], axis: [f64; 3], radians: f64) -> Result<[f64; 3], String> {
     let u = unit(axis)?;
     let (s, c) = radians.sin_cos();
@@ -1407,6 +1469,100 @@ pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
     crate::number_interpolation::lerp(a, b, t)
 }
 
+/// Read an appended optional scalar input while retaining the old node contract.
+fn optional_number(a: &[&Value], index: usize, default: f64) -> Result<f64, String> {
+    match a.get(index) {
+        Some(value) => value.number(),
+        None => Ok(default),
+    }
+}
+
+/// Convert an input in a directed finite interval to [0, 1] without overflowing
+/// when the endpoints have opposite signs near f64::MAX.
+fn normalized_parameter(x: f64, x0: f64, x1: f64) -> Result<f64, String> {
+    if !x.is_finite() || !x0.is_finite() || !x1.is_finite() {
+        return Err("補間の入力と区間端点は有限値にしてください。".into());
+    }
+    if x0 == x1 {
+        return Err("開始 X と終了 X は異なる値にしてください。".into());
+    }
+    if x0 < x1 {
+        if x <= x0 {
+            return Ok(0.0);
+        }
+        if x >= x1 {
+            return Ok(1.0);
+        }
+    } else {
+        if x >= x0 {
+            return Ok(0.0);
+        }
+        if x <= x1 {
+            return Ok(1.0);
+        }
+    }
+
+    let scale = x0.abs().max(x1.abs());
+    let start = x0 / scale;
+    let end = x1 / scale;
+    let value = x / scale;
+    let t = (value - start) / (end - start);
+    if t.is_finite() {
+        Ok(t.clamp(0.0, 1.0))
+    } else {
+        Err("補間パラメータを有限値で表現できません。".into())
+    }
+}
+
+/// S3, S5 and S7 smoothstep polynomials. Mirroring the upper half avoids
+/// cancellation near one and makes both endpoints exact.
+fn smoothstep_unit(t: f64, degree: u32) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 {
+        return 0.0;
+    }
+    if t == 1.0 {
+        return 1.0;
+    }
+    let mirrored = t > 0.5;
+    let u = if mirrored { 1.0 - t } else { t };
+    let value = match degree {
+        3 => u * u * (3.0 - 2.0 * u),
+        5 => u * u * u * (u * (6.0 * u - 15.0) + 10.0),
+        7 => {
+            let u2 = u * u;
+            u2 * u2 * (35.0 + u * (-84.0 + u * (70.0 - 20.0 * u)))
+        }
+        _ => unreachable!("smoothstep degree is validated by the node"),
+    };
+    if mirrored { 1.0 - value } else { value }
+}
+
+/// Animation-style scalar progression. Linear mode deliberately keeps its
+/// unbounded parameter; easing modes are normalized and clamped.
+fn easing_parameter(t: f64, mode: f64) -> Result<f64, String> {
+    if !t.is_finite() {
+        return Err("補間パラメータは有限値にしてください。".into());
+    }
+    if !mode.is_finite() || mode.fract() != 0.0 {
+        return Err("補間方式は整数の0〜3を指定してください。".into());
+    }
+    match mode as i32 {
+        0 => Ok(t),
+        1 => {
+            let t = t.clamp(0.0, 1.0);
+            Ok(t * t)
+        }
+        2 => {
+            let t = t.clamp(0.0, 1.0);
+            let u = 1.0 - t;
+            Ok(1.0 - u * u)
+        }
+        3 => Ok(smoothstep_unit(t, 3)),
+        _ => Err("補間方式は0:線形、1:Ease In、2:Ease Out、3:Ease In-Outです。".into()),
+    }
+}
+
 fn cubic(t: f64, a: f64, b: f64) -> f64 {
     let s = 1.0 - t;
     3.0 * s * s * t * a + 3.0 * s * t * t * b + t * t * t
@@ -1447,6 +1603,7 @@ pub fn mapper(x: f64, mode: usize, controls: [f64; 4]) -> Result<f64, String> {
 fn flag(x: bool) -> f64 {
     if x { 1.0 } else { 0.0 }
 }
+/// Strict boolean setting: only 0 and 1 are accepted.
 fn bool_value(x: f64) -> Result<bool, String> {
     if x == 0.0 {
         Ok(false)
@@ -1455,6 +1612,12 @@ fn bool_value(x: f64) -> Result<bool, String> {
     } else {
         Err("論理値は 0 または 1 です。".into())
     }
+}
+
+/// Match ParamBoolean: zero (including negative zero) is false; every finite
+/// nonzero number is true. The numeric accessor rejects NaN and infinities.
+fn logical_value(x: f64) -> bool {
+    x != 0.0
 }
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 enum Key {
@@ -2022,13 +2185,10 @@ pub fn run_item(
         Radians => x()?.to_radians(),
         SinRadians => x()?.sin(),
         CosRadians => x()?.cos(),
-        TanRadians => {
-            let t = x()?;
-            if t.cos().abs() <= 4.0 * f64::EPSILON {
-                return Err("正接の極では未定義です。".into());
-            }
-            t.tan()
-        }
+        // Keep the platform tangent result for every finite input. In binary64,
+        // a rounded approximation to an irrational pole (for example PI / 2)
+        // is still a finite input and can have a large, finite tangent.
+        TanRadians => x()?.tan(),
         Asin => x()?.asin(),
         Acos => x()?.acos(),
         Atan => x()?.atan(),
@@ -2099,10 +2259,13 @@ pub fn run_item(
             y()? as usize,
             [num(a, 2)?, num(a, 3)?, num(a, 4)?, num(a, 5)?],
         )?,
-        BoolAnd => flag(bool_value(x()?)? & bool_value(y()?)?),
-        BoolOr => flag(bool_value(x()?)? | bool_value(y()?)?),
-        BoolXor => flag(bool_value(x()?)? ^ bool_value(y()?)?),
-        BoolNot => flag(!bool_value(x()?)?),
+        BoolAnd => flag(logical_value(x()?) & logical_value(y()?)),
+        BoolOr => flag(logical_value(x()?) | logical_value(y()?)),
+        BoolXor => flag(logical_value(x()?) ^ logical_value(y()?)),
+        BoolNot => flag(!logical_value(x()?)),
+        BoolNand => flag(!(logical_value(x()?) & logical_value(y()?))),
+        BoolNor => flag(!(logical_value(x()?) | logical_value(y()?))),
+        BoolXnor => flag(logical_value(x()?) == logical_value(y()?)),
         Equals => flag(
             key(a.first().copied().ok_or("入力 A なし")?)?
                 == key(a.get(1).copied().ok_or("入力 B なし")?)?,
@@ -2185,13 +2348,36 @@ pub fn run_item(
             }
             return point(scale(unit(v()?)?, amp));
         }
-        Lerp => lerp(x()?, y()?, num(a, 2)?),
+        Lerp => {
+            let mode = optional_number(a, 3, 0.0)?;
+            let t = easing_parameter(num(a, 2)?, mode)?;
+            lerp(x()?, y()?, t)
+        }
         SmoothStep => {
-            let t = x()?.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
+            let input = x()?;
+            let x0 = optional_number(a, 1, 0.0)?;
+            let x1 = optional_number(a, 2, 1.0)?;
+            let y0 = optional_number(a, 3, 0.0)?;
+            let y1 = optional_number(a, 4, 1.0)?;
+            let degree = optional_number(a, 5, 3.0)?;
+            let degree = if degree == 3.0 {
+                3
+            } else if degree == 5.0 {
+                5
+            } else if degree == 7.0 {
+                7
+            } else {
+                return Err("Smoothstepの次数は3、5、7から選んでください。".into());
+            };
+            let t = normalized_parameter(input, x0, x1)?;
+            lerp(y0, y1, smoothstep_unit(t, degree))
         }
         BezierValue => {
-            let t = num(a, 4)?;
+            let raw_t = num(a, 4)?;
+            if !raw_t.is_finite() {
+                return Err("ベジェ補間パラメータは有限値にしてください。".into());
+            }
+            let t = raw_t.clamp(0.0, 1.0);
             let (p, q, r) = (
                 lerp(x()?, y()?, t),
                 lerp(y()?, num(a, 2)?, t),
@@ -2217,24 +2403,21 @@ pub fn run_item(
             }
         }
         PlaneIntersectionDirection => {
-            let d = cross(unit(v()?)?, unit(w()?)?);
-            if norm(d) <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            return point(unit(d)?);
+            let n = angle_direction(v()?)?;
+            let m = angle_direction(w()?)?;
+            let (axis, _) = plane_intersection_axis(n, m)?;
+            return point(axis);
         }
         PlaneIntersectionPoint => {
-            let (p, n, q, m) = (v()?, unit(w()?)?, xyz(a, 2)?, unit(xyz(a, 3)?)?);
-            let d = cross(n, m);
-            let mag = norm(d);
-            if mag <= 1e-12 {
-                return Err("平面が平行または一致しています。".into());
-            }
-            // Solve around p, rather than subtracting the two large global
-            // plane offsets. A shallow crossing magnifies any lost offset.
-            let axis = unit(compensated_cross(n, m))?;
-            let lateral = compensated_cross(axis, n);
-            let distance = compensated_dot(m, sub(q, p)) / compensated_dot(m, lateral);
+            let (p, q) = (v()?, xyz(a, 2)?);
+            let n = angle_direction(w()?)?;
+            let m = angle_direction(xyz(a, 3)?)?;
+            let (axis, transverse) = plane_intersection_axis(n, m)?;
+            // Solve around p instead of subtracting large global plane offsets.
+            // Keep the power-of-two-scaled normal for the signed offset:
+            // independent unitization of the normals can erase shallow angles.
+            let lateral = compensated_cross(axis, unit(n)?);
+            let distance = compensated_dot(m, sub(q, p)) / transverse;
 
             // Keep the origin-nearest representative by removing the
             // component of p along the intersection line.
@@ -2371,7 +2554,10 @@ mod tests {
         assert!(run(Logarithm, &[Value::Number(2.0), Value::Number(1.0)]).is_err());
         assert!(run(Asin, &[Value::Number(2.0)]).is_err());
         assert!(run(Exponential, &[Value::Number(1000.0)]).is_err());
-        assert!(run(TanRadians, &[Value::Number(PI / 2.0)]).is_err());
+        let rounded_pole = run(TanRadians, &[Value::Number(PI / 2.0)]).unwrap()[0]
+            .number()
+            .unwrap();
+        assert!(rounded_pole.is_finite() && rounded_pole.abs() > 1.0e15);
     }
     #[test]
     fn range_includes_both_ends_and_reverses() {

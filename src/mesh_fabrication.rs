@@ -923,7 +923,7 @@ specs! {
     MeshFaces => ("メッシュ面番号","三角形の頂点番号を3個ずつ連続して出力（0始まり、8192数値まで）。","mesh faces indices deconstruct 面",Number,[M]);
     MeshNormals => ("メッシュ面法線","単位面法線をXYZ点として出力（8192面まで）。","mesh face normals 法線",Point,[M]);
     MeshEdges => ("メッシュ辺","インデックスで共有する辺を1本ずつ線分として出力（8192本まで）。","mesh edges topology 辺",Curve,[M]);
-    MeshBoundary => ("メッシュ開境界","1面だけが接続する辺を線分として出力（8192本まで）。","mesh boundary naked edges 開境界",Curve,[M]);
+    MeshBoundary => ("メッシュ裸辺（Naked Edges）","1面だけが接続する辺を線分として出力。線分の向きは接続面の頂点順に従います。非多様体辺そのものは除外しますが、分岐頂点の裸辺は返します。退化面はエラーです（8192本まで）。","mesh naked edges boundary edges open border 開境界 裸辺",Curve,[M]);
     MeshClosest => ("メッシュ最近点","全三角形を走査し、指定点に最も近い表面上の点を返します。","mesh closest point 最近点",Point,[M,g("point","点",DataType::Point)]);
     MeshFlip => ("メッシュ反転","全三角形の頂点順を反転します。","mesh flip normals 反転",Mesh,[M]);
     MeshWeldExact => ("メッシュ同一点結合","完全に同じXYZの頂点だけを結合。面の崩壊はエラー。Booleanではありません。","mesh weld merge exact vertices 溶接",Mesh,[M]);
@@ -945,7 +945,7 @@ specs! {
     MeshOrthogonalUnion => ("直交メッシュ和（Boolean）","2つの閉じた軸平行メッシュの和。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean union 直交 和 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshOrthogonalDifference => ("直交メッシュ差（Boolean）","AからBの内部を取り除きます。軸平行の閉メッシュ限定。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean difference 直交 差 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
     MeshOrthogonalIntersection => ("直交メッシュ積（Boolean）","2つの閉じた軸平行メッシュの重複体積。非多様体・斜面・公差内の座標平面・計算上限はエラー。空の結果は空リスト。","mesh orthogonal boolean intersection 直交 積 ブーリアン",Mesh,[M,g("other","比較メッシュ B",DataType::Mesh)]);
-    MeshBoundaryLoops => ("メッシュ境界ループ","向きのそろった多様体メッシュの開境界を、面の向きに沿った閉じたポリラインとして出力。分岐・退化・重複面はエラー。","mesh boundary loops naked edge ring 境界 輪郭",Curve,[M]);
+    MeshBoundaryLoops => ("メッシュ境界ループ・穴の輪郭","向きのそろった多様体メッシュの全境界を、面の向きに沿った閉じたポリラインとして出力。外周と複数の穴の輪郭を含みます。穴埋めや外周/穴の分類は行いません。分岐、非多様体、面方向不一致、退化・重複面はエラー。","mesh boundary loops hole outlines naked edge ring outer perimeter holes 境界 輪郭 穴",Curve,[M]);
     MeshIslands => ("メッシュ島分離","共有辺でつながる面を独立したメッシュに分けます。頂点だけの接触は別の島。未使用頂点を除き、Booleanや修復は行いません。","mesh islands connected components shells 分離 連結成分",Mesh,[M]);
     MeshTopologyStats => ("メッシュ位相統計","頂点数、辺数、面数、孤立頂点数、辺連結の面成分数、境界辺数、全頂点を含むEuler標数、面だけのEuler標数の順に8数値。自己交差や内外は未検査。","mesh topology Euler characteristic components 位相 統計",Number,[M]);
     MeshConstruct => ("メッシュ構築","各枝の点リストと0始まりの三角形番号列（3個ずつ）を使用。","construct mesh from points indices 構築",Mesh,[g("vertices","頂点リスト",DataType::Point),g("faces","面番号リスト",DataType::Number)]);
@@ -1103,6 +1103,12 @@ pub fn run_item(
             ]))
         }
         MeshEdges | MeshBoundary | MeshNonManifold => {
+            // A naked edge is a valid, non-degenerate face half-edge used once.
+            // Keep this local to extraction; other topology consumers retain their
+            // existing raw-index contract and non-manifold edges remain reportable.
+            if kind == MeshBoundary {
+                validate_mesh(m, stop)?;
+            }
             let es = topology(m, stop)?;
             let select = |uses: &Vec<(usize, bool)>| {
                 kind == MeshEdges
@@ -1115,8 +1121,20 @@ pub fn run_item(
             for (i, (&(a, b), us)) in es.iter().enumerate() {
                 tick(i, stop)?;
                 if select(us) {
+                    // The stored flag records whether the face traverses the
+                    // sorted edge from low to high. Preserve that winding for
+                    // naked edges instead of emitting every segment low-to-high.
+                    let (from, to) = if kind == MeshBoundary
+                        && us.first().is_some_and(|(_, forward)| *forward)
+                    {
+                        (a, b)
+                    } else if kind == MeshBoundary {
+                        (b, a)
+                    } else {
+                        (a, b)
+                    };
                     values.push(Value::Curve(Arc::new(Curve {
-                        points: vec![m.vertices[a as usize], m.vertices[b as usize]],
+                        points: vec![m.vertices[from as usize], m.vertices[to as usize]],
                         closed: false,
                         geometry: None,
                     })));
