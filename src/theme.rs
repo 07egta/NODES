@@ -160,6 +160,18 @@ pub fn muted() -> Color32 {
         _ => pick3(MUTED, c(140, 158, 160), MELT_DIM),
     }
 }
+/// Outer outline used only for the keyboard-focused general egui control.
+/// Keep this distinct from pointer hover and active/pressed widget styling.
+pub fn focus_ring() -> Color32 {
+    match mode() {
+        Mode::Light => c(0, 91, 152),
+        Mode::HighContrast => Color32::WHITE,
+        Mode::Oled => c(116, 220, 255),
+        Mode::Dark => c(143, 226, 255),
+        Mode::Melt => MELT_FOCUS,
+    }
+}
+
 pub fn teal() -> Color32 {
     match mode() {
         Mode::Oled => c(91, 210, 157),
