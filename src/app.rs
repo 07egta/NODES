@@ -1,3 +1,5 @@
+mod node_default_name;
+
 use crate::file_picker::{FilePicker, FileTask, PickerEvent};
 use crate::stl_export_ui::{self, StlExportUi, StlSources, UiRequest};
 use crate::{
@@ -35,6 +37,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod node_name_edit;
 mod release_info;
 
 #[cfg(test)]
@@ -249,31 +252,15 @@ struct PreviewCache {
     items: Arc<Vec<PreviewItem>>,
 }
 
-/// A result may be shown when it belongs to the current revision, or when it is
-/// a newer intermediate snapshot inside the same document. While no result has
-/// been adopted yet, only the snapshot we submitted may pass: that covers the
-/// first `u64::MAX` sentinel without letting a replaced document's result in.
+/// Only the outstanding request for the current graph revision may publish.
+/// An obsolete completion may release its own in-flight slot, but must not
+/// replace the last accepted evaluation or its diagnostics.
 fn adoptable_result(
     current_revision: u64,
-    last_result_revision: u64,
     result_revision: u64,
-    evaluation_present: bool,
     result_was_in_flight: bool,
 ) -> bool {
-    if result_revision > current_revision {
-        return false;
-    }
-    if result_revision == current_revision {
-        return true;
-    }
-    if evaluation_present {
-        result_revision > last_result_revision
-    } else {
-        // The submitted snapshot proves this belongs to the current document,
-        // even when the previous document left a lower result revision behind.
-        result_was_in_flight
-            && (last_result_revision == u64::MAX || result_revision > last_result_revision)
-    }
+    result_was_in_flight && result_revision == current_revision
 }
 
 const COMPUTE_SUBMIT_INTERVAL: Duration = Duration::from_millis(35);
@@ -350,6 +337,7 @@ pub struct NodesApp {
     worker_failed: bool,
     last_submit: Instant,
     file_path: Option<PathBuf>,
+    recent_projects: crate::recent_projects_ui::RecentProjects,
     external_open_failure: Option<cold_open::Failure>,
     file_picker: Option<FilePicker>,
     after_save: Option<PendingAction>,
@@ -363,6 +351,7 @@ pub struct NodesApp {
     show_library: bool,
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
+    sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
@@ -380,6 +369,8 @@ pub struct NodesApp {
     find_ime: bool,
     template_open: bool,
     help_open: bool,
+    /// Offline, self-contained Japanese operation manual.
+    manual_open: bool,
     /// Advanced: G-code (vase mode) from the その他の書き出し menu.
     gcode: GcodeDialog,
     /// The Gコード書き出し node whose file the picker is choosing.
@@ -541,6 +532,10 @@ impl NodesApp {
             worker_failed: false,
             last_submit: Instant::now() - Duration::from_secs(1),
             file_path,
+            recent_projects: crate::recent_projects_ui::RecentProjects::load(
+                &settings,
+                screenshot.is_none(),
+            ),
             external_open_failure,
             file_picker: None,
             after_save: None,
@@ -553,6 +548,7 @@ impl NodesApp {
             show_library: layout.0,
             workspace_mode,
             show_workspace: layout.1,
+            sidebar_widths: Default::default(),
             show_inspector: layout.2,
             focus_mode: false,
             saved_workspace: layout,
@@ -569,6 +565,7 @@ impl NodesApp {
             palette_position: [0., 0.],
             template_open: false,
             help_open: false,
+            manual_open: false,
             gcode: GcodeDialog::default(),
             gcode_node: None,
             cage_edit: Default::default(),
@@ -614,10 +611,21 @@ impl NodesApp {
             .get("wire_focus")
             .and_then(|v| crate::canvas::WireFocus::parse(&v))
             .unwrap_or_default();
+        if let Some(path) = app.file_path.clone() {
+            app.record_recent_project(&path);
+        }
         if let Some(e) = initial_error {
             app.notify(e, true);
         }
         app
+    }
+    fn record_recent_project(&mut self, path: &Path) {
+        if let Err(error) = self.recent_projects.record(path) {
+            self.notify(
+                format!("作品は開きましたが、履歴を更新できません: {error}"),
+                true,
+            );
+        }
     }
     fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.toast = Some((message.into(), error, Instant::now()));
@@ -633,7 +641,7 @@ impl NodesApp {
     fn queue_compute(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         // Edits while an evaluation runs only mark the latest revision pending.
-        // Publishing here would cancel the running snapshot and starve previews.
+        // Publishing here would cancel the running snapshot on every edit.
         // Document replacement clears `in_flight` before calling this, so its
         // first edit still publishes enough to cancel the old document's work.
         if queue_publishes_latest(self.evaluation.is_some(), self.in_flight) {
@@ -652,15 +660,9 @@ impl NodesApp {
                     if result_was_in_flight {
                         self.in_flight = None;
                     }
-                    // Adopt intermediate snapshots monotonically so a drag keeps
-                    // advancing, but never let a slower older result win.
-                    if adoptable_result(
-                        self.revision,
-                        self.result_revision,
-                        result.revision,
-                        self.evaluation.is_some(),
-                        result_was_in_flight,
-                    ) {
+                    // Keep the last accepted preview while edits coalesce, but
+                    // never publish a newly completed obsolete snapshot.
+                    if adoptable_result(self.revision, result.revision, result_was_in_flight) {
                         let primary_busy = ctx.input(|i| {
                             i.pointer.primary_down()
                                 || i.pointer.button_released(egui::PointerButton::Primary)
@@ -848,6 +850,7 @@ impl NodesApp {
     fn save_to(&mut self, path: PathBuf) -> bool {
         match persistence::save_with_backup(&path, &self.project) {
             Ok(()) => {
+                let history_error = self.recent_projects.record(&path).err();
                 self.file_path = Some(path);
                 self.dirty = false;
                 self.last_autosave = Instant::now() - Duration::from_secs(20);
@@ -855,6 +858,11 @@ impl NodesApp {
                     && let Err(error) = slot.clear()
                 {
                     self.notify(format!("作品は保存済みですが、{error}"), true);
+                } else if let Some(error) = history_error {
+                    self.notify(
+                        format!("作品は保存済みですが、履歴を更新できません: {error}"),
+                        true,
+                    );
                 } else {
                     self.notify("作品を保存しました", false);
                 }
@@ -923,6 +931,7 @@ impl NodesApp {
             crate::gcode_ui::script_project_changed(ctx);
             self.replaced_document_this_frame = true;
             self.close_unaccepted_3dm_picker();
+            self.close_unaccepted_import_picker();
             self.project = project;
             self.stl_export.project_changed();
             self.tutorial.project_changed();
@@ -931,6 +940,9 @@ impl NodesApp {
             self.wire_source = None;
             self.palette_open = false;
             self.file_path = path;
+            if let Some(path) = self.file_path.clone() {
+                self.record_recent_project(&path);
+            }
             self.dirty = false;
             // Preserve the previous document's unsaved snapshot, if any. Do
             // not reuse its path for the next document.
@@ -968,6 +980,20 @@ impl NodesApp {
         {
             self.file_picker = None;
         }
+    }
+    /// An import picker belongs to the document that opened it. A different
+    /// project can contain the same node ID, so discard the pending relink
+    /// only after a successful document replacement.
+    fn close_unaccepted_import_picker(&mut self) {
+        if self.file_picker.as_ref().is_some_and(|picker| {
+            matches!(
+                picker.task,
+                FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep
+            )
+        }) {
+            self.file_picker = None;
+        }
+        self.import_target = None;
     }
     fn open_dialog(&mut self, _ctx: &egui::Context) {
         self.file_picker = Some(FilePicker::new(
@@ -1039,13 +1065,16 @@ impl NodesApp {
                         }
                     }
                     FileTask::ImportMesh | FileTask::ImportStep | FileTask::Import3dmBrep => {
-                        let target = self.import_target.take();
+                        let Some(target) = self.import_target.take() else {
+                            self.notify("再指定するノードが見つかりません。", true);
+                            return;
+                        };
                         let kind = match task {
                             FileTask::ImportStep => NodeKind::ExactStepImport,
                             FileTask::Import3dmBrep => NodeKind::Exact3dmImport,
                             _ => NodeKind::ImportMesh,
                         };
-                        self.set_import_file(&path, kind, target, None);
+                        self.set_import_file(&path, kind, Some(target), None);
                     }
                     FileTask::ExportStep => {
                         let result = self
@@ -1198,8 +1227,8 @@ impl NodesApp {
         nodes::nurbs_nodes::write_step(path, node, evaluation)
     }
 
-    /// Points an import node at its file. Without a valid target, a new node is
-    /// added at `at` (or the canvas centre).
+    /// Points an existing import node at its file. A targetless geometry drop
+    /// creates a node; a stale explicit target must not create one.
     fn set_import_file(
         &mut self,
         path: &Path,
@@ -1223,6 +1252,10 @@ impl NodesApp {
         }
         let valid_target =
             target.filter(|id| self.project.graph.node(*id).is_some_and(|n| n.kind == kind));
+        if target.is_some() && valid_target.is_none() {
+            self.notify("再指定するノードが見つかりません。", true);
+            return;
+        }
         let id = match valid_target {
             Some(id) => id,
             None => {
@@ -2152,6 +2185,23 @@ impl NodesApp {
                                 self.open_dialog(ctx);
                                 ui.close();
                             }
+                            ui.menu_button("最近開いた作品", |ui| {
+                                use crate::recent_projects_ui::Action;
+                                if let Some(action) = self.recent_projects.menu(ui) {
+                                    let result = match action {
+                                        Action::Open(path) => {
+                                            self.request(PendingAction::Open(path), ctx);
+                                            Ok(())
+                                        }
+                                        Action::Remove(path) => self.recent_projects.remove(&path),
+                                        Action::Clear => self.recent_projects.clear(),
+                                    };
+                                    if let Err(error) = result {
+                                        self.notify(format!("履歴を更新できません: {error}"), true);
+                                    }
+                                    ui.close();
+                                }
+                            });
                             if ui.button("保存  Ctrl+S").clicked() {
                                 self.save(false);
                                 ui.close();
@@ -2276,16 +2326,17 @@ impl NodesApp {
                                 ui.checkbox(&mut self.show_inspector, "詳細設定");
                             });
                             ui.separator();
-                            ui.menu_button("選択外の線の濃さ", |ui| {
+                            ui.menu_button("選択外の配線表示", |ui| {
                                 for (mode, label) in [
                                     (crate::canvas::WireFocus::Off, "そのまま"),
                                     (crate::canvas::WireFocus::Faint, "うっすら（既定）"),
                                     (crate::canvas::WireFocus::Fainter, "かなり薄く"),
+                                    (crate::canvas::WireFocus::SelectedOnly, "非表示"),
                                 ] {
                                     let response = ui
                                         .selectable_value(&mut self.canvas.wire_focus, mode, label)
                                         .on_hover_text(
-                                            "ノードを選ぶと、そのノードに関係する線だけを目立たせます。計算結果には影響しません",
+                                            "ノードを選ぶと関係する線を目立たせます。選択を解除すると個別の配線表示に戻ります。計算結果には影響しません",
                                         );
                                     if response.changed() {
                                         let line = format!("wire_focus={}", mode.setting());
@@ -2351,6 +2402,10 @@ impl NodesApp {
                             }
                             if ui.button("5ステップで覚える").clicked() {
                                 self.tutorial.start();
+                                ui.close();
+                            }
+                            if ui.button("操作マニュアル（オフライン）").clicked() {
+                                self.manual_open = true;
                                 ui.close();
                             }
                             if ui.button("ノード辞典  F1").clicked() {
@@ -2534,12 +2589,11 @@ impl NodesApp {
             });
     }
     fn library(&mut self, ctx: &egui::Context) {
-        let width = ctx.available_rect().width();
-        let maximum = (width * 0.33).clamp(140., 290.);
+        let bounds = sidebar_width::library(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "library", bounds);
         egui::SidePanel::left("library")
-            .default_width(205_f32.min(maximum))
-            .min_width(140.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(
                 egui::Frame::new()
@@ -2671,10 +2725,11 @@ impl NodesApp {
                                         .frame(false),
                                 )
                                 .on_hover_text(format!(
-                                    "{}\n{}\n{}",
+                                    "{}\n{}\n{}\n{}",
                                     spec.label,
                                     spec.description,
-                                    ui_polish::signature(kind)
+                                    ui_polish::signature(kind),
+                                    node_shelf::palette_metadata::category_hint(kind)
                                 ))
                                 .clicked()
                             {
@@ -2832,20 +2887,32 @@ impl NodesApp {
             ),
         };
         let file = node.script.as_str();
+        let display = import_path_display(file);
         ui.add_space(6.);
         ui.label(RichText::new("ファイル").strong());
-        let shown = if file.is_empty() {
-            "未選択".to_string()
-        } else {
-            Path::new(file)
-                .file_name()
-                .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned())
-        };
-        ui.label(theme::small(shown))
+        ui.add(egui::Label::new(theme::small(&display.name)).truncate())
             .on_hover_text(if file.is_empty() { hint } else { file });
-        if ui.button("ファイルを選ぶ").on_hover_text(hint).clicked() {
+        if display.missing {
+            ui.colored_label(
+                theme::error(),
+                "ファイルが見つかりません。移動・削除された場合は選び直してください。",
+            );
+        }
+        if ui
+            .button(if file.is_empty() {
+                "ファイルを選ぶ"
+            } else {
+                "ファイルを変更"
+            })
+            .on_hover_text(hint)
+            .clicked()
+        {
             self.import_target = Some(node.id);
-            self.file_picker = Some(FilePicker::new(task, self.start_directory(), String::new()));
+            self.file_picker = Some(FilePicker::new(
+                task,
+                import_picker_directory(file, &self.start_directory()),
+                String::new(),
+            ));
         }
     }
 
@@ -2945,6 +3012,7 @@ impl NodesApp {
             return;
         };
         if self.canvas.selected.len() > 1 {
+            crate::cad_multi_properties::show(ui, &self.project.graph, &self.canvas.selected);
             self.multi_selection_tools(ui, node.kind);
             ui.label(theme::small(format!("以下は個別設定（#{id} のみ）")));
         }
@@ -3242,7 +3310,7 @@ impl NodesApp {
             }
         }
         if matches!(node.kind, NodeKind::Expression | NodeKind::ImplicitFormula) {
-            crate::script_ui::expression_editor(ui, &mut self.project.graph, id);
+            crate::script_ui::expression_editor(ui, &mut self.project.graph, id, self.revision);
         }
         if nodes::optimization_nodes::default_expression(node.kind).is_some() {
             ui.label(theme::small(
@@ -3354,10 +3422,11 @@ impl NodesApp {
             .id_salt("node_settings")
             .show(ui, |ui| {
                 if let Some(n) = self.project.graph.node_mut(id) {
-                    inspector_node_name(ui, id, &mut n.name);
+                    node_name_edit::show(ui, id, self.revision, &mut n.name);
                     ui.checkbox(&mut n.preview, "3D に出す（「表示中」モードで表示）");
                     ui.checkbox(&mut n.off, "無効にする（出力なし） · Ctrl+E");
                 }
+                node_default_name::show(ui, &mut self.project.graph, id);
                 ui.horizontal(|ui| {
                     if ui.button("複製").clicked() {
                         self.duplicate_selected();
@@ -3383,12 +3452,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
-        let remaining = ctx.available_rect().width();
-        let maximum = (remaining - 220.).clamp(150., 850.);
+        let bounds = sidebar_width::workspace(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
-            .default_width((remaining * 0.42).clamp(150., maximum))
-            .min_width(150.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(egui::Frame::new().fill(theme::workspace_bg()))
             .show(ctx, |ui| {
@@ -3683,6 +3751,16 @@ impl NodesApp {
                                     .clicked()
                                 {
                                     self.canvas.distribute_selected(&mut self.project, 1);
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.canvas.can_grid_arrange_selection(&self.project),
+                                        egui::Button::new("選択：格子状に配置"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.canvas.grid_arrange_selected(&mut self.project);
                                     ui.close();
                                 }
                                 ui.separator();
@@ -4531,6 +4609,7 @@ impl NodesApp {
                     crate::gcode_ui::script_project_changed(ctx);
                     self.replaced_document_this_frame = true;
                     self.close_unaccepted_3dm_picker();
+                    self.close_unaccepted_import_picker();
                     self.project = recovery;
                     self.file_path = None;
                     self.stl_export.project_changed();
@@ -4618,22 +4697,23 @@ impl NodesApp {
             });
         self.values_open = open;
     }
+    fn write_recovery_snapshot(&mut self) -> Result<(), String> {
+        if self.recovery_slot.is_none() {
+            let legacy_path =
+                recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
+            self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
+        }
+        self.recovery_slot
+            .as_ref()
+            .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
+            .save(&self.project)
+    }
+
     fn save_recovery(&mut self) {
         if !self.dirty || self.last_autosave.elapsed() < RECOVERY_INTERVAL {
             return;
         }
-        let result = (|| {
-            if self.recovery_slot.is_none() {
-                let legacy_path =
-                    recovery_path().ok_or_else(|| "自動保存先が見つかりません。".to_string())?;
-                self.recovery_slot = Some(persistence::RecoverySlot::new(&legacy_path)?);
-            }
-            self.recovery_slot
-                .as_ref()
-                .ok_or_else(|| "自動保存先が見つかりません。".to_string())?
-                .save(&self.project)
-        })();
-        if let Err(error) = result {
+        if let Err(error) = self.write_recovery_snapshot() {
             self.notify(
                 format!("自動保存に失敗しました。手動で保存してください: {error}"),
                 true,
@@ -4643,7 +4723,135 @@ impl NodesApp {
     }
 }
 
+// An unexpected renderer/event-loop exit can bypass a user-approved close.
+// Reuse the existing recovery slot, never the original project file.
+// This is not GPU-loss detection or OpenGL context recreation: it protects
+// committed in-memory edits only when eframe reaches its shutdown callback.
+fn checkpoint_unexpected_exit(
+    dirty: bool,
+    allow_close: bool,
+    screenshot_active: bool,
+    checkpoint: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if dirty && !allow_close && !screenshot_active {
+        checkpoint()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod unexpected_exit_checkpoint_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn injected_checkpoint_failure_is_returned_without_retry() {
+        let calls = Cell::new(0);
+        let result = checkpoint_unexpected_exit(true, false, false, || {
+            calls.set(calls.get() + 1);
+            Err("injected recovery write failure".into())
+        });
+        assert_eq!(result, Err("injected recovery write failure".into()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn clean_approved_and_screenshot_exits_skip_checkpoint() {
+        for (dirty, allow_close, screenshot_active) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let result = checkpoint_unexpected_exit(dirty, allow_close, screenshot_active, || {
+                panic!("unexpected recovery write")
+            });
+            assert!(result.is_ok());
+        }
+    }
+
+    #[test]
+    fn unexpected_exit_without_gl_preserves_latest_edit_and_original_file() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = Scratch(std::env::temp_dir().join(format!(
+            "nodes-unexpected-exit-{}-{nonce}",
+            std::process::id()
+        )));
+        std::fs::create_dir(&root.0).unwrap();
+        let original_path = root.0.join("original.morph");
+        let original = Project::new("Original", Graph::default());
+        persistence::save(&original_path, &original).unwrap();
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let legacy_path = root.0.join("recovery.morph");
+        let slot = persistence::RecoverySlot::new(&legacy_path).unwrap();
+        slot.save(&original).unwrap();
+        let recovery_file = slot.path().to_path_buf();
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        // Suppress normal profile settings writes while constructing the app.
+        let mut app = NodesApp::new(
+            &cc,
+            Some(original_path.clone()),
+            Some(root.0.join("unused.png")),
+        );
+        app.recovery_slot = Some(slot);
+        app.screenshot = None;
+        app.project.graph.add(NodeKind::Add, [90., 120.]).unwrap();
+        app.dirty = true;
+        app.last_autosave = Instant::now();
+        let latest = app.project.clone();
+
+        // The ordinary autosave would skip this edit: the timer is not due.
+        app.save_recovery();
+        assert_eq!(persistence::load(&recovery_file).unwrap(), original);
+        // Inject the shutdown callback with no usable GL context. No driver
+        // reset, OS crash or actual context loss is simulated by this fixture.
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+        assert_eq!(
+            persistence::load(&recovery_file.with_file_name("previous.morph")).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        assert!(app.dirty);
+        assert!(
+            persistence::list_recovery_paths(&legacy_path)
+                .unwrap()
+                .contains(&recovery_file)
+        );
+
+        // An explicit discard/close must not overwrite the last snapshot.
+        app.project.graph.add(NodeKind::Add, [180., 120.]).unwrap();
+        app.allow_close = true;
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(persistence::load(&recovery_file).unwrap(), latest);
+    }
+}
+
 impl eframe::App for NodesApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // No GL calls: the renderer may already be unavailable. Do not wait
+        // for the autosave timer or override an explicit discard/close.
+        if let Err(error) = checkpoint_unexpected_exit(
+            self.dirty,
+            self.allow_close,
+            self.screenshot.is_some(),
+            || self.write_recovery_snapshot(),
+        ) {
+            eprintln!("Emergency recovery snapshot failed: {error}");
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
         self.canvas
@@ -4687,9 +4895,13 @@ impl eframe::App for NodesApp {
         );
         if library {
             self.library(ctx);
+        } else {
+            self.sidebar_widths.hidden("library");
         }
         if workspace {
             self.right_panel(ctx);
+        } else {
+            self.sidebar_widths.hidden("workspace");
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -4741,6 +4953,7 @@ impl eframe::App for NodesApp {
         self.gcode_dialog(ctx);
         self.stl_export_dialog(ctx);
         self.help_dialog(ctx);
+        crate::operation_manual::show(ctx, &mut self.manual_open);
         if let Some(kind) = self.help_window.show(ctx) {
             self.add_node(kind, None);
         }
@@ -5293,6 +5506,174 @@ impl EditTracker {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct ImportPathDisplay {
+    name: String,
+    missing: bool,
+}
+
+fn import_path_display(file: &str) -> ImportPathDisplay {
+    if file.is_empty() {
+        return ImportPathDisplay {
+            name: "未選択".into(),
+            missing: false,
+        };
+    }
+    let path = Path::new(file);
+    ImportPathDisplay {
+        name: path.file_name().map_or_else(
+            || file.to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+        // Only report missing files, not permissions or other metadata errors.
+        missing: matches!(path.try_exists(), Ok(false)),
+    }
+}
+
+fn import_picker_directory(file: &str, fallback: &Path) -> PathBuf {
+    // Reopening a selected node should start beside that file. Never mutate
+    // the persisted script on a cancelled picker, and never guess permissions.
+    let path = Path::new(file);
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback.to_path_buf())
+}
+
+#[cfg(test)]
+mod import_path_ui_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nodes-import-path-{name}-{}-{nonce}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("fixture directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn japanese_spaces_and_existing_file_reopen_in_its_parent() {
+        let dir = Fixture::new("unicode");
+        let folder = dir.0.join("CAD 作品");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("試作品 01.stl");
+        std::fs::write(&path, b"solid demo\nendsolid demo\n").unwrap();
+        let file = path.to_str().unwrap();
+        assert_eq!(
+            import_path_display(file),
+            ImportPathDisplay {
+                name: "試作品 01.stl".into(),
+                missing: false,
+            }
+        );
+        assert_eq!(import_picker_directory(file, &dir.0), folder);
+    }
+
+    #[test]
+    fn missing_file_warns_and_missing_parent_uses_fallback() {
+        let dir = Fixture::new("missing");
+        let missing = dir.0.join("見つからない 01.step");
+        let text = missing.to_str().unwrap();
+        assert_eq!(import_path_display(text).name, "見つからない 01.step");
+        assert!(import_path_display(text).missing);
+        assert_eq!(import_picker_directory(text, &dir.0), dir.0);
+
+        let gone = dir.0.join("not-present").join("shape.3dm");
+        assert_eq!(
+            import_picker_directory(gone.to_str().unwrap(), &dir.0),
+            dir.0
+        );
+        assert_eq!(
+            import_path_display(""),
+            ImportPathDisplay {
+                name: "未選択".into(),
+                missing: false,
+            }
+        );
+    }
+
+    #[test]
+    fn existing_windows_text_and_space_are_not_normalized() {
+        let path = r"C:\CAD Projects\日本語 モデル.step";
+        let display = import_path_display(path);
+        #[cfg(windows)]
+        assert_eq!(display.name, "日本語 モデル.step");
+        #[cfg(not(windows))]
+        assert_eq!(display.name, path);
+        // The file path is not parsed as a shell command, resolved, or edited.
+        assert!(path.contains(' '));
+        assert!(path.contains('\\'));
+    }
+
+    #[test]
+    fn picker_cancel_keeps_existing_import_node_unchanged() {
+        let dir = Fixture::new("cancel");
+        let old = dir.0.join("以前のファイル.stl");
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::ImportMesh, [0.0, 0.0]).unwrap();
+        graph.node_mut(id).unwrap().script = old.to_str().unwrap().into();
+        let before = graph.clone();
+        let mut picker = FilePicker::new(FileTask::ImportMesh, dir.0.clone(), String::new());
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>, picker: &mut FilePicker| {
+            let mut answer = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| answer = picker.show(ctx),
+            );
+            answer
+        };
+        let _ = frame(vec![], &mut picker);
+        let _ = frame(vec![], &mut picker);
+        let _ = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut picker,
+        );
+        let result = frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut picker,
+        );
+        assert!(matches!(result, Some(PickerEvent::Cancelled)));
+        assert_eq!(graph, before);
+        assert_eq!(graph.node(id).unwrap().script, old.to_str().unwrap());
+    }
+}
+
 fn document_changed(a: &Project, b: &Project) -> bool {
     !persistence::same_history_document(a, b)
 }
@@ -5328,9 +5709,15 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
                 && x.baked == y.baked
         })
 }
+mod sidebar_width;
+
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
+
+#[cfg(test)]
+#[path = "node_duplicate_command_tests.rs"]
+mod node_duplicate_command_tests;
 
 // Leave Shift+Tab and other modified Tab events to the normal focus/input route.
 fn plain_palette_tab_pressed(ctx: &egui::Context) -> bool {
@@ -5738,6 +6125,181 @@ mod export_3dm_project_drop_tests {
         assert!((hi - lo - 80.).abs() < 1e-9);
         app.finish_pending_3dm_export();
         assert_ne!(std::fs::read(target).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
+mod import_relink_target_tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!("nodes-relink-{}-{stamp}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture(root: &Path, ctx: &egui::Context) -> (NodesApp, NodeId) {
+        let mut graph = Graph::default();
+        let id = graph.add(NodeKind::ImportMesh, [12., 34.]).unwrap();
+        graph.node_mut(id).unwrap().script = "失われた素材/旧.obj".into();
+        let current = root.join("元作品.morph");
+        persistence::save(&current, &Project::new("Original", graph)).unwrap();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current), Some(root.join("unused.png")));
+        app.recovery.clear();
+        (app, id)
+    }
+
+    fn picker_frame(app: &mut NodesApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 720.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.file_dialog(ctx),
+        );
+    }
+
+    fn key(key: egui::Key, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn relative_japanese_picker_input_updates_only_the_original_node() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let relative = Path::new("新しい素材").join("交換 01.obj");
+        let replacement = scratch.0.join(&relative);
+        std::fs::create_dir_all(replacement.parent().unwrap()).unwrap();
+        std::fs::write(&replacement, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let mut expected = app.project.graph.clone();
+        expected.node_mut(id).unwrap().script = replacement.to_str().unwrap().into();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            relative.to_str().unwrap().into(),
+        ));
+
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, true)]);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert!(app.dirty);
+        assert_eq!(app.project.graph, expected);
+        let script = &expected.node(id).unwrap().script;
+        let mesh = nodes::import::read_file(script, &|| false).unwrap();
+        assert_eq!(mesh.triangles.len(), 1);
+
+        let saved = scratch.0.join("再指定.morph");
+        persistence::save(&saved, &app.project).unwrap();
+        assert_eq!(persistence::load(&saved).unwrap().graph, expected);
+    }
+
+    #[test]
+    fn actual_cancel_leaves_document_and_reference_unchanged() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let before = app.project.graph.clone();
+        let before_dirty = app.dirty;
+        let before_file = app.file_path.clone();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            "交換.obj".into(),
+        ));
+        picker_frame(&mut app, &ctx, vec![]);
+        picker_frame(&mut app, &ctx, vec![]);
+        // A nonexistent replacement must not consume the target or edit the graph.
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, true)]);
+        assert!(app.file_picker.is_some());
+        assert_eq!(app.import_target, Some(id));
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Enter, false)]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, false)]);
+        picker_frame(&mut app, &ctx, vec![key(egui::Key::Escape, true)]);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        assert_eq!(app.file_path, before_file);
+    }
+
+    #[test]
+    fn successful_document_replacement_discards_picker_but_failed_open_does_not() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let mut other_graph = app.project.graph.clone();
+        other_graph.node_mut(id).unwrap().script = "別作品の素材.obj".into();
+        let other = scratch.0.join("別作品.morph");
+        persistence::save(&other, &Project::new("Other", other_graph.clone())).unwrap();
+        let before = app.project.graph.clone();
+        app.import_target = Some(id);
+        app.file_picker = Some(FilePicker::new(
+            FileTask::ImportMesh,
+            scratch.0.clone(),
+            String::new(),
+        ));
+        let missing = scratch.0.join("存在しない.morph");
+        app.perform(PendingAction::Open(missing), &ctx);
+        assert!(app.file_picker.is_some());
+        assert_eq!(app.import_target, Some(id));
+        assert_eq!(app.project.graph, before);
+
+        app.perform(PendingAction::Open(other.clone()), &ctx);
+        assert!(app.file_picker.is_none());
+        assert!(app.import_target.is_none());
+        assert_eq!(app.file_path.as_ref(), Some(&other));
+        assert_eq!(app.project.graph, other_graph);
+        assert!(!app.dirty);
+    }
+
+    #[test]
+    fn stale_explicit_target_does_not_create_or_modify_a_node() {
+        let scratch = Scratch::new();
+        let ctx = egui::Context::default();
+        let (mut app, id) = fixture(&scratch.0, &ctx);
+        let replacement = scratch.0.join("replacement.step");
+        let before = app.project.graph.clone();
+        let before_dirty = app.dirty;
+        app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
+        assert_eq!(app.project.graph, before);
+        assert_eq!(app.dirty, before_dirty);
+        app.project.graph = Graph::default();
+        app.set_import_file(&replacement, NodeKind::ExactStepImport, Some(id), None);
+        assert!(app.project.graph.nodes.is_empty());
+        assert_eq!(app.dirty, before_dirty);
     }
 }
 
@@ -6446,16 +7008,13 @@ mod save_shortcut_ui_tests {
 }
 
 fn recovery_path() -> Option<PathBuf> {
-    if cfg!(target_os = "windows") {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|p| PathBuf::from(p).join("NODES").join("recovery.morph"))
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
-            .map(|p| p.join("morphlet/recovery.morph"))
-    }
+    // Use exactly the same profile resolution as preferences and startup logs.
+    ui_polish::settings_path().map(|path| path.with_file_name("recovery.morph"))
 }
+
+#[cfg(all(test, target_os = "windows"))]
+#[path = "../tests/windows_standard_user_runtime/fixture.rs"]
+mod windows_standard_user_runtime;
 /// A Number's own value row inherits the agreed numeric contract of its
 /// downstream inputs. Every other row keeps its declared metadata.
 fn inspector_numeric_spec(graph: &Graph, node: &Node, input: &InputSpec) -> Option<InputSpec> {
@@ -6631,12 +7190,52 @@ fn parse_parameter_number(text: &str) -> Option<f64> {
     nodes::parameters::parse_numeric_input(text, nodes::parameters::Unit::Scalar).ok()
 }
 
+// The track has its own interaction grid, not a constraint on stored values.
+// Anchor the interior ticks at zero, independent of the convenience range.
+// Preserve both exact endpoints (even when an endpoint is off the grid).
+fn track_pointer_value(edited: f64, spec: &InputSpec, (low, high): (f64, f64)) -> f64 {
+    if !edited.is_finite() {
+        return edited;
+    }
+    if edited <= low || edited >= high || !spec.step.is_finite() || spec.step <= 0. {
+        return edited.clamp(low, high);
+    }
+    let ticks = (edited / spec.step).round();
+    // Common decimal steps (0.1, 0.01, 0.5, ...) are reciprocals of
+    // integers. Division avoids exposing multiplication noise in the
+    // adjacent full-precision number field, e.g. 3 * 0.1.
+    let reciprocal = spec.step.recip();
+    let snapped = if reciprocal.is_finite() && reciprocal.fract() == 0. {
+        ticks / reciprocal
+    } else {
+        ticks * spec.step
+    };
+    if snapped.is_finite() {
+        snapped.clamp(low, high)
+    } else {
+        edited
+    }
+}
+
 fn parameter_slider<'a>(
     value: &'a mut f64,
     spec: &InputSpec,
     (low, high): (f64, f64),
+    pointer_edit: bool,
 ) -> egui::Slider<'a> {
-    egui::Slider::from_get_set(low..=high, parameter_binding(value, *spec))
+    let spec = *spec;
+    let mut binding = parameter_binding(value, spec);
+    let get_set = move |edited: Option<f64>| {
+        binding(if pointer_edit {
+            edited.map(|number| track_pointer_value(number, &spec, (low, high)))
+        } else {
+            edited
+        })
+    };
+    egui::Slider::from_get_set(low..=high, get_set)
+        // Pointer movement maps linearly to the track, rather than egui's
+        // heuristic choice of a nearby "nice" number. Keep keyboard behavior.
+        .smart_aim(!pointer_edit)
         // The track uses a convenient range. Text entry uses the full metadata
         // range enforced by the setter, including values beyond the track ends.
         .clamping(egui::SliderClamping::Never)
@@ -6670,11 +7269,15 @@ pub(crate) fn parameter_track<'a>(
             .flatten();
         let range =
             previous.unwrap_or_else(|| friendly_range(spec.key, spec.min, spec.max, *value));
-        let response = ui.add(
-            parameter_slider(value, &spec, range)
+        let before = value.to_bits();
+        let mut response = ui.add(
+            parameter_slider(value, &spec, range, pressed || down || released)
                 .show_value(false)
                 .trailing_fill(trailing_fill),
         );
+        if value.to_bits() != before {
+            response.mark_changed();
+        }
         ui.data_mut(|data| {
             if down && response.is_pointer_button_down_on() {
                 data.insert_temp(id, range);
@@ -6682,9 +7285,23 @@ pub(crate) fn parameter_track<'a>(
                 data.remove::<(f64, f64)>(id);
             }
         });
-        response
+        response.on_hover_ui(|ui| {
+            ui.label(format!("スライダー範囲: {} ～ {}", range.0, range.1));
+            ui.label(format!("刻み: {}", spec.step));
+            ui.label(if spec.integer {
+                "整数モード"
+            } else {
+                "小数モード"
+            });
+            ui.label(format!("入力の上下限: {} ～ {}", spec.min, spec.max));
+            ui.label("表示範囲外の値は数値欄から直接入力できます。");
+        })
     }
 }
+
+#[cfg(test)]
+#[path = "slider_track_tests.rs"]
+mod slider_track_tests;
 
 pub(crate) fn parameter_drag_value<'a>(
     value: &'a mut f64,
@@ -6736,7 +7353,11 @@ pub(crate) fn friendly_range(key: &str, min: f64, max: f64, value: f64) -> (f64,
         "segments" => (min, 128.),
         _ => (min, max),
     };
-    (lo.min(value).max(min), hi.max(value).min(max))
+    let low = lo.min(value).clamp(min, max);
+    let high = hi.max(value).clamp(min, max);
+    // A Number may inherit a narrow downstream contract while retaining a
+    // previously loaded out-of-range value. Its track must remain usable.
+    if low < high { (low, high) } else { (min, max) }
 }
 
 #[cfg(test)]
@@ -6975,6 +7596,10 @@ mod inspector_name_tests {
 }
 
 #[cfg(test)]
+#[path = "graph_find_tests.rs"]
+mod graph_find_tests;
+
+#[cfg(test)]
 #[path = "live_preview_tests.rs"]
 mod live_preview_tests;
 
@@ -6995,8 +7620,119 @@ mod recovery_lifecycle_tests;
 mod viewport_cache_tests;
 
 #[cfg(test)]
+#[path = "app_first_launch_tests.rs"]
+mod first_launch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // The supervisor assigns this fresh test process to a Windows Job Object
+    // before opening the gate. Never run this pressure probe in the normal suite.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "requires scripts/windows_process_memory_fixture.py"]
+    fn constrained_process_preserves_edited_project() {
+        use std::fs;
+        use std::time::{Duration, Instant};
+
+        let gate = PathBuf::from(
+            std::env::var_os("NODES_MEMORY_FIXTURE_GATE").expect("use the Job Object supervisor"),
+        );
+        let started = Instant::now();
+        while !gate.is_file() {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "no Job Object gate"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let root = gate.parent().unwrap();
+        let mut reservation = Vec::<u8>::new();
+        assert!(
+            reservation.try_reserve_exact(768 * 1024 * 1024).is_err(),
+            "allocation above the 512 MiB process commit limit unexpectedly succeeded"
+        );
+        println!("MEMORY_FIXTURE allocation_refused");
+        // Hold a modest committed buffer for both real application boundary calls.
+        let ballast = vec![0x5a_u8; 64 * 1024 * 1024];
+        assert_eq!(std::hint::black_box(&ballast)[0], 0x5a);
+
+        let current = root.join("current.morph");
+        let oversized_project = root.join("oversized.morph");
+        let oversized_mesh = root.join("oversized.obj");
+        let small_mesh = root.join("small.obj");
+        let edited = root.join("edited.morph");
+        fs::File::create(&oversized_project)
+            .unwrap()
+            .set_len(persistence::MAX_PROJECT_BYTES as u64 + 1)
+            .unwrap();
+        fs::File::create(&oversized_mesh)
+            .unwrap()
+            .set_len(nodes::import::MAX_IMPORT_BYTES + 1)
+            .unwrap();
+        fs::write(&small_mesh, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+
+        let mut graph = Graph::default();
+        let number = graph.add(NodeKind::Number, [0., 0.]).unwrap();
+        let mesh = graph.add(NodeKind::ImportMesh, [200., 0.]).unwrap();
+        persistence::save(&current, &Project::new("Memory fixture", graph)).unwrap();
+        let saved_bytes = fs::read(&current).unwrap();
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(&cc, Some(current.clone()), Some(root.join("unused.png")));
+        app.project
+            .graph
+            .node_mut(number)
+            .unwrap()
+            .params
+            .insert("value".into(), 42.);
+        app.project.graph.node_mut(mesh).unwrap().script =
+            oversized_mesh.to_str().unwrap().to_owned();
+        app.dirty = true;
+        app.canvas.select_only(mesh);
+        app.queue_compute();
+        let before = app.project.clone();
+        let revision = app.revision;
+        let selected = app.canvas.selected.clone();
+
+        // Call the existing post-confirmation open boundary directly: the new
+        // document must not replace the edited one unless loading succeeded.
+        app.perform(PendingAction::Open(oversized_project), &ctx);
+        assert_eq!(app.project, before);
+        assert_eq!(app.revision, revision);
+        assert_eq!(app.canvas.selected, selected);
+        assert_eq!(app.file_path.as_ref(), Some(&current));
+        assert!(app.dirty);
+        let (message, is_error, _) = app.toast.as_ref().unwrap();
+        assert!(*is_error);
+        assert!(message.contains("上限は 8 MB"), "{message}");
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        println!("MEMORY_FIXTURE oversized_project_rejected");
+
+        let mut evaluator = nodes::engine::Evaluator::default();
+        let result = evaluator.evaluate(&app.project.graph, &|| false);
+        let error = result.outputs[&mesh].as_ref().unwrap_err();
+        assert!(error.contains("上限 64 MiB"), "{error}");
+        assert!(app.error_line(&result).unwrap().contains("上限 64 MiB"));
+        let number_before = result.outputs[&number].as_ref().unwrap().clone();
+        assert_eq!(app.project, before);
+        assert!(app.dirty);
+        println!("MEMORY_FIXTURE oversized_mesh_rejected");
+
+        app.project.graph.node_mut(mesh).unwrap().script = small_mesh.to_str().unwrap().to_owned();
+        let result = evaluator.evaluate(&app.project.graph, &|| false);
+        assert!(result.outputs[&mesh].is_ok(), "{:?}", result.outputs[&mesh]);
+        assert_eq!(result.outputs[&number].as_ref().unwrap(), &number_before);
+        assert_eq!(app.project.graph.node(number).unwrap().params["value"], 42.);
+        assert!(app.dirty);
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        assert!(app.save_to(edited.clone()));
+        assert_eq!(persistence::load(&edited).unwrap(), app.project);
+        assert_eq!(fs::read(&current).unwrap(), saved_bytes);
+        assert_eq!(std::hint::black_box(&ballast)[0], 0x5a);
+        println!("MEMORY_FIXTURE retry_and_save_preserved");
+    }
 
     #[test]
     fn focus_and_small_displays_do_not_overwrite_workspace_choices() {

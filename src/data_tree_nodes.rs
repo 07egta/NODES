@@ -198,8 +198,8 @@ node!(
 node!(
     SUM,
     "合計",
-    "各枝の数値を足し合わせます。",
-    "mass addition sum 合計",
+    "各枝に総和を1個返します。空枝は0。GrasshopperのResult (R) に相当し、途中経過は「累積和」を使用します。",
+    "mass addition result sum total 合計 総和",
     &[NUMBERS],
     DataType::Number
 );

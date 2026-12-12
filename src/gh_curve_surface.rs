@@ -631,6 +631,25 @@ fn dense_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
     check_path(path)
 }
 
+/// The point intersection node must not simplify a nonzero polyline edge:
+/// even an edge shorter than the sampling cleanup distance may cross the plane.
+/// Keep the legacy near-zero whole-path rejection and smooth-curve sampling.
+fn curve_plane_path(c: &Curve, stop: &dyn Fn() -> bool) -> R<Vec<P>> {
+    if c.geometry
+        .as_ref()
+        .is_some_and(|gm| !gm.as_nurbs().is_some_and(|nb| nb.degree() == 1))
+    {
+        return dense_path(c, stop);
+    }
+    let mut path = open_path(c)?;
+    path.dedup();
+    let path = check_path(path)?;
+    if !path[1..].iter().any(|p| dist(path[0], *p) > 1e-9) {
+        return Err("曲線の長さがほぼ 0 です。".into());
+    }
+    Ok(path)
+}
+
 fn check_path(path: Vec<P>) -> R<Vec<P>> {
     if path.len() < 2 {
         return Err("曲線の長さがほぼ 0 です。".into());
@@ -967,6 +986,22 @@ fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     out
 }
 
+/// Reconstruct an already classified crossing from the nearer endpoint.
+/// Avoid subtracting a parameter rounded to one, and keep the normal
+/// coordinate exactly on the input plane. This does not classify contacts.
+fn curve_plane_crossing_point(a: P, b: P, axis: usize, position: f64) -> P {
+    let da = (a[axis] - position).abs();
+    let db = (b[axis] - position).abs();
+    let span = da + db;
+    let mut p = if da <= db {
+        lerp(a, b, da / span)
+    } else {
+        lerp(b, a, db / span)
+    };
+    p[axis] = position;
+    p
+}
+
 /// Discrete contacts along a sampled path. Crossing a segment interior or visiting
 /// an on-plane vertex are distinct cases; the latter must not depend on which
 /// half-space the neighboring segments occupy.
@@ -995,10 +1030,7 @@ fn plane_contact_points(path: &[P], closed: bool, axis: usize, position: f64) ->
             && ((p[axis] < position && q[axis] > position)
                 || (p[axis] > position && q[axis] < position))
         {
-            let t = (position - p[axis]) / (q[axis] - p[axis]);
-            let mut hit = lerp(p, q, t.clamp(0., 1.));
-            hit[axis] = position;
-            out.push(hit);
+            out.push(curve_plane_crossing_point(p, q, axis, position));
         }
     }
     out
@@ -1777,7 +1809,7 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
         K::CurvePlaneIntersect => {
             let axis = axis_of(a, 1)?;
             let c = curve_at(a, 0)?;
-            let path = dense_path(c, stop)?;
+            let path = curve_plane_path(c, stop)?;
             plane_contact_points(&path, c.closed, axis, num(a, 2)?)
                 .into_iter()
                 .map(point_value)
