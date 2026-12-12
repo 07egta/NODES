@@ -284,7 +284,7 @@ fn coplanar_faces_with_opposite_orientation_have_positive_area_weights() {
         Vec3::ZERO,
         &[
             (&[[0., 0.], [20., 0.], [20., 10.], [0., 10.]], Vec3::Z),
-            (&[[20., 0.], [30., 0.], [30., 10.], [20., 10.]], -Vec3::Z),
+            (&[[20., 0.], [20., 10.], [30., 10.], [30., 0.]], -Vec3::Z),
         ],
     );
     let centroid = body.certified_planar_area_centroid(&go).unwrap();
