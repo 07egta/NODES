@@ -1,9 +1,11 @@
 name: NODES PR auto-merge
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, converted_to_draft, edited, closed]
+  # pull_request_target は 2026-12-02 から公開リポジトリで既定でブロックされ、
+  # このワークフローは PR のイベントごとに startup_failure になっていた
+  # （https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2）。
+  # キューは PR のコードを使わず API の情報だけで判断するので、PR のイベントは
+  # Check の完了（workflow_run）で受け取る。Check は ready_for_review でも走る。
   workflow_run:
     workflows: [Check, Auto-merge candidate validation]
     types: [completed]
