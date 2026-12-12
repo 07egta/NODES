@@ -719,9 +719,7 @@ mod tests {
         let invocation =
             Invocation::from_named_text(&format!("Move; source={first}; delta=1,0,0")).unwrap();
         let mut runner = CommandRunner::default();
-        assert!(
-            start_named(&mut runner, &invocation, &graph, 1, Some(second), [0.; 2]).is_err()
-        );
+        assert!(start_named(&mut runner, &invocation, &graph, 1, Some(second), [0.; 2]).is_err());
         assert!(runner.kind().is_none());
         assert!(start_named(&mut runner, &invocation, &graph, 1, Some(first), [0.; 2]).is_ok());
         assert!(runner.next_step().is_none());
