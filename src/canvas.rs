@@ -18,10 +18,13 @@ const ROW: f32 = 28.0;
 /// Size of a reroute dot, which is drawn small instead of as a full card.
 const DOT_W: f32 = 34.0;
 const DOT_H: f32 = 26.0;
-/// Snap grid in world units (matches the dot grid drawn at zoom 1).
+/// Snap grid in world units (the display lattice may show a coarser subset).
 pub const GRID: f32 = 24.0;
 /// How many numeric inputs of a card are drawn as sliders.
 const CARD_SLIDERS: usize = 3;
+
+#[path = "canvas_grid.rs"]
+mod background_grid;
 
 const EXTRACT_POINT_COORDINATES: &str = "X・Y・Z 座標を取り出す";
 const POINT_COORDINATE_NAMES: [&str; 3] = ["X 座標", "Y 座標", "Z 座標"];
@@ -1187,19 +1190,8 @@ impl GraphCanvas {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0, theme::canvas_bg());
         let zoom = p.zoom;
-        let spacing = GRID * zoom;
-        if !self.hide_grid && spacing >= 8. {
-            let sx = rect.left() + p.pan[0].rem_euclid(spacing);
-            let sy = rect.top() + p.pan[1].rem_euclid(spacing);
-            let mut x = sx;
-            while x < rect.right() {
-                let mut y = sy;
-                while y < rect.bottom() {
-                    painter.circle_filled(egui::pos2(x, y), 0.8, theme::grid_dot());
-                    y += spacing;
-                }
-                x += spacing;
-            }
+        if !self.hide_grid {
+            background_grid::paint(&painter, rect, p.pan, zoom, ui.ctx().pixels_per_point());
         }
         // A queued pointer move after mouse-up is not part of the wire drag.
         let wire_release = if self.wire_drag && ui.input(|i| i.pointer.primary_released()) {
