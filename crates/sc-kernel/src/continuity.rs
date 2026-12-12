@@ -13,6 +13,9 @@
 //! [`crate::smooth_edges`] decides whether a join needs a *display* line; this module measures
 //! the join, and backs the engine's `inspect.continuity`.
 
+mod adaptive;
+pub use adaptive::adaptive_seams;
+
 use serde::Serialize;
 use solidcraft_geom::Vec3;
 use truck_modeling as mt;
@@ -144,6 +147,11 @@ pub fn pick_edges(body: &Body, picks: &[EdgePick]) -> Result<Vec<usize>> {
 /// one of them) at `samples` stations along each edge's own parameter, the ends included, with
 /// the tolerances the seams are judged against.
 pub fn seam_diagnostics(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
+    check_request(body, samples, tolerances)?;
+    crate::guard("continuity", || measure(body, edges, samples, tolerances))
+}
+
+fn check_request(body: &Body, samples: usize, tolerances: ContinuityTolerances) -> Result<()> {
     body.require_brep("continuity")?;
     if !(MIN_SAMPLES..=MAX_SAMPLES).contains(&samples) {
         return Err(KernelError::Invalid(format!("`samples` must be {MIN_SAMPLES}…{MAX_SAMPLES}")));
@@ -154,7 +162,7 @@ pub fn seam_diagnostics(body: &Body, edges: &[usize], samples: usize, tolerances
             return Err(KernelError::Invalid(format!("the {name} tolerance must be a finite number, 0 or more")));
         }
     }
-    crate::guard("continuity", || measure(body, edges, samples, tolerances))
+    Ok(())
 }
 
 /// The body's unique edges and the faces meeting at each of them, either under the caps.
@@ -198,14 +206,12 @@ fn nearest_edge(edges: &[mt::Edge], p: Vec3, reach: f64) -> Result<usize> {
     }
 }
 
-fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
-    let (list, adjacent) = topology(body)?;
-    let faces: Vec<&mt::Face> = body.solid.face_iter().collect();
+fn select_edges(edges: &[usize], adjacent: &[Vec<usize>]) -> Result<(Vec<usize>, usize)> {
     let mut selected: Vec<usize> = Vec::new();
     let mut skipped = 0usize;
     if edges.is_empty() {
-        for index in 0..list.len() {
-            if two_sided(&adjacent, index) {
+        for index in 0..adjacent.len() {
+            if two_sided(adjacent, index) {
                 selected.push(index);
             } else {
                 skipped += 1;
@@ -216,14 +222,21 @@ fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityT
         selected.sort_unstable();
         selected.dedup();
         for &index in &selected {
-            if index >= list.len() {
+            if index >= adjacent.len() {
                 return Err(KernelError::Invalid(format!("the body has no edge {index}")));
             }
-            if !two_sided(&adjacent, index) {
+            if !two_sided(adjacent, index) {
                 return Err(KernelError::Invalid(format!("edge {index} of this body is not a seam between two faces")));
             }
         }
     }
+    Ok((selected, skipped))
+}
+
+fn measure(body: &Body, edges: &[usize], samples: usize, tolerances: ContinuityTolerances) -> Result<ContinuityReport> {
+    let (list, adjacent) = topology(body)?;
+    let faces: Vec<&mt::Face> = body.solid.face_iter().collect();
+    let (selected, mut skipped) = select_edges(edges, &adjacent)?;
     let mut seams = Vec::new();
     let mut unmeasured = 0usize;
     let mut budget = MAX_STATIONS;

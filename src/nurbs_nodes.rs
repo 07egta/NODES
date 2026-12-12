@@ -72,6 +72,8 @@ pub const KINDS: &[K] = &[
     K::ExactMatchSurface,
     K::ExactTrimByPlane,
     K::ExactSeamReport,
+    K::ExactSeamEdges,
+    K::ExactSeamMarkers,
     K::ExactCurvatureMap,
     K::ExactFilletG2,
     K::ExactFilletChord,
@@ -126,6 +128,15 @@ const B2: crate::model::InputSpec = g("other", "もう一方の B-rep", D::Brep)
 const C: crate::model::InputSpec = g("curve", "曲線", D::Curve);
 const CAGE: crate::model::InputSpec = g("cage", "ケージ", D::Cage);
 
+const SEAM_EDGE: crate::model::InputSpec = i("edge", "稜線番号 (-1 で全体)", -1., -1., 100000.);
+const SEAM_ONLY: crate::model::InputSpec =
+    i("only", "指定次数だけの違反 (0=全て 1=限定)", 0., 0., 1.);
+const SEAM_LEVEL: crate::model::InputSpec = i("grade", "要求する連続性 (G0〜G2)", 1., 0., 2.);
+const SEAM_SAMPLES: crate::model::InputSpec = i("samples", "稜線の初期測定点", 17., 3., 257.);
+const SEAM_GAP: crate::model::InputSpec = n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001);
+const SEAM_ANGLE: crate::model::InputSpec = n("angle", "角度の許容 °", 0.5, 0., 180., 0.1);
+const SEAM_CURVATURE: crate::model::InputSpec =
+    n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001);
 macro_rules! spec {
     ($label:literal,$description:literal,$keywords:literal,$out:ident,[$($input:expr),* $(,)?]) => {{
         static SPEC:NodeSpec=NodeSpec{label:$label,category:"精密曲面",description:$description,
@@ -698,6 +709,39 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("gap", "隙間の許容 mm", 0.001, 0., 1e3, 0.001),
                 n("angle", "角度の許容 °", 0.5, 0., 180., 0.1),
                 n("curvature", "曲率の許容 1/mm", 0.01, 0., 1e3, 0.001)
+            ]
+        ),
+        K::ExactSeamEdges => spec!(
+            "連続性を満たさない稜線",
+            "要求した次数まで検査し、許容を超えた稜線を番号順で出力。0=稜線番号、1=最初に違反した次数、2=最大隙間 mm、3=最大法線角 °、4=最大曲率差 1/mm、5=違反位置の稜線パラメータ比。追加測定による推定値。",
+            "continuity edges seam g0 g1 g2 error 稜線番号 継ぎ目 段差 折れ 精度",
+            Number,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY,
+                i("field", "出力 (0〜5)", 0., 0., 5.)
+            ]
+        ),
+        K::ExactSeamMarkers => spec!(
+            "継ぎ目の違反位置",
+            "許容を超えた稜線ごとに1点を表示。隙間、法線角、法曲率差の順に調べ、最初に違反した項目が最も大きい測定位置を返します。稜線番号順。点間の最大値は保証しません。",
+            "seam marker continuity point g0 g1 g2 連続性 稜線 違反点 継ぎ目",
+            Point,
+            [
+                B,
+                SEAM_EDGE,
+                SEAM_LEVEL,
+                SEAM_SAMPLES,
+                SEAM_GAP,
+                SEAM_ANGLE,
+                SEAM_CURVATURE,
+                SEAM_ONLY
             ]
         ),
         K::ExactCurvatureMap => spec!(
@@ -1360,6 +1404,45 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
         .into_iter()
         .map(Value::Number)
         .collect()),
+        K::ExactSeamEdges | K::ExactSeamMarkers => {
+            let grade = num(a, 2)?;
+            let only = match num(a, 7)? {
+                0. => false,
+                1. => true,
+                _ => return Err("違反の限定は 0 または 1 を指定してください。".into()),
+            };
+            let field = if kind == K::ExactSeamEdges {
+                num(a, 8)?
+            } else {
+                0.
+            };
+            if !(0.0..=5.0).contains(&field) || field.fract() != 0. {
+                return Err("出力は 0〜5 の整数を指定してください。".into());
+            }
+            let failures = ko::seam_failures(
+                brep(a, 0)?,
+                num(a, 1)?,
+                num(a, 2)?,
+                num(a, 3)?,
+                [num(a, 4)?, num(a, 5)?, num(a, 6)?],
+                stop,
+            )?;
+            Ok(failures
+                .into_iter()
+                .filter(|f| !only || f.order as f64 == grade)
+                .map(|f| {
+                    if kind == K::ExactSeamMarkers {
+                        return Value::Point(f.at);
+                    }
+                    Value::Number(match field as usize {
+                        0 => f.edge as f64,
+                        1 => f.order as f64,
+                        5 => f.fraction,
+                        i => f.maxima[i - 2],
+                    })
+                })
+                .collect())
+        }
         K::ExactCurvatureMap => as_mesh(ko::curvature_map(brep(a, 0)?, num(a, 1)?, stop)?, stop),
         K::ExactBrepFaces
         | K::ExactBrepVertices
