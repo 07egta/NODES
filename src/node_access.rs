@@ -130,7 +130,7 @@ pub fn for_input(kind: NodeKind, index: usize) -> Option<InputAccess> {
         ExactStepExport => Tree,
         PowerDiagram2d if index <= 1 => List,
         CurveWeightedNurbs if index <= 2 => List,
-        CurveShatter if index <= 1 => List,
+        CurveShatter | CurveTweenThrough if index <= 1 => List,
         PointArray if index == 1 => SingleItem,
         // These adapters consume both leading lists, not only the first one.
         ConcatList | SetContains | SetUnion | SetIntersection | SetDifference

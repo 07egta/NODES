@@ -1058,6 +1058,14 @@ pub enum NodeKind {
     ExactTrimRegions,
     // Trim by a planar curve swept along a direction (its plane normal by default), appended.
     ExactTrimByCurve,
+    // Curve/surface compatibility adapters, appended for saved ID stability.
+    CurveProjectToPlane,
+    CurveSplitAtCurve,
+    CurveTweenThrough,
+    BoundarySurfaces,
+    CurveExtremeInDirection,
+    CurveSideInPlane,
+    CurveFilletAtParameter,
     // Typed input holders and bounded numeric selection (Params), appended.
     ParamVector,
     ParamSurface,
@@ -1950,6 +1958,13 @@ impl NodeKind {
             Self::Exact3dmImport,
             Self::ExactTrimRegions,
             Self::ExactTrimByCurve,
+            Self::CurveProjectToPlane,
+            Self::CurveSplitAtCurve,
+            Self::CurveTweenThrough,
+            Self::BoundarySurfaces,
+            Self::CurveExtremeInDirection,
+            Self::CurveSideInPlane,
+            Self::CurveFilletAtParameter,
             Self::ParamVector,
             Self::ParamSurface,
             Self::ParamBrep,
