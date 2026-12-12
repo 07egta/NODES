@@ -45,6 +45,7 @@ pub mod gh_tree_mask;
 pub mod gh_tree_outputs;
 pub mod gh_vector;
 pub mod ghx;
+pub mod gltf_io;
 pub mod ghx_migration;
 pub mod graph_api;
 pub mod hybrid_voxel;
