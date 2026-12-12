@@ -16,6 +16,8 @@ use crate::surface_kernel::{ExactSurface, NurbsSurface, Surface, SurfaceValue};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
+mod planar_containment;
+
 type P = [f64; 3];
 type R<T> = Result<T, String>;
 
@@ -129,10 +131,15 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
         K::PointInCurve => node_spec!(
             "点が曲線の内側か",
             "曲線",
-            "閉じた曲線を XY 平面に落として、点の位置を調べます。0 = 外側、1 = 曲線の上、2 = 内側。Z 座標は無視します。",
-            "point in curve inside containment 内外判定 内側 包含",
+            "0 = 外側、1 = 輪郭線上、2 = 内側。モード 0 は従来の XY 投影（Z を無視）。1 は任意平面の偶奇規則、2 は非ゼロ巻き数。1/2 は折れ線・連続な次数 1 の NURBS のみ。許容差は平面距離と投影境界距離に使用し、平面外の点は外側。",
+            "point in curve inside containment winding 内外判定 内側 包含 任意平面",
             Number,
-            [CURVE, g("point", "点", DataType::Point)]
+            [
+                CURVE,
+                g("point", "点", DataType::Point),
+                i("plane_mode", "判定 (0:XY 1:偶奇 2:非ゼロ)", 0., 0., 2.),
+                n("tolerance", "平面・境界許容差", 0.001, 0., BIG, 0.001)
+            ]
         ),
         K::CurveDistance => node_spec!(
             "曲線どうしの最短距離",
@@ -1629,8 +1636,23 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
             if !c.closed {
                 return Err("閉じた曲線を接続してください。".into());
             }
-            let path = dense_path(c, stop)?;
-            number(f64::from(locate_in_xy(&path, point_at_arg(a, 1)?)))
+            let point = point_at_arg(a, 1)?;
+            let mode = if a.len() > 2 { num(a, 2)? } else { 0. };
+            if mode == 0. {
+                let path = dense_path(c, stop)?;
+                return number(f64::from(locate_in_xy(&path, point)));
+            }
+            if mode != 1. && mode != 2. {
+                return Err("判定モードは 0・1・2 のいずれかにしてください。".into());
+            }
+            let tolerance = if a.len() > 3 { num(a, 3)? } else { 0.001 };
+            number(f64::from(planar_containment::locate(
+                c,
+                point,
+                tolerance,
+                mode == 2.,
+                stop,
+            )?))
         }
         K::CurveDistance | K::CurveNearestPoints => {
             let pa = dense_path(curve_at(a, 0)?, stop)?;

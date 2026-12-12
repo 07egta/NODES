@@ -30,12 +30,14 @@ UI・描画系（egui 0.36 / wgpu。NODES は egui 0.33 なので一切取り込
 
 | 日付 | ファイル | 変更 | 理由 |
 |---|---|---|---|
+| 2026-12-07 | `crates/sc-geom/src/mass_quadrature.rs` | 非トリムNURBSの求積格子で軸基底と局所同次制御格子を再利用 | 評価位置・加算順・許容誤差・細分規則を変えずに曲面偏導関数の重複計算を削減 |
 | 2026-11-27 | `crates/sc-geom/Cargo.toml`, `crates/sc-kernel/Cargo.toml` | `workspace = true` の継承を明示値に置き換え、`publish = false`、`rust-version = "1.88"`。lint 設定は SolidCraft の workspace と同じ内容を各 crate に複写 | NODES の workspace は SolidCraft の workspace 定義を持たないため |
 | 2026-11-27 | `crates/sc-kernel/Cargo.toml` | dev-dependencies（proptest、truck-meshalgo の `test-hooks`）を削除し、`crates/kernel/tests/` を取り込まない | NODES の CI はルート package のテストのみ実行し、ロックファイルを小さく保つため。カーネル自身の網羅テストは上流で実行される |
 | 2026-11-27 | `crates/sc-*/rustfmt.toml` | SolidCraft の `rustfmt.toml`（max_width 150）を複写 | `cargo fmt --all -- --check` が上流の整形のまま通るように |
 | 2026-11-27 | ルート `Cargo.toml` | `[workspace]`（members: `.`, `crates/sc-geom`, `crates/sc-kernel`、`vendor` を除外）と `[patch.crates-io]` で truck を `vendor/` に差し替え。`solidcraft-*` と truck は debug-assertions 無効 | SolidCraft と同じ構成。truck のデバッグ専用検査は正しい形状（シーム辺・閉じた辺）を拒否するため |
 
 | 2026-11-29 | `Cargo.toml`, `crates/sc-geom/src/bspline.rs`, `crates/sc-kernel/src/fuzz.rs` | 通常の依存と geom/sketch の debug assertions を復帰し、Truck 系と kernel のみに暫定例外を限定。同次座標・添字・体積オラクルの検証を強化 | 無限大の重み、整数オーバーフロー、体積和のオーバーフローを正常値として扱わない。CI 検証が必要 |
+| 2026-12-07 | `crates/sc-geom/src/brep/solid_validation.rs`, `crates/sc-geom/src/brep.rs` | 読み取り専用の位相・平面トリム・交差候補診断を追加。未検証条件を明示 | 製造前検証で不正形状と未判定を区別。既存構造・修復・Boolean は変更しない |
 | 2026-12-07 | `crates/sc-kernel/src/step_out.rs` | 平面境界の直線近似前にスプライン制御点の直線性を確認。累積した微小な折り返しの検出は別途対応 | 少数のサンプル点の間に隠れた湾曲を、直線境界として保存しないため |
 | 2026-12-07 | `crates/sc-kernel/src/{lib,ops,radial_bound}.rs` | 円筒の内周に近い貫通切削で、確実に外へ出る境界を含む候補を拒否 | 極薄い壁を無傷と誤判定しないため |
 | 2026-12-07 | `crates/sc-kernel/src/native.rs`, `crates/sc-kernel/src/lib.rs`, `crates/sc-kernel/src/portable_brep_tests.rs` | 移植可能 B-rep（`solidcraft_geom::brep::Brep`）を検証済みアダプターで `Body` にする `from_portable_brep` を追加。シーム辺・閉じた辺・解析曲面・有理 NURBS をそのまま読む | Rhino 曲面 B-rep の取り込み (#261)。既存のネイティブ復号経路と同じアダプターを使い、別実装を増やさない。Bounded 辺範囲は移植可能 B-rep に無いため、元の曲線全体として扱う |
