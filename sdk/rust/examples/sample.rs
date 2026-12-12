@@ -33,20 +33,16 @@ fn manifest() -> Manifest {
 }
 
 fn evaluate(id: &str, inputs: &[NamedValue]) -> Result<Vec<NamedValue>, SdkError> {
-    match (id, inputs) {
-        ("scale_point", [point, factor]) => {
-            if let (Payload::Item(Atom::Point(p)), Payload::Item(Atom::Number(k))) =
-                (&point.value, &factor.value)
-            {
-                let p = p.map(|v| v * k);
-                let distance = p[0].hypot(p[1]).hypot(p[2]);
-                return Ok(vec![
-                    NamedValue { key: "point".into(), value: Payload::Item(Atom::Point(p)) },
-                    NamedValue { key: "distance".into(), value: Payload::Item(Atom::Number(distance)) },
-                ]);
-            }
-        }
-        _ => {}
+    if let ("scale_point", [point, factor]) = (id, inputs)
+        && let (Payload::Item(Atom::Point(p)), Payload::Item(Atom::Number(k))) =
+            (&point.value, &factor.value)
+    {
+        let p = p.map(|v| v * k);
+        let distance = p[0].hypot(p[1]).hypot(p[2]);
+        return Ok(vec![
+            NamedValue { key: "point".into(), value: Payload::Item(Atom::Point(p)) },
+            NamedValue { key: "distance".into(), value: Payload::Item(Atom::Number(distance)) },
+        ]);
     }
     Err(SdkError::new(ErrorCode::EvaluationFailed, "unexpected input"))
 }
