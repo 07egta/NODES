@@ -230,7 +230,10 @@ fn offset_point(s: &mt::Surface, p: Vec3, d: f64) -> Result<Vec3> {
 ///
 /// `None` when the refinement cannot improve on `hint`, so the caller keeps the coarse result.
 fn refine_parameter(s: &mt::Surface, p: Vec3, hint: (f64, f64)) -> Option<(f64, f64)> {
-    let ((u0, u1), (v0, v1)) = s.range_tuple();
+    // A plane (or any unbounded surface) has no finite range: keep the coarse result.
+    let (Some((u0, u1)), Some((v0, v1))) = s.try_range_tuple() else {
+        return None;
+    };
     let (ru, rv) = (u1 - u0, v1 - v0);
     if !(u0.is_finite() && v0.is_finite() && ru.is_finite() && rv.is_finite() && ru > 0.0 && rv > 0.0) {
         return None;
