@@ -34,6 +34,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 mod cold_open;
+mod keyboard_bindings;
+
+use keyboard_bindings::{Action as KeyboardAction, Bindings, Chord, Mods};
 mod release_info;
 
 #[cfg(test)]
@@ -390,6 +393,7 @@ pub struct NodesApp {
     palette_wire_port: usize,
     /// ショートカット一覧 window (?).
     shortcuts_open: bool,
+    keyboard_bindings: Bindings,
     /// Selected theme (saved in the settings file).
     theme_mode: theme::Mode,
     /// Node shelf: tabs, favourites, and the drag / Space state.
@@ -424,7 +428,7 @@ impl NodesApp {
         let mut opened = None;
         let mut file_path = None;
         let mut external_open_failure = None;
-        let mut initial_error = None;
+        let (keyboard_bindings, mut initial_error) = Bindings::load(&settings);
         let normal_launch = open_file.is_none() && screenshot.is_none();
         if let Some(path) = open_file {
             match cold_open::load(path) {
@@ -561,6 +565,7 @@ impl NodesApp {
             palette_cursor: 0,
             palette_wire_port: 0,
             shortcuts_open: false,
+            keyboard_bindings,
             theme_mode,
             shelf: node_shelf::Shelf::new(favorites.clone(), &settings),
             saved_lists: (favorites, saved_recent),
@@ -1844,52 +1849,47 @@ impl NodesApp {
         }
     }
     fn keyboard(&mut self, ctx: &egui::Context) -> Option<bool> {
-        let wants = ctx.wants_keyboard_input();
-        let save_shortcut = if ctx.input_mut(|i| {
-            i.consume_key(
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::S,
-            )
-        }) {
+        use KeyboardAction as A;
+        // A pointer press may move focus to a text field later in this frame.
+        // Do not dispatch graph commands against the previous panel's focus.
+        let wants = ctx.wants_keyboard_input()
+            || self.find_open
+            || ctx.input(|input| input.pointer.any_pressed());
+        if self.keyboard_bindings.ime_blocked {
+            return None;
+        }
+        let save_shortcut = if self.keyboard_bindings.take(ctx, A::SaveAs, wants) {
             Some(true)
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+        } else if self.keyboard_bindings.take(ctx, A::Save, wants) {
             Some(false)
         } else {
             None
         };
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+        if self.keyboard_bindings.take(ctx, A::Open, wants) {
             self.open_dialog(ctx);
+            return save_shortcut;
         }
-        // Finds nodes already in the work; Tab / Ctrl+K add new nodes.
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        if self.keyboard_bindings.take(ctx, A::Find, wants) {
             self.find_open = true;
             self.find_focus = true;
+            return save_shortcut;
         }
         if !wants {
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::Z,
-                )
-            }) {
+            if self.keyboard_bindings.take(ctx, A::Redo, false) {
                 self.redo(ctx);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+            } else if self.keyboard_bindings.take(ctx, A::Undo, false) {
                 self.undo(ctx);
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) {
-                self.redo(ctx);
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
+            if self.keyboard_bindings.take(ctx, A::Duplicate, false) {
                 self.duplicate_selected();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::R)) {
+            if self.keyboard_bindings.take(ctx, A::RepeatAdd, false) {
                 self.repeat_last_add();
             }
-            // Native eframe converts clipboard shortcuts to Copy/Paste, not
-            // pressed Key events. Keep the key fallback for other input hosts.
+            // Keep native Copy/Paste and its clipboard marker semantics.
             let (copy, paste) = ctx.input_mut(|input| {
-                let mut copy = input.consume_key(egui::Modifiers::COMMAND, egui::Key::C);
-                let mut paste = input.consume_key(egui::Modifiers::COMMAND, egui::Key::V);
+                let mut copy = Chord::new(egui::Key::C, Mods::Command).take(input);
+                let mut paste = Chord::new(egui::Key::V, Mods::Command).take(input);
                 input.events.retain(|event| match event {
                     egui::Event::Copy => {
                         copy = true;
@@ -1911,108 +1911,95 @@ impl NodesApp {
             if paste {
                 self.paste_selected();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
+            if self.keyboard_bindings.take(ctx, A::ToggleOff, false) {
                 self.toggle_off_selected();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+            if self.keyboard_bindings.take(ctx, A::TogglePreview, false) {
                 self.toggle_preview_selected();
             }
-            // Checked before Ctrl+G: a pattern without Shift also matches Ctrl+Shift+G.
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::G,
-                )
-            }) {
+            if self.keyboard_bindings.take(ctx, A::Snap, false) {
                 self.toggle_snap();
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+            } else if self.keyboard_bindings.take(ctx, A::Group, false) {
                 self.make_group();
             }
-            // Ctrl+Shift+G is taken by the grid snap toggle, so ungroup uses Ctrl+Shift+U.
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::U,
-                )
-            }) {
+            if self.keyboard_bindings.take(ctx, A::Ungroup, false) {
                 self.ungroup_selected();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::I)) {
+            if self.keyboard_bindings.take(ctx, A::Invert, false) {
                 self.invert_selection();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowLeft)) {
+            if self.keyboard_bindings.take(ctx, A::Upstream, false) {
                 self.select_neighbours(false);
-            } else if ctx
-                .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowRight))
-            {
+            } else if self.keyboard_bindings.take(ctx, A::Downstream, false) {
                 self.select_neighbours(true);
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Home)) {
+            if self.keyboard_bindings.take(ctx, A::FitCanvas, false) {
                 self.canvas.fit_requested = true;
             }
-            let question = ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?" || t == "？"))
-            });
-            if question {
-                // "?" opens the node search (the shortcut list is under ヘルプ).
-                self.open_palette(self.palette_anchor(ctx), None);
-            }
-            if ctx
-                .input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
-            {
+            if self.keyboard_bindings.take(ctx, A::Delete, false) {
                 self.delete_selected();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+            if self.keyboard_bindings.take(ctx, A::SelectAll, false) {
                 self.canvas.selected = self.project.graph.nodes.iter().map(|n| n.id).collect();
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
+            if self.keyboard_bindings.take(ctx, A::FitSelection, false) {
                 self.canvas.fit_selection_requested = true;
-            } else if ctx.input(|i| i.key_pressed(egui::Key::F)) {
+            } else if self.keyboard_bindings.take(ctx, A::FitAll, false) {
                 self.fit_preview();
                 self.canvas.fit_requested = true;
             }
-            if ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::K,
-                )
-            }) {
-                self.open_connected_palette();
-            } else if plain_palette_tab_pressed(ctx)
-                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
-            {
-                self.open_palette(self.palette_anchor(ctx), None);
-            }
-            if command_palette::shortcut_allowed(
-                ctx.input(|i| i.focused),
-                wants,
-                self.command_palette.open,
-            ) && ctx.input_mut(|i| {
-                i.consume_key(
-                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                    egui::Key::P,
-                )
-            }) {
-                self.command_palette.request_open();
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageDown)) {
+            if self.keyboard_bindings.take(ctx, A::NextNode, false) {
                 self.select_adjacent_node(true);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::PageUp))
-            {
+            } else if self.keyboard_bindings.take(ctx, A::PreviousNode, false) {
                 self.select_adjacent_node(false);
             }
-            // Space tapped over the canvas (Space + drag still pans; see node_shelf.rs).
-            if self.shelf.space_opens_search(ctx, self.canvas.last_rect) {
+            // Tab, question mark and Space-tap remain fixed gestures. Never
+            // activate both palettes in the same frame.
+            if self.keyboard_bindings.take(ctx, A::ConnectedSearch, false) {
+                self.open_connected_palette();
+            } else {
+                let question = ctx.input_mut(|input| {
+                    let mut pressed = false;
+                    input.events.retain(|event| {
+                        if matches!(event, egui::Event::Text(t) if t == "?" || t == "？") {
+                            pressed = true;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    pressed
+                });
+                let tab = plain_palette_tab_pressed(ctx)
+                    && ctx.input_mut(|input| Chord::new(egui::Key::Tab, Mods::Plain).take(input));
+                let node_search = self.keyboard_bindings.take(ctx, A::NodeSearch, false);
+                if question || tab || node_search {
+                    self.open_palette(self.palette_anchor(ctx), None);
+                }
+            }
+            if !self.palette_open
+                && command_palette::shortcut_allowed(
+                    ctx.input(|i| i.focused),
+                    wants,
+                    self.command_palette.open,
+                )
+                && self.keyboard_bindings.take(ctx, A::CommandSearch, false)
+            {
+                self.command_palette.request_open();
+            }
+            let space = self.shelf.space_opens_search(ctx, self.canvas.last_rect);
+            if space && !self.palette_open && !self.command_palette.open {
                 self.open_palette(self.palette_anchor(ctx), None);
             }
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
-            if self.help_window.open {
-                self.help_window.open = false;
-            } else {
-                self.open_help();
+            if !self.palette_open
+                && !self.command_palette.open
+                && self.keyboard_bindings.take(ctx, A::Help, false)
+            {
+                if self.help_window.open {
+                    self.help_window.open = false;
+                } else {
+                    self.open_help();
+                }
             }
         }
         save_shortcut
@@ -4199,12 +4186,13 @@ impl NodesApp {
             Tutorial => self.tutorial.start(),
         }
     }
-    /// ショートカット一覧 (?): every keyboard shortcut, in Japanese.
+    /// Configurable app shortcuts; panel-local input stays in its own handler.
     fn shortcuts_dialog(&mut self, ctx: &egui::Context) {
         if !self.shortcuts_open {
             return;
         }
         let mut open = true;
+        let mut error = None;
         egui::Window::new("キーボードショートカット")
             .open(&mut open)
             .collapsible(false)
@@ -4212,27 +4200,37 @@ impl NodesApp {
             .max_width((ctx.content_rect().width() - 64.0).clamp(280.0, 520.0))
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
-                ui.label(theme::small(
-                    "? キーでいつでも開けます。文字を入力中は一部の操作が無効になります。",
-                ));
-                ui.add_space(8.);
                 egui::ScrollArea::vertical()
                     .id_salt("keyboard_shortcuts_body")
                     .max_height((ctx.content_rect().height() - 150.0).max(160.0))
                     .show(ui, |ui| {
-                        egui::Grid::new("shortcut_grid")
-                            .num_columns(2)
-                            .spacing([28., 7.])
-                            .show(ui, |ui| {
-                                for (keys, what) in ui_polish::SHORTCUTS {
-                                    ui.label(RichText::new(*keys).size(12.).color(theme::teal()));
-                                    ui.label(RichText::new(*what).size(12.));
-                                    ui.end_row();
-                                }
-                            });
+                        if let Err(message) = self.keyboard_bindings.editor(ui) {
+                            error = Some(message);
+                        }
+                        ui.separator();
+                        ui.collapsing("固定操作と既定の操作一覧", |ui| {
+                            ui.label("一覧の変更可能なキーは既定値です。現在の割り当ては上の設定欄を参照してください。");
+                            egui::Grid::new("shortcut_grid")
+                                .num_columns(2)
+                                .spacing([8., 7.])
+                                .show(ui, |ui| {
+                                    for (keys, what) in ui_polish::SHORTCUTS {
+                                        ui.label(RichText::new(*keys).size(12.).color(theme::teal()));
+                                        ui.label(RichText::new(if *keys == "?" {
+                                            "ノード検索を開く"
+                                        } else {
+                                            *what
+                                        }).size(12.));
+                                        ui.end_row();
+                                    }
+                                });
+                        });
                     });
             });
         self.shortcuts_open = open;
+        if let Some(message) = error {
+            self.notify(message, true);
+        }
     }
     fn template_dialog(&mut self, ctx: &egui::Context) {
         if !self.template_open {
@@ -4594,8 +4592,12 @@ impl NodesApp {
 impl eframe::App for NodesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Capture focus before earlier widgets can relinquish it mid-frame.
-        self.canvas
-            .allow_keyboard_zoom_once(!ctx.wants_keyboard_input());
+        self.keyboard_bindings.observe_frame(ctx);
+        self.canvas.allow_keyboard_zoom_once(
+            !ctx.wants_keyboard_input()
+                && !self.shortcuts_open
+                && !self.keyboard_bindings.ime_blocked,
+        );
         let _ui_sample = crate::ui_profile::begin(ctx);
         self.compute_tick(ctx);
         self.finish_pending_3dm_export();
@@ -4615,9 +4617,18 @@ impl eframe::App for NodesApp {
             && !self.template_open
             && !self.help_open
             && !self.gcode.is_open()
+            && !self.stl_export.is_open()
+            && !self.shortcuts_open
             && self.file_picker.is_none()
+            && !ctx.input(|input| input.viewport().close_requested())
         {
-            self.stl_quick_shortcut(ctx);
+            if !self.keyboard_bindings.ime_blocked
+                && !ctx.wants_keyboard_input()
+                && !self.find_open
+                && !ctx.input(|input| input.pointer.any_pressed())
+            {
+                self.stl_quick_shortcut(ctx);
+            }
             save_shortcut = self.keyboard(ctx);
         }
         self.topbar(ctx);
@@ -6118,6 +6129,63 @@ mod save_shortcut_ui_tests {
             "Ctrl+Shift+P must open the command palette"
         );
         assert!(!node_search);
+    }
+
+    #[test]
+    fn custom_binding_dispatch_and_settings_window_focus() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = NodesApp::new(
+            &cc,
+            None,
+            Some(std::env::temp_dir().join("nodes-custom-binding-test.png")),
+        );
+        app.keyboard_bindings = Bindings::default();
+        app.keyboard_bindings
+            .assign(
+                KeyboardAction::SelectAll,
+                Some(Some(Chord::new(egui::Key::J, Mods::Command))),
+            )
+            .unwrap();
+        let mut viewport = eframe::Frame::_new_kittest();
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::COMMAND,
+            pressed: true,
+            repeat: false,
+        };
+        let mut run = |app: &mut NodesApp, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    focused: true,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 800.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| eframe::App::update(app, ctx, &mut viewport),
+            );
+        };
+        run(&mut app, vec![]);
+        app.canvas.selected.clear();
+        assert!(!app.project.graph.nodes.is_empty());
+        run(&mut app, vec![key(egui::Key::A)]);
+        assert!(
+            app.canvas.selected.is_empty(),
+            "old binding must be inactive"
+        );
+        run(&mut app, vec![key(egui::Key::J)]);
+        assert_eq!(app.canvas.selected.len(), app.project.graph.nodes.len());
+        app.canvas.selected.clear();
+        app.shortcuts_open = true;
+        run(&mut app, vec![key(egui::Key::J)]);
+        assert!(
+            app.canvas.selected.is_empty(),
+            "settings owns keyboard input"
+        );
     }
 
     #[test]
