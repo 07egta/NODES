@@ -209,6 +209,13 @@ pub struct Profile {
     pub preflow_dwell_ms: u32,
     /// Safety limit for the volumetric flow, mm³/s. 0 = not checked.
     pub max_flow_mm3_s: f64,
+    /// Arc fitting tolerance, mm. 0 = off. Uses G2/G3, so the firmware must support arcs.
+    pub arc_tol_mm: f64,
+    /// Leave out X/Y/Z words that equal the last written position (F is already left out
+    /// when unchanged).
+    pub compact: bool,
+    /// No retraction for a travel that crosses no printed wall (outer or inner perimeter).
+    pub skip_retract_inside: bool,
 }
 
 impl Profile {
@@ -236,6 +243,9 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 0.0,
+                arc_tol_mm: 0.0,
+                compact: false,
+                skip_retract_inside: false,
             }
         } else {
             Self {
@@ -260,6 +270,9 @@ impl Profile {
                 pressure_dwell_ms: 0,
                 preflow_dwell_ms: 0,
                 max_flow_mm3_s: 15.0,
+                arc_tol_mm: 0.0,
+                compact: false,
+                skip_retract_inside: false,
             }
         }
     }
@@ -297,6 +310,9 @@ impl Profile {
             || !in_range(self.retract_min_travel, 0.0, 500.0)
         {
             return Err("リトラクトの値が範囲外です。".into());
+        }
+        if !in_range(self.arc_tol_mm, 0.0, 0.5) {
+            return Err("円弧の許容誤差は 0〜0.5 mm にしてください。".into());
         }
         if !in_range(self.hop_mm, 0.0, 50.0) || !in_range(self.hop_min_travel, 0.0, 500.0) {
             return Err("Zホップの値が範囲外です。".into());
@@ -552,6 +568,12 @@ impl GcodeJob {
         let mut retracted = false;
         let mut last_layer: Option<u32> = None;
         let mut steps = 0usize;
+        // None = retract every long travel (the option is off, or the grid is too big).
+        let walls = if p.skip_retract_inside {
+            self.wall_grid(cancel)?
+        } else {
+            None
+        };
         for path in &self.paths {
             let Some(&first) = path.pts.first() else {
                 continue;
@@ -588,7 +610,10 @@ impl GcodeJob {
                 Some(c) => {
                     let d = dist3(c, first);
                     if d > 1e-6 {
-                        let long = d >= p.retract_min_travel;
+                        let long = d >= p.retract_min_travel
+                            && walls
+                                .as_ref()
+                                .is_none_or(|grid| crosses_wall(grid, c, first));
                         if p.retract_mm > 0.0 && long && !retracted {
                             visit(&mk(
                                 Op::Retract,
@@ -658,6 +683,65 @@ impl GcodeJob {
         }
         Ok(())
     }
+}
+
+impl GcodeJob {
+    /// Highest printed outer or inner perimeter height per grid cell. `None` when the
+    /// grid would be too large; the caller then retracts as before.
+    fn wall_grid(
+        &self,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Option<HashMap<(i32, i32), f64>>, String> {
+        let mut grid: HashMap<(i32, i32), f64> = HashMap::new();
+        for (k, path) in self.paths.iter().enumerate() {
+            if k.is_multiple_of(CANCEL_EVERY) && cancel() {
+                return Err(STOPPED.into());
+            }
+            if !matches!(path.kind, PathKind::Outer | PathKind::Inner) {
+                continue;
+            }
+            let n = path.pts.len();
+            for i in 0..path.edge_count() {
+                let (Some(&a), Some(&b)) = (path.pts.get(i), path.pts.get((i + 1) % n)) else {
+                    continue;
+                };
+                let steps = ((dist3(a, b) / WALL_SAMPLE_MM).ceil() as usize).max(1);
+                for s in 0..=steps {
+                    let t = s as f64 / steps as f64;
+                    let x = a[0] + (b[0] - a[0]) * t;
+                    let y = a[1] + (b[1] - a[1]) * t;
+                    let z = a[2] + (b[2] - a[2]) * t;
+                    let entry = grid.entry(cell(x, y)).or_insert(f64::NEG_INFINITY);
+                    if z > *entry {
+                        *entry = z;
+                    }
+                }
+                if grid.len() > MAX_GRID_CELLS {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(grid))
+    }
+}
+
+/// True when a straight travel passes over a printed wall at about its own height.
+/// Samples near both ends are ignored, as in the safety check.
+fn crosses_wall(grid: &HashMap<(i32, i32), f64>, from: [f64; 3], to: [f64; 3]) -> bool {
+    let len = dist3(from, to);
+    let steps = ((len / TRAVEL_SAMPLE_MM).ceil() as usize).max(1);
+    for i in 1..steps {
+        let t = i as f64 / steps as f64;
+        let x = from[0] + (to[0] - from[0]) * t;
+        let y = from[1] + (to[1] - from[1]) * t;
+        let z = from[2] + (to[2] - from[2]) * t;
+        let near_end = (x - to[0]).hypot(y - to[1]) < 1.5 * GRID_CELL_MM
+            || (x - from[0]).hypot(y - from[1]) < 1.5 * GRID_CELL_MM;
+        if !near_end && grid.get(&cell(x, y)).is_some_and(|top| *top >= z - 0.05) {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -803,6 +887,9 @@ pub fn gradient_layers(from: u32, to: u32, count: u32) -> Result<Vec<u32>, Strin
 
 const GRID_CELL_MM: f64 = 2.0;
 const MAX_GRID_CELLS: usize = 2_000_000;
+/// Spacing of the wall samples and of the travel samples, mm.
+const WALL_SAMPLE_MM: f64 = 0.5;
+const TRAVEL_SAMPLE_MM: f64 = 0.25;
 
 fn cell(x: f64, y: f64) -> (i32, i32) {
     (
@@ -1155,6 +1242,209 @@ fn push_script(t: &mut Text, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the body of the file from the walk. Keeps the modal state (E total, feed,
+/// fan, last position) that the text depends on.
+struct Body<'a> {
+    t: Text,
+    job: &'a GcodeJob,
+    off: [f64; 2],
+    next_change: usize,
+    fan_on: bool,
+    e_abs: f64,
+    feed_last: f64,
+    top_z: f64,
+    last: [f64; 3],
+    /// Last position written, as integer keys (X/Y in 0.001 mm, Z in 0.0001 mm).
+    emitted: Option<[i64; 3]>,
+    /// Print moves waiting for the end of their run.
+    run: Vec<Move>,
+}
+
+impl Body<'_> {
+    fn visit(&mut self, m: &Move) -> Result<(), String> {
+        if m.op == Op::Print {
+            if let Some(prev) = self.run.last()
+                && (prev.layer != m.layer || prev.feed != m.feed)
+            {
+                self.flush()?;
+            }
+            self.run.push(*m);
+            return Ok(());
+        }
+        self.flush()?;
+        let pr = &self.job.printer;
+        let pf = &self.job.profile;
+        match m.op {
+            Op::Layer => {
+                let mut change_here = false;
+                while self
+                    .job
+                    .color_changes
+                    .get(self.next_change)
+                    .is_some_and(|&l| l <= m.layer)
+                {
+                    self.next_change += 1;
+                    change_here = true;
+                }
+                if change_here && pr.can_emit_m600() {
+                    self.t.line(&format!(
+                        "M600 ; 色替え（層 {} の前）",
+                        u64::from(m.layer) + 1
+                    ))?;
+                }
+                self.t.line(&format!(";LAYER:{}", m.layer))?;
+                self.t.line(&format!(";Z:{:.3}", m.to[2]))?;
+                let fan_value = (pf.fan_pct * 2.55).round();
+                if pr.heated
+                    && pf.fan_pct > 0.0
+                    && !self.fan_on
+                    && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
+                {
+                    self.t.line(&format!("M106 S{fan_value:.0} ; ファン開始"))?;
+                    self.fan_on = true;
+                }
+            }
+            Op::Travel => {
+                let mut words = vec!["G0".to_string()];
+                words.extend(self.axis_words(m.to));
+                words.extend(self.feed_word(m.feed));
+                self.t.line(&words.join(" "))?;
+                self.last = m.to;
+            }
+            Op::Print => self.print_line(m)?,
+            Op::Retract | Op::Unretract => {
+                self.e_abs += m.e;
+                let e = if pf.relative_e { m.e } else { self.e_abs };
+                let mut words = vec!["G1".to_string(), format!("E{e:.5}")];
+                words.extend(self.feed_word(m.feed));
+                self.t.line(&words.join(" "))?;
+            }
+            Op::Dwell(ms) => self.t.line(&format!("G4 P{ms}"))?,
+        }
+        Ok(())
+    }
+
+    /// Writes the held print moves: arcs where the fit allows, lines elsewhere.
+    fn flush(&mut self) -> Result<(), String> {
+        if self.run.is_empty() {
+            return Ok(());
+        }
+        let run = std::mem::take(&mut self.run);
+        let tol = self.job.profile.arc_tol_mm;
+        if tol <= 0.0 || run.len() < MIN_ARC_SEGMENTS {
+            for m in &run {
+                self.print_line(m)?;
+            }
+            return Ok(());
+        }
+        let mut pts: Vec<[f64; 3]> = Vec::with_capacity(run.len() + 1);
+        pts.push(run[0].from);
+        pts.extend(run.iter().map(|m| m.to));
+        for piece in fit_arcs(&pts, tol) {
+            match piece {
+                Piece::Line(k) => {
+                    if let Some(m) = run.get(k) {
+                        self.print_line(m)?;
+                    }
+                }
+                Piece::Arc {
+                    first,
+                    last,
+                    ccw,
+                    center,
+                } => {
+                    if let (Some(segs), Some(&start)) = (run.get(first..last), pts.get(first)) {
+                        self.arc(segs, ccw, center, start)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn print_line(&mut self, m: &Move) -> Result<(), String> {
+        let pf = &self.job.profile;
+        self.top_z = self.top_z.max(m.to[2]);
+        self.e_abs += m.e;
+        let e = if pf.relative_e { m.e } else { self.e_abs };
+        let mut words = vec!["G1".to_string()];
+        words.extend(self.axis_words(m.to));
+        words.push(format!("E{e:.5}"));
+        words.extend(self.feed_word(m.feed));
+        self.t.line(&words.join(" "))?;
+        self.last = m.to;
+        Ok(())
+    }
+
+    /// One G2 (clockwise) or G3 (counter-clockwise) move over the segments `segs`.
+    /// `center` is in design coordinates; I and J are offsets from the arc start.
+    fn arc(
+        &mut self,
+        segs: &[Move],
+        ccw: bool,
+        center: [f64; 2],
+        start: [f64; 3],
+    ) -> Result<(), String> {
+        let (Some(first), Some(end)) = (segs.first(), segs.last()) else {
+            return Ok(());
+        };
+        let pf = &self.job.profile;
+        let e_sum: f64 = segs.iter().map(|m| m.e).sum();
+        self.top_z = self.top_z.max(end.to[2]);
+        self.e_abs += e_sum;
+        let e = if pf.relative_e { e_sum } else { self.e_abs };
+        let mut words = vec![if ccw { "G3" } else { "G2" }.to_string()];
+        words.extend(self.axis_words(end.to));
+        words.push(format!(
+            "I{:.3} J{:.3}",
+            center[0] - start[0],
+            center[1] - start[1]
+        ));
+        words.push(format!("E{e:.5}"));
+        words.extend(self.feed_word(first.feed));
+        self.t.line(&words.join(" "))?;
+        self.last = end.to;
+        Ok(())
+    }
+
+    /// X/Y/Z words for a position. With `compact`, an axis equal to the last written
+    /// value is left out (G-code keeps it modal).
+    fn axis_words(&mut self, to: [f64; 3]) -> Vec<String> {
+        let mx = to[0] + self.off[0];
+        let my = to[1] + self.off[1];
+        let key = [
+            (mx * 1000.0).round() as i64,
+            (my * 1000.0).round() as i64,
+            (to[2] * 10000.0).round() as i64,
+        ];
+        let compact = self.job.profile.compact;
+        let same = |axis: usize| compact && self.emitted.is_some_and(|p| p[axis] == key[axis]);
+        let mut words = Vec::with_capacity(3);
+        if !same(0) {
+            words.push(format!("X{mx:.3}"));
+        }
+        if !same(1) {
+            words.push(format!("Y{my:.3}"));
+        }
+        if !same(2) {
+            words.push(format!("Z{:.4}", to[2]));
+        }
+        self.emitted = Some(key);
+        words
+    }
+
+    /// F word, only when the feed rate changed.
+    fn feed_word(&mut self, feed_mm_s: f64) -> Option<String> {
+        let f = (feed_mm_s * 60.0).round();
+        if f != self.feed_last && f > 0.0 {
+            self.feed_last = f;
+            Some(format!("F{f:.0}"))
+        } else {
+            None
+        }
+    }
+}
+
 impl GcodeJob {
     /// Text of the whole file and its estimate. Refuses a job the safety check calls an error.
     pub fn render(&self, cancel: &dyn Fn() -> bool) -> Result<(String, Stats), String> {
@@ -1240,79 +1530,27 @@ impl GcodeJob {
         }
         t.line(";BODY-START")?;
 
-        // Body.
-        let mut e_abs = 0.0_f64;
-        let mut feed_last = f64::NAN;
-        let mut fan_on = false;
-        let mut top_z = 0.0_f64;
-        let mut last = [0.0_f64, 0.0, 0.0];
-        let mut next_change = 0usize;
-        let fan_value = (pf.fan_pct * 2.55).round();
+        // Body. Print moves are held until their run ends so that arcs can be fitted.
+        let mut body = Body {
+            t,
+            job: self,
+            off,
+            next_change: 0,
+            fan_on: false,
+            e_abs: 0.0,
+            feed_last: f64::NAN,
+            top_z: 0.0,
+            last: [0.0, 0.0, 0.0],
+            emitted: None,
+            run: Vec::new(),
+        };
+        self.walk(cancel, &mut |m| body.visit(m))?;
+        body.flush()?;
+        let t = &mut body.t;
+        let e_abs = body.e_abs;
+        let top_z = body.top_z;
+        let last = body.last;
         let relative = pf.relative_e;
-        self.walk(cancel, &mut |m| {
-            let mx = m.to[0] + off[0];
-            let my = m.to[1] + off[1];
-            let mz = m.to[2];
-            let mut feed_text = |feed_mm_s: f64| -> String {
-                let f = (feed_mm_s * 60.0).round();
-                if f != feed_last && f > 0.0 {
-                    feed_last = f;
-                    format!(" F{f:.0}")
-                } else {
-                    String::new()
-                }
-            };
-            match m.op {
-                Op::Layer => {
-                    let mut change_here = false;
-                    while self
-                        .color_changes
-                        .get(next_change)
-                        .is_some_and(|&l| l <= m.layer)
-                    {
-                        next_change += 1;
-                        change_here = true;
-                    }
-                    if change_here && pr.can_emit_m600() {
-                        t.line(&format!(
-                            "M600 ; 色替え（層 {} の前）",
-                            u64::from(m.layer) + 1
-                        ))?;
-                    }
-                    t.line(&format!(";LAYER:{}", m.layer))?;
-                    t.line(&format!(";Z:{:.3}", m.to[2]))?;
-                    if pr.heated
-                        && pf.fan_pct > 0.0
-                        && !fan_on
-                        && (m.layer >= pf.fan_from_layer || m.kind == PathKind::Spiral)
-                    {
-                        t.line(&format!("M106 S{fan_value:.0} ; ファン開始"))?;
-                        fan_on = true;
-                    }
-                }
-                Op::Travel => {
-                    let f = feed_text(m.feed);
-                    t.line(&format!("G0 X{mx:.3} Y{my:.3} Z{mz:.4}{f}"))?;
-                    last = [mx, my, mz];
-                }
-                Op::Print => {
-                    top_z = top_z.max(mz);
-                    e_abs += m.e;
-                    let e = if relative { m.e } else { e_abs };
-                    let f = feed_text(m.feed);
-                    t.line(&format!("G1 X{mx:.3} Y{my:.3} Z{mz:.4} E{e:.5}{f}"))?;
-                    last = [mx, my, mz];
-                }
-                Op::Retract | Op::Unretract => {
-                    e_abs += m.e;
-                    let e = if relative { m.e } else { e_abs };
-                    let f = feed_text(m.feed);
-                    t.line(&format!("G1 E{e:.5}{f}"))?;
-                }
-                Op::Dwell(ms) => t.line(&format!("G4 P{ms}"))?,
-            }
-            Ok(())
-        })?;
 
         // End.
         t.line(";BODY-END")?;
@@ -1351,7 +1589,7 @@ impl GcodeJob {
             push_script(&mut t, &self.end.text)?;
             t.line("; ---- ここまで ----")?;
         }
-        Ok((t.out, stats))
+        Ok((body.t.out, stats))
     }
 }
 
@@ -1966,6 +2204,223 @@ fn in_range(v: f64, lo: f64, hi: f64) -> bool {
 // Tests
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Arc fitting and travel ordering
+// ---------------------------------------------------------------------------
+
+/// Fewest segments that may become one arc. Shorter runs stay lines.
+const MIN_ARC_SEGMENTS: usize = 3;
+/// Most segments one arc may cover.
+const MAX_ARC_SEGMENTS: usize = 64;
+/// Larger radii are nearly straight; lines are kept there.
+const MAX_ARC_RADIUS_MM: f64 = 10_000.0;
+/// Runs longer than this are not reordered (the pass is quadratic).
+const MAX_TWO_OPT_PATHS: usize = 1_500;
+const MAX_TWO_OPT_PASSES: usize = 20;
+
+/// One piece of a polyline after arc fitting. An `Arc` covers segments `first..last`,
+/// so it starts at point `first` and ends at point `last`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Piece {
+    Line(usize),
+    Arc {
+        first: usize,
+        last: usize,
+        ccw: bool,
+        center: [f64; 2],
+    },
+}
+
+/// Greedy arc fitting over a polyline `pts` (segment k runs from `pts[k]` to `pts[k+1]`).
+/// Every point an arc covers lies within `tol` of its circle, and the arc keeps the
+/// polyline's direction of travel.
+pub(crate) fn fit_arcs(pts: &[[f64; 3]], tol: f64) -> Vec<Piece> {
+    let segments = pts.len().saturating_sub(1);
+    let mut out = Vec::new();
+    let mut k = 0usize;
+    while k < segments {
+        let limit = (k + MAX_ARC_SEGMENTS).min(segments);
+        let mut best: Option<(usize, bool, [f64; 2])> = None;
+        let mut end = k + MIN_ARC_SEGMENTS;
+        while end <= limit {
+            let Some(window) = pts.get(k..=end) else {
+                break;
+            };
+            let Some((ccw, center)) = arc_through(window, tol) else {
+                break;
+            };
+            best = Some((end, ccw, center));
+            end += 1;
+        }
+        match best {
+            Some((last, ccw, center)) => {
+                out.push(Piece::Arc {
+                    first: k,
+                    last,
+                    ccw,
+                    center,
+                });
+                k = last;
+            }
+            None => {
+                out.push(Piece::Line(k));
+                k += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Circle through the first, middle and last point of `window`, if every point is within
+/// `tol` of it, at one height, and the points advance monotonically around it.
+/// Returns (counter-clockwise, centre).
+fn arc_through(window: &[[f64; 3]], tol: f64) -> Option<(bool, [f64; 2])> {
+    let a = *window.first()?;
+    let c = *window.last()?;
+    let b = *window.get(window.len() / 2)?;
+    if window.iter().any(|p| (p[2] - a[2]).abs() > 1e-9) {
+        return None;
+    }
+    let (ax, ay, bx, by, cx, cy) = (a[0], a[1], b[0], b[1], c[0], c[1]);
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy);
+    let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+    let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+    let r = (ax - ux).hypot(ay - uy);
+    if !r.is_finite() || r > MAX_ARC_RADIUS_MM {
+        return None;
+    }
+    let ccw = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0.0;
+    let angle = |p: &[f64; 3]| (p[1] - uy).atan2(p[0] - ux);
+    let t0 = angle(&a);
+    let mut prev = 0.0_f64;
+    for p in window {
+        if ((p[0] - ux).hypot(p[1] - uy) - r).abs() > tol {
+            return None;
+        }
+        let t = angle(p);
+        let phi = if ccw {
+            (t - t0).rem_euclid(2.0 * PI)
+        } else {
+            (t0 - t).rem_euclid(2.0 * PI)
+        };
+        if phi + 1e-9 < prev {
+            return None;
+        }
+        prev = phi;
+    }
+    if prev <= 0.0 || prev >= 2.0 * PI - 1e-6 {
+        return None;
+    }
+    Some((ccw, [ux, uy]))
+}
+
+fn path_start(p: &PathSeg) -> [f64; 3] {
+    p.pts.first().copied().unwrap_or([0.0; 3])
+}
+
+/// Where a path leaves the nozzle. A closed loop starts and ends at its first point.
+fn path_end(p: &PathSeg) -> [f64; 3] {
+    if p.closed {
+        path_start(p)
+    } else {
+        p.pts.last().copied().unwrap_or([0.0; 3])
+    }
+}
+
+/// Reverse a path's direction. A closed loop keeps its first point, so its start
+/// does not move.
+fn flip(p: &mut PathSeg) {
+    if p.closed {
+        if let Some(rest) = p.pts.get_mut(1..) {
+            rest.reverse();
+        }
+    } else {
+        p.pts.reverse();
+    }
+}
+
+/// 2-opt over one run of paths that starts at `start` (the nozzle position).
+/// Returns the number of reversals made.
+fn two_opt_run(
+    run: &mut [PathSeg],
+    start: Option<[f64; 3]>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<usize, String> {
+    let mut applied = 0usize;
+    for _ in 0..MAX_TWO_OPT_PASSES {
+        let mut improved = false;
+        for i in 0..run.len() {
+            if cancel() {
+                return Err(STOPPED.into());
+            }
+            for j in i..run.len() {
+                let from = if i == 0 {
+                    start
+                } else {
+                    run.get(i - 1).map(path_end)
+                };
+                let (Some(first), Some(last)) = (run.get(i), run.get(j)) else {
+                    break;
+                };
+                let (b, c) = (path_start(first), path_end(last));
+                let next = run.get(j + 1).map(path_start);
+                // An unknown start (the first run of the job) costs nothing.
+                let removed = from.map_or(0.0, |f| dist3(f, b)) + next.map_or(0.0, |x| dist3(c, x));
+                let added = from.map_or(0.0, |f| dist3(f, c)) + next.map_or(0.0, |x| dist3(b, x));
+                if added + 1e-6 < removed {
+                    if let Some(block) = run.get_mut(i..=j) {
+                        block.reverse();
+                        for p in block.iter_mut() {
+                            flip(p);
+                        }
+                    }
+                    applied += 1;
+                    improved = true;
+                    break;
+                }
+            }
+        }
+        if !improved {
+            break;
+        }
+    }
+    Ok(applied)
+}
+
+impl GcodeJob {
+    /// 2-opt pass over each run of consecutive paths that share a layer and rank, which
+    /// is the order `sort_nearest` leaves them in. Spiral runs and runs longer than
+    /// the limit are left alone. Returns the number of reversals.
+    /// Run this after the paths are in their final order: it only reverses and reorders.
+    pub fn two_opt(&mut self, cancel: &dyn Fn() -> bool) -> Result<usize, String> {
+        let n = self.paths.len();
+        let mut applied = 0usize;
+        let mut start: Option<[f64; 3]> = None;
+        let mut i = 0usize;
+        while i < n {
+            let key = self.paths.get(i).map(|p| (p.layer, p.rank));
+            let mut j = i;
+            while self.paths.get(j).map(|p| (p.layer, p.rank)) == key && j < n {
+                j += 1;
+            }
+            let len = j - i;
+            let eligible = len >= 2
+                && len <= MAX_TWO_OPT_PATHS
+                && self.paths[i..j].iter().all(|p| p.kind != PathKind::Spiral);
+            if eligible {
+                applied += two_opt_run(&mut self.paths[i..j], start, cancel)?;
+            }
+            start = self.paths.get(j - 1).map(path_end);
+            i = j;
+        }
+        Ok(applied)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2496,5 +2951,135 @@ mod tests {
     fn cancel_stops_the_walk() {
         let job = job_with(vec![square(0.2, 0, PathKind::Outer); 5000]);
         assert!(job.stats(&|| true).is_err());
+    }
+
+    fn line_at(x: f64) -> PathSeg {
+        PathSeg {
+            pts: vec![[x, 10.0, 0.2], [x + 1.0, 10.0, 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn two_opt_shortens_travel_on_a_sample_and_keeps_the_bed() {
+        // Visited in this order the head zig-zags across the bed.
+        let xs = [0.0, 100.0, 10.0, 90.0, 20.0, 80.0];
+        let mut job = job_with(xs.iter().map(|&x| line_at(x)).collect());
+        let before = job.stats(&never).unwrap().travel_mm;
+        let reversals = job.two_opt(&never).unwrap();
+        let after = job.stats(&never).unwrap().travel_mm;
+        assert!(reversals > 0);
+        assert!(after < before, "travel {after} should be below {before}");
+        let (text, _) = job.render(&never).unwrap();
+        let bed = job.printer.bed;
+        for line in text.lines().filter(|l| l.starts_with("G")) {
+            for word in line.split_whitespace() {
+                let axis = |c: char| word.strip_prefix(c).and_then(|v| v.parse::<f64>().ok());
+                if let Some(x) = axis('X') {
+                    assert!((0.0..=bed[0]).contains(&x), "X out of bed: {line}");
+                }
+                if let Some(y) = axis('Y') {
+                    assert!((0.0..=bed[1]).contains(&y), "Y out of bed: {line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn skip_retract_keeps_retraction_only_for_travel_across_a_wall() {
+        let inside = PathSeg {
+            pts: vec![[26.0, 26.0, 0.2], [34.0, 34.0, 0.2]],
+            kind: PathKind::Infill,
+            layer: 0,
+            rank: 1,
+            closed: false,
+        };
+        let outside = PathSeg {
+            pts: vec![[60.0, 30.0, 0.2], [70.0, 30.0, 0.2]],
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 2,
+            closed: false,
+        };
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer), inside, outside]);
+        let (_, plain) = job.render(&never).unwrap();
+        job.profile.skip_retract_inside = true;
+        let (_, skipped) = job.render(&never).unwrap();
+        assert_eq!(plain.retractions, 2);
+        assert_eq!(skipped.retractions, 1);
+    }
+
+    #[test]
+    fn arcs_stay_within_tolerance_and_write_g2_or_g3() {
+        // A half circle of radius 15 mm, 60 chords.
+        let pts: Vec<[f64; 3]> = (0..=60)
+            .map(|k| {
+                let t = PI * k as f64 / 60.0;
+                [50.0 + 15.0 * t.cos(), 50.0 + 15.0 * t.sin(), 0.2]
+            })
+            .collect();
+        let tol = 0.02;
+        let pieces = fit_arcs(&pts, tol);
+        let covered: usize = pieces
+            .iter()
+            .map(|p| match p {
+                Piece::Arc { first, last, .. } => last - first,
+                Piece::Line(_) => 1,
+            })
+            .sum();
+        assert_eq!(covered, 60);
+        let mut longest = 0;
+        for piece in &pieces {
+            if let Piece::Arc {
+                first,
+                last,
+                center,
+                ..
+            } = *piece
+            {
+                longest = longest.max(last - first);
+                let r = (pts[first][0] - center[0]).hypot(pts[first][1] - center[1]);
+                for p in &pts[first..=last] {
+                    let d = (p[0] - center[0]).hypot(p[1] - center[1]);
+                    assert!(
+                        (d - r).abs() <= tol + 1e-9,
+                        "point off the arc by {}",
+                        d - r
+                    );
+                }
+            }
+        }
+        assert!(longest >= 10, "expected a long arc, got {longest} segments");
+
+        let mut job = job_with(vec![PathSeg {
+            pts: pts.clone(),
+            kind: PathKind::Outer,
+            layer: 0,
+            rank: 0,
+            closed: false,
+        }]);
+        let (plain, _) = job.render(&never).unwrap();
+        job.profile.arc_tol_mm = tol;
+        let (arcs, _) = job.render(&never).unwrap();
+        let lines = |t: &str| t.lines().filter(|l| l.starts_with("G1 ")).count();
+        assert!(
+            arcs.lines()
+                .any(|l| l.starts_with("G2 ") || l.starts_with("G3 "))
+        );
+        assert!(lines(&arcs) < lines(&plain));
+    }
+
+    #[test]
+    fn compact_output_drops_repeated_words_and_keeps_stats() {
+        let mut job = job_with(vec![square(0.2, 0, PathKind::Outer)]);
+        let (plain, plain_stats) = job.render(&never).unwrap();
+        job.profile.compact = true;
+        let (compact, compact_stats) = job.render(&never).unwrap();
+        assert!(compact.len() < plain.len());
+        assert_eq!(plain_stats.print_mm, compact_stats.print_mm);
+        assert_eq!(plain_stats.filament_mm, compact_stats.filament_mm);
     }
 }

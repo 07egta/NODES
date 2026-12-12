@@ -13,7 +13,7 @@
 use crate::engine::cancelled;
 use crate::gcode;
 use crate::gcode_job::{
-    ColorBy, GcodeJob, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
+    ColorBy, GcodeJob, Issue, MAX_COLOR_CHANGES, MAX_POINTS, Nonplanar, PathKind, PathSeg, Preset,
     Preview, Printer, Script, ScriptMode, Slice, Texture, dist3, gradient_layers, validate_script,
 };
 use crate::model::{
@@ -47,6 +47,7 @@ pub const KINDS: &[K] = &[
     K::GcodeSafety,
     K::GcodeColorChange,
     K::GcodeColorGradient,
+    K::GcodeOptimize,
 ];
 
 pub fn is_kind(kind: K) -> bool {
@@ -151,6 +152,38 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("bottom_layers", "底の塗りつぶし層数", 3., 1., 50.),
                 n("spacing", "サンプル間隔 (mm)", 1., 0.2, 10., 0.1),
                 i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.)
+            ]
+        ),
+        K::GcodeOptimize => spec!(
+            "経路の最適化",
+            "印刷中の移動を短くし、ファイルを軽くします。経路の順番を2-optで短くします（並べ替えノードの後に置くと効きます）。外周の内側だけの移動では引き戻しを省きます。許容誤差を入れると円弧（G2/G3）にまとめます。座標と F の重複を省けます。すべて 0 で従来どおりの出力です。終わると、見積もりの前後比較を注記します。",
+            "optimize optimise travel arc g2 g3 2opt compact retract 最適化 移動 円弧 短縮 重複 gcode",
+            Gcode,
+            [
+                JOB,
+                i(
+                    "two_opt",
+                    "経路の順番を2-optで短くする（1=する）",
+                    0.,
+                    0.,
+                    1.
+                ),
+                i(
+                    "skip_retract",
+                    "外周の内側だけの移動で引き戻しを省く（1=省く）",
+                    0.,
+                    0.,
+                    1.
+                ),
+                n(
+                    "arc_tol",
+                    "円弧にまとめる許容誤差 (mm)（0で無効、G2/G3対応機のみ）",
+                    0.,
+                    0.,
+                    0.5,
+                    0.01
+                ),
+                i("compact", "座標の重複を省く（1=省く）", 0., 0., 1.)
             ]
         ),
         K::GcodeSort => spec!(
@@ -693,6 +726,44 @@ fn apply(
                 index_of(inputs, 3)?.clamp(0, 100_000) as u32,
             )?;
             job.add_color_changes(&layers)?;
+        }
+        K::GcodeOptimize => {
+            let before = source.stats(cancel)?;
+            let mut reversals = 0usize;
+            if index_of(inputs, 1)? == 1 {
+                reversals = job.two_opt(cancel)?;
+            }
+            let tol = s(3)?;
+            let p = &mut job.profile;
+            p.skip_retract_inside = index_of(inputs, 2)? == 1;
+            p.arc_tol_mm = if tol.is_finite() {
+                tol.clamp(0.0, 0.5)
+            } else {
+                0.0
+            };
+            p.compact = index_of(inputs, 4)? == 1;
+            let after = job.stats(cancel)?;
+            job.notes.push(Issue {
+                error: false,
+                text: format!(
+                    "[最適化] 移動 {:.0}→{:.0} mm ・ 時間 {:.1}→{:.1} 分 ・ フィラメント {:.2}→{:.2} m ・ 引き戻し {}→{} 回 ・ 経路の反転 {} 回",
+                    before.travel_mm,
+                    after.travel_mm,
+                    before.seconds / 60.0,
+                    after.seconds / 60.0,
+                    before.filament_mm / 1000.0,
+                    after.filament_mm / 1000.0,
+                    before.retractions,
+                    after.retractions,
+                    reversals
+                ),
+            });
+            if job.profile.arc_tol_mm > 0.0 {
+                job.notes.push(Issue {
+                    error: false,
+                    text: "[注意] 円弧（G2/G3）は対応ファームウェアだけで使ってください。時間の見積もりは円弧を反映せず、行数だけ減ります。".into(),
+                });
+            }
         }
         K::GcodeSafety => {
             job.notes = job.check(cancel)?;

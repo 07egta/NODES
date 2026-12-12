@@ -1304,6 +1304,15 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::GcodeOptimize,
+        &[
+            // A short route through three stops, with the ends marked.
+            Part::Line(&[[0.12, 0.8], [0.5, 0.25], [0.3, 0.55], [0.88, 0.2]]),
+            Part::Dot([0.12, 0.8]),
+            Part::Dot([0.88, 0.2]),
+        ],
+    ),
+    (
         NodeKind::MeshBedFit,
         &[
             Part::Line(&[[0.1, 0.8], [0.9, 0.8]]),
