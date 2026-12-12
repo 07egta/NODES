@@ -123,7 +123,22 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 i("order", "順序（0=外壁が先 1=内壁が先）", 0., 0., 1.),
                 i("bottom_layers", "底の塗りつぶし層数", 3., 0., 50.),
                 n("spacing", "サンプル間隔 (mm)", 1., 0.2, 10., 0.1),
-                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.)
+                i("inset", "外寸を保つ（1=壁を半線幅内側に）", 1., 0., 1.),
+                i(
+                    "pattern",
+                    "底の充填（0=ジグザグ 1=格子 2=三角）",
+                    0.,
+                    0.,
+                    2.
+                ),
+                n("angle", "充填の回転角（度）", 0., 0., 180., 1.),
+                i(
+                    "alternate",
+                    "層ごとに 90 度ずらす（0=しない 1=する）",
+                    0.,
+                    0.,
+                    1.
+                )
             ]
         ),
         K::GcodeSpiral => spec!(
@@ -526,6 +541,10 @@ fn apply(
                 bottom: index_of(inputs, 3)?.clamp(0, 50) as usize,
                 spacing: s(4)?,
                 inset: index_of(inputs, 5)? == 1,
+                pattern: gcode::FillPattern::from_index(index_of(inputs, 6)?)
+                    .ok_or("底の充填は 0〜2 で指定してください。")?,
+                angle_deg: s(7)?.clamp(0., 180.),
+                alternate: index_of(inputs, 8)? == 1,
             };
             job.paths = contour_paths(&job, cfg, cancel)?;
             job.notes.clear();
@@ -925,6 +944,9 @@ struct ContourConfig {
     bottom: usize,
     spacing: f64,
     inset: bool,
+    pattern: gcode::FillPattern,
+    angle_deg: f64,
+    alternate: bool,
 }
 
 fn point_in(poly: &[[f64; 2]], p: [f64; 2]) -> bool {
@@ -1099,7 +1121,8 @@ fn contour_paths(
             });
         }
         if layer < cfg.bottom {
-            for (a, b) in gcode::infill(&innermost, width) {
+            let angle = gcode::fill_angle(cfg.angle_deg, cfg.alternate, layer);
+            for (a, b) in gcode::infill_pattern(&innermost, width, cfg.pattern, angle) {
                 points += 2;
                 paths.push(PathSeg {
                     pts: vec![[a[0], a[1], z], [b[0], b[1], z]],
@@ -1356,6 +1379,9 @@ mod tests {
             bottom: 2,
             spacing: 1.0,
             inset: true,
+            pattern: gcode::FillPattern::Zigzag,
+            angle_deg: 0.,
+            alternate: false,
         };
         let paths = contour_paths(&j, cfg, &never).unwrap();
         let outer = paths.iter().filter(|p| p.kind == PathKind::Outer).count();
