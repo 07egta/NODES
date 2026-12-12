@@ -350,7 +350,7 @@ impl SnapGeometry {
                 1
             }
             Self::Triangle(p) | Self::PreviewTriangle(p) => {
-                for (dst, src) in data.chunks_exact_mut(3).zip(p) {
+                for (dst, src) in data.as_chunks_mut::<3>().0.iter_mut().zip(p) {
                     dst.copy_from_slice(&src);
                 }
                 if matches!(self, Self::Triangle(_)) {

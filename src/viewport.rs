@@ -28,6 +28,8 @@ use crate::{theme, ui_polish};
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
 mod grid;
+mod camera_navigation;
+use camera_navigation::{MAX_NAV_SPAN, SelectedCameraAction};
 
 type V3 = [f64; 3];
 
@@ -54,7 +56,6 @@ const BED_GRID_MM: f64 = 10.0;
 const PERSPECTIVE_DISTANCE_SPANS: f64 = 2.0;
 const MIN_EYE_DISTANCE_FRACTION: f64 = 0.05;
 const MIN_CAMERA_SPAN: f64 = 1.0e-7;
-const MAX_CAMERA_SPAN: f64 = 1.0e12;
 const ZERO_EXTENT_FIT_SPAN: f64 = 1.0;
 
 pub struct PreviewItem {
@@ -259,6 +260,8 @@ pub struct Viewport {
     projected: Option<Projection>,
     first_fit: bool,
     fit_requested: bool,
+    selected_camera_request: Option<(BTreeSet<u64>, SelectedCameraAction)>,
+    zoom_speed: f64,
     texture: Option<egui::TextureHandle>,
     /// Name of the point, curve/path or surface under a still pointer (#675).
     hover: DelayedViewportLabel,
@@ -272,6 +275,8 @@ pub struct Viewport {
     /// must never start or apply a box selection.
     pub box_select_enabled: bool,
     precision_measure: precision_measure::PrecisionMeasure,
+    /// Set by the app before painting; search and modal controls take priority.
+    pub keyboard_orbit_enabled: bool,
     #[cfg(test)]
     cache_work: CacheWork,
 }
@@ -306,6 +311,8 @@ impl Default for Viewport {
             projected: None,
             first_fit: true,
             fit_requested: false,
+            selected_camera_request: None,
+            zoom_speed: 1.0,
             texture: None,
             hover: DelayedViewportLabel::default(),
             empty_box_press: None,
@@ -313,6 +320,7 @@ impl Default for Viewport {
             pending_box_selection: None,
             box_select_enabled: true,
             precision_measure: precision_measure::PrecisionMeasure::default(),
+            keyboard_orbit_enabled: true,
             #[cfg(test)]
             cache_work: CacheWork::default(),
         }
@@ -335,6 +343,70 @@ pub(crate) struct CacheState {
     pub selected_triangles: usize,
     pub has_bounds: bool,
     pub camera: [f64; 6],
+}
+
+/// CPU timings for the opt-in stock frame benchmark. Parts nested inside
+/// `project` are subtracted from its wall time to keep the phases disjoint.
+#[cfg(test)]
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub(crate) struct PreviewPhases {
+    pub scene_ms: f64,
+    stats_ms: f64,
+    pub projection_ms: f64,
+    pub raster_ms: f64,
+    pub upload_ms: f64,
+    conversion_ms: f64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREVIEW_PHASES: std::cell::Cell<Option<PreviewPhases>> = const { std::cell::Cell::new(None) };
+    /// Opt-in digest of the last raster image, pick owners and owner nodes.
+    static PREVIEW_DIGEST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Opt-in digest of each completed CPU raster frame, so two builds can prove
+/// identical pixels and pick buffers on the same stock scenes.
+#[cfg(test)]
+pub(crate) fn start_preview_digest() {
+    PREVIEW_DIGEST.set(Some(0));
+}
+
+#[cfg(test)]
+pub(crate) fn finish_preview_digest() -> u64 {
+    PREVIEW_DIGEST.take().expect("preview digest started")
+}
+
+#[cfg(test)]
+impl PreviewPhases {
+    pub(crate) fn start() {
+        PREVIEW_PHASES.set(Some(Self::default()));
+    }
+
+    pub(crate) fn finish() -> Self {
+        let mut phases = PREVIEW_PHASES.take().expect("preview phase timer started");
+        phases.projection_ms -= phases.raster_ms + phases.conversion_ms;
+        phases.upload_ms += phases.conversion_ms;
+        phases
+    }
+
+    fn mark() -> Option<std::time::Instant> {
+        PREVIEW_PHASES.get().map(|_| std::time::Instant::now())
+    }
+
+    fn record(start: Option<std::time::Instant>, field: impl FnOnce(&mut Self) -> &mut f64) {
+        if let Some(start) = start {
+            Self::add(start.elapsed(), field);
+        }
+    }
+
+    fn add(elapsed: std::time::Duration, field: impl FnOnce(&mut Self) -> &mut f64) {
+        PREVIEW_PHASES.with(|slot| {
+            let mut phases = slot.get().expect("preview phase timer started");
+            *field(&mut phases) += elapsed.as_secs_f64() * 1e3;
+            slot.set(Some(phases));
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -543,6 +615,27 @@ impl Camera {
     }
 }
 
+fn orbit_key_delta(key: egui::Key, modifiers: egui::Modifiers) -> Option<[f64; 2]> {
+    if modifiers.alt || modifiers.mac_cmd || (modifiers.command && !modifiers.ctrl) {
+        return None;
+    }
+    let step = if modifiers.ctrl {
+        5_f64
+    } else if modifiers.shift {
+        90_f64
+    } else {
+        15_f64
+    }
+    .to_radians();
+    match key {
+        egui::Key::ArrowLeft => Some([step, 0.]),
+        egui::Key::ArrowRight => Some([-step, 0.]),
+        egui::Key::ArrowUp => Some([0., step]),
+        egui::Key::ArrowDown => Some([0., -step]),
+        _ => None,
+    }
+}
+
 impl Viewport {
     #[cfg(test)]
     pub(crate) fn test_cache_state(&self) -> CacheState {
@@ -560,6 +653,12 @@ impl Viewport {
                 self.target[2],
             ],
         }
+    }
+
+    /// The print-check report shown in the viewport overlay.
+    #[cfg(test)]
+    pub(crate) fn test_report(&self) -> Option<&ExportReport> {
+        self.scene.report.as_ref()
     }
 
     #[cfg(test)]
@@ -664,6 +763,66 @@ impl Viewport {
         self.show_snapshot(ui, None, false, false)
     }
 
+    fn keyboard_orbit(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let blocked = !self.keyboard_orbit_enabled
+            || !ui.is_enabled()
+            || egui::Popup::is_any_open(ui.ctx())
+            || ui.ctx().memory(|m| m.top_modal_layer().is_some());
+        if blocked {
+            if response.has_focus() {
+                response.surrender_focus();
+            }
+            return;
+        }
+        if response.clicked_by(PointerButton::Primary) {
+            response.request_focus();
+        }
+        if !response.has_focus() || response.dragged() || self.box_drag.is_some() {
+            return;
+        }
+        ui.ctx().memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        self.apply_orbit_events(ui);
+    }
+
+    fn apply_orbit_events(&mut self, ui: &egui::Ui) {
+        ui.input_mut(|input| {
+            if input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::WindowFocused(false) | egui::Event::Ime(_)
+                )
+            }) {
+                return;
+            }
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let Some([yaw, pitch]) = orbit_key_delta(*key, *modifiers) else {
+                    return true;
+                };
+                self.yaw = (self.yaw + yaw) % TAU;
+                self.pitch = (self.pitch + pitch).clamp(-FRAC_PI_2, FRAC_PI_2);
+                false
+            });
+        });
+    }
+
     fn show_snapshot(
         &mut self,
         ui: &mut egui::Ui,
@@ -676,7 +835,11 @@ impl Viewport {
         if let Some(items) = items
             && !unchanged
         {
+            #[cfg(test)]
+            let start = PreviewPhases::mark();
             self.ensure_scene(items);
+            #[cfg(test)]
+            PreviewPhases::record(start, |phase| &mut phase.scene_ms);
         }
         let rect = ui.available_rect_before_wrap();
         if rect.width() < 2.0 || rect.height() < 2.0 {
@@ -687,6 +850,7 @@ impl Viewport {
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         self.last_size = rect.size();
+        self.keyboard_orbit(ui, &response);
         if self.first_fit && self.scene.bounds.is_some() {
             self.fit_cached();
             self.first_fit = false;
@@ -695,6 +859,8 @@ impl Viewport {
             self.fit_cached();
             self.fit_requested = false;
         }
+
+        self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
         if response.hovered() {
@@ -846,15 +1012,14 @@ impl Viewport {
                 self.pan_by_screen(rect, delta)
             }
             Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
-                self.yaw -= f64::from(delta.x) * 0.008;
-                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
+                self.orbit_by_screen(delta);
             }
             _ => {}
         }
 
         if self.auto_rotate && !response.dragged() && !box_drag_active {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
-            self.yaw += f64::from(dt) * 0.24;
+            self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
         }
 
@@ -866,9 +1031,17 @@ impl Viewport {
         let scale = raster_scale(rect, ui.ctx().pixels_per_point());
         let projection_hash = self.projection_hash(rect, dark, scale);
         if self.projected.as_ref().map(|p| p.hash) != Some(projection_hash) {
+            #[cfg(test)]
+            let start = PreviewPhases::mark();
             let mut projection = self.project(camera, rect, scale, dark, projection_hash);
+            #[cfg(test)]
+            PreviewPhases::record(start, |phase| &mut phase.projection_ms);
             if let Some(image) = projection.image.take() {
+                #[cfg(test)]
+                let start = PreviewPhases::mark();
                 self.upload(ui.ctx(), image);
+                #[cfg(test)]
+                PreviewPhases::record(start, |phase| &mut phase.upload_ms);
             }
             self.projected = Some(projection);
         }
@@ -1052,7 +1225,13 @@ impl Viewport {
             );
         }
 
-        let help = if rect.width() > 900.0 {
+        let help = if self.keyboard_orbit_enabled && response.has_focus() {
+            if rect.width() > 330. {
+                "矢印で回転 15° · Shift 90° · Ctrl 5°"
+            } else {
+                "矢印で回転 · Shift / Ctrl"
+            }
+        } else if rect.width() > 900.0 {
             "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   ホイールで拡大   ·   Alt＋ドラッグ：矩形選択（左→右=完全包含 / 右→左=交差）"
         } else if rect.width() > 620.0 {
             "ドラッグで回転   ·   Shift＋ドラッグで移動   ·   Alt＋ドラッグ：矩形選択（左→右=包含 / 右→左=交差）"
@@ -1168,7 +1347,7 @@ impl Viewport {
                 if rect.contains(pos) {
                     measurement_hit = Some((hit.position, hit.approximate));
                     let color = ui.visuals().selection.stroke.color;
-                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5, color));
+                    painter.circle_stroke(pos, 5.0, Stroke::new(1.5_f32, color));
                     theme::paint_hover_label(
                         &painter,
                         pos,
@@ -1268,6 +1447,7 @@ impl Viewport {
     }
 
     pub fn set_view(&mut self, view: &str) {
+        let framed = self.framed_bounds();
         self.auto_rotate = false;
         match view {
             "front" => {
@@ -1282,11 +1462,24 @@ impl Viewport {
                 self.yaw = 0.0;
                 self.pitch = 0.0;
             }
+            "back" => {
+                self.yaw = FRAC_PI_2;
+                self.pitch = 0.0;
+            }
+            "left" => {
+                self.yaw = PI;
+                self.pitch = 0.0;
+            }
+            "bottom" => {
+                self.yaw = -FRAC_PI_2;
+                self.pitch = -FRAC_PI_2;
+            }
             _ => {
                 self.yaw = -FRAC_PI_4;
                 self.pitch = 0.615_479_7;
             }
         }
+        self.preserve_framing(framed);
         self.projected = None;
     }
 
@@ -1331,8 +1524,14 @@ impl Viewport {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.wireframe, "ワイヤー");
             ui.checkbox(&mut self.show_grid, "グリッド");
-            ui.checkbox(&mut self.orthographic, "正投影")
-                .on_hover_text("外すと透視投影になります");
+            let mut orthographic = self.orthographic;
+            if ui
+                .checkbox(&mut orthographic, "正投影")
+                .on_hover_text("外すと透視投影になります")
+                .changed()
+            {
+                self.set_projection(orthographic);
+            }
             ui.checkbox(&mut self.accurate_depth, "正確な奥行き")
                 .on_hover_text("交差する面も前後を正しく描きます。ワイヤー表示中は従来の描画です");
         });
@@ -1342,6 +1541,9 @@ impl Viewport {
                 ("上", "top"),
                 ("前", "front"),
                 ("横", "right"),
+                ("下", "bottom"),
+                ("後", "back"),
+                ("左", "left"),
                 ("斜め", "iso"),
             ] {
                 if ui.small_button(label).clicked() {
@@ -1371,6 +1573,15 @@ impl Viewport {
                 .on_hover_text("表示中の形を囲む箱の大きさです。単位は mm です。");
             for (axis, shown) in ["X", "Y", "Z"].into_iter().zip(&mut self.dimension_axes) {
                 ui.checkbox(shown, axis);
+            ui.label("ズーム速度");
+            ui.add(
+                egui::Slider::new(&mut self.zoom_speed, 0.25..=4.0)
+                    .logarithmic(true)
+                    .suffix("×"),
+            )
+            .on_hover_text("ホイールとピンチの倍率（このセッションのみ）");
+            if ui.small_button("1×").clicked() {
+                self.zoom_speed = 1.0;
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -1602,69 +1813,63 @@ impl Viewport {
     }
 
     fn zoom_by(&mut self, rect: Rect, factor: f64, anchor: Option<Pos2>) {
-        let camera = anchor.map(|p| (self.camera(rect), p));
-        self.span = (self.span / factor).clamp(MIN_CAMERA_SPAN, MAX_CAMERA_SPAN);
-        if let Some((before, p)) = camera {
-            let after = self.camera(rect);
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let factor = if self.zoom_speed == 1.0 {
+            factor
+        } else {
+            (factor.ln() * self.zoom_speed).clamp(-700.0, 700.0).exp()
+        };
+        let span = (self.span / factor).clamp(MIN_CAMERA_SPAN, MAX_NAV_SPAN);
+        if span == self.span {
+            return;
+        }
+        let mut target = self.target;
+        if let Some(p) = anchor {
+            let before = self.camera(rect);
             let x = f64::from(p.x - before.center.x);
             let y = -f64::from(p.y - before.center.y);
-            self.target = add(
-                self.target,
+            let units_per_point_change =
+                (self.span - span) / f64::from(rect.width().min(rect.height()).max(1.0));
+            target = add(
+                target,
                 add(
-                    mul(before.right, x / before.scale - x / after.scale),
-                    mul(before.up, y / before.scale - y / after.scale),
+                    mul(before.right, x * units_per_point_change),
+                    mul(before.up, y * units_per_point_change),
                 ),
             );
+        }
+        // Commit scale and pivot together; an invalid cursor cannot corrupt either.
+        if camera_navigation::valid_target(target) {
+            self.span = span;
+            self.target = target;
         }
     }
 
     /// Moves the target so the model follows a drag of `delta` screen points.
     fn pan_by_screen(&mut self, rect: Rect, delta: Vec2) {
         let camera = self.camera(rect);
-        self.target = add(
+        let target = add(
             self.target,
             add(
                 mul(camera.right, -f64::from(delta.x) / camera.scale),
                 mul(camera.up, f64::from(delta.y) / camera.scale),
             ),
         );
+        if camera_navigation::valid_target(target) {
+            self.target = target;
+        }
     }
 
     fn fit_cached(&mut self) {
         if let Some(bounds) = self.scene.bounds {
             self.target = bounds.center();
-            let (right, up, eye) = self.basis();
-            let min_size = self.last_size.x.min(self.last_size.y).max(1.0);
-            let width_scale = f64::from(min_size / self.last_size.x.max(1.0));
-            let height_scale = f64::from(min_size / self.last_size.y.max(1.0));
-            let mut width: f64 = 0.0;
-            let mut height: f64 = 0.0;
-            let mut perspective_span: f64 = 0.0;
-            for corner in bounds.corners() {
-                let p = sub(corner, self.target);
-                let w = dot(p, right).abs() * 2.0;
-                let h = dot(p, up).abs() * 2.0;
-                width = width.max(w);
-                height = height.max(h);
-                if !self.orthographic {
-                    // Perspective scale is proportional to 1/(distance - depth).
-                    // Apply the same framing margin at each corner's own depth.
-                    let extent = (w * width_scale).max(h * height_scale);
-                    let depth = dot(p, eye) / PERSPECTIVE_DISTANCE_SPANS;
-                    perspective_span = perspective_span
-                        .max(extent * 1.52 + depth)
-                        .max(depth / (1.0 - MIN_EYE_DISTANCE_FRACTION));
-                }
-            }
-            let span = if self.orthographic {
-                (width * width_scale).max(height * height_scale) * 1.52
-            } else {
-                perspective_span
-            };
+            let span = self.required_span(bounds);
             // Keep a readable fallback for a lone point or an end-on view,
             // but let a model with visible extent use the normal zoom range.
             self.span = if span > 0.0 {
-                span.clamp(MIN_CAMERA_SPAN, MAX_CAMERA_SPAN)
+                span.clamp(MIN_CAMERA_SPAN, MAX_NAV_SPAN)
             } else {
                 ZERO_EXTENT_FIT_SPAN
             };
@@ -1831,7 +2036,11 @@ impl Viewport {
             scene.points = thin_evenly(std::mem::take(&mut scene.points), MAX_POINTS);
             scene.reduced = true;
         }
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         scene.report = persistence::mesh_stats_refs(items.iter().map(|item| &item.tree)).ok();
+        #[cfg(test)]
+        PreviewPhases::record(start, |phase| &mut phase.stats_ms);
         #[cfg(test)]
         {
             self.cache_work.diagnostic_attempts += 1;
@@ -1930,10 +2139,14 @@ impl Viewport {
             projected.sort_unstable_by(|a, b| a.2.total_cmp(&b.2));
         }
 
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         let mut frame = raster_on.then(|| {
             let [width, height] = raster_dimensions(rect, scale);
             Frame::with_picking(width, height)
         });
+        #[cfg(test)]
+        let mut raster_time = start.map(|start| start.elapsed());
         let raster_size = frame.as_ref().map_or([0, 0], Frame::size);
         let mut surface = egui::Mesh::default();
         if !raster_on {
@@ -1990,7 +2203,13 @@ impl Viewport {
                     });
                     raster_nodes.push(triangle.node_id);
                     // Bounded by MAX_TRIANGLES; zero is reserved for background.
+                    #[cfg(test)]
+                    let start = raster_time.map(|_| std::time::Instant::now());
                     frame.triangle_with_owner(vertices, raster_nodes.len() as u32);
+                    #[cfg(test)]
+                    if let (Some(start), Some(elapsed)) = (start, &mut raster_time) {
+                        *elapsed += start.elapsed();
+                    }
                 }
                 None => {
                     let base = surface.vertices.len() as u32;
@@ -2026,12 +2245,33 @@ impl Viewport {
             }
         }
         let mut raster_owners = Vec::new();
+        #[cfg(test)]
+        let start = PreviewPhases::mark();
         let image = frame.map(|frame| {
             let [width, height] = frame.size();
             let (rgba, owners) = frame.into_rgba_and_owners();
             raster_owners = owners.unwrap_or_default();
             egui::ColorImage::from_rgba_unmultiplied([width, height], &rgba)
         });
+        #[cfg(test)]
+        {
+            PreviewPhases::record(start, |phase| &mut phase.conversion_ms);
+            if let Some(raster_time) = raster_time {
+                PreviewPhases::add(raster_time, |phase| &mut phase.raster_ms);
+            }
+            if PREVIEW_DIGEST.get().is_some() {
+                let mut h = DefaultHasher::new();
+                if let Some(image) = &image {
+                    image.size.hash(&mut h);
+                    for pixel in &image.pixels {
+                        pixel.to_array().hash(&mut h);
+                    }
+                }
+                raster_owners.hash(&mut h);
+                raster_nodes.hash(&mut h);
+                PREVIEW_DIGEST.set(Some(h.finish()));
+            }
+        }
         if !raster_on && !surface.vertices.is_empty() {
             under.push(Shape::mesh(surface));
         }
@@ -3336,6 +3576,69 @@ mod box_select_gesture_tests {
     }
 
     #[test]
+    fn arrow_orbit_uses_three_step_sizes_and_declines_unrelated_modifiers() {
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowLeft, egui::Modifiers::NONE),
+            Some([15_f64.to_radians(), 0.])
+        );
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowUp, egui::Modifiers::SHIFT),
+            Some([0., FRAC_PI_2])
+        );
+        assert_eq!(
+            orbit_key_delta(egui::Key::ArrowRight, egui::Modifiers::CTRL),
+            Some([-5_f64.to_radians(), 0.])
+        );
+        assert!(orbit_key_delta(egui::Key::ArrowDown, egui::Modifiers::ALT).is_none());
+        assert!(orbit_key_delta(egui::Key::Tab, egui::Modifiers::NONE).is_none());
+    }
+
+    #[test]
+    fn viewport_arrows_repeat_only_while_focused_and_enabled() {
+        let mut fixture = BoxGestureFixture::new();
+        let key = |key, repeat| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            modifiers: egui::Modifiers::NONE,
+            pressed: true,
+            repeat,
+        };
+        let yaw = fixture.view.yaw;
+        let none = egui::Modifiers::NONE;
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, false)]);
+        assert_eq!(fixture.view.yaw, yaw);
+        fixture.press(fixture.point, none);
+        fixture.release(fixture.point, none);
+        fixture.frame(none, vec![]);
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, false)]);
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, true)]);
+        assert!((fixture.view.yaw - yaw - 30_f64.to_radians()).abs() < 1e-12);
+        fixture.view.keyboard_orbit_enabled = false;
+        let modified = fixture.view.yaw;
+        fixture.frame(none, vec![key(egui::Key::ArrowLeft, true)]);
+        assert_eq!(fixture.view.yaw, modified);
+
+        fixture.view.keyboard_orbit_enabled = true;
+        let mut text = String::from("日本語");
+        let _ = fixture.ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
+                events: vec![key(egui::Key::ArrowLeft, true)],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("other-panel").show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut text).request_focus();
+                });
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    fixture.view.show(ui, &fixture.items);
+                });
+            },
+        );
+        assert_eq!(fixture.view.yaw, modified);
+    }
+
+    #[test]
     fn left_to_right_contains_and_right_to_left_intersects() {
         let mut fixture = BoxGestureFixture::new();
         let (start, end) = fixture.contains_rect();
@@ -4628,3 +4931,7 @@ mod scene_normals_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "viewport/grid_spacing_baseline_tests.rs"]
+mod grid_spacing_baseline_tests;
