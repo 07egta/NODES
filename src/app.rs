@@ -3678,6 +3678,16 @@ impl NodesApp {
                                     self.canvas.distribute_selected(&mut self.project, 1);
                                     ui.close();
                                 }
+                                if ui
+                                    .add_enabled(
+                                        self.canvas.can_grid_arrange_selection(&self.project),
+                                        egui::Button::new("選択：格子状に配置"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.canvas.grid_arrange_selected(&mut self.project);
+                                    ui.close();
+                                }
                                 ui.separator();
                                 let mut minimap = !self.canvas.hide_minimap;
                                 if ui
