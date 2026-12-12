@@ -5,10 +5,29 @@ on:
     paths:
       - 'packaging/windows/**'
       - 'scripts/windows_distribution.py'
+      - 'scripts/packaged_smoke.py'
+      - 'scripts/windows-portable-update.ps1'
+      - 'scripts/test-windows-portable-update.ps1'
+      - 'src/bin/nodes-agent.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - 'scripts/test-windows-installer.ps1'
       - 'scripts/test-windows-startup.ps1'
       - 'src/startup.rs'
       - 'src/main.rs'
+      - '.github/workflows/windows-distribution.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/windows/**'
+      - 'scripts/windows_distribution.py'
+      - 'scripts/windows-portable-update.ps1'
+      - 'scripts/packaged_smoke.py'
+      - 'scripts/test-windows-portable-update.ps1'
+      - 'scripts/test-windows-installer.ps1'
+      - 'src/bin/nodes-agent.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/windows-distribution.yml'
   workflow_dispatch:
 
@@ -36,7 +55,12 @@ jobs:
           toolchain: 1.100.0
           targets: x86_64-pc-windows-msvc
       - name: Verify build-only packaging helper
-        run: python scripts/windows_distribution.py --self-test
+        shell: pwsh
+        run: |
+          python scripts/windows_distribution.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaging helper self-test failed" }
+          python scripts/packaged_smoke.py self-test
+          if ($LASTEXITCODE -ne 0) { throw "Packaged agent self-test failed" }
       - name: Restore separate static CRT build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -49,8 +73,12 @@ jobs:
         shell: pwsh
         run: |
           rustc --version --verbose
+          $cachedAgent = "target/x86_64-pc-windows-msvc/release/nodes-agent.exe"
+          if (Test-Path -LiteralPath $cachedAgent) { Remove-Item -LiteralPath $cachedAgent -Force -ErrorAction Stop }
           cargo build --release --locked --bins --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "Static CRT build failed" }
+          cargo metadata --locked --no-deps --format-version 1 | Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/nodes-static-metadata.json"
+          if ($LASTEXITCODE -ne 0) { throw "Cargo metadata failed" }
       - name: Build ZIP and three installer candidates
         shell: pwsh
         run: |
@@ -68,7 +96,7 @@ jobs:
           New-Item -ItemType Directory -Path $publish | Out-Null
           foreach ($build in @($id, "$id-test1", "$id-test2")) {
             $package = Join-Path $env:RUNNER_TEMP "nodes-package-$build"
-            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source
+            python scripts/windows_distribution.py --binaries $binaries --output $package --build-id $build --source $source --metadata "$env:RUNNER_TEMP/nodes-static-metadata.json"
             if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
             $setup = Join-Path $package "NODES-$build-Setup-x64.exe"
             & $nsis /INPUTCHARSET UTF8 "/DBUILD_ID=$build" "/DPAYLOAD=$package\payload" "/DOUTPUT=$setup" "/DPAYLOAD_INCLUDE=$package\payload.nsh" packaging/windows/NODES-candidate.nsi
@@ -77,17 +105,20 @@ jobs:
               Copy-Item -LiteralPath $setup -Destination $publish
               Copy-Item -LiteralPath (Join-Path $package "NODES-$build-Windows-x64.zip") -Destination $publish
               Copy-Item -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Destination $publish
+              $stagedManifest = Get-Content -LiteralPath (Join-Path $package 'payload\MANIFEST.json') -Raw -Encoding UTF8 | ConvertFrom-Json
               $signatureFiles = @($setup, (Join-Path $package 'payload\NODES.exe'), (Join-Path $package 'payload\nodes-cli.exe'))
+              if ($stagedManifest.agent_available) { $signatureFiles += Join-Path $package 'payload\nodes-agent.exe' }
               $signatureRecords = @($signatureFiles | ForEach-Object {
                 $sig = Get-AuthenticodeSignature -LiteralPath $_
                 [pscustomobject]@{
                   name = Split-Path -Leaf $_
                   status = $sig.Status.ToString()
+                  signer_thumbprint = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
                   sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
                 }
               })
-              if ($signatureRecords.Count -ne 3 -or @($signatureRecords | Where-Object {
-                [string]::IsNullOrWhiteSpace($_.status) -or $_.sha256 -cnotmatch '^[0-9a-f]{64}$'
+              if ($signatureRecords.Count -ne $signatureFiles.Count -or @($signatureRecords | Where-Object {
+                $_.status -notin @('Valid', 'NotSigned') -or $_.sha256 -cnotmatch '^[0-9a-f]{64}$'
               }).Count -ne 0) { throw 'Missing signature or digest evidence' }
               ConvertTo-Json -InputObject $signatureRecords | Set-Content -LiteralPath (Join-Path $publish 'signature-status.json') -Encoding UTF8
               @(
@@ -118,6 +149,9 @@ jobs:
               }
               python scripts/validate_cli_vase.py --cli "$portable\nodes-cli.exe" --request "$portable\examples\interop\ai-vase.json" --output-dir (Join-Path $publish 'portable-cli-evidence') --source-revision $source --source-context 'extracted static CRT ZIP'
               if ($LASTEXITCODE -ne 0) { throw 'Portable CLI validation failed' }
+              python scripts/packaged_smoke.py smoke --manifest $manifestPath --package $portable --report (Join-Path $publish 'portable-executable-smoke.json')
+              if ($LASTEXITCODE -ne 0) { throw 'Portable executable smoke failed' }
+              & scripts/test-windows-portable-update.ps1 -Archive (Join-Path $publish "NODES-$build-Windows-x64.zip") -Source $source -Evidence (Join-Path $publish 'portable-update-evidence')
               & scripts/test-windows-startup.ps1 -Exe (Join-Path $portable 'NODES.exe') -Evidence (Join-Path $publish 'portable-startup-evidence')
             }
           }
