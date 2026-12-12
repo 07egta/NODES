@@ -41,6 +41,7 @@ Usage:
   nodes-cli apply PROJECT.morph REQUEST.json OUTPUT.morph
   nodes-cli export-stl PROJECT.morph OUTPUT.stl
   nodes-cli vector-add REQUEST.json <cpu|gpu>
+  nodes-cli site-analysis REQUEST.json OUTPUT.obj|OUTPUT.stl
   nodes-cli inspect-ghx INPUT.ghx REPORT.json
   nodes-cli migration-ghx INPUT.ghx REPORT.json
   nodes-cli convert-ghx INPUT.ghx OUTPUT.morph
@@ -51,7 +52,7 @@ Usage:
   nodes-cli --help
 
 Append --timeout-ms MILLISECONDS to evaluate, diagnose, build, apply, export-stl,
-or convert-ghx to limit cooperative graph evaluation (not file I/O).
+convert-ghx, or site-analysis to limit cooperative evaluation (not file I/O).
 Commands return one JSON document on stdout, including operational errors.
 version reports the compiled Cargo app version, not the CLI/API protocol version.
 A null release_channel means the executable alone does not verify its release channel.
@@ -520,13 +521,20 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
         "catalog" | "version" | "--version" => 0,
         "validate" | "evaluate" | "diagnose" | "inspect-package" => 1,
         "build" | "export-stl" | "diff" | "diff-content" | "inspect-ghx" | "convert-ghx"
+        | "unpack-part" | "vector-add" | "site-analysis" => 2,
         | "migration-ghx" | "unpack-part" | "vector-add" => 2,
         "apply" | "pack-part" => 3,
         _ => return Err(problem("usage", "Unknown command. Run nodes-cli --help.")),
     };
     let supports_budget = matches!(
         command,
-        "evaluate" | "diagnose" | "build" | "apply" | "export-stl" | "convert-ghx"
+        "evaluate"
+            | "diagnose"
+            | "build"
+            | "apply"
+            | "export-stl"
+            | "convert-ghx"
+            | "site-analysis"
     );
     let (arguments, budget) = if supports_budget && arguments.len() == expected + 2 {
         if arguments[expected].to_str() != Some("--timeout-ms") {
@@ -682,6 +690,16 @@ fn run(command: &str, arguments: &[OsString]) -> Result<Json, CliError> {
                     .map_err(|message| problem("package_io", message))?;
             }
             Ok(json!({"package": package.info()}))
+        }
+        "site-analysis" => {
+            let input = Path::new(&arguments[0]);
+            let destination = Path::new(&arguments[1]);
+            protect_request(input, destination)?;
+            let bytes = read_request_bytes(input)?;
+            let start = Instant::now();
+            let expired = || budget.is_some_and(|limit| start.elapsed() >= limit);
+            nodes::site_analysis::export_request(&bytes, destination, &expired)
+                .map_err(|message| problem("site_analysis_failed", message))
         }
         "vector-add" => vector_add(Path::new(&arguments[0]), &arguments[1]),
         "export-stl" => export_stl(Path::new(&arguments[0]), Path::new(&arguments[1]), budget),
