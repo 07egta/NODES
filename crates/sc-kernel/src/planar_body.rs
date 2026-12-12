@@ -15,6 +15,11 @@ use truck_modeling as mt;
 
 use crate::{Body, KernelError, Result, guard};
 
+mod boundary;
+
+// Bound potentially quadratic boundary-pair and containment checks across the body.
+const MAX_BOUNDARY_TESTS: usize = 8_000_000;
+
 /// Most vertices one planar shell may name.
 pub const MAX_PLANAR_VERTICES: usize = 1_000_000;
 /// Most straight edges one planar shell may name.
@@ -42,7 +47,9 @@ pub struct PlanarBodyCoedge {
     pub forward: bool,
 }
 
-/// A planar face: its outward normal and its ordered boundary loops.
+/// A planar face: its outward normal and directed boundary loops.
+/// In a right-handed plane frame whose positive Z is the normal, the outer loop runs
+/// counter-clockwise and holes clockwise. The constructor orders the outer loop first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanarBodyFace {
     /// A point on the plane.
@@ -115,6 +122,8 @@ fn build(input: PlanarBodyInput) -> Result<Body> {
     }
 
     let mut loops_total = 0usize;
+    let mut boundary_work = MAX_BOUNDARY_TESTS;
+    let mut outer_loops = Vec::with_capacity(records_faces.len());
     for (face_number, face) in records_faces.iter().enumerate() {
         if !finite(face.origin) || !finite(face.normal) || face.normal.len() <= 1e-12 {
             return Err(invalid(format!("face {face_number} has no finite plane")));
@@ -127,7 +136,7 @@ fn build(input: PlanarBodyInput) -> Result<Body> {
                 return Err(invalid(format!("face {face_number} loop {loop_number} has an invalid edge count")));
             }
             loops_total = loops_total.saturating_add(loop_.len());
-            if loops_total > MAX_PLANAR_FACES.saturating_mul(MAX_PLANAR_LOOP) {
+            if loops_total > records.len().saturating_mul(2) {
                 return Err(invalid("too many edge uses"));
             }
             let mut first = None::<usize>;
@@ -152,6 +161,9 @@ fn build(input: PlanarBodyInput) -> Result<Body> {
                 return Err(invalid(format!("face {face_number} loop {loop_number} is not closed")));
             }
         }
+        let outer = boundary::boundary_order(face, &positions, &records, &mut boundary_work)
+            .map_err(|reason| invalid(format!("face {face_number}: {reason}")))?;
+        outer_loops.push(outer);
     }
     for (number, (count, forwards)) in uses.iter().copied().enumerate() {
         if count == 0 || (closed && count != 2) || count > 2 {
@@ -179,7 +191,10 @@ fn build(input: PlanarBodyInput) -> Result<Body> {
         let (u_axis, v_axis) = plane_axes(normal);
         let surface = mt::Surface::Plane(mt::Plane::new(p3(face.origin), p3(face.origin + u_axis), p3(face.origin + v_axis)));
         let mut wires = Vec::with_capacity(face.loops.len());
-        for loop_ in &face.loops {
+        // The kernel expects the outer wire first. Never change directed edge uses.
+        let outer = outer_loops[face_number];
+        for index in std::iter::once(outer).chain((0..face.loops.len()).filter(|&i| i != outer)) {
+            let loop_ = &face.loops[index];
             let mut wire_edges = Vec::with_capacity(loop_.len());
             for use_ in loop_ {
                 let edge = edges.get(use_.edge).ok_or_else(|| invalid(format!("face {face_number} refers to a missing edge")))?;
