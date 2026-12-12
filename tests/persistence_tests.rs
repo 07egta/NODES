@@ -1591,12 +1591,14 @@ fn creator_5_build_volume_is_shared_and_custom_axes_override_it() {
     );
 
     for id in [printer, fit] {
-        set(&mut graph, id, &[("bed_y", 260.)]);
+        // The printed preset's rated Y limit is 256 mm, so a valid override
+        // must stay at or below it while still differing from the preset.
+        set(&mut graph, id, &[("bed_y", 250.)]);
     }
-    assert_eq!(printer_bed(&graph), [256., 260., 256.]);
+    assert_eq!(printer_bed(&graph), [256., 250., 256.]);
     assert_eq!(
         numbers_of(&evaluate_one(&graph, fit).unwrap()),
-        [0., 0., 0., 1.]
+        [0., 7., 0., 0.]
     );
 }
 
