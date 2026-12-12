@@ -1618,6 +1618,23 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::CurveReduceKnots,
+        &[
+            Part::Line(&[
+                [0.1, 0.74],
+                [0.3, 0.45],
+                [0.5, 0.35],
+                [0.7, 0.45],
+                [0.9, 0.74],
+            ]),
+            Part::Line(&[[0.1, 0.74], [0.5, 0.1], [0.9, 0.74]]),
+            Part::Dot([0.1, 0.74]),
+            Part::Dot([0.5, 0.1]),
+            Part::Dot([0.9, 0.74]),
+            Part::Line(&[[0.35, 0.85], [0.65, 0.85]]),
+        ],
+    ),
+    (
         NodeKind::CurveSimplify,
         &[
             Part::Line(&[

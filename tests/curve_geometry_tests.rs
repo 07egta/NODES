@@ -43,6 +43,110 @@ fn points(v: &[Value]) -> Vec<[f64; 3]> {
         })
         .collect()
 }
+
+#[test]
+fn adaptive_reduction_preserves_rational_arc_and_reversed_trim() {
+    let arc = CurveGeometry::arc([0.; 3], [17., 0., 0.], [0., 17., 0.], 0., PI / 2.).unwrap();
+    let mut n = arc.as_nurbs().unwrap().clone();
+    for u in [0.0625, 0.25, 0.25, 0.37, 0.5, 0.63, 0.75, 0.9375] {
+        n = n.insert_knot(u).unwrap();
+    }
+    let input = CurveGeometry::nurbs(n).subcurve(0.92, 0.12).unwrap();
+    let (result, bound) = input.reduce_knots(1e-8, &|| false).unwrap();
+    let out = result.as_nurbs().unwrap();
+    assert_eq!(input.domain(), result.domain());
+    assert_eq!(out.degree(), 2);
+    assert_eq!(out.control_points().len(), 3);
+    assert!(bound <= 1e-8);
+    for i in 0..=2048 {
+        let t = i as f64 / 2048.;
+        near(
+            input.point(t).unwrap(),
+            result.point(t).unwrap(),
+            bound + 1e-12,
+        );
+        close(cg::norm(result.point(t).unwrap()), 17., 1e-10);
+    }
+}
+
+#[test]
+fn a_narrow_peak_between_display_samples_survives_reduction() {
+    let m = 0.314159265;
+    let w = 2.0_f64.powi(-40);
+    let points = vec![
+        [0.; 3],
+        [m - w, 0., 0.],
+        [m, 1., 0.],
+        [m + w, 0., 0.],
+        [1., 0., 0.],
+    ];
+    let knots = vec![0., 0., m - w, m, m + w, 1., 1.];
+    let n = NurbsCurve::new(1, points, vec![1.; 5], knots)
+        .unwrap()
+        .insert_knot(0.8)
+        .unwrap();
+    let g = CurveGeometry::nurbs(n);
+    let (out, bound) = g.reduce_knots(0.001, &|| false).unwrap();
+    assert_eq!(out.as_nurbs().unwrap().control_points().len(), 5);
+    assert!(bound <= 0.001);
+    near(out.point(m).unwrap(), [m, 1., 0.], bound + 1e-14);
+    near(out.point(m + w).unwrap(), [m + w, 0., 0.], bound + 1e-14);
+}
+
+#[test]
+fn adaptive_curve_node_round_trips_and_drives_control_extraction() {
+    let mut graph = Graph::default();
+    let center = graph.add(NodeKind::Point, [0.; 2]).unwrap();
+    let arc = graph.add(NodeKind::CurveArc, [200., 0.]).unwrap();
+    graph.connect(center, arc, "center").unwrap();
+    graph
+        .node_mut(arc)
+        .unwrap()
+        .params
+        .insert("sweep".into(), 90.);
+    let insert = graph.add(NodeKind::CurveInsertKnot, [400., 0.]).unwrap();
+    graph.connect(arc, insert, "curve").unwrap();
+    let reduce = graph.add(NodeKind::CurveReduceKnots, [600., 0.]).unwrap();
+    graph.connect(insert, reduce, "curve").unwrap();
+    let controls = graph.add(NodeKind::CurveControls, [800., 0.]).unwrap();
+    graph.connect(reduce, controls, "curve").unwrap();
+    let bytes =
+        serde_json::to_vec(&persistence::Project::new("公差で曲線を単純化", graph)).unwrap();
+    let mut graph = persistence::decode_project(&bytes).unwrap().graph;
+    let mut evaluator = Evaluator::default();
+    for (tolerance, count) in [(1e-7, 3), (0., 4), (0.01, 3)] {
+        graph
+            .node_mut(reduce)
+            .unwrap()
+            .params
+            .insert("tolerance".into(), tolerance);
+        let evaluation = evaluator.evaluate(&graph, &|| false);
+        let values = &evaluation.outputs[&controls].as_ref().unwrap().branches[&vec![0]];
+        assert_eq!(values.len(), count);
+    }
+}
+
+#[test]
+fn adaptive_reduction_cancels_and_rejects_invalid_or_periodic_input() {
+    let points = (0..512).map(|i| [i as f64, 0., 0.]).collect::<Vec<_>>();
+    let g = CurveGeometry::nurbs(NurbsCurve::uniform(points.clone(), 3, false).unwrap());
+    for tolerance in [-0.1, f64::NAN, f64::INFINITY] {
+        assert!(g.reduce_knots(tolerance, &|| false).is_err());
+    }
+    let calls = std::cell::Cell::new(0);
+    let cancel = || {
+        calls.set(calls.get() + 1);
+        calls.get() == 7
+    };
+    assert!(g.reduce_knots(0.01, &cancel).unwrap_err().contains("停止"));
+    let periodic = CurveGeometry::nurbs(NurbsCurve::uniform(points, 3, true).unwrap());
+    assert!(
+        periodic
+            .reduce_knots(0.01, &|| false)
+            .unwrap_err()
+            .contains("非周期")
+    );
+}
 #[test]
 fn rational_quarter_circle_has_exact_locus_and_analytic_curvature() {
     let n = NurbsCurve::new(

@@ -71,6 +71,7 @@ pub fn is_curve_kind(k: NodeKind) -> bool {
             | CurveKnots
             | CurveDegree
             | CurveInsertKnot
+            | CurveReduceKnots
             | CurveOffsetPreview
             | CurveFrameX
             | CurveFrameY
@@ -378,6 +379,13 @@ pub fn spec(k: NodeKind) -> &'static NodeSpec {
             "形状を変えずに内部ノットを挿入。周期/切り出し済み基底は非対応。",
             Curve,
             [C, T, SEG]
+        ),
+        CurveReduceKnots => spec!(
+            "公差で曲線を単純化",
+            "adaptive rebuild reduce simplify remove knots nurbs ノット削除 制御点削減 再構築 許容差",
+            "1〜7 次の両端クランプ NURBS の制御点を削減します。全区間で位置のずれを許容差内に抑え、次数と向きを保ちます。",
+            Curve,
+            [C, n("tolerance", "許容差 (mm)", 0.01, 0., 1e6, 0.001), SEG]
         ),
         CurveOffsetPreview => spec!(
             "XY 折れ線オフセット（近似）",
@@ -1053,6 +1061,10 @@ pub fn run_item(k: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> R<Vec<V
             let c = curve(a, 0)?;
             let g = geometry(c)?;
             match k {
+                CurveReduceKnots => {
+                    let (reduced, _) = g.reduce_knots(num(a, 1)?, cancel)?;
+                    preview(reduced, num(a, 2)? as usize, cancel)?
+                }
                 CurveLength => Value::Number(g.length_value(cancel)?),
                 CurveEvaluate => Value::Point(g.point(evaluation_parameter(&g, a, 2)?)?),
                 CurveEvaluateLength | CurveMiddle => {

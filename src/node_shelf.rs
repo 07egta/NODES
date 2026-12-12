@@ -154,8 +154,8 @@ impl LibraryPurpose {
             Merge | Shell | MeshFlip | MeshWeldExact | MeshUnweld | MeshUnify | MeshSmooth
             | MeshSubdivide | MeshCatmullClark | MeshOnBed | MeshDeleteFace | MeshCompact
             | CurveSubcurve | CurveShatter | CurveReverse | CurveOffsetPreview
-            | CurveInsertKnot | SurfaceInsertKnot | BrepMove | BrepUnion | BrepIntersection
-            | BrepDifference | BrepOffset => Self::Transform,
+            | CurveInsertKnot | CurveReduceKnots | SurfaceInsertKnot | BrepMove | BrepUnion
+            | BrepIntersection | BrepDifference | BrepOffset => Self::Transform,
             FractalTree | RectGrid | TriangularGrid | HexGrid | RadialGrid | Voronoi2d
             | HexPanels | TriPanels | Delaunay2d | PopulateMesh | CurveArray | NoiseField
             | LifeGrid => Self::Pattern,
