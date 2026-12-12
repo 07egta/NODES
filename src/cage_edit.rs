@@ -667,6 +667,27 @@ impl CageEdit {
                 self.push_move(graph, evaluation, d);
             }
         });
+        let interior_cage = output_cage_ref(evaluation, id)
+            .filter(|c| c.tspline().is_none() && self.symmetry.is_none());
+        if ui
+            .add_enabled(
+                interior_cage.is_some() && !self.selected.is_empty() && !self.dragging,
+                egui::Button::new("境界固定移動"),
+            )
+            .on_hover_text("開いた境界の点を固定し、選択した内部の点だけを上の XYZ 量で移動します。対称なしで使用できます。")
+            .clicked()
+            && let Some(cage) = interior_cage
+        {
+            let verts = self.moving_points(cage).into_iter().collect();
+            self.push(
+                graph,
+                EditOp::MoveInterior {
+                    topology: cage.brush_topology_key(),
+                    verts,
+                    d: self.move_by,
+                },
+            );
+        }
         ui.horizontal(|ui| {
             ui.add(
                 egui::DragValue::new(&mut self.scale)
@@ -703,6 +724,70 @@ impl CageEdit {
                 self.selected.clear();
             }
         });
+        let region_cage = output_cage_ref(evaluation, id).filter(|c| c.tspline().is_none());
+        if ui
+            .add_enabled(
+                region_cage.is_some()
+                    && self.mode == Mode::Face
+                    && !self.selected.is_empty()
+                    && !self.dragging,
+                egui::Button::new("面領域を一体で押し出す"),
+            )
+            .on_hover_text("隣接面を共通法線方向へ押し出し、共有辺に壁を作りません。格子は通常の SubD になります。")
+            .clicked()
+            && let Some(cage) = region_cage
+        {
+            let faces = self.selected.iter().copied().collect();
+            self.push(
+                graph,
+                EditOp::ExtrudeRegion {
+                    topology: cage.brush_topology_key(),
+                    faces,
+                    d: self.extrude,
+                },
+            );
+            self.selected.clear();
+        }
+        if self.mode == Mode::Edge {
+            let seed_ready = self.selected.len() == 1 && !self.dragging;
+            // An errored/empty evaluation can outlive a previously selected edge.
+            // Borrow the cage rather than cloning it each Inspector frame.
+            let cage = seed_ready
+                .then(|| output_cage_ref(evaluation, id))
+                .flatten();
+            let response = ui
+                .add_enabled(cage.is_some(), egui::Button::new("辺ループを選択"))
+                .on_hover_text(
+                    "選んだ1辺から、分岐せずにつながる辺をまとめて選びます。形は変わりません。",
+                )
+                .on_disabled_hover_text(if !seed_ready {
+                    "ドラッグを終え、辺を1本だけ選んでください。"
+                } else {
+                    "編集できるケージがありません。上流の出力を確認してください。"
+                });
+            if response.clicked()
+                && let Some(cage) = cage
+            {
+                self.select_edge_loop(cage);
+            }
+            let ring_cage = cage.filter(|c| c.tspline().is_none());
+            if ui
+                .add_enabled(ring_cage.is_some(), egui::Button::new("辺リングを挿入"))
+                .on_hover_text("選択した1辺から四角形を横断して中点を結びます。閉じるか境界に達するまで挿入します。格子は通常の SubD になります。")
+                .clicked()
+                && let Some(cage) = ring_cage
+                && let Some(seed) = self.selected.first().copied()
+            {
+                self.push(
+                    graph,
+                    EditOp::InsertRing {
+                        topology: cage.brush_topology_key(),
+                        seed,
+                    },
+                );
+                self.selected.clear();
+            }
+        }
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
