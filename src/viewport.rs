@@ -2209,6 +2209,17 @@ impl Viewport {
                             8u8.hash(&mut hasher);
                             (Arc::as_ptr(j) as usize).hash(&mut hasher);
                         }
+                        Value::Plane(plane) => {
+                            9u8.hash(&mut hasher);
+                            for v in plane
+                                .origin
+                                .iter()
+                                .chain(&plane.x_axis)
+                                .chain(&plane.y_axis)
+                            {
+                                v.to_bits().hash(&mut hasher);
+                            }
+                        }
                     }
                 }
             }
@@ -2253,7 +2264,7 @@ impl Viewport {
                         break 'items;
                     }
                     match value {
-                        Value::Number(_) => {}
+                        Value::Number(_) | Value::Plane(_) => {}
                         Value::Point(p) => {
                             if !valid(*p) {
                                 scene.invalid += 1;
