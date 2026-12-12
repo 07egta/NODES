@@ -1,0 +1,40 @@
+name: Extrude regression (exact head)
+
+on:
+  pull_request:
+    paths:
+      - tests/extrude_regression_fixture.rs
+      - .github/workflows/extrude-regression-fixture.yml
+
+permissions:
+  contents: read
+
+jobs:
+  extrude-fixture:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      RUST_BACKTRACE: 1
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_HEAD) {
+            throw "Checkout SHA mismatch: $actual vs $env:EXPECTED_HEAD"
+          }
+          Write-Output "Verified source SHA: $actual"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: 1.100.0
+      - name: Run isolated Extrude regression
+        run: cargo test --locked --test extrude_regression_fixture -- --nocapture
