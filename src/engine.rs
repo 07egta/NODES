@@ -434,7 +434,18 @@ impl Evaluator {
                 return out;
             }
         };
-        let hidden = crate::remote_nodes::sources(graph);
+        // All phases of this immutable snapshot share the sender index.
+        // The graph validator also uses indexed sources; no per-node full
+        // graph scans are needed for remote cache keys or evaluation here.
+        let remote_index = crate::remote_nodes::RemoteIndex::new(graph);
+        let hidden = remote_index.sources();
+        let compute_node = |node: &Node, outputs: &BTreeMap<NodeId, Result<Tree, String>>| {
+            if crate::remote_nodes::is_kind(node.kind) && node.baked.is_none() {
+                remote_index.evaluate(node, outputs)
+            } else {
+                crate::cluster::evaluate_any(graph, node, outputs, &stop)
+            }
+        };
         // The graph was validated above. Avoid building a membership tree and
         // walking all cached IDs when the graph stores a contiguous ID range.
         // Sparse ordered IDs can be merged with the ordered cache keys instead.
@@ -511,7 +522,11 @@ impl Evaluator {
                         .insert(id, NodeTiming::since(node_start, false));
                     continue;
                 }
-                let extra = self.cluster_keys.key_for(graph, node);
+                let extra = if crate::remote_nodes::is_kind(node.kind) {
+                    crate::cluster::CacheExtra::Text(remote_index.key_extra(node))
+                } else {
+                    self.cluster_keys.key_for(graph, node)
+                };
                 let remote = hidden.get(&id).copied();
                 let hit = self
                     .cache
@@ -559,8 +574,7 @@ impl Evaluator {
                         if !stop() {
                             let i = misses[k];
                             let began = Instant::now();
-                            let r =
-                                crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                            let r = compute_node(slots[i].node, outputs);
                             let spent = began.elapsed();
                             // A result computed while cancelling may be a cancel error.
                             let r = if stop() { None } else { Some(r) };
@@ -581,7 +595,7 @@ impl Evaluator {
                         break;
                     }
                     let began = Instant::now();
-                    let r = crate::cluster::evaluate_any(graph, slots[i].node, outputs, &stop);
+                    let r = compute_node(slots[i].node, outputs);
                     slots[i].compute = began.elapsed();
                     if !stop() {
                         slots[i].fresh = Some(r);
@@ -711,18 +725,43 @@ struct Slot<'a> {
 /// parents of a batch are already published. Order follows `order`, which keeps the
 /// budget decisions deterministic.
 fn levels<'a>(order: &[&'a Node], hidden: &BTreeMap<NodeId, NodeId>) -> Vec<Vec<&'a Node>> {
+    // The validated order contains unique IDs. New graphs commonly use IDs
+    // 0..N; use indexed scratch storage in that case rather than one tree
+    // lookup/insertion per dependency/node. Sparse loaded or edited graphs keep
+    // the old bounded map path (never allocate by the largest serialized ID).
+    let dense = order.iter().all(|node| node.id < order.len() as NodeId);
+    let mut dense_levels = if dense {
+        vec![0usize; order.len()]
+    } else {
+        Vec::new()
+    };
     let mut level_of: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out: Vec<Vec<&'a Node>> = Vec::new();
+    // Store level + 1, reserving 0 for an absent parent. This preserves the
+    // existing max-parent rule and the exact deterministic order of batches.
     for &node in order {
         let level = node
             .inputs
             .values()
             .chain(hidden.get(&node.id))
-            .filter_map(|p| level_of.get(p))
-            .map(|l| l + 1)
+            .map(|parent| {
+                if dense {
+                    usize::try_from(*parent)
+                        .ok()
+                        .and_then(|i| dense_levels.get(i))
+                        .copied()
+                        .unwrap_or(0)
+                } else {
+                    level_of.get(parent).copied().unwrap_or(0)
+                }
+            })
             .max()
             .unwrap_or(0);
-        level_of.insert(node.id, level);
+        if dense {
+            dense_levels[node.id as usize] = level + 1;
+        } else {
+            level_of.insert(node.id, level + 1);
+        }
         if out.len() <= level {
             out.resize_with(level + 1, Vec::new);
         }
@@ -3034,6 +3073,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             roots.into_iter().chain([tip]).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn dense_and_sparse_levels_preserve_hidden_and_duplicate_wire_order() {
+        let mut graph = Graph::default();
+        let root = add(&mut graph, NodeKind::Number);
+        let independent = add(&mut graph, NodeKind::Number);
+        let send = add(&mut graph, NodeKind::RemoteSend);
+        let receive = add(&mut graph, NodeKind::RemoteReceive);
+        let tip = add(&mut graph, NodeKind::Add);
+        graph.node_mut(send).unwrap().script = "level".into();
+        graph.node_mut(receive).unwrap().script = "level".into();
+        graph.connect(root, send, "value").unwrap();
+        graph.connect(receive, tip, "a").unwrap();
+        graph.connect(receive, tip, "b").unwrap();
+        let batches = |graph: &Graph| {
+            let order = graph.topological_nodes().unwrap();
+            let hidden = crate::remote_nodes::sources(graph);
+            levels(&order, &hidden)
+                .into_iter()
+                .map(|batch| batch.into_iter().map(|node| node.id).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        let dense = batches(&graph);
+        assert_eq!(
+            dense,
+            vec![vec![root, independent], vec![send, receive], vec![tip]]
+        );
+
+        // Extremely sparse IDs must not lead to allocations of their maximum.
+        let sparse_id = |id: NodeId| NodeId::MAX - 100 + id * 3;
+        for node in &mut graph.nodes {
+            node.id = sparse_id(node.id);
+            for source in node.inputs.values_mut() {
+                *source = sparse_id(*source);
+            }
+        }
+        graph.next_id = NodeId::MAX;
+        graph.nodes.reverse();
+        let expected = dense
+            .into_iter()
+            .map(|batch| batch.into_iter().map(sparse_id).collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        assert_eq!(batches(&graph), expected);
     }
 
     #[test]
