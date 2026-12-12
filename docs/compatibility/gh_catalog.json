@@ -1344,15 +1344,33 @@
       "category": "Sets",
       "component_guid": null,
       "classification": "STANDARD_CANDIDATE",
-      "inputs": null,
-      "outputs": null,
+      "inputs": [
+        [
+          "S",
+          "Start"
+        ],
+        [
+          "N",
+          "Step"
+        ],
+        [
+          "C",
+          "Count"
+        ]
+      ],
+      "outputs": [
+        [
+          "S",
+          "Series"
+        ]
+      ],
       "defaults": null,
       "tree_behavior": null,
       "nodes_id": "series",
       "status": "IMPLEMENTED",
       "test_status": "GH_REFERENCE_NOT_RUN",
-      "limitation": "Count limited; GH results not compared",
-      "reference_url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+      "limitation": "Audited at 1daf5712: count specifies values, not intervals; signed step and singleton supported. Bounded count; GH defaults, zero-count behavior and runtime not compared.",
+      "reference_url": "https://grasshopperdocs.com/components/grasshoppersets/series.html",
       "official_sdk_url": "https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.igh-objectproxy/"
     },
     {
@@ -1362,15 +1380,29 @@
       "category": "Sets",
       "component_guid": null,
       "classification": "STANDARD_CANDIDATE",
-      "inputs": null,
-      "outputs": null,
+      "inputs": [
+        [
+          "D",
+          "Domain"
+        ],
+        [
+          "N",
+          "Steps"
+        ]
+      ],
+      "outputs": [
+        [
+          "R",
+          "Range"
+        ]
+      ],
       "defaults": null,
       "tree_behavior": null,
-      "nodes_id": "range",
+      "nodes_id": "gh_range",
       "status": "PARTIAL",
       "test_status": "GH_REFERENCE_NOT_RUN",
-      "limitation": "Count means points; GH interval/steps semantics differ",
-      "reference_url": "https://grasshopperdocs.com/addons/grasshopper-sets.html",
+      "limitation": "Audited at 1daf5712: GhRange uses steps+1 with both endpoints; separate numeric start/end ports, not a native GH Domain input. Bounded steps; GH runtime and zero-step behavior not compared. Legacy range retains point count.",
+      "reference_url": "https://www.rhino3d.com/docs/grasshopper/Sets/Range/",
       "official_sdk_url": "https://developer.rhino3d.com/api/gh1/type/grasshopper.kernel.igh-objectproxy/"
     },
     {

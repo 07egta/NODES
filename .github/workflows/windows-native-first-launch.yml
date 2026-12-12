@@ -1,0 +1,51 @@
+name: Windows native first launch and close
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/windows_native_first_launch.py'
+      - '.github/workflows/windows-native-first-launch.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  RUST_TOOLCHAIN: 1.100.0
+  CARGO_INCREMENTAL: 0
+  CARGO_BUILD_JOBS: 2
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  native-first-launch:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Verify exact candidate
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:EXPECTED_SHA) { throw "SHA mismatch" }
+          Write-Host "Exact candidate: $actual"
+      - name: Check receipt negative controls
+        run: python scripts/windows_native_first_launch.py --self-test
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Build unmodified normal GUI
+        run: cargo build --locked --bin NODES
+      - name: Native first launch and graceful close
+        run: python scripts/windows_native_first_launch.py --exe target/debug/NODES.exe --output native-first-launch-evidence --source-sha "${{ env.EXPECTED_SHA }}"
+      - name: Upload raw lifecycle evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-first-launch-${{ env.EXPECTED_SHA }}
+          path: native-first-launch-evidence/
+          if-no-files-found: warn
+          retention-days: 14

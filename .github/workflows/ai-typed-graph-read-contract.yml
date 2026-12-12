@@ -1,0 +1,70 @@
+name: AI typed graph read contract
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/fixtures/ai_typed_graph_read_contract.rs'
+      - '.github/workflows/ai-typed-graph-read-contract.yml'
+      - 'tests/ai_graph_read_baseline.rs'
+      - 'docs/development/AI_TYPED_GRAPH_READ_CONTRACT.md'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      AUDIT_SHA: ${{ github.event.pull_request.head.sha }}
+      READ_SHA: 19531bb034d51d3fd1e478b7ced1d4f19ab3e8f4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: audit
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 19531bb034d51d3fd1e478b7ced1d4f19ab3e8f4
+          path: candidate
+          persist-credentials: false
+      - name: Verify exact audit and candidate commits
+        shell: bash
+        run: |
+          test "$(git -C audit rev-parse HEAD)" = "$AUDIT_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = "$READ_SHA"
+          echo "Audit source: $AUDIT_SHA"
+          echo "Read API candidate: $READ_SHA"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.0'
+          components: rustfmt
+      - name: Install Linux desktop build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libssl-dev \
+            libx11-dev libxi-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev
+      - name: Copy and format isolated consumer fixture
+        shell: bash
+        run: |
+          test ! -e candidate/tests/ai_typed_graph_read_contract.rs
+          cp audit/scripts/fixtures/ai_typed_graph_read_contract.rs candidate/tests/
+          rustfmt --edition 2024 candidate/tests/ai_typed_graph_read_contract.rs
+      - name: Test actual read API candidate
+        working-directory: candidate
+        run: cargo test --locked --test ai_typed_graph_read_contract -- --nocapture
+      - name: Verify candidate tracked source unchanged
+        shell: bash
+        run: git -C candidate diff --exit-code HEAD
