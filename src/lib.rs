@@ -87,6 +87,7 @@ pub mod quad_remesh;
 pub mod raster;
 pub mod remote_nodes;
 pub mod robust_geometry;
+pub mod scan_recognition;
 pub mod scientific;
 pub mod script;
 pub mod shape_history;
