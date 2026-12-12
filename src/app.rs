@@ -363,6 +363,7 @@ pub struct NodesApp {
     show_library: bool,
     workspace_mode: WorkspaceMode,
     show_workspace: bool,
+    sidebar_widths: sidebar_width::SidebarWidths,
     show_inspector: bool,
     /// Temporary overlay; never overwrites a workspace's saved panel choices.
     focus_mode: bool,
@@ -553,6 +554,7 @@ impl NodesApp {
             show_library: layout.0,
             workspace_mode,
             show_workspace: layout.1,
+            sidebar_widths: Default::default(),
             show_inspector: layout.2,
             focus_mode: false,
             saved_workspace: layout,
@@ -2534,12 +2536,11 @@ impl NodesApp {
             });
     }
     fn library(&mut self, ctx: &egui::Context) {
-        let width = ctx.available_rect().width();
-        let maximum = (width * 0.33).clamp(140., 290.);
+        let bounds = sidebar_width::library(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "library", bounds);
         egui::SidePanel::left("library")
-            .default_width(205_f32.min(maximum))
-            .min_width(140.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(
                 egui::Frame::new()
@@ -3384,12 +3385,11 @@ impl NodesApp {
             });
     }
     fn right_panel(&mut self, ctx: &egui::Context) {
-        let remaining = ctx.available_rect().width();
-        let maximum = (remaining - 220.).clamp(150., 850.);
+        let bounds = sidebar_width::workspace(ctx.available_rect().width());
+        self.sidebar_widths.prepare(ctx, "workspace", bounds);
         egui::SidePanel::right("workspace")
-            .default_width((remaining * 0.42).clamp(150., maximum))
-            .min_width(150.)
-            .max_width(maximum)
+            .default_width(bounds.initial)
+            .width_range(bounds.range())
             .resizable(true)
             .frame(egui::Frame::new().fill(theme::workspace_bg()))
             .show(ctx, |ui| {
@@ -4689,9 +4689,13 @@ impl eframe::App for NodesApp {
         );
         if library {
             self.library(ctx);
+        } else {
+            self.sidebar_widths.hidden("library");
         }
         if workspace {
             self.right_panel(ctx);
+        } else {
+            self.sidebar_widths.hidden("workspace");
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);
@@ -5330,6 +5334,8 @@ fn same_calculation(a: &Graph, b: &Graph) -> bool {
                 && x.baked == y.baked
         })
 }
+mod sidebar_width;
+
 #[cfg(test)]
 #[path = "signed_zero_tests.rs"]
 mod signed_zero_tests;
