@@ -2895,6 +2895,23 @@ const KIND_GLYPHS: &[(NodeKind, Glyph)] = &[
         ],
     ),
     (
+        NodeKind::ExactSeamEdges,
+        &[
+            Part::Line(&[[0.08, 0.72], [0.42, 0.14], [0.9, 0.72]]),
+            Part::Line(&[[0.08, 0.86], [0.42, 0.28], [0.9, 0.86]]),
+            Part::Line(&[[0.42, 0.14], [0.42, 0.28]]),
+            Part::Dot([0.42, 0.21]),
+        ],
+    ),
+    (
+        NodeKind::ExactSeamMarkers,
+        &[
+            Part::Line(&[[0.09, 0.75], [0.43, 0.35], [0.92, 0.6]]),
+            Part::Ring([0.43, 0.35, 0.24]),
+            Part::Dot([0.43, 0.35]),
+        ],
+    ),
+    (
         NodeKind::CurveCircleCircleXy,
         &[
             Part::Ring([0.35, 0.5, 0.3]),

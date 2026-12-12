@@ -2044,6 +2044,78 @@ fn trim_regions_refusal(e: String) -> String {
     format!("{advice}（詳細: {e}）")
 }
 
+/// A failed tolerance test. Keep metric maxima separate: they may occur at
+/// different points on the same edge. The marker is the worst observation
+/// of the lowest-order test that failed, never a comparison of unlike units.
+#[derive(Clone, Copy, Debug)]
+pub struct SeamFailure {
+    pub edge: usize,
+    pub order: u8,
+    pub maxima: [f64; 3],
+    pub at: P3,
+    pub fraction: f64,
+}
+
+/// Require every condition from G0 up to the requested order, inclusive.
+/// Negative one selects all two-sided edges. Single-edge selection avoids
+/// remeasuring an entire model when tuning a local join.
+pub fn seam_failures(
+    b: &BrepValue,
+    edge: f64,
+    order: f64,
+    samples: f64,
+    tolerances: [f64; 3],
+    stop: Stop,
+) -> R<Vec<SeamFailure>> {
+    stopped(stop)?;
+    if !(-1.0..=100_000.).contains(&edge) || edge.fract() != 0. {
+        return Err("稜線番号は -1 または 0 以上の整数を指定してください。".into());
+    }
+    if !(0.0..=2.).contains(&order) || order.fract() != 0. {
+        return Err("連続性は 0、1、2 のいずれかを指定してください。".into());
+    }
+    if !(3.0..=257.).contains(&samples) || samples.fract() != 0. {
+        return Err("測定点は 3〜257 の整数を指定してください。".into());
+    }
+    if !tolerances.iter().all(|x| (0.0..1e9).contains(x)) || tolerances[1] > 180. {
+        return Err("許容値は非負の有限値、角度は 180 度以下にしてください。".into());
+    }
+    let selected = [edge as usize];
+    let edges = if edge < 0. { &[][..] } else { &selected[..] };
+    let limits = sk::ContinuityTolerances {
+        gap_mm: tolerances[0],
+        angle_deg: tolerances[1],
+        curvature_per_mm: tolerances[2],
+    };
+    let reports = kernel("稜線ごとの連続性", stop, || {
+        sk::adaptive_seams(b.body(), edges, samples as usize, limits, stop)
+    })?;
+    let mut failures = Vec::new();
+    for s in reports {
+        stopped(stop)?;
+        let (failed, worst) = match s.verdict {
+            sk::SeamVerdict::Gap => (0, s.gap_mm),
+            sk::SeamVerdict::Sharp => (1, s.normal_angle_deg),
+            sk::SeamVerdict::CurvatureJump => (2, s.curvature_jump_per_mm),
+            sk::SeamVerdict::Smooth => continue,
+        };
+        if failed <= order as u8 {
+            failures.push(SeamFailure {
+                edge: s.edge,
+                order: failed,
+                maxima: [
+                    s.gap_mm.value,
+                    s.normal_angle_deg.value,
+                    s.curvature_jump_per_mm.value,
+                ],
+                at: p3(worst.at),
+                fraction: worst.edge_fraction,
+            });
+        }
+    }
+    Ok(failures)
+}
+
 /// Measure every two-sided seam between faces. Returns `[seams, smooth, curvature jump, sharp,
 /// gap, worst gap mm, worst normal angle deg, worst curvature difference 1/mm, skipped,
 /// unmeasured]`; `tolerances` is `[gap mm, angle deg, curvature 1/mm]`.
