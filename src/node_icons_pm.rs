@@ -84,6 +84,15 @@ pub(crate) const GLYPHS: &[(K, Glyph)] = &[
             Part::Line(&[[0.42, 0.1], [0.58, 0.1]]),
         ],
     ),
+    // Pilot hole: a ring with a smaller ring inside, and a depth line below.
+    (
+        K::ScrewHoleDiameter,
+        &[
+            Part::Ring([0.5, 0.42, 0.34]),
+            Part::Ring([0.5, 0.42, 0.14]),
+            Part::Line(&[[0.5, 0.8], [0.5, 0.94]]),
+        ],
+    ),
     // NOT symbol: a ring with a slash through it.
     (
         K::Invert,
