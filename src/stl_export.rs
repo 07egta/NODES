@@ -2,6 +2,7 @@
 //! body splitting, pre-export checks, and file writing (binary/ASCII STL, 3MF, OBJ).
 //! Pure logic with no egui; the dialog lives in the app binary (`stl_export_ui.rs`).
 
+use crate::mesh_geometry_checks::{mesh_contact_site, nonadjacent_contact_site};
 use crate::model::{Mesh, Tree, Value};
 use crate::persistence;
 use serde::{Deserialize, Serialize};
@@ -75,6 +76,9 @@ pub struct ExportOptions {
     pub max_size_mm: f64,
     /// 3MF / PLY only: give each body its own colour (fixed palette).
     pub color_bodies: bool,
+    /// Refuse to prepare the bodies when a body touches itself or two bodies touch or
+    /// overlap. Off by default: the checks then only warn.
+    pub refuse_contacts: bool,
 }
 
 impl Default for ExportOptions {
@@ -87,6 +91,7 @@ impl Default for ExportOptions {
             split_bodies: false,
             max_size_mm: DEFAULT_MAX_SIZE_MM,
             color_bodies: false,
+            refuse_contacts: false,
         }
     }
 }
@@ -692,6 +697,12 @@ pub fn prepare_bodies(meshes: &[Mesh], options: &ExportOptions) -> Result<Vec<Me
             }
         }
     }
+    if options.refuse_contacts && !bodies.is_empty() {
+        let found = contact_findings(&bodies, &|| false)?;
+        if found.self_contacts > 0 || found.overlaps > 0 || found.pairs_skipped {
+            return Err("部品の中の接触または部品同士の接触・重なりがあるため、書き出しを止めました。「接触・重なりがあれば書き出さない」を外すか、形状を直してください。".into());
+        }
+    }
     if options.place_on_bed
         && let Some((lo, hi)) = bounds(&bodies)
     {
@@ -872,6 +883,7 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
     } else {
         check(Level::Ok, "小さすぎない", "1 mm 以上の大きさがあります。")
     });
+    checks.extend(contact_checks(bodies, &|| false));
     let oversize = stats.size_mm.iter().any(|s| *s > max_size_mm);
     checks.push(if oversize {
         check(
@@ -889,6 +901,126 @@ pub fn check_bodies(bodies: &[Mesh], max_size_mm: f64) -> Result<(Vec<Check>, Bo
         )
     });
     Ok((checks, stats))
+}
+
+/// Bodies above this count skip the pairwise contact test, which grows with the square of the count.
+pub const MAX_PAIR_BODIES: usize = 48;
+
+/// Contacts found before writing. Approximate: see `mesh_geometry_checks`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContactFindings {
+    /// Triangle pairs of one body without a shared vertex index (points and edges count).
+    pub self_contacts: usize,
+    /// Body index and approximate place (mm) of the first self contact.
+    pub self_at: Option<(usize, [f64; 3])>,
+    /// Triangle pairs of two different bodies (points and edges count).
+    pub overlaps: usize,
+    /// Body indices and approximate place (mm) of the first overlap.
+    pub overlap_at: Option<(usize, usize, [f64; 3])>,
+    /// True when there are too many bodies for the pairwise test, so overlaps are not known.
+    pub pairs_skipped: bool,
+}
+
+/// Self contact inside each body, then contact between each pair of bodies.
+/// Budget exhaustion returns an error; no partial count is reported.
+pub fn contact_findings(
+    bodies: &[Mesh],
+    stop: &dyn Fn() -> bool,
+) -> Result<ContactFindings, String> {
+    let mut found = ContactFindings::default();
+    for (k, body) in bodies.iter().enumerate() {
+        let (count, at) = nonadjacent_contact_site(body, stop)?;
+        found.self_contacts += count;
+        if found.self_at.is_none()
+            && let Some(p) = at
+        {
+            found.self_at = Some((k, p));
+        }
+    }
+    if bodies.len() > MAX_PAIR_BODIES {
+        found.pairs_skipped = true;
+        return Ok(found);
+    }
+    for (i, a) in bodies.iter().enumerate() {
+        for (offset, b) in bodies[i + 1..].iter().enumerate() {
+            let (count, at) = mesh_contact_site(a, b, stop)?;
+            found.overlaps += count;
+            if found.overlap_at.is_none()
+                && let Some(p) = at
+            {
+                found.overlap_at = Some((i, i + 1 + offset, p));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn place_mm(p: [f64; 3]) -> String {
+    format!("({:.1}, {:.1}, {:.1}) mm 付近", p[0], p[1], p[2])
+}
+
+/// Traffic-light rows for self contact and contact between bodies. A failed or
+/// skipped search is shown as not decided, never as clear.
+pub fn contact_checks(bodies: &[Mesh], stop: &dyn Fn() -> bool) -> Vec<Check> {
+    let found = match contact_findings(bodies, stop) {
+        Ok(found) => found,
+        Err(reason) => {
+            return vec![check(
+                Level::Warn,
+                "部品の接触・重なり",
+                format!(
+                    "未判定です（{reason}）。形状を簡略化するか、部品を分けて確認してください。"
+                ),
+            )];
+        }
+    };
+    let self_row = if found.self_contacts == 0 {
+        check(
+            Level::Ok,
+            "部品の中で面が接触しない",
+            "共有頂点のない面同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .self_at
+            .map(|(k, p)| format!("部品 {}、{}", k + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品の中で面が接触しない",
+            format!(
+                "共有頂点のない面同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.self_contacts
+            ),
+        )
+    };
+    let pair_row = if found.pairs_skipped {
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!("部品が {MAX_PAIR_BODIES} 個を超えるため、部品同士の接触は未判定です。"),
+        )
+    } else if found.overlaps == 0 {
+        check(
+            Level::Ok,
+            "部品同士が接触・重ならない",
+            "部品同士の接触は見つかりませんでした。点や辺での接触も数えます。近似判定です。",
+        )
+    } else {
+        let at = found
+            .overlap_at
+            .map(|(a, b, p)| format!("部品 {} と {}、{}", a + 1, b + 1, place_mm(p)))
+            .unwrap_or_default();
+        check(
+            Level::Warn,
+            "部品同士が接触・重ならない",
+            format!(
+                "部品同士の接触が {} 組あります（最初は {at}）。点や辺での接触も含みます。近似判定です。",
+                found.overlaps
+            ),
+        )
+    };
+    vec![self_row, pair_row]
 }
 
 /// Refuses meshes with degenerate faces for the formats written here. Returns the triangle count.
@@ -1166,11 +1298,7 @@ fn write_file(
         }
         OutputFormat::ThreeMf => {
             let triangles = ensure_writable(bodies)?;
-            let bytes = if color_bodies {
-                encode_3mf_colored(bodies)?
-            } else {
-                encode_3mf(bodies)?
-            };
+            let bytes = encode_3mf_inner(bodies, color_bodies, ply_palette_start)?;
             persistence::atomic_write(path, |file| file.write_all(&bytes))?;
             Ok(triangles)
         }
@@ -1211,7 +1339,7 @@ const RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships x
 /// A mesh containing nested shells remains a single object. This does not detect
 /// shell nesting, self-intersection or geometric overlap between model objects.
 pub fn encode_3mf(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, false)
+    encode_3mf_inner(bodies, false, 0)
 }
 
 /// Fixed colours (R, G, B) given to bodies in order, repeating after the last one.
@@ -1232,10 +1360,14 @@ pub const BODY_PALETTE: [[u8; 3]; 8] = [
 /// Whether a slicer maps these colours to filaments has not been checked on a real
 /// printer or slicer.
 pub fn encode_3mf_colored(bodies: &[Mesh]) -> Result<Vec<u8>, String> {
-    encode_3mf_inner(bodies, true)
+    encode_3mf_inner(bodies, true, 0)
 }
 
-fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
+fn encode_3mf_inner(
+    bodies: &[Mesh],
+    colored: bool,
+    palette_start: usize,
+) -> Result<Vec<u8>, String> {
     ensure_writable(bodies)?;
     if bodies.is_empty() {
         return Err("3MFに書き出せるモデルがありません。".into());
@@ -1247,8 +1379,11 @@ fn encode_3mf_inner(bodies: &[Mesh], colored: bool) -> Result<Vec<u8>, String> {
     let material_id = bodies.len() + 1;
     if colored {
         model.push_str(&format!("  <basematerials id=\"{material_id}\">\n"));
-        for index in 0..bodies.len() {
-            let [r, g, b] = BODY_PALETTE[index % BODY_PALETTE.len()];
+        let colors = BODY_PALETTE
+            .iter()
+            .cycle()
+            .skip(palette_start % BODY_PALETTE.len());
+        for (index, [r, g, b]) in colors.take(bodies.len()).enumerate() {
             model.push_str(&format!(
                 "   <base name=\"NODES_{}\" displaycolor=\"#{r:02X}{g:02X}{b:02X}\"/>\n",
                 index + 1
