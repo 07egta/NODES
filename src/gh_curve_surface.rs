@@ -46,6 +46,7 @@ const ITEM_KINDS: &[K] = &[
     K::CurveContour,
     K::CurvePlaneIntersect,
     K::CurveSplitByPlane,
+    K::CurveSplitByCurve,
     K::CurveTrimEnds,
     K::CurveExtend,
     K::PolylineFillet,
@@ -252,6 +253,18 @@ pub fn spec(kind: K) -> Option<&'static NodeSpec> {
             "split curve plane cut 分割 平面 切断",
             Curve,
             [CURVE, AXIS, n("position", "位置", 0., -BIG, BIG, 1.)]
+        ),
+        K::CurveSplitByCurve => node_spec!(
+            "曲線を曲線で分割",
+            "曲線",
+            "1つ目の曲線を、2つ目の曲線との交点（許容距離以内で近づく所）で分割し、断片を曲線のリストで返します。交点がなければ元の曲線のままです。",
+            "split curve curve intersection 交点 分割 トリム 交差",
+            Curve,
+            [
+                CURVE,
+                g("other", "交わる曲線", DataType::Curve),
+                n("tolerance", "許容距離", 0.001, 0., BIG, 0.001)
+            ]
         ),
         K::CurveTrimEnds => node_spec!(
             "曲線の両端を切り詰め",
@@ -954,6 +967,36 @@ fn closest_paths(pa: &[P], pb: &[P], stop: &dyn Fn() -> bool) -> R<(P, P, f64)> 
 }
 
 /// Where a path crosses the plane `coordinate[axis] = position`: (point, segment index).
+/// Points where two polylines come within `tol` of each other, as (point on `path`, segment
+/// index of `path`). Sorted along `path`; hits that merge into one crossing are kept once.
+fn curve_hits(path: &[P], other: &[P], tol: f64, stop: &dyn Fn() -> bool) -> R<Vec<(P, usize)>> {
+    const MAX_HITS: usize = 4096;
+    let mut hits: Vec<(P, usize)> = Vec::new();
+    for (k, w) in path.windows(2).enumerate() {
+        cancelled(stop)?;
+        for v in other.windows(2) {
+            let (p, q) = closest_segments(w[0], w[1], v[0], v[1]);
+            if dist(p, q) <= tol {
+                hits.push((p, k));
+                if hits.len() > MAX_HITS {
+                    return Err("交点が多すぎます。許容距離を小さくしてください。".into());
+                }
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then(dist(path[a.1], a.0).total_cmp(&dist(path[b.1], b.0)))
+    });
+    let mut kept: Vec<(P, usize)> = Vec::new();
+    for hit in hits {
+        if kept.last().is_none_or(|last| dist(last.0, hit.0) > tol) {
+            kept.push(hit);
+        }
+    }
+    Ok(kept)
+}
+
 fn plane_hits(path: &[P], axis: usize, position: f64) -> Vec<(P, usize)> {
     let mut out = Vec::new();
     for (k, w) in path.windows(2).enumerate() {
@@ -1780,6 +1823,44 @@ pub fn run_item(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> R<Vec<Value>>
                 .into_iter()
                 .map(point_value)
                 .collect()
+        }
+        K::CurveSplitByCurve => {
+            let c = curve_at(a, 0)?;
+            let other = curve_at(a, 1)?;
+            let tol = num(a, 2)?.max(0.);
+            let path = dense_path(c, stop)?;
+            let crossing = dense_path(other, stop)?;
+            let hits = curve_hits(&path, &crossing, tol, stop)?;
+            if hits.is_empty() {
+                return Ok(a.first().map(|v| (*v).clone()).into_iter().collect());
+            }
+            let mut pieces: Vec<Vec<P>> = Vec::new();
+            let mut current = vec![path[0]];
+            let mut next_hit = 0usize;
+            for k in 0..path.len() - 1 {
+                while let Some((p, seg)) = hits.get(next_hit)
+                    && *seg == k
+                {
+                    current.push(*p);
+                    pieces.push(std::mem::replace(&mut current, vec![*p]));
+                    next_hit += 1;
+                }
+                current.push(path[k + 1]);
+            }
+            pieces.push(current);
+            if c.closed && pieces.len() > 1 {
+                let head = pieces.remove(0);
+                if let Some(last) = pieces.last_mut() {
+                    last.extend(head.into_iter().skip(1));
+                }
+            }
+            let mut out = Vec::new();
+            for piece in pieces {
+                if piece.len() >= 2 && piece.windows(2).any(|w| dist(w[0], w[1]) > 1e-9) {
+                    out.push(poly_value(piece, false)?);
+                }
+            }
+            Ok(out)
         }
         K::CurveSplitByPlane => {
             let axis = axis_of(a, 1)?;
