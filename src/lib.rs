@@ -1,5 +1,6 @@
 pub mod ai_plan;
 pub mod annotations;
+pub mod assembly;
 pub mod baked;
 mod bio_patterns;
 mod biomorph;
