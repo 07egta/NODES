@@ -1,0 +1,63 @@
+name: Visual fixture contract
+
+on:
+  pull_request:
+    paths:
+      - 'src/visual_regression_tests.rs'
+      - 'src/main.rs'
+      - 'scripts/compare_visual_baselines.py'
+      - 'tests/visual/**'
+      - 'docs/development/VISUAL_REGRESSION_BASELINE.md'
+      - '.github/workflows/visual-fixture-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record exact checked-out revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "HEAD=$(git rev-parse HEAD)"
+          echo "BASE_MAIN_SHA=$(python3 -c 'import json; print(json.load(open("tests/visual/baselines.json"))["source_main_sha"])')"
+          git rev-parse HEAD > "$RUNNER_TEMP/visual-fixture-HEAD.txt"
+      - name: Set up Pillow for strict PNG comparator
+        run: python3 -m pip install --disable-pip-version-check Pillow==11.3.0
+      - name: Verify comparator fail-closed behavior
+        run: python3 scripts/compare_visual_baselines.py --self-test
+      - name: Verify no PNG reference has been misrepresented as captured
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = json.loads(Path('tests/visual/baselines.json').read_text())
+          assert p['source_main_sha'] == '54b8034b38e25038460ccc14e0ae30952ddf6565'
+          assert p['status'] == 'no-reviewed-png-baselines'
+          assert len(p['cases']) == 8
+          assert not list(Path('tests/visual').rglob('*.png'))
+          print('No screenshots claimed: PNG visual diff NOT RUN')
+          PY
+      - name: Strict baseline comparison (expected to refuse missing images)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if python3 scripts/compare_visual_baselines.py --manifest tests/visual/baselines.json --actual tests/visual/actual; then
+            echo 'Unexpected comparison success without reviewed PNGs' >&2
+            exit 1
+          fi
+          echo 'Missing PNG reference correctly rejected; THIS IS NOT A PIXEL REGRESSION PASS.'
+      - name: Upload fixture revision receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-fixture-revision-${{ github.sha }}
+          path: ${{ runner.temp }}/visual-fixture-HEAD.txt
+          if-no-files-found: error
