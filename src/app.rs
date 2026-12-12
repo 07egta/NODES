@@ -3486,6 +3486,7 @@ impl NodesApp {
                             ui.selectable_value(&mut self.preview_mode, 0, "完成形");
                             ui.selectable_value(&mut self.preview_mode, 1, "選択ノード");
                             ui.selectable_value(&mut self.preview_mode, 2, "表示中");
+                            self.viewport.gumball.toggle(ui);
                             if ui
                                 .small_button("全体")
                                 .on_hover_text("形を画面に収める · F")
@@ -3527,17 +3528,47 @@ impl NodesApp {
                 if items.is_none() {
                     self.discard_outdated_preview();
                 }
+                self.viewport.cage_overlay = if current {
+                    self.cage_edit
+                        .overlay(&self.project.graph, self.evaluation.as_ref())
+                } else {
+                    None
+                };
+                let gumball_current = current
+                    && self.viewport.gumball.enabled()
+                    && self.viewport.cage_overlay.is_none()
+                    && !self.suppress_history
+                    && !self.replaced_document_this_frame
+                    && self.coordinate_popup_allowed()
+                    && !self.command_palette.open
+                    && same_calculation(&self.edits.previous.graph, &self.project.graph);
+                let candidate = if gumball_current && self.canvas.selected.len() == 1 {
+                    self.canvas.selected.iter().next().and_then(|&id| {
+                        items
+                            .as_ref()?
+                            .iter()
+                            .find(|item| item.node_id == id)
+                            .map(|item| {
+                                (
+                                    crate::viewport::gumball::Key {
+                                        id,
+                                        revision: self.revision,
+                                    },
+                                    &self.project.graph,
+                                    &item.tree,
+                                )
+                            })
+                    })
+                } else {
+                    None
+                };
+                self.viewport.gumball.sync(candidate);
+                self.viewport.gumball.controls(ui);
                 let fraction = if self.show_inspector { 0.48 } else { 0.90 };
                 let h = (ui.available_height() * fraction).max(48.);
                 let available = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(available, h), Sense::hover());
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    self.viewport.cage_overlay = if current {
-                        self.cage_edit
-                            .overlay(&self.project.graph, self.evaluation.as_ref())
-                    } else {
-                        None
-                    };
                     self.viewport.box_select_enabled = current;
                     self.viewport.keyboard_orbit_enabled = self.coordinate_popup_allowed()
                         && !self.command_palette.open
@@ -3568,6 +3599,26 @@ impl NodesApp {
                         && let Some(id) = picked.filter(|id| self.project.graph.node(*id).is_some())
                     {
                         self.canvas.select_only(id);
+                    }
+                    if let Some(commit) = self.viewport.gumball.take_commit()
+                        && gumball_current
+                        && commit.key.revision == self.revision
+                        && self.canvas.selected.len() == 1
+                        && self.canvas.selected.contains(&commit.key.id)
+                        && same_calculation(&self.edits.previous.graph, &self.project.graph)
+                    {
+                        let id = commit.key.id;
+                        match commit.apply(&mut self.project.graph) {
+                            Ok(Some(new_id)) => {
+                                self.canvas.select_only(new_id);
+                                if new_id != id {
+                                    self.preview_mode = 1;
+                                }
+                                self.notify("変換をグラフに追加しました。", false);
+                            }
+                            Ok(None) => {}
+                            Err(error) => self.notify(error, true),
+                        }
                     }
                     if items.is_none() {
                         ui.painter().text(
@@ -4902,6 +4953,9 @@ impl eframe::App for NodesApp {
             self.right_panel(ctx);
         } else {
             self.sidebar_widths.hidden("workspace");
+            if self.viewport.gumball.enabled() {
+                self.viewport.gumball.suspend();
+            }
         }
         let coordinate_intent = self.center_panel(ctx);
         self.palette(ctx);

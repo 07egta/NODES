@@ -25,6 +25,7 @@ use nodes::raster::{Frame, Vertex as RasterVertex};
 
 use crate::{theme, ui_polish};
 
+pub(crate) mod gumball;
 mod camera_navigation;
 #[path = "viewport_dimensions.rs"]
 mod dimensions;
@@ -446,6 +447,7 @@ pub struct Viewport {
     pub cage_overlay: Option<crate::cage_edit::CageOverlay>,
     /// Picks and drags on the cage since the app last took them.
     pub cage_events: Vec<crate::cage_edit::CageEvent>,
+    pub(crate) gumball: gumball::Gumball,
     yaw: f64,
     pitch: f64,
     target: V3,
@@ -499,6 +501,7 @@ impl Default for Viewport {
             accurate_depth: true,
             cage_overlay: None,
             cage_events: Vec::new(),
+            gumball: gumball::Gumball::default(),
             yaw: -PI / 3.0,
             pitch: 0.48,
             target: [0.0; 3],
@@ -1062,6 +1065,7 @@ impl Viewport {
             self.hover.0 = None;
             self.empty_box_press = None;
             self.box_drag = None;
+            self.gumball.suspend();
             return None;
         }
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1076,10 +1080,18 @@ impl Viewport {
             self.fit_requested = false;
         }
 
+        let gumball_available = items.is_some()
+            && self.box_select_enabled
+            && self.cage_overlay.is_none()
+            && self.box_drag.is_none();
+        let interaction_camera = self.camera(rect);
+        let gumball_used =
+            self.gumball
+                .interact(ui, &response, interaction_camera, gumball_available);
         self.apply_selected_camera_request(items.is_some() && self.box_select_enabled);
 
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        if response.hovered() {
+        if response.hovered() && !gumball_used {
             let options = ui.ctx().options(|options| options.input_options);
             let preset = ui_polish::nav_preset();
             let wheel = ui.input(|input| Self::wheel_zoom(input, options));
@@ -1128,8 +1140,11 @@ impl Viewport {
                 i.pointer.primary_down(),
             )
         });
-        let box_available =
-            focused && self.box_select_enabled && items.is_some() && self.cage_overlay.is_none();
+        let box_available = focused
+            && self.box_select_enabled
+            && items.is_some()
+            && self.cage_overlay.is_none()
+            && !gumball_used;
         // Click-and-drag waits for movement. Confirm the press against the
         // projection that was already drawn, not a rebuilt or missing cache
         // on the later frame when the drag threshold is crossed.
@@ -1172,7 +1187,7 @@ impl Viewport {
         }
         // Cage editing: picks and Ctrl+drags go to the cage, not the camera.
         let mut cage_used = false;
-        if let Some(overlay) = &self.cage_overlay {
+        if !gumball_used && let Some(overlay) = &self.cage_overlay {
             let camera = self.camera(rect);
             let project = move |p: V3| camera.project(p);
             let view = crate::cage_edit::View {
@@ -1221,16 +1236,21 @@ impl Viewport {
             },
         );
         match drag {
-            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active => {
+            Some(ui_polish::NavAction::Pan) if !cage_used && !box_drag_active && !gumball_used => {
                 self.pan_by_screen(rect, delta)
             }
+            Some(ui_polish::NavAction::Orbit)
+                if !cage_used && !cage_drag && !box_drag_active && !gumball_used =>
+            {
+                self.yaw -= f64::from(delta.x) * 0.008;
+                self.pitch = (self.pitch + f64::from(delta.y) * 0.008).clamp(-1.54, 1.54);
             Some(ui_polish::NavAction::Orbit) if !cage_used && !cage_drag && !box_drag_active => {
                 self.orbit_by_screen(delta);
             }
             _ => {}
         }
 
-        if self.auto_rotate && !response.dragged() && !box_drag_active {
+        if self.auto_rotate && !response.dragged() && !box_drag_active && !gumball_used {
             let dt = ui.input(|i| i.stable_dt.min(0.05));
             self.advance_yaw(f64::from(dt) * 0.24);
             ui.ctx().request_repaint();
@@ -1279,6 +1299,9 @@ impl Viewport {
                 scale: camera.scale,
             };
             overlay.paint(&painter, &view, dark);
+        }
+        if gumball_available {
+            self.gumball.paint(&painter, camera, rect);
         }
         // Later input in this frame can change the cursor and modifiers.
         let release = if box_drag_active && response.drag_stopped_by(PointerButton::Primary) {
@@ -1450,6 +1473,7 @@ impl Viewport {
                     && !response.dragged()
                     && !blocked
                     && !self.auto_rotate
+                    && !gumball_used
                     && self.cage_overlay.is_none()
             })
             .map(|p| ([p.x, p.y], projection_hash));
@@ -1530,7 +1554,7 @@ impl Viewport {
             );
         }
 
-        if cage_used {
+        if cage_used || gumball_used {
             return None;
         }
         if response.clicked()
