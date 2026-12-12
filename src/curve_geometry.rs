@@ -722,8 +722,7 @@ impl CurveGeometry {
             || !turns.is_finite()
             || turns.abs() > 100.
             || !radial_change.is_finite()
-            || radial_change < -1.
-            || radial_change > 100.
+            || !(-1. ..=100.).contains(&radial_change)
         {
             return Err("らせんのパラメータが無効です。".into());
         }
