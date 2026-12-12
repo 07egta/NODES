@@ -74,7 +74,11 @@ fn cancellation_at_each_input_boundary_preserves_project_and_repeat_kind() {
             runner.cancel();
             assert_idle(&runner);
             assert!(runner.confirm(&mut project.graph, REVISION).is_err());
-            assert!(runner.request_preview(&project.graph, REVISION, None).is_err());
+            assert!(
+                runner
+                    .request_preview(&project.graph, REVISION, None)
+                    .is_err()
+            );
             assert_eq!(project, before);
             assert_eq!(project.graph.next_id, before.graph.next_id);
             assert_eq!(runner.history(), &history);
@@ -83,7 +87,10 @@ fn cancellation_at_each_input_boundary_preserves_project_and_repeat_kind() {
             runner.repeat(&project.graph, REVISION, AT).unwrap();
             assert_eq!(runner.kind(), Some(CommandKind::Box));
             assert!(runner.args().is_empty());
-            assert_eq!(runner.next_step(), CommandKind::Box.steps().first().copied());
+            assert_eq!(
+                runner.next_step(),
+                CommandKind::Box.steps().first().copied()
+            );
             assert!(!runner.pending());
             assert!(runner.preview().is_none());
             runner.cancel();

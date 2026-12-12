@@ -141,23 +141,44 @@ impl CommandKind {
     }
 
     pub fn steps(self) -> &'static [Step] {
-        const fn step(label: &'static str, arg_type: ArgType) -> Step {
-            Step { label, arg_type }
-        }
         match self {
             Self::Line => &[
-                step("始点 X, Y, Z (mm)", ArgType::Point),
-                step("終点 X, Y, Z (mm)", ArgType::Point),
+                Step {
+                    label: "始点 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
+                Step {
+                    label: "終点 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
             ],
             Self::Box => &[
-                step("底面中心 X, Y, Z (mm)", ArgType::Point),
-                step("幅 (mm)", ArgType::Length),
-                step("奥行 (mm)", ArgType::Length),
-                step("高さ (mm)", ArgType::Length),
+                Step {
+                    label: "底面中心 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
+                Step {
+                    label: "幅 (mm)",
+                    arg_type: ArgType::Length,
+                },
+                Step {
+                    label: "奥行 (mm)",
+                    arg_type: ArgType::Length,
+                },
+                Step {
+                    label: "高さ (mm)",
+                    arg_type: ArgType::Length,
+                },
             ],
             Self::MoveBrep => &[
-                step("移動元の B-rep ノード", ArgType::BrepNode),
-                step("移動量 X, Y, Z (mm)", ArgType::Point),
+                Step {
+                    label: "移動元の B-rep ノード",
+                    arg_type: ArgType::BrepNode,
+                },
+                Step {
+                    label: "移動量 X, Y, Z (mm)",
+                    arg_type: ArgType::Point,
+                },
             ],
         }
     }
@@ -191,8 +212,14 @@ impl Arg {
             .into_iter()
             .find_map(|(suffix, scale)| text.strip_suffix(suffix).map(|n| (n.trim(), scale)))
             .unwrap_or((text.as_str(), 1.));
-            let value: f64 = numeric.parse().map_err(|_| "数値と単位を確認してください。")?;
+            let value: f64 = numeric
+                .parse()
+                .map_err(|_| "数値と単位を確認してください。")?;
             let value = value * scale;
+            let value: f64 = text
+                .trim()
+                .parse()
+                .map_err(|_| "数値を入力してください。")?;
             if !value.is_finite() {
                 return Err("有限の数値を入力してください。".into());
             }
@@ -749,7 +776,10 @@ mod tests {
     fn command_search_is_ranked_and_never_executes_partial_names() {
         assert_eq!(CommandKind::search(""), CommandKind::ALL.to_vec());
         assert_eq!(CommandKind::search(" LIN "), vec![CommandKind::Line]);
-        assert_eq!(CommandKind::search("ちょく"), vec![CommandKind::Line, CommandKind::Box]);
+        assert_eq!(
+            CommandKind::search("ちょく"),
+            vec![CommandKind::Line, CommandKind::Box]
+        );
         assert_eq!(CommandKind::search("cad.move"), vec![CommandKind::MoveBrep]);
         assert!(CommandKind::search("not-a-command").is_empty());
         assert_eq!(CommandKind::from_name("lin"), None);
@@ -766,7 +796,10 @@ mod tests {
             ("1in", 25.4),
             ("1ft", 304.8),
         ] {
-            assert_eq!(Arg::parse_numeric(ArgType::Length, text), Ok(Arg::Length(mm)));
+            assert_eq!(
+                Arg::parse_numeric(ArgType::Length, text),
+                Ok(Arg::Length(mm))
+            );
         }
         assert_eq!(
             Arg::parse_numeric(ArgType::Point, "1 cm, 0.02m, 30mm"),

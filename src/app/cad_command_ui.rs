@@ -299,6 +299,10 @@ impl CommandUi {
                             )
                             .clicked()
                             && let Some(arg) = selected_arg
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new("現在の選択を指定"))
+                            .clicked()
+                            && let Some(id) = selected
                         {
                             action = Action::Submit(arg);
                         }
@@ -352,6 +356,7 @@ impl CommandUi {
                             self.job.is_none(),
                             egui::Button::new("プレビュー (Enter)"),
                         )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -431,6 +436,12 @@ impl CommandUi {
                     for kind in self.runner.history().iter().rev().take(5) {
                         ui.label(kind.label());
                     }
+                if let Some(last) = self.runner.last()
+                    && ui
+                        .button(format!("前回を再実行: {} (Enter)", last.label()))
+                        .clicked()
+                {
+                    action = Action::Repeat;
                 }
             }
             if let Some(message) = &self.message {
@@ -531,6 +542,7 @@ impl CommandUi {
                     self.clear_preview();
                     self.entry.clear();
                     self.focus_entry = true;
+                    self.focus_entry = false;
                     self.message =
                         Some("確定しました。Enter で前回のコマンドを開始できます。".into());
                     return Some(Ok(id));
