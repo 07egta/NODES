@@ -8,7 +8,9 @@ use nodes::{
 #[test]
 fn grid_registry_and_project_roundtrip() {
     let mut graph = Graph::default();
-    let id = graph.add(K::ScientificAssemblyConnections, [0., 0.]).unwrap();
+    let id = graph
+        .add(K::ScientificAssemblyConnections, [0., 0.])
+        .unwrap();
     graph.validate().unwrap();
     let project = Project::new("grid", graph);
     let serialized = serde_json::to_string(&project).unwrap();
@@ -31,7 +33,9 @@ fn scientific_scalar_settings_preserve_grafted_paths() {
     params.insert("end".into(), 2.);
     params.insert("steps".into(), 1.);
     let graft = graph.add(K::Graft, [250., 0.]).unwrap();
-    let grid = graph.add(K::ScientificAssemblyConnections, [500., 0.]).unwrap();
+    let grid = graph
+        .add(K::ScientificAssemblyConnections, [500., 0.])
+        .unwrap();
     graph.connect(range, graft, "geometry").unwrap();
     graph.connect(graft, grid, "nx").unwrap();
     graph.validate().unwrap();
@@ -56,7 +60,13 @@ fn representative_projects_load_and_evaluate() {
         }
         let mesh_tree = result.outputs[&1].as_ref().unwrap();
         assert!(mesh_tree.item_count() > 0);
-        assert!(mesh_tree.branches.values().flatten().all(|v| matches!(v, Value::Mesh(_))));
+        assert!(
+            mesh_tree
+                .branches
+                .values()
+                .flatten()
+                .all(|v| matches!(v, Value::Mesh(_)))
+        );
     }
 }
 
@@ -65,9 +75,10 @@ fn image_heightfield_project_exports_and_rereads_closed_stl() {
     use nodes::{import, model::Tree, persistence, stl_export};
     use std::{fs, sync::Arc};
 
-    let project: Project =
-        serde_json::from_str(include_str!("../examples/scientific/image-heightfield.morph"))
-            .unwrap();
+    let project: Project = serde_json::from_str(include_str!(
+        "../examples/scientific/image-heightfield.morph"
+    ))
+    .unwrap();
     let result = Evaluator::default().evaluate(&project.graph, &|| false);
     let tree = result.outputs[&1].as_ref().unwrap();
     let (meshes, skipped) = stl_export::gather_meshes(std::slice::from_ref(tree)).unwrap();
@@ -92,8 +103,7 @@ fn image_heightfield_project_exports_and_rereads_closed_stl() {
             .unwrap();
     assert_eq!(written.triangles, 12);
     let imported = import::parse_stl(&fs::read(&path).unwrap(), &|| false).unwrap();
-    let report = persistence::mesh_stats(&[Tree::single(Value::Mesh(Arc::new(imported)))])
-        .unwrap();
+    let report = persistence::mesh_stats(&[Tree::single(Value::Mesh(Arc::new(imported)))]).unwrap();
     assert!(report.is_closed());
     // The four heights are 2, 11/3, 16/3, 7, lying on a plane.
     // A 10x10 square under that plane has mean height 4.5 and volume 450.

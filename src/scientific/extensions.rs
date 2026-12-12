@@ -37,19 +37,31 @@ pub(super) fn is_kind(kind: K) -> bool {
 
 pub(super) fn input_is_list(kind: K, index: usize) -> bool {
     match kind {
-        K::ScientificTapeGradient | K::ScientificTapeHessian | K::ScientificTensorAxisSum
-        | K::ScientificOdeLinear | K::ScientificThermalResistance => index < 2,
+        K::ScientificTapeGradient
+        | K::ScientificTapeHessian
+        | K::ScientificTensorAxisSum
+        | K::ScientificOdeLinear
+        | K::ScientificThermalResistance => index < 2,
         K::ScientificTapeJacobian => index < 3,
-        K::ScientificTruss2d | K::ScientificTruss2dForces | K::ScientificRobotTrajectory => index < 4,
+        K::ScientificTruss2d | K::ScientificTruss2dForces | K::ScientificRobotTrajectory => {
+            index < 4
+        }
         K::ScientificRobot2rClearance => matches!(index, 2 | 3),
-        K::ScientificHeat1d | K::ScientificImageLuminance | K::ScientificImageContours
-        | K::ScientificImageHeightMesh | K::ScientificImageResample => index == 0,
+        K::ScientificHeat1d
+        | K::ScientificImageLuminance
+        | K::ScientificImageContours
+        | K::ScientificImageHeightMesh
+        | K::ScientificImageResample => index == 0,
         _ => false,
     }
 }
 
 fn first<'a>(lists: &[&'a [Value]], index: usize) -> Result<&'a Value, String> {
-    lists.get(index).copied().and_then(|v| v.first()).ok_or_else(|| "必要な入力がありません。".into())
+    lists
+        .get(index)
+        .copied()
+        .and_then(|v| v.first())
+        .ok_or_else(|| "必要な入力がありません。".into())
 }
 
 fn scalar(lists: &[&[Value]], index: usize) -> Result<f64, String> {
@@ -63,7 +75,11 @@ fn point(lists: &[&[Value]], index: usize) -> Result<[f64; 3], String> {
     }
 }
 
-pub(super) fn run(kind: K, lists: &[&[Value]], stop: &dyn Fn() -> bool) -> Result<Vec<Value>, String> {
+pub(super) fn run(
+    kind: K,
+    lists: &[&[Value]],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     cancelled(stop)?;
     if math::spec(kind).is_some() {
         math::run(kind, lists, stop)
@@ -117,25 +133,35 @@ mod tests {
             let saved = serde_json::to_string(&kind).unwrap();
             assert_eq!(serde_json::from_str::<K>(&saved).unwrap(), kind);
             for j in 0..kind.spec().inputs.len() {
-                let expected = if input_is_list(kind,j) {
+                let expected = if input_is_list(kind, j) {
                     crate::node_access::InputAccess::List
                 } else {
                     crate::node_access::InputAccess::FirstItem
                 };
-                assert_eq!(crate::node_access::for_input(kind,j),Some(expected));
+                assert_eq!(crate::node_access::for_input(kind, j), Some(expected));
             }
         }
     }
 
     #[test]
     fn registry_dispatches_grid_and_checks_settings() {
-        let nx=[Value::Number(2.)];
-        let ny=[Value::Number(2.)];
-        let nz=[Value::Number(1.)];
-        let lists:&[&[Value]]=&[&nx,&ny,&nz];
-        assert_eq!(run(K::ScientificAssemblyConnections,lists,&||false).unwrap().len(),12);
-        assert!(run(K::ScientificAssemblyConnections,lists,&||true).is_err());
-        let bad=[Value::Number(1.5)];
-        assert!(run(K::ScientificAssemblyConnections,&[&bad,&ny,&nz],&||false).is_err());
+        let nx = [Value::Number(2.)];
+        let ny = [Value::Number(2.)];
+        let nz = [Value::Number(1.)];
+        let lists: &[&[Value]] = &[&nx, &ny, &nz];
+        assert_eq!(
+            run(K::ScientificAssemblyConnections, lists, &|| false)
+                .unwrap()
+                .len(),
+            12
+        );
+        assert!(run(K::ScientificAssemblyConnections, lists, &|| true).is_err());
+        let bad = [Value::Number(1.5)];
+        assert!(
+            run(K::ScientificAssemblyConnections, &[&bad, &ny, &nz], &|| {
+                false
+            })
+            .is_err()
+        );
     }
 }
