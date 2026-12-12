@@ -5,7 +5,6 @@ use nodes::multi_port::{
     DISPATCH_A_PORT, DISPATCH_B_PORT, PortEvaluation, PortEvaluator, PortProject, PortRef,
 };
 use nodes::persistence::Project;
-use std::collections::BTreeMap;
 
 fn tree(branches: &[(&[u32], &[f64])]) -> Tree {
     Tree {
