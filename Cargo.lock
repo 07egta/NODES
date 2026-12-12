@@ -1914,6 +1914,7 @@ dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
  "eframe",
+ "getrandom 0.2.17",
  "image",
  "manifold-rust",
  "miniz_oxide 0.9.1",
@@ -1928,6 +1929,7 @@ dependencies = [
  "solidcraft-sketch",
  "spade",
  "wgpu",
+ "windows-sys 0.61.2",
  "xml-rs 1.0.0",
 ]
 
