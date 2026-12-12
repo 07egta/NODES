@@ -333,6 +333,10 @@ fn a_defaulted_unit_flag_reads_as_inches_not_millimetres() {
         assert!(
             (volume - expected).abs() < 1e-6,
             "{flag:?}: {volume} != {expected}"
+        );
+    }
+}
+
 // Regression: an unambiguous STEP colour override survives renumbered entities.
 mod step_style_override {
     use solidcraft_kernel::{measure, step_import};
