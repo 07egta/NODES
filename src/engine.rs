@@ -172,20 +172,111 @@ impl ImportWarningSummary {
 
 pub type ImportReports = BTreeMap<NodeId, Arc<ImportWarningSummary>>;
 type NodeOutcome = (Result<Tree, String>, Option<Arc<ImportWarningSummary>>);
+// Separate the cache's estimated retained bytes from the graph's logical output limit.
+// This is an accounting policy, not a measurement of allocator or process RSS.
+const DEFAULT_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+const CACHE_ENTRY_OVERHEAD: usize = 256;
+const MAP_ENTRY_OVERHEAD: usize = 128;
+
+// Inspect baked JSON without serializing or cloning it. A deeply nested value
+// is deliberately not admitted rather than risking unbounded recursion.
+fn json_cache_bytes(value: &serde_json::Value, depth: usize) -> usize {
+    use serde_json::Value as Json;
+    if depth >= 64 {
+        return usize::MAX;
+    }
+    let children = match value {
+        Json::String(text) => text.len(),
+        Json::Array(items) => items.iter().fold(0usize, |sum, item| {
+            sum.saturating_add(json_cache_bytes(item, depth + 1))
+        }),
+        Json::Object(entries) => entries.iter().fold(0usize, |sum, (key, item)| {
+            sum.saturating_add(MAP_ENTRY_OVERHEAD)
+                .saturating_add(key.len())
+                .saturating_add(json_cache_bytes(item, depth + 1))
+        }),
+        _ => 0,
+    };
+    std::mem::size_of::<Json>().saturating_add(children)
+}
+
+fn cache_key_bytes(node: &Node, extra: &crate::cluster::CacheExtra) -> usize {
+    use crate::cluster::CacheExtra;
+    let mut bytes = CACHE_ENTRY_OVERHEAD.saturating_add(std::mem::size_of::<Cache>());
+    for key in node.params.keys() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of::<(String, u64)>())
+            .saturating_add(key.len());
+    }
+    for key in node.inputs.keys() {
+        bytes = bytes
+            .saturating_add(std::mem::size_of::<(String, NodeId, u64)>())
+            .saturating_add(key.len());
+    }
+    bytes = bytes.saturating_add(match extra {
+        CacheExtra::Text(text) => text.capacity(),
+        CacheExtra::External(_) | CacheExtra::Cluster(None) => 0,
+        CacheExtra::Cluster(Some(deps)) => std::mem::size_of_val(deps.as_ref()),
+    });
+    if let Some(baked) = &node.baked {
+        bytes = bytes.saturating_add(json_cache_bytes(&baked.data, 0));
+        for key in baked.inputs.keys() {
+            bytes = bytes
+                .saturating_add(MAP_ENTRY_OVERHEAD)
+                .saturating_add(key.len());
+        }
+    }
+    bytes
+}
+
+fn cache_result_bytes(result: &Result<Tree, String>, weight: usize) -> usize {
+    match result {
+        Ok(tree) => weight
+            // A logical weight is not a byte count. Charge 32 bytes per unit
+            // plus copied branch containers and Value slots. Shared geometry
+            // is intentionally charged per reference; no pointer hashing or
+            // deep geometry comparison is required to enforce the policy.
+            .saturating_mul(32)
+            .saturating_add(tree.branches.len().saturating_mul(MAP_ENTRY_OVERHEAD))
+            .saturating_add(
+                tree.item_count()
+                    .saturating_mul(std::mem::size_of::<Value>()),
+            ),
+        Err(error) => error.len(),
+    }
+}
+
+/// Retained result-cache accounting. Estimated bytes exclude the active
+/// Evaluation, graph, renderer, allocator overhead and cluster signature cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub entries: usize,
+    pub logical_weight: usize,
+    pub estimated_bytes: usize,
+    pub budget_bytes: usize,
+    /// Lifetime capacity evictions, excluding explicit clears or node deletion.
+    pub evictions: usize,
+}
 
 struct Cache {
     key: Key,
     revision: u64,
+    last_access: u128,
     result: Result<Tree, String>,
     import_warnings: Option<Arc<ImportWarningSummary>>,
     weight: usize,
+    estimated_bytes: usize,
 }
 #[derive(Default)]
 pub struct Evaluator {
     cache: BTreeMap<NodeId, Cache>,
-    // Match the previous oldest-revision eviction policy, with logarithmic removal.
-    cache_order: BTreeSet<(u64, NodeId)>,
+    // Recency is independent of the semantic revision used by downstream keys.
+    cache_order: BTreeSet<(u128, NodeId)>,
+    access_clock: u128,
     cache_weight: usize,
+    cache_bytes: usize,
+    cache_budget: Option<usize>,
+    cache_evictions: usize,
     revision: u64,
     cluster_keys: crate::cluster::CacheKeys,
     /// Thread cap override (`None`: all available cores, up to `MAX_THREADS`).
@@ -196,29 +287,113 @@ impl Evaluator {
     pub fn set_max_threads(&mut self, threads: usize) {
         self.max_threads = Some(threads);
     }
-    fn remove_cached(&mut self, id: NodeId) {
-        if let Some(old) = self.cache.remove(&id) {
-            self.cache_order.remove(&(old.revision, id));
-            self.cache_weight = self.cache_weight.saturating_sub(old.weight);
+    fn cache_budget_bytes(&self) -> usize {
+        self.cache_budget.unwrap_or(DEFAULT_CACHE_BUDGET_BYTES)
+    }
+
+    /// Set the result-cache accounting budget, trimming existing entries
+    /// immediately. Zero disables result caching, without changing output limits.
+    pub fn set_cache_budget_bytes(&mut self, bytes: usize) {
+        self.cache_budget = Some(bytes);
+        while self.cache_bytes > bytes {
+            if !self.evict_oldest() {
+                break;
+            }
         }
     }
 
-    // Interrupted evaluations may leave entries from several different revisions. Bound
-    // retained cache memory independently of the current evaluation's output budget.
-    fn store_cached(&mut self, id: NodeId, entry: Cache) {
+    pub fn cache_stats(&self) -> CacheStats {
+        CacheStats {
+            entries: self.cache.len(),
+            logical_weight: self.cache_weight,
+            estimated_bytes: self.cache_bytes,
+            budget_bytes: self.cache_budget_bytes(),
+            evictions: self.cache_evictions,
+        }
+    }
+
+    /// Release retained cache references; caller-owned evaluations stay valid.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+        self.cache_order.clear();
+        self.cache_weight = 0;
+        self.cache_bytes = 0;
+        self.access_clock = 0;
+        self.cluster_keys = crate::cluster::CacheKeys::default();
+    }
+
+    fn remove_cached(&mut self, id: NodeId) {
+        if let Some(old) = self.cache.remove(&id) {
+            self.cache_order.remove(&(old.last_access, id));
+            self.cache_weight -= old.weight;
+            self.cache_bytes -= old.estimated_bytes;
+        }
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let Some(&(_, oldest)) = self.cache_order.first() else {
+            return false;
+        };
+        self.remove_cached(oldest);
+        self.cache_evictions = self.cache_evictions.saturating_add(1);
+        true
+    }
+
+    fn next_access(&mut self) -> u128 {
+        // Even at a billion accesses/second, u128 cannot wrap in practice.
+        self.access_clock += 1;
+        self.access_clock
+    }
+
+    fn touch_cached(&mut self, id: NodeId) {
+        let access = self.next_access();
+        if let Some(entry) = self.cache.get_mut(&id) {
+            self.cache_order.remove(&(entry.last_access, id));
+            entry.last_access = access;
+            self.cache_order.insert((access, id));
+        }
+    }
+
+    // Bound retained results independently of the current evaluation's output
+    // budget. Admit before cloning the result; large keys/errors count as well.
+    fn store_cached(
+        &mut self,
+        id: NodeId,
+        key: Key,
+        revision: u64,
+        result: &Result<Tree, String>,
+        weight: usize,
+        key_bytes: usize,
+    ) {
         self.remove_cached(id);
-        if entry.weight > MAX_TOTAL_WEIGHT {
+        let estimated_bytes = key_bytes.saturating_add(cache_result_bytes(result, weight));
+        let budget = self.cache_budget_bytes();
+        if weight > MAX_TOTAL_WEIGHT || estimated_bytes == usize::MAX || estimated_bytes > budget {
             return;
         }
-        while self.cache_weight.saturating_add(entry.weight) > MAX_TOTAL_WEIGHT {
-            let Some(&(_, oldest)) = self.cache_order.first() else {
+        while self.cache_weight > MAX_TOTAL_WEIGHT - weight
+            || self.cache_bytes > budget - estimated_bytes
+        {
+            if !self.evict_oldest() {
                 return;
-            };
-            self.remove_cached(oldest);
+            }
         }
-        self.cache_weight = self.cache_weight.saturating_add(entry.weight);
-        self.cache_order.insert((entry.revision, id));
-        self.cache.insert(id, entry);
+        let access = self.next_access();
+        self.cache_weight += weight;
+        self.cache_bytes += estimated_bytes;
+        self.cache_order.insert((access, id));
+        self.cache.insert(
+            id,
+            Cache {
+                key,
+                revision,
+                last_access: access,
+                result: result.clone(),
+                weight,
+                estimated_bytes,
+                import_warnings: None,
+            },
+        );
     }
 
     pub fn evaluate(&mut self, graph: &Graph, cancel: &(dyn Fn() -> bool + Sync)) -> Evaluation {
@@ -260,15 +435,48 @@ impl Evaluator {
             }
         };
         let hidden = crate::remote_nodes::sources(graph);
-        let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
-        let removed: Vec<_> = self
-            .cache
-            .keys()
-            .copied()
-            .filter(|id| !existing.contains(id))
-            .collect();
-        for id in removed {
-            self.remove_cached(id);
+        // The graph was validated above. Avoid building a membership tree and
+        // walking all cached IDs when the graph stores a contiguous ID range.
+        // Sparse ordered IDs can be merged with the ordered cache keys instead.
+        if !self.cache.is_empty() {
+            let removed: Vec<_> = if let (Some(first), Some(last)) =
+                (graph.nodes.first(), graph.nodes.last())
+                && graph.nodes.windows(2).all(|pair| pair[0].id < pair[1].id)
+            {
+                if last.id - first.id == (graph.nodes.len() - 1) as NodeId {
+                    self.cache
+                        .range(..first.id)
+                        .chain(self.cache.range((
+                            std::ops::Bound::Excluded(last.id),
+                            std::ops::Bound::Unbounded,
+                        )))
+                        .map(|(&id, _)| id)
+                        .collect()
+                } else {
+                    let mut nodes = graph.nodes.iter().map(|node| node.id).peekable();
+                    self.cache
+                        .keys()
+                        .copied()
+                        .filter(|&id| {
+                            while nodes.peek().is_some_and(|&current| current < id) {
+                                let _ = nodes.next();
+                            }
+                            nodes.peek().copied() != Some(id)
+                        })
+                        .collect()
+                }
+            } else {
+                // Empty or reordered imported graphs retain the exact old path.
+                let existing: BTreeSet<_> = graph.nodes.iter().map(|n| n.id).collect();
+                self.cache
+                    .keys()
+                    .copied()
+                    .filter(|id| !existing.contains(id))
+                    .collect()
+            };
+            for id in removed {
+                self.remove_cached(id);
+            }
         }
         self.cluster_keys.begin(graph);
         let threads = if graph.nodes.len() >= PARALLEL_MIN_NODES {
@@ -317,9 +525,14 @@ impl Evaluator {
                         )
                     });
                 let key = if hit.is_some() {
+                    self.touch_cached(id);
+                    None
+                } else if self.cache_budget_bytes() == 0 {
                     None
                 } else {
-                    Some(Key::new(node, &revisions, extra, remote))
+                    let bytes = cache_key_bytes(node, &extra);
+                    (bytes != usize::MAX && bytes <= self.cache_budget_bytes())
+                        .then(|| (Key::new(node, &revisions, extra, remote), bytes))
                 };
                 slots.push(Slot {
                     id,
@@ -462,17 +675,15 @@ impl Evaluator {
                 {
                     // Wall-clock failures are not deterministic for identical inputs.
                     self.remove_cached(id);
-                } else if !is_cached && let Some(key) = slot.key {
-                    self.store_cached(
-                        id,
-                        Cache {
-                            key,
-                            revision,
-                            result: result.clone(),
-                            import_warnings: import_warnings.clone(),
-                            weight,
-                        },
-                    );
+                } else if !is_cached {
+                    if let Some((key, key_bytes)) = slot.key {
+                        self.store_cached(id, key, revision, &result, weight, key_bytes);
+                        if let Some(cached) = self.cache.get_mut(&id) {
+                            cached.import_warnings = import_warnings.clone();
+                        }
+                    } else {
+                        self.remove_cached(id);
+                    }
                 }
                 revisions.insert(id, revision);
                 if let Some(warnings) = import_warnings {
@@ -508,7 +719,7 @@ struct Slot<'a> {
     id: NodeId,
     node: &'a Node,
     /// Cache key, built only for nodes that are not cache hits.
-    key: Option<Key>,
+    key: Option<(Key, usize)>,
     /// Cached result, its revision and its weight.
     hit: Option<(NodeOutcome, u64, usize)>,
     fresh: Option<NodeOutcome>,
@@ -561,8 +772,17 @@ pub(crate) fn node_inputs<'a>(
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Cow<'a, Tree>>, String> {
     let specs = node.kind.spec().inputs;
-    let mut inputs = Vec::with_capacity(specs.len());
-    for spec in specs {
+    let mut inputs: Vec<Cow<'a, Tree>> = Vec::with_capacity(specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        // An unconnected, unselected Stream Filter arm is not a required input.
+        // Keep a vacant slot for the whole-tree adapter; this is not lazy scheduling.
+        if node.kind == NodeKind::StreamFilter && index > 0 && !node.inputs.contains_key(spec.key) {
+            let gate = inputs.first().ok_or("ゲートの値がありません。")?;
+            if index != crate::gh_sets::stream_filter_input(gate)? {
+                inputs.push(Cow::Owned(Tree::default()));
+                continue;
+            }
+        }
         let tree = if let Some(source) = node.inputs.get(spec.key) {
             match outputs.get(source) {
                 Some(Ok(t)) => Cow::Borrowed(t),
@@ -617,7 +837,7 @@ pub(crate) fn node_inputs<'a>(
                             spec.max
                         ));
                     }
-                    if spec.integer && n.fract() != 0.0 {
+                    if spec.integer && n.fract() != 0.0 && !node.kind.rounds_wired_numbers() {
                         return Err(format!(
                             "「{}」{} は整数にしてください。",
                             spec.label,
@@ -912,6 +1132,8 @@ fn evaluate_node_with_import_report(
                 crate::nurbs_nodes::run_list(node.kind, &lists, cancel)?
             } else if crate::nodes_shape::is_list_kind(node.kind) {
                 crate::nodes_shape::run_list(node.kind, &lists, cancel)?
+            } else if crate::gh_coordinates::is_list_kind(node.kind) {
+                crate::gh_coordinates::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_curve_surface::is_list_kind(node.kind) {
                 crate::gh_curve_surface::run_list(node.kind, &lists, cancel)?
             } else if crate::gh_gaps2::is_list_kind(node.kind) {
@@ -1178,6 +1400,9 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
         k if crate::curve_nodes::is_curve_kind(k) => crate::curve_nodes::run_item(k, a, cancel),
         k if crate::gh_gaps::is_kind(k) => crate::gh_gaps::run_item(k, a, cancel),
         k if crate::gh_gaps2::is_item_kind(k) => crate::gh_gaps2::run_item(k, a, cancel),
+        k if crate::gh_coordinates::is_item_kind(k) => {
+            crate::gh_coordinates::run_item(k, a, cancel)
+        }
         k if crate::gh_params_mesh::is_kind(k) => crate::gh_params_mesh::run_item(k, a, cancel),
         k if crate::gh_curve_surface::is_item_kind(k) => {
             crate::gh_curve_surface::run_item(k, a, cancel)
@@ -1228,7 +1453,15 @@ fn run(kind: NodeKind, a: &[&Value], cancel: &dyn Fn() -> bool) -> Result<Vec<Va
                             "ゼロでの剰余は計算できません。B を 0 以外にしてください。".into()
                         );
                     }
-                    x.rem_euclid(y)
+                    let remainder = x.rem_euclid(y);
+                    let bound = y.abs();
+                    // A negative tiny remainder can round up to the divisor.
+                    // Keep the closest representable value inside [0, |B|).
+                    if remainder == bound {
+                        bound.next_down()
+                    } else {
+                        remainder
+                    }
                 }
                 _ => {
                     if x == 0. && y < 0. {
@@ -2615,7 +2848,7 @@ mod tests {
         assert!(engine.cache_weight <= MAX_TOTAL_WEIGHT);
         assert_eq!(engine.cache_order.len(), engine.cache.len());
         for (id, cached) in &engine.cache {
-            assert!(engine.cache_order.contains(&(cached.revision, *id)));
+            assert!(engine.cache_order.contains(&(cached.last_access, *id)));
             assert_eq!(
                 cached.weight,
                 cached.result.as_ref().map(Tree::weight).unwrap_or(0)
@@ -2629,6 +2862,63 @@ mod tests {
                 .map(|c| c.result.as_ref().map(Tree::weight).unwrap_or(0))
                 .sum::<usize>()
         );
+        assert_eq!(
+            engine.cache_bytes,
+            engine
+                .cache
+                .values()
+                .map(|c| c.estimated_bytes)
+                .sum::<usize>()
+        );
+        assert!(engine.cache_bytes <= engine.cache_budget_bytes());
+    }
+
+    #[test]
+    fn cache_recency_is_not_the_semantic_revision() {
+        let mut graph = Graph::default();
+        let first = add(&mut graph, NodeKind::Number);
+        let second = add(&mut graph, NodeKind::Number);
+        let mut engine = Evaluator::default();
+        engine.evaluate(&graph, &|| false);
+        let revision = engine.cache[&first].revision;
+        let bytes = engine.cache[&first].estimated_bytes;
+        engine.touch_cached(first);
+        assert_eq!(engine.cache[&first].revision, revision);
+        engine.set_cache_budget_bytes(bytes);
+        assert!(engine.cache.contains_key(&first));
+        assert!(!engine.cache.contains_key(&second));
+        assert_eq!(engine.cache_stats().evictions, 1);
+    }
+
+    #[test]
+    fn error_entries_and_baked_keys_are_charged() {
+        let mut graph = Graph::default();
+        let id = add(&mut graph, NodeKind::Number);
+        let node = graph.node_mut(id).unwrap();
+        let extra = crate::cluster::CacheExtra::Text(String::new());
+        let base_bytes = cache_key_bytes(node, &extra);
+        node.baked = Some(Baked {
+            inputs: BTreeMap::new(),
+            data: serde_json::json!({"branches": [], "padding": "x".repeat(8192)}),
+        });
+        let bytes = cache_key_bytes(node, &extra);
+        assert!(bytes >= base_bytes + 8192);
+        let mut engine = Evaluator::default();
+        let key = Key::new(node, &BTreeMap::new(), extra, None);
+        let result = Err("x".repeat(4096));
+        engine.set_cache_budget_bytes(bytes + 4095);
+        engine.store_cached(id, key, 1, &result, 0, bytes);
+        assert!(engine.cache.is_empty());
+
+        let extra = crate::cluster::CacheExtra::Text(String::new());
+        let key = Key::new(node, &BTreeMap::new(), extra, None);
+        engine.set_cache_budget_bytes(bytes + 4096);
+        engine.store_cached(id, key, 1, &result, 0, bytes);
+        assert_eq!(engine.cache_stats().estimated_bytes, bytes + 4096);
+        assert_eq!(engine.cache_stats().logical_weight, 0);
+        engine.set_cache_budget_bytes(0);
+        assert_eq!(engine.cache_stats().entries, 0);
+        assert_eq!(engine.cache_stats().estimated_bytes, 0);
     }
 
     #[test]

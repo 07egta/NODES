@@ -121,7 +121,17 @@ impl Project {
         if self.controls.len() > MAX_CONTROLS {
             return Err(format!("操作盤の登録は {MAX_CONTROLS} 件までです。"));
         }
-        self.graph.validate_with_cancel(cancel)
+        self.graph.validate_with_cancel(cancel)?;
+        // Cluster validation checks its topology and exposed ports but does not
+        // validate embedded fixed values or annotations. Do not call full
+        // Graph::validate on a definition: its nested cluster references are
+        // resolved in the outer project, not in the definition's empty table.
+        for definition in &self.graph.clusters {
+            crate::annotations::validate(&definition.graph)
+                .and_then(|()| crate::baked::validate_payloads(&definition.graph, cancel))
+                .map_err(|error| format!("部品「{}」: {error}", definition.name))?;
+        }
+        Ok(())
     }
 }
 
@@ -928,42 +938,68 @@ fn degenerate_model_message(faces: usize) -> String {
     format!("面積が 0 の面が {faces} 枚あります。形状の設定を見直してください。")
 }
 
-fn export_check(trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = mesh_stats(trees)?;
-    if report.degenerate_triangles > 0 {
-        return Err(degenerate_model_message(report.degenerate_triangles));
+// The print-export dialog already owns its prepared meshes. Borrow them rather
+// than cloning their vertex and triangle arrays into temporary graph values.
+fn body_refs(bodies: &[Mesh]) -> Result<Vec<&Mesh>, String> {
+    let mut vertices = 0usize;
+    let mut triangles = 0usize;
+    for body in bodies {
+        vertices = vertices.saturating_add(body.vertices.len());
+        triangles = triangles.saturating_add(body.triangles.len());
+        if vertices > MAX_EXPORT_VERTICES || triangles > MAX_EXPORT_TRIANGLES {
+            return Err("形状が大きすぎます。分割数または複製数を減らしてください。".into());
+        }
     }
-    Ok(report)
+    if triangles == 0 {
+        return Err(
+            "書き出せる立体がありません。曲線には「押し出し」などをつないでください。".into(),
+        );
+    }
+    Ok(bodies.iter().collect())
 }
 
 pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
     let (all_meshes, skipped) = meshes(trees)?;
+    export_stl_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_stl_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_stl_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_stl_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
     // Use one topology audit at the same coordinate precision as the bytes.
     // Only actual malformed/collapsed source or f32 faces prevent the write:
     // open or non-manifold shells still export with an accurate report.
-    let report = mesh_stats_of(&all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::BinaryStl)?;
     atomic_write(path, |file| {
         let mut header = [0u8; 80];
         let label = b"NODES binary STL | units: millimeters | mesh geometry";
         header[..label.len()].copy_from_slice(label);
         file.write_all(&header)?;
         file.write_all(&(report.triangles as u32).to_le_bytes())?;
-        for mesh in &all_meshes {
+        for mesh in all_meshes {
             for triangle in &mesh.triangles {
                 // Compute the stored normal from the exact f32 coordinates that
                 // the receiving application will see, not the higher precision source.
                 let [a, b, c] = triangle.map(|i| binary_stl_point(mesh.vertices[i as usize]));
                 let n = cross(sub(b, a), sub(c, a));
                 let length = dot(n, n).sqrt();
-                for value in n.map(|v| (v / length) as f32) {
-                    file.write_all(&value.to_le_bytes())?;
+                // One complete 50-byte facet per buffered write, including the
+                // zero attribute count. No allocation or per-float writes.
+                let mut record = [0u8; 50];
+                let values = n
+                    .map(|v| (v / length) as f32)
+                    .into_iter()
+                    .chain([a, b, c].into_iter().flatten().map(|v| v as f32));
+                for (chunk, value) in record[..48].as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    chunk.copy_from_slice(&value.to_le_bytes());
                 }
-                for point in [a, b, c] {
-                    for value in point {
-                        file.write_all(&(value as f32).to_le_bytes())?;
-                    }
-                }
-                file.write_all(&0u16.to_le_bytes())?;
+                file.write_all(&record)?;
             }
         }
         Ok(())
@@ -972,8 +1008,23 @@ pub fn export_stl(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
 }
 
 pub fn export_obj(path: &Path, trees: &[Tree]) -> Result<ExportReport, String> {
-    let report = export_check(trees)?;
-    let (all_meshes, _) = meshes(trees)?;
+    let (all_meshes, skipped) = meshes(trees)?;
+    export_obj_meshes(path, &all_meshes, skipped)
+}
+
+pub(crate) fn export_obj_bodies(path: &Path, bodies: &[Mesh]) -> Result<ExportReport, String> {
+    export_obj_meshes(path, &body_refs(bodies)?, 0)
+}
+
+fn export_obj_meshes(
+    path: &Path,
+    all_meshes: &[&Mesh],
+    skipped: usize,
+) -> Result<ExportReport, String> {
+    let report = mesh_stats_of(all_meshes, skipped, TopologyCoordinates::Model)?;
+    if report.degenerate_triangles > 0 {
+        return Err(degenerate_model_message(report.degenerate_triangles));
+    }
     atomic_write(path, |file| {
         writeln!(
             file,
