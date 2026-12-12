@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 mod cad_command_ui;
 mod cold_open;
+mod work_plane_ui;
 mod release_info;
 
 #[cfg(test)]
@@ -295,6 +296,7 @@ pub struct NodesApp {
     history: History,
     canvas: GraphCanvas,
     viewport: Viewport,
+    work_plane: work_plane_ui::Panel,
     worker: Worker,
     evaluation: Option<Evaluation>,
     /// Bumped whenever `evaluation` is replaced; keys the preview-item cache.
@@ -488,6 +490,7 @@ impl NodesApp {
             history: History::default(),
             canvas,
             viewport: Viewport::default(),
+            work_plane: work_plane_ui::Panel::default(),
             worker: Worker::new(cc.egui_ctx.clone()),
             evaluation: None,
             evaluation_serial: 0,
@@ -908,6 +911,7 @@ impl NodesApp {
             self.cage_edit = Default::default();
             self.canvas.fit_requested = self.file_path.is_none();
             self.viewport = Viewport::default();
+            self.work_plane = work_plane_ui::Panel::default();
             self.preview_revision = None;
             self.evaluation = None;
             // The next queue_compute must publish the new revision even though
@@ -2745,6 +2749,30 @@ impl NodesApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ctrl = ui.input(|i| i.modifiers.ctrl && i.pointer.primary_down());
+                        let snap_status = self.canvas.snap_status(ctrl);
+                        ui.menu_button(snap_status, |ui| {
+                            let toggle = if self.canvas.snap {
+                                "吸着をOFF"
+                            } else {
+                                "吸着をON"
+                            };
+                            if ui.button(toggle).clicked() {
+                                self.toggle_snap();
+                            }
+                            ui.label("キャンバス格子間隔（ノード座標）");
+                            let mut step = self.canvas.grid_step();
+                            if ui
+                                .add(egui::DragValue::new(&mut step).range(1..=1024))
+                                .changed()
+                            {
+                                self.canvas.set_grid_step(step);
+                            }
+                            if ui.small_button("既定の24に戻す").clicked() {
+                                self.canvas.set_grid_step(24);
+                            }
+                            ui.label(theme::small("Ctrlを押して離すと一時的に吸着しません"));
+                        });
                         if ui
                             .small_button("診断")
                             .on_hover_text("エラーの原因と、時間のかかったノードを見る")
@@ -3481,6 +3509,8 @@ impl NodesApp {
                                 egui::CollapsingHeader::new("ビュー設定")
                                     .default_open(self.workspace_mode != WorkspaceMode::Easy)
                                     .show(ui, |ui| self.viewport.controls(ui));
+                                egui::CollapsingHeader::new("作業平面")
+                                    .show(ui, |ui| self.work_plane_panel(ui));
                                 ui.separator();
                                 self.inspector(ui);
                             });
@@ -3650,7 +3680,6 @@ impl NodesApp {
                                 {
                                     self.canvas.hide_minimap = !minimap;
                                 }
-                                ui.checkbox(&mut self.canvas.snap, "格子に吸着");
                                 if ui.button("メモを追加").clicked() {
                                     let at = self.canvas.center_for_add(&self.project);
                                     self.add_note(at);
@@ -4501,6 +4530,7 @@ impl NodesApp {
                     self.cage_edit = Default::default();
                     self.history = History::default();
                     self.viewport = Viewport::default();
+                    self.work_plane = work_plane_ui::Panel::default();
                     self.preview_revision = None;
                     self.evaluation = None;
                     // Do not let the previous document's in-flight revision
@@ -4612,6 +4642,7 @@ impl eframe::App for NodesApp {
         self.suppress_history = false;
         self.history_restored_this_frame = false;
         self.replaced_document_this_frame = false;
+        self.work_plane.clear_pending();
         let mut save_shortcut = None;
         self.edits
             .begin(&self.project, ctx.input(|i| i.pointer.any_pressed()));
@@ -4817,6 +4848,7 @@ impl eframe::App for NodesApp {
                 Err(error) => self.notify(error, true),
             }
         }
+        self.finish_work_plane_point(ctx, allowed);
         // The script editor defers changes while it has focus. Commit valid
         // keyboard-save drafts before taking the edit/history snapshot.
         let save_shortcut = save_shortcut.filter(|_| {

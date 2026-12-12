@@ -110,6 +110,7 @@ pub mod surface_development;
 pub mod surface_kernel;
 pub mod surface_nodes;
 
+pub mod work_plane;
 pub mod xpbd;
 
 pub mod svg_io;

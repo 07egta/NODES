@@ -88,6 +88,42 @@ fn endpoint_midpoint_near_and_reference_foot_are_distinct() {
 }
 
 #[test]
+fn supplied_plane_grid_uses_the_same_feature_priority_and_modes() {
+    let index = SnapIndex::new([segment(7, [1., 0., 0.], [2., 0., 0.])]);
+    let grid = [[1., 0., 2.], [f64::NAN, 0., 0.]];
+    let cursor = view().project(grid[0]).unwrap();
+    let hit = index
+        .query_with_grid_candidates(
+            view(),
+            &only(&[SnapKind::Endpoint, SnapKind::Grid]),
+            cursor,
+            None,
+            None,
+            &grid,
+        )
+        .unwrap();
+    assert_eq!(hit.kind, SnapKind::Endpoint);
+    let hit = index
+        .query_with_grid_candidates(view(), &only(&[SnapKind::Grid]), cursor, None, None, &grid)
+        .unwrap();
+    assert_eq!(hit.kind, SnapKind::Grid);
+    assert_eq!(hit.position, grid[0]);
+    assert!(!hit.approximate);
+    assert!(
+        index
+            .query_with_grid_candidates(
+                view(),
+                &only(&[SnapKind::Center]),
+                cursor,
+                None,
+                None,
+                &grid,
+            )
+            .is_none()
+    );
+}
+
+#[test]
 fn feature_priority_is_bounded_by_logical_aperture() {
     let index = SnapIndex::new([segment(7, [-2., 0., 0.], [2., 0., 0.])]);
     let settings = only(&[SnapKind::Near, SnapKind::Endpoint]);
