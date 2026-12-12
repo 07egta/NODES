@@ -5,6 +5,7 @@ use eframe::egui;
 use nodes::cad_command::{Arg, ArgType, CommandKind, CommandRunner, Prepared, PreviewRequest};
 use nodes::engine::Evaluation;
 use nodes::model::{Graph, NodeId};
+use std::collections::VecDeque;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -24,10 +25,50 @@ impl Drop for Job {
     }
 }
 
+const HISTORY_LIMIT: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HistoryOutcome {
+    Success,
+    Failure,
+    Cancelled,
+}
+
+impl HistoryOutcome {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Success => "成功",
+            Self::Failure => "失敗",
+            Self::Cancelled => "取消",
+        }
+    }
+}
+
+/// A UI operation result, not an Undo entry or a diagnostic record.
+/// Do not retain argument values, object IDs, geometry or error payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HistoryEntry {
+    kind: Option<CommandKind>,
+    outcome: HistoryOutcome,
+    phase: &'static str,
+}
+
+impl HistoryEntry {
+    fn label(self) -> String {
+        format!(
+            "{}: {} ({})",
+            self.outcome.label(),
+            self.kind.map_or("コマンド未特定", CommandKind::label),
+            self.phase
+        )
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CommandUi {
     open: bool,
     runner: CommandRunner,
+    outcomes: VecDeque<HistoryEntry>,
     entry: String,
     focus_entry: bool,
     ime_composing: bool,
@@ -117,7 +158,66 @@ impl CommandUi {
         }
     }
 
+    fn record_outcome(
+        &mut self,
+        kind: Option<CommandKind>,
+        outcome: HistoryOutcome,
+        phase: &'static str,
+    ) {
+        if self.outcomes.len() >= HISTORY_LIMIT {
+            let _ = self.outcomes.pop_front();
+        }
+        self.outcomes.push_back(HistoryEntry {
+            kind,
+            outcome,
+            phase,
+        });
+    }
+
+    /// The active entry is derived, never appended on each repaint. A rejected
+    /// input can therefore appear as a failure while the command awaits retry.
+    fn active_history_label(&self) -> Option<String> {
+        let kind = self.runner.kind()?;
+        let stage = if let Some(step) = self.runner.next_step() {
+            format!("入力待ち: {}", step.label)
+        } else if self.runner.pending() {
+            "計算中".into()
+        } else if self.preview.is_some() {
+            "確定待ち".into()
+        } else {
+            "プレビュー待ち".into()
+        };
+        Some(format!("{} — {}", kind.label(), stage))
+    }
+
+    fn show_history(&self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.label("コマンド実行履歴");
+        if let Some(active) = self.active_history_label() {
+            ui.label(active);
+        }
+        if self.outcomes.is_empty() {
+            ui.label("完了・失敗・取消の記録はありません。");
+        } else {
+            ui.small("新しい順 / このアプリの起動中のみ");
+            egui::ScrollArea::vertical()
+                .max_height(108.)
+                .show(ui, |ui| {
+                    for entry in self.outcomes.iter().rev() {
+                        ui.label(entry.label());
+                    }
+                });
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
+        self.close_with(HistoryOutcome::Cancelled, "操作");
+    }
+
+    fn close_with(&mut self, outcome: HistoryOutcome, phase: &'static str) {
+        if let Some(kind) = self.runner.kind() {
+            self.record_outcome(Some(kind), outcome, phase);
+        }
         self.stop_job();
         self.runner.cancel();
         self.open = false;
@@ -190,6 +290,8 @@ impl CommandUi {
             }
             Err(error) => {
                 if self.runner.reject_preview(ticket) {
+                    let kind = self.runner.kind();
+                    self.record_outcome(kind, HistoryOutcome::Failure, "プレビュー");
                     self.message = Some(error);
                 }
             }
@@ -224,7 +326,7 @@ impl CommandUi {
         // Revision checks are constant-time here. Preview and confirmation
         // also compare the full graph snapshot, including non-evaluation edits.
         if !self.runner.is_revision_current(revision) {
-            self.cancel();
+            self.close_with(HistoryOutcome::Failure, "作品変更");
             return Some(Err(
                 "作品が変更されました。コマンドを開始し直してください。".into(),
             ));
@@ -348,10 +450,7 @@ impl CommandUi {
                     ui.label("プレビュー計算中。いつでも取消できます。");
                 } else {
                     if ui
-                        .add_enabled(
-                            self.job.is_none(),
-                            egui::Button::new("プレビュー (Enter)"),
-                        )
+                        .add_enabled(self.job.is_none(), egui::Button::new("プレビュー (Enter)"))
                         .clicked()
                     {
                         action = Action::Preview;
@@ -426,16 +525,11 @@ impl CommandUi {
                         ui.label(reason);
                     }
                 }
-                if !self.runner.history().is_empty() {
-                    ui.label("確定履歴（直近5件）");
-                    for kind in self.runner.history().iter().rev().take(5) {
-                        ui.label(kind.label());
-                    }
-                }
             }
             if let Some(message) = &self.message {
                 ui.label(message);
             }
+            self.show_history(ui);
             ui.separator();
             if ui.button("終了 / 取消 (Esc)").clicked() {
                 action = Action::Cancel;
@@ -458,7 +552,11 @@ impl CommandUi {
         } else if composing
             && matches!(
                 modal.inner,
-                Action::Start(_) | Action::Repeat | Action::Submit(_) | Action::Preview | Action::Confirm
+                Action::Start(_)
+                    | Action::Repeat
+                    | Action::Submit(_)
+                    | Action::Preview
+                    | Action::Confirm
             )
         {
             Action::None
@@ -485,6 +583,37 @@ impl CommandUi {
             Action::Repeat
         } else {
             modal.inner
+        };
+        if matches!(action, Action::None) {
+            return None;
+        }
+        let outcome = self.apply_action(action, graph, revision, evaluation, selected, at);
+        ctx.request_repaint();
+        outcome
+    }
+
+    /// Shared by the modal's existing input dispatch and deterministic tests.
+    fn apply_action(
+        &mut self,
+        action: Action,
+        graph: &mut Graph,
+        revision: u64,
+        evaluation: Option<&Evaluation>,
+        selected: Option<NodeId>,
+        at: [f32; 2],
+    ) -> Option<Result<NodeId, String>> {
+        let command_kind = match &action {
+            Action::Start(kind) => Some(*kind),
+            Action::Repeat => self.runner.last(),
+            _ => self.runner.kind(),
+        };
+        let phase = match &action {
+            Action::Start(_) | Action::Repeat => "開始",
+            Action::Invalid(_) if command_kind.is_none() => "開始",
+            Action::Submit(_) | Action::Invalid(_) => "入力",
+            Action::Preview => "プレビュー",
+            Action::Confirm => "確定",
+            _ => "操作",
         };
         let result = match action {
             Action::None => return None,
@@ -528,6 +657,7 @@ impl CommandUi {
             }
             Action::Confirm => match self.runner.confirm(graph, revision) {
                 Ok(id) => {
+                    self.record_outcome(command_kind, HistoryOutcome::Success, phase);
                     self.clear_preview();
                     self.entry.clear();
                     self.focus_entry = true;
@@ -545,12 +675,12 @@ impl CommandUi {
                 self.message = None;
             }
             Err(error) => {
+                self.record_outcome(command_kind, HistoryOutcome::Failure, phase);
                 self.message = Some(error);
                 self.focus_entry =
                     self.runner.kind().is_none() || self.runner.next_step().is_some();
             }
         }
-        ctx.request_repaint();
         None
     }
 }
@@ -593,6 +723,228 @@ mod tests {
             pressed: true,
             repeat: false,
         }
+    }
+
+    fn dispatch(
+        modal: &mut CommandUi,
+        graph: &mut Graph,
+        action: Action,
+    ) -> Option<Result<NodeId, String>> {
+        modal.apply_action(action, graph, 1, None, None, [0.; 2])
+    }
+
+    fn dispatch_nonterminal(modal: &mut CommandUi, graph: &mut Graph, action: Action) {
+        assert!(dispatch(modal, graph, action).is_none());
+    }
+
+    #[test]
+    fn command_outcome_history_wait_failure_success_repeat_and_cancel() {
+        let ctx = egui::Context::default();
+        let mut modal = CommandUi::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        modal.open();
+        assert!(modal.active_history_label().is_none());
+        assert!(modal.outcomes.is_empty());
+
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        let waiting = modal.active_history_label().unwrap();
+        assert!(waiting.contains("入力待ち"));
+        assert!(waiting.contains(CommandKind::Line.label()));
+        for _ in 0..2 {
+            assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![]).is_none());
+        }
+        assert!(modal.outcomes.is_empty());
+        assert_eq!(modal.active_history_label().unwrap(), waiting);
+
+        dispatch_nonterminal(
+            &mut modal,
+            &mut graph,
+            Action::Invalid("invalid numeric input".into()),
+        );
+        assert_eq!(
+            modal.outcomes.back().unwrap(),
+            &HistoryEntry {
+                kind: Some(CommandKind::Line),
+                outcome: HistoryOutcome::Failure,
+                phase: "入力",
+            }
+        );
+        assert_eq!(modal.active_history_label().unwrap(), waiting);
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
+        assert_eq!(modal.outcomes.len(), 2);
+        assert_eq!(modal.runner.args().len(), 1);
+        assert_eq!(graph, before);
+
+        dispatch_nonterminal(
+            &mut modal,
+            &mut graph,
+            Action::Submit(Arg::Point([1., 0., 0.])),
+        );
+        assert!(
+            modal
+                .active_history_label()
+                .unwrap()
+                .contains("プレビュー待ち")
+        );
+        let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+        assert!(modal.active_history_label().unwrap().contains("計算中"));
+        assert!(modal.runner.accept_preview(request.run(&|| false).unwrap()));
+        modal.preview = Some(Arc::new(Vec::new()));
+        modal.preview_presented = true;
+        assert!(modal.active_history_label().unwrap().contains("確定待ち"));
+        assert!(matches!(
+            dispatch(&mut modal, &mut graph, Action::Confirm),
+            Some(Ok(_))
+        ));
+        assert_eq!(
+            modal.outcomes.back().unwrap().outcome,
+            HistoryOutcome::Success
+        );
+        assert!(modal.active_history_label().is_none());
+        assert_ne!(graph, before);
+        assert_eq!(modal.runner.last(), Some(CommandKind::Line));
+        assert_eq!(modal.runner.history().len(), 1);
+
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Repeat);
+        assert!(modal.active_history_label().unwrap().contains("入力待ち"));
+        let committed = graph.clone();
+        assert!(frame(&ctx, &mut modal, &mut graph, 1, vec![escape()]).is_none());
+        assert_eq!(
+            modal.outcomes.back().unwrap().outcome,
+            HistoryOutcome::Cancelled
+        );
+        assert_eq!(modal.outcomes.len(), 4);
+        assert_eq!(graph, committed);
+        modal.cancel();
+        modal.open();
+        assert_eq!(modal.outcomes.len(), 4);
+        assert_eq!(modal.runner.history().len(), 1);
+    }
+
+    #[test]
+    fn command_outcome_history_rejects_late_worker_errors_after_back() {
+        let ctx = egui::Context::default();
+        let mut modal = CommandUi::default();
+        let mut graph = Graph::default();
+        modal.open();
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
+        dispatch_nonterminal(
+            &mut modal,
+            &mut graph,
+            Action::Submit(Arg::Point([1., 0., 0.])),
+        );
+        for stale in [false, true] {
+            let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            modal.job = Some(Job {
+                ticket: request.ticket(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                receiver,
+            });
+            if stale {
+                dispatch_nonterminal(&mut modal, &mut graph, Action::Back);
+            }
+            sender.send(Err("fixture failure".into())).unwrap();
+            modal.poll(&ctx);
+            assert_eq!(modal.outcomes.len(), 1);
+            assert_eq!(modal.outcomes[0].outcome, HistoryOutcome::Failure);
+            assert_eq!(modal.outcomes[0].phase, "プレビュー");
+        }
+        assert!(modal.active_history_label().unwrap().contains("入力待ち"));
+        assert!(graph.nodes.is_empty());
+        assert!(modal.runner.history().is_empty());
+    }
+
+    #[test]
+    fn command_outcome_history_bounds_and_unknown_start() {
+        let mut modal = CommandUi::default();
+        let mut graph = Graph::default();
+        modal.open();
+        for _ in 0..HISTORY_LIMIT {
+            dispatch_nonterminal(
+                &mut modal,
+                &mut graph,
+                Action::Invalid("unknown command".into()),
+            );
+        }
+        assert_eq!(modal.outcomes.len(), HISTORY_LIMIT);
+        assert_eq!(modal.outcomes[0].label(), "失敗: コマンド未特定 (開始)");
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        modal.cancel();
+        assert_eq!(modal.outcomes.len(), HISTORY_LIMIT);
+        assert_eq!(
+            modal.outcomes.back().unwrap().outcome,
+            HistoryOutcome::Cancelled
+        );
+        assert!(modal.active_history_label().is_none());
+    }
+
+    #[test]
+    fn command_outcome_history_stale_document_is_failure_once() {
+        let ctx = egui::Context::default();
+        let mut modal = CommandUi::default();
+        let mut graph = Graph::default();
+        modal.open();
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        assert!(matches!(
+            frame(&ctx, &mut modal, &mut graph, 2, vec![]),
+            Some(Err(_))
+        ));
+        assert_eq!(modal.outcomes.len(), 1);
+        assert_eq!(modal.outcomes[0].outcome, HistoryOutcome::Failure);
+        assert_eq!(modal.outcomes[0].phase, "作品変更");
+        modal.cancel();
+        assert_eq!(modal.outcomes.len(), 1);
+        assert!(modal.active_history_label().is_none());
+    }
+
+    #[test]
+    fn command_outcome_history_rejected_start_confirm_and_cancelled_worker() {
+        let ctx = egui::Context::default();
+        let mut modal = CommandUi::default();
+        let mut graph = Graph::default();
+        let before = graph.clone();
+        modal.open();
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::MoveBrep));
+        assert_eq!(
+            modal.outcomes[0],
+            HistoryEntry {
+                kind: Some(CommandKind::MoveBrep),
+                outcome: HistoryOutcome::Failure,
+                phase: "開始",
+            }
+        );
+        assert!(modal.active_history_label().is_none());
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Confirm);
+        assert_eq!(modal.outcomes[1].outcome, HistoryOutcome::Failure);
+        assert_eq!(modal.outcomes[1].phase, "確定");
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Submit(Arg::Point([0.; 3])));
+        dispatch_nonterminal(
+            &mut modal,
+            &mut graph,
+            Action::Submit(Arg::Point([1., 0., 0.])),
+        );
+        let request = modal.runner.request_preview(&graph, 1, None).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        modal.job = Some(Job {
+            ticket: request.ticket(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            receiver,
+        });
+        modal.cancel();
+        assert_eq!(modal.outcomes[2].outcome, HistoryOutcome::Cancelled);
+        modal.open();
+        dispatch_nonterminal(&mut modal, &mut graph, Action::Start(CommandKind::Line));
+        sender.send(Ok(request.run(&|| false).unwrap())).unwrap();
+        modal.poll(&ctx);
+        assert_eq!(modal.outcomes.len(), 3);
+        assert!(modal.preview.is_none());
+        assert!(modal.runner.preview().is_none());
+        assert_eq!(graph, before);
     }
 
     #[test]
