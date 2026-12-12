@@ -390,7 +390,7 @@ impl FilePicker {
                                             row.rect.shrink(1.0),
                                             4,
                                             egui::Stroke::new(
-                                                2.0,
+                                                2.0_f32,
                                                 ui.visuals().selection.stroke.color,
                                             ),
                                             egui::StrokeKind::Inside,
@@ -1650,7 +1650,7 @@ mod directory_listing_tests {
             |ctx| assert!(picker.show(ctx).is_none()),
         );
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(focused));
-        let stroke = egui::Stroke::new(2.0, ctx.style().visuals.selection.stroke.color);
+        let stroke = egui::Stroke::new(2.0_f32, ctx.style().visuals.selection.stroke.color);
         assert!(output.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Rect(rect)
                 if rect.stroke == stroke && rect.fill == egui::Color32::TRANSPARENT)
