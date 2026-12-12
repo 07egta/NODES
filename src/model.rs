@@ -1070,6 +1070,9 @@ pub enum NodeKind {
     // Branch-local sample quantiles, appended to preserve serialized identities.
     Quartiles,
     Percentile,
+    // Dense row-major matrix operations, appended.
+    MatrixAdd,
+    MatrixDeterminant,
 }
 impl NodeKind {
     /// Integer is a cast, as in Grasshopper: a wired fraction is rounded by
@@ -1962,6 +1965,8 @@ impl NodeKind {
             Self::ExactHealReport,
             Self::Quartiles,
             Self::Percentile,
+            Self::MatrixAdd,
+            Self::MatrixDeterminant,
         ]
     }
     pub fn spec(self) -> &'static NodeSpec {
