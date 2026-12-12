@@ -12,6 +12,10 @@ use nodes::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "canvas_card_layout.rs"]
+mod card_layout;
+use card_layout::CardLayout;
+
 const WIDTH: f32 = 218.0;
 const HEADER: f32 = 43.0;
 const ROW: f32 = 28.0;
@@ -64,6 +68,7 @@ pub struct GraphCanvas {
     /// World position of the last right-click on the empty canvas.
     menu_at: [f32; 2],
     node_indices: NodeIndices,
+    card_layout: CardLayout,
     minimap: Option<MinimapDrawing>,
     /// Transient live probe, cleared on project/history replacement.
     probe_source: Option<NodeId>,
@@ -1650,22 +1655,13 @@ impl GraphCanvas {
         } else {
             None
         };
-        // Avoid cloning invisible nodes, including potentially large script strings.
-        let cards: Vec<_> = p
-            .graph
-            .nodes
+        // Query cached world-space layout before cloning any visible card.
+        // Keep the graph's original order and pre-interaction snapshots.
+        let cards: Vec<_> = self
+            .card_layout
+            .visible(&p.graph.nodes, rect, p.pan, p.zoom)
             .iter()
-            .enumerate()
-            .filter_map(|(index, n)| {
-                let bounds = Rect::from_min_size(
-                    to_screen(n.position, rect, p.pan, p.zoom),
-                    node_size(n) * p.zoom,
-                );
-                bounds
-                    .expand(28.)
-                    .intersects(rect)
-                    .then(|| (index, n.clone(), bounds))
-            })
+            .map(|&(index, bounds)| (index, p.graph.nodes[index].clone(), bounds))
             .collect();
         // One lazy diagnostic index for all failed cards; successful and
         // stale frames never inspect remote channels.
@@ -1848,11 +1844,13 @@ impl GraphCanvas {
                 }
                 continue;
             }
-            painter.rect_filled(
-                nr.translate(egui::vec2(0., 3.)),
-                9,
-                Color32::from_rgba_unmultiplied(39, 60, 48, 15),
-            );
+            if !overview {
+                painter.rect_filled(
+                    nr.translate(egui::vec2(0., 3.)),
+                    9,
+                    Color32::from_rgba_unmultiplied(39, 60, 48, 15),
+                );
+            }
             painter.rect_filled(
                 nr,
                 9,
@@ -1877,25 +1875,27 @@ impl GraphCanvas {
                 ),
                 egui::StrokeKind::Inside,
             );
-            // Header tinted with the category colour, so categories are visible at a glance.
-            let header_band = Rect::from_min_size(pos, egui::vec2(WIDTH, HEADER) * p.zoom);
-            painter.rect_filled(
-                header_band,
-                egui::CornerRadius {
-                    nw: 9,
-                    ne: 9,
-                    sw: 0,
-                    se: 0,
-                },
-                col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
-            );
-            painter.line_segment(
-                [
-                    pos + egui::vec2(12., HEADER - 2.) * p.zoom,
-                    pos + egui::vec2(WIDTH - 12., HEADER - 2.) * p.zoom,
-                ],
-                Stroke::new(1_f32, theme::line()),
-            );
+            if !overview {
+                // Header tinted with the category colour, so categories are visible at a glance.
+                let header_band = Rect::from_min_size(pos, egui::vec2(WIDTH, HEADER) * p.zoom);
+                painter.rect_filled(
+                    header_band,
+                    egui::CornerRadius {
+                        nw: 9,
+                        ne: 9,
+                        sw: 0,
+                        se: 0,
+                    },
+                    col.gamma_multiply(if n.off { 0.06 } else { 0.18 }),
+                );
+                painter.line_segment(
+                    [
+                        pos + egui::vec2(12., HEADER - 2.) * p.zoom,
+                        pos + egui::vec2(WIDTH - 12., HEADER - 2.) * p.zoom,
+                    ],
+                    Stroke::new(1_f32, theme::line()),
+                );
+            }
             let col = if n.off { Color32::from_gray(170) } else { col };
             painter.circle_filled(pos + egui::vec2(19., 21.) * p.zoom, 4.4 * p.zoom, col);
             if !overview {
@@ -1939,12 +1939,14 @@ impl GraphCanvas {
             } else {
                 ""
             };
-            hr.clone().on_hover_text(format!(
-                "{}{} · {}{fixed_note}",
-                if type_hints { "ノード · " } else { "" },
-                n.name,
-                n.kind.spec().description
-            ));
+            hr.clone().on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}{} · {}{fixed_note}",
+                    if type_hints { "ノード · " } else { "" },
+                    n.name,
+                    n.kind.spec().description
+                ));
+            });
             hr.context_menu(|ui| {
                 if ui.button("このノードを選択").clicked() {
                     self.select_only(n.id);
