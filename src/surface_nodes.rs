@@ -48,6 +48,8 @@ pub const KINDS: &[K] = &[
     K::SurfaceUvCondition,
     K::SurfaceInsertKnot,
     K::SurfaceTranspose,
+    K::SurfaceDomain,
+    K::SurfaceDomainV,
 ];
 const S: crate::model::InputSpec = g("surface", "曲面", D::Surface);
 const B: crate::model::InputSpec = g("solid", "閉じた立体", D::Solid);
@@ -134,6 +136,20 @@ pub fn spec(kind: K) -> &'static NodeSpec {
                 n("v", "V", 0.5, -1e9, 1e9, 0.01),
                 i("uv_mode", "UV領域 (0:正規化 1:元の節点)", 0., 0., 1.)
             ]
+        ),
+        K::SurfaceDomain => spec!(
+            "曲面のU区間",
+            "曲面の元のU区間を始点・終点の2数値で返します。複数出力版ではV区間も別ポートから取得できます。解析曲面は0〜1です。",
+            "surface domains surface domain Du native U interval 曲面 U 区間",
+            Number,
+            [S]
+        ),
+        K::SurfaceDomainV => spec!(
+            "曲面のV区間",
+            "曲面の元のV区間を始点・終点の2数値で返します。通常版の単一出力ノード。解析曲面は0〜1です。",
+            "surface domain Dv native V interval 曲面 V 区間",
+            Number,
+            [S]
         ),
         K::SurfaceDirection => spec!(
             "曲面方向成分",
@@ -495,6 +511,11 @@ pub fn run(kind: K, a: &[&Value], stop: &dyn Fn() -> bool) -> Result<Vec<Value>,
             num(a, 2)?,
             if a.len() > 3 { num(a, 3)? } else { 0. },
         )?)]),
+        K::SurfaceDomain | K::SurfaceDomainV => {
+            let [u, v] = surface(a)?.native_domain();
+            let interval = if kind == K::SurfaceDomain { u } else { v };
+            Ok(interval.into_iter().map(Value::Number).collect())
+        }
         K::SurfaceDirection => {
             let s = surface(a)?;
             let u = num(a, 1)?;
