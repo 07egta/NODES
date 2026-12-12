@@ -68,7 +68,9 @@ fn chain_sources(plane: &Plane, segs: &[Seg2], closed: bool) -> Result<(mt::Wire
     let mut edges = Vec::with_capacity(n);
     let mut sources = Vec::with_capacity(n);
     for (i, s) in segs.iter().enumerate() {
-        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else { continue };
+        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else {
+            continue;
+        };
         for e in seg_edges(plane, s, a, b)? {
             sources.push((e.clone(), *s, i));
             edges.push(e);
@@ -665,8 +667,12 @@ fn revolved(plane: &Plane, regions: &[Region2], axis_origin: Vec2, axis_dir: Vec
 /// their results, each face is still generated, from the profile edges of the patches merged
 /// into it. The solid as it was when healing fails or can't be followed.
 fn turned_whole(solid: Solid, faces: Option<Vec<FaceProv>>) -> (Solid, Option<Vec<FaceProv>>) {
-    let Some(given) = faces.as_ref() else { return (solid, faces) };
-    let Ok(size) = Body::new(solid.clone()).map(|b| b.size()) else { return (solid, faces) };
+    let Some(given) = faces.as_ref() else {
+        return (solid, faces);
+    };
+    let Ok(size) = Body::new(solid.clone()).map(|b| b.size()) else {
+        return (solid, faces);
+    };
     let healed = guard("heal revolve", || {
         let (healed, map) = crate::heal::heal_traced(solid.clone(), size, &[]);
         let failed = || KernelError::Failed("heal revolve".into());
@@ -1204,7 +1210,9 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         let (mut starts, mut ends) = (vec![Vec2::ZERO; n], vec![Vec2::ZERO; n]);
         let mut into: Vec<(usize, usize)> = Vec::new();
         for (j, &i) in kept.iter().enumerate() {
-            let Some(&k) = kept.get((j + kept.len() - 1) % kept.len()) else { return Err(bad()) };
+            let Some(&k) = kept.get((j + kept.len() - 1) % kept.len()) else {
+                return Err(bad());
+            };
             let (Some(prev), Some(s), Some(prev_moved), Some(this_moved)) = (lp.segs.get(k), lp.segs.get(i), moved.get(k), moved.get(i)) else {
                 return Err(bad());
             };
@@ -1240,7 +1248,9 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         }
         let mut pieces: Vec<Option<Seg2>> = vec![None; n];
         for &i in &kept {
-            let (Some(s), Some(m), Some(&a), Some(&b)) = (lp.segs.get(i), moved.get(i), starts.get(i), ends.get(i)) else { return Err(bad()) };
+            let (Some(s), Some(m), Some(&a), Some(&b)) = (lp.segs.get(i), moved.get(i), starts.get(i), ends.get(i)) else {
+                return Err(bad());
+            };
             let piece = match (m, *s) {
                 (Some(arc), _) => {
                     if arc.start().dist(a) > 1e-6 || arc.end().dist(b) > 1e-6 {
@@ -1259,7 +1269,9 @@ fn offset_segments(lp: &Loop2, d: f64) -> Result<Vec<Option<Seg2>>> {
         // Cut the two pieces at each corner the offset goes into where they cross; pieces that
         // don't cross meet where their end tangents do.
         for &(k, i) in &into {
-            let (Some(Some(p)), Some(Some(q))) = (pieces.get(k).copied(), pieces.get(i).copied()) else { return Err(bad()) };
+            let (Some(Some(p)), Some(Some(q))) = (pieces.get(k).copied(), pieces.get(i).copied()) else {
+                return Err(bad());
+            };
             let (p, q) = match meet(&p, &q) {
                 Some((tp, tq, x)) => (with_end(&p.split_at(tp).0, x), with_start(&q.split_at(tq).1, x)),
                 None => {
@@ -1475,7 +1487,9 @@ fn taper_loop(levels: &[(Plane, &[Option<Seg2>])], numbers: impl Fn(usize) -> Ve
     {
         for i in 0..n {
             let j = (i + 1) % n;
-            let (Some(b0), Some(b1), Some(t0), Some(t1)) = (bv.get(i), bv.get(j), tv.get(i), tv.get(j)) else { return Err(bad()) };
+            let (Some(b0), Some(b1), Some(t0), Some(t1)) = (bv.get(i), bv.get(j), tv.get(i), tv.get(j)) else {
+                return Err(bad());
+            };
             let prov = Some(record::profile(&numbers(i)));
             match (bottom.get(i).and_then(Option::as_ref), top.get(i).and_then(Option::as_ref)) {
                 (Some(low), Some(high)) => {
@@ -1652,16 +1666,22 @@ fn full_turn_on_axis(plane: &Plane, nl: &NumberedLoop, axis_origin: Vec2, d: Vec
     let on_axis = |s: &Seg2| matches!(*s, Seg2::Line { a, b } if d.cross(a - axis_origin).abs() < 1e-9 && d.cross(b - axis_origin).abs() < 1e-9);
     let n = lp.segs.len();
     let axis_segs: Vec<usize> = (0..n).filter(|i| lp.segs.get(*i).is_some_and(on_axis)).collect();
-    let [k0, _, ..] = axis_segs[..] else { return Ok(None) };
+    let [k0, _, ..] = axis_segs[..] else {
+        return Ok(None);
+    };
     let mut parts = Vec::new();
     for (i, &k) in axis_segs.iter().enumerate() {
         let run: Vec<usize> = (k + 1..axis_segs.get(i + 1).copied().unwrap_or(k0 + n)).map(|j| j % n).collect();
         let mut segs: Vec<Seg2> = run.iter().filter_map(|j| lp.segs.get(*j).copied()).collect();
-        let (Some(first), Some(last)) = (segs.first(), segs.last()) else { return Ok(None) };
+        let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+            return Ok(None);
+        };
         segs.push(Seg2::Line { a: last.end(), b: first.start() });
         let sub = NumberedLoop { lp: Loop2 { segs }, from: run.iter().map(|j| nl.numbers(*j).to_vec()).chain([Vec::new()]).collect() };
         let void = sub.lp.is_ccw() != lp.is_ccw();
-        let Some(b) = full_turn_on_axis(plane, &if void { sub.reversed() } else { sub }, axis_origin, d, angle)? else { return Ok(None) };
+        let Some(b) = full_turn_on_axis(plane, &if void { sub.reversed() } else { sub }, axis_origin, d, angle)? else {
+            return Ok(None);
+        };
         parts.push((b, void));
     }
     let faces: Option<Vec<FaceProv>> =
@@ -1752,7 +1772,9 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
         let pv: Vec<mt::Vertex> = pts.iter().map(|p| builder::vertex(p3(*p))).collect();
         let mut e: Vec<mt::Edge> = Vec::new();
         for (i, sg) in chain.iter().enumerate() {
-            let (Some(a), Some(b)) = (pv.get(i), pv.get(i + 1)) else { return Err(fail("chain")) };
+            let (Some(a), Some(b)) = (pv.get(i), pv.get(i + 1)) else {
+                return Err(fail("chain"));
+            };
             e.push(swept_edge(plane, sg, a, b, on_axis(sg.end())));
         }
         // The profile's vertices and edges where each piece starts and ends: turned by the step,
@@ -1785,7 +1807,9 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
                 .collect();
             let mut er: Vec<mt::Edge> = Vec::new();
             for (i, edge) in e.iter().enumerate() {
-                let (Some(qa), Some(qb)) = (qv.get(i), qv.get(i + 1)) else { return Err(fail("chain")) };
+                let (Some(qa), Some(qb)) = (qv.get(i), qv.get(i + 1)) else {
+                    return Err(fail("chain"));
+                };
                 let curve = edge.curve().transformed(rot);
                 er.push(if edge.orientation() { mt::Edge::new(qa, qb, curve) } else { mt::Edge::new(qb, qa, curve).inverse() });
             }
@@ -1795,18 +1819,24 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
         // profile segment the edge was built from.
         let mut faces: Vec<(mt::Face, FaceProv)> = Vec::new();
         for (j, piece) in levels.windows(2).enumerate() {
-            let [(pv, e), (qv, er)] = piece else { return Err(fail("pieces")) };
+            let [(pv, e), (qv, er)] = piece else {
+                return Err(fail("pieces"));
+            };
             let half = turned(start + step * (j as f64 + 0.5));
             // Arcs swept by the vertices off the axis.
             let mut arcs: Vec<Option<mt::Edge>> = vec![None; pts.len()];
             for i in 1..last {
-                let (Some(a), Some(b), Some(p)) = (pv.get(i), qv.get(i), pts.get(i)) else { continue };
+                let (Some(a), Some(b), Some(p)) = (pv.get(i), qv.get(i), pts.get(i)) else {
+                    continue;
+                };
                 if let Some(slot) = arcs.get_mut(i) {
                     *slot = Some(builder::circle_arc(a, b, p3(turn(&half, *p))));
                 }
             }
             for (i, sg) in chain.iter().enumerate() {
-                let (Some(ei), Some(eri)) = (e.get(i), er.get(i)) else { return Err(fail("edges")) };
+                let (Some(ei), Some(eri)) = (e.get(i), er.get(i)) else {
+                    return Err(fail("edges"));
+                };
                 let mut ws: Vec<mt::Edge> = vec![ei.clone()];
                 if let Some(Some(c)) = arcs.get(i + 1) {
                     ws.push(c.clone());
@@ -1886,7 +1916,9 @@ fn revolve_on_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Vec2, d:
             return close(Solid::try_new(vec![faces.into()]).map_err(|er| fail(&er.to_string()))?, history);
         }
         // Caps: the profile at the start and at the end, sharing the axis edge.
-        let ((Some(a0), Some(an)), Some((_, er))) = ((pv.first(), pv.get(last)), levels.last()) else { return Err(fail("ends")) };
+        let ((Some(a0), Some(an)), Some((_, er))) = ((pv.first(), pv.get(last)), levels.last()) else {
+            return Err(fail("ends"));
+        };
         let axis_edge = builder::line(an, a0);
         let start: mt::Wire = e.iter().rev().map(|x| x.inverse()).chain(std::iter::once(axis_edge.inverse())).collect::<Vec<_>>().into();
         let end: mt::Wire = er.iter().cloned().chain(std::iter::once(axis_edge.clone())).collect::<Vec<_>>().into();
@@ -1965,7 +1997,9 @@ fn revolve_touching_axis(plane: &Plane, numbered: &NumberedLoop, axis_origin: Ve
             .collect();
         let mut edges: Vec<mt::Edge> = Vec::new();
         for (i, s) in mid.iter().enumerate() {
-            let (Some(a), Some(b)) = (verts.get(i), verts.get(i + 1)) else { continue };
+            let (Some(a), Some(b)) = (verts.get(i), verts.get(i + 1)) else {
+                continue;
+            };
             edges.push(match *s {
                 Seg2::Line { .. } => builder::line(a, b),
                 Seg2::Arc { .. } => builder::circle_arc(a, b, p3(plane.to_world(s.mid()))),
@@ -2074,7 +2108,9 @@ pub fn loft(sections: &[(Plane, Loop2)]) -> Result<Body> {
 /// sections between. Without rails, the plain loft.
 pub fn loft_with_rails(sections: &[(Plane, Loop2)], rails: &[Vec<Vec3>], fit: RailFit) -> Result<Body> {
     let (wires, edge_sources, reversed) = loft_wires(sections)?;
-    let (Some(first), Some(last)) = (wires.first(), wires.last()) else { return Err(KernelError::Failed("loft: sections".into())) };
+    let (Some(first), Some(last)) = (wires.first(), wires.last()) else {
+        return Err(KernelError::Failed("loft: sections".into()));
+    };
     let mut planes: Vec<Plane> = sections.iter().map(|(p, _)| *p).collect();
     if reversed {
         planes.reverse();
@@ -2194,7 +2230,9 @@ pub fn loft_regions(sections: &[(Plane, Region2)]) -> Result<Body> {
             let mut last = Vec::new();
             for (i, (wires, sources)) in loops.iter().enumerate() {
                 let faces = if smooth { smooth_loft_faces(wires, sources, true)? } else { ruled_loft_faces(wires, sources)? };
-                let (Some(a), Some(b)) = (wires.first(), wires.last()) else { return Err(KernelError::Invalid("no loft sections".into())) };
+                let (Some(a), Some(b)) = (wires.first(), wires.last()) else {
+                    return Err(KernelError::Invalid("no loft sections".into()));
+                };
                 if i == 0 {
                     sides.extend(faces);
                     first.push(a.clone());
@@ -2252,7 +2290,9 @@ fn loft_reversed(sections: &[(Plane, Loop2)]) -> Result<bool> {
             return Err(KernelError::Invalid(format!("loft sections {} and {} lie in the same plane (no volume between them)", i + 1, i + 2)));
         }
     }
-    let (Some(first), Some(last)) = (sections.first(), sections.last()) else { return Err(KernelError::Invalid("no sections".into())) };
+    let (Some(first), Some(last)) = (sections.first(), sections.last()) else {
+        return Err(KernelError::Invalid("no sections".into()));
+    };
     let step = centre(last) - centre(first);
     let big = [step.x, step.y, step.z].into_iter().max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
     Ok(big < 0.0)
@@ -2355,7 +2395,9 @@ pub(crate) fn loft_section_loops(sections: &[(Plane, NumberedLoop)], reversed: b
 pub(crate) fn ruled_loft_faces(wires: &[mt::Wire], edge_sources: &[Vec<Vec<usize>>]) -> Result<Vec<Side>> {
     let mut sides: Vec<Side> = Vec::new();
     for (k, w) in wires.windows(2).enumerate() {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { continue };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            continue;
+        };
         let shell = builder::try_wire_homotopy(a, b).map_err(|e| KernelError::Failed(format!("loft: {e}")))?;
         match (edge_sources.get(k), edge_sources.get(k + 1)) {
             (Some(na), Some(nb)) => sides.extend(record::ruled(&shell, a, b, na, nb)),
@@ -2394,7 +2436,9 @@ pub(crate) fn section_parameters(edges: &[Vec<mt::Edge>]) -> Vec<f64> {
     let corners: Vec<Vec<Vec3>> = edges.iter().map(|es| es.iter().map(|e| from_p3(e.front().point())).collect()).collect();
     let mut u = vec![0.0];
     for w in corners.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return uniform() };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            return uniform();
+        };
         let n = a.len().min(b.len());
         if n == 0 {
             return uniform();
@@ -2402,7 +2446,9 @@ pub(crate) fn section_parameters(edges: &[Vec<mt::Edge>]) -> Vec<f64> {
         let step = a.iter().zip(b).map(|(p, q)| p.dist(*q)).sum::<f64>() / n as f64;
         u.push(u.last().copied().unwrap_or(0.0) + step);
     }
-    let Some(total) = u.last().copied().filter(|t| t.is_finite() && *t > 0.0) else { return uniform() };
+    let Some(total) = u.last().copied().filter(|t| t.is_finite() && *t > 0.0) else {
+        return uniform();
+    };
     let u: Vec<f64> = u.iter().map(|x| x / total).collect();
     // A section on top of its neighbour: no parameter for it, so the uniform ones.
     if u.windows(2).any(|w| w.get(1).zip(w.first()).is_none_or(|(b, a)| b - a < 1e-6)) {
@@ -2432,18 +2478,24 @@ pub(crate) fn smooth_loft_faces(wires: &[mt::Wire], numbers: &[Vec<Vec<usize>>],
             _ => None,
         }
     };
-    let (Some(first), Some(last)) = (edges.first(), edges.last()) else { return Err(fail("sections")) };
+    let (Some(first), Some(last)) = (edges.first(), edges.last()) else {
+        return Err(fail("sections"));
+    };
     let along = section_parameters(&edges);
     // Seams: through the k-th vertex of every section (an open wire's last one at the end of
     // its last edge).
-    let vertex = |e: &mt::Edge, end: bool| if end { e.back().clone() } else { e.front().clone() };
+    let vertex = |e: &mt::Edge, end: bool| {
+        if end { e.back().clone() } else { e.front().clone() }
+    };
     let seam_count = if closed { n } else { n + 1 };
     let mut seams: Vec<mt::Edge> = Vec::with_capacity(seam_count);
     for k in 0..seam_count {
         let (at, end) = if k < n { (k, false) } else { (n - 1, true) };
         let pts: Vec<Vec3> = edges.iter().filter_map(|es| es.get(at).map(|e| from_p3(vertex(e, end).point()))).collect();
         let c = across(&pts, &along).ok_or_else(|| fail("seam"))?;
-        let (Some(a), Some(b)) = (first.get(at), last.get(at)) else { return Err(fail("seam")) };
+        let (Some(a), Some(b)) = (first.get(at), last.get(at)) else {
+            return Err(fail("seam"));
+        };
         seams.push(mt::Edge::new(&vertex(a, end), &vertex(b, end), mt::Curve::BSplineCurve(c)));
     }
     let mut faces = Vec::with_capacity(n);
@@ -2505,7 +2557,9 @@ impl PathSeg {
             PathSeg::Arc { a, center, axis, angle } => {
                 let k = axis.normalized()?;
                 let end = rotate_about(a, center, k, angle);
-                Some((k.cross(a - center).normalized()?, k.cross(end - center).normalized()?))
+                // The angular velocity is along -k for a negative sweep.
+                let travel = if angle < 0.0 { -k } else { k };
+                Some((travel.cross(a - center).normalized()?, travel.cross(end - center).normalized()?))
             }
         }
     }
@@ -2515,7 +2569,9 @@ impl PathSeg {
         match *self {
             PathSeg::Line { b, .. } => vec![b],
             PathSeg::Arc { a, center, axis, angle } => {
-                let Some(k) = axis.normalized() else { return vec![a] };
+                let Some(k) = axis.normalized() else {
+                    return vec![a];
+                };
                 let r = (a - center).len();
                 let step = if r > tol { 2.0 * (1.0 - tol / r).acos() } else { angle.abs() };
                 let n = ((angle.abs() / step.max(1e-6)).ceil() as usize).clamp(1, 512);
@@ -2537,7 +2593,9 @@ pub(crate) fn rotate_about(p: Vec3, center: Vec3, k: Vec3, angle: f64) -> Vec3 {
 pub fn path_polyline(path: &[PathSeg]) -> Result<Vec<Vec3>> {
     let first = match path.first() {
         Some(PathSeg::Line { a, .. } | PathSeg::Arc { a, .. }) => *a,
-        None => return Err(KernelError::Invalid("the path needs 1…1000 segments".into())),
+        None => {
+            return Err(KernelError::Invalid("the path needs 1…1000 segments".into()));
+        }
     };
     let mut pts = vec![first];
     for seg in path {
@@ -2647,12 +2705,16 @@ pub fn sweep(plane: &Plane, region: &Region2, path: &[PathSeg]) -> Result<Body> 
 
 /// A connected, single turn about one centre and axis, possibly split into sketch arcs.
 fn full_circle(path: &[PathSeg]) -> Option<(Vec3, Vec3, f64)> {
-    let PathSeg::Arc { a: first, center, axis, .. } = *path.first()? else { return None };
+    let PathSeg::Arc { a: first, center, axis, .. } = *path.first()? else {
+        return None;
+    };
     let axis = axis.normalized()?;
     let mut end = first;
     let mut total = 0.0;
     for seg in path {
-        let PathSeg::Arc { a, center: c, axis: k, angle } = *seg else { return None };
+        let PathSeg::Arc { a, center: c, axis: k, angle } = *seg else {
+            return None;
+        };
         if a.dist(end) > 1e-7 || c.dist(center) > 1e-7 || k.normalized()?.dist(axis) > 1e-9 || !angle.is_finite() {
             return None;
         }
@@ -2669,7 +2731,9 @@ fn cubic_basis(knots: &[f64], n_ctrl: usize, u: f64) -> Vec<f64> {
     let mut n = vec![0.0; m.saturating_sub(1)];
     let last = n_ctrl.saturating_sub(1);
     for (j, v) in n.iter_mut().enumerate() {
-        let (Some(&a), Some(&b)) = (knots.get(j), knots.get(j + 1)) else { continue };
+        let (Some(&a), Some(&b)) = (knots.get(j), knots.get(j + 1)) else {
+            continue;
+        };
         // Half-open spans, with the last span closed at the end.
         if (a <= u && u < b) || (u >= b && (b - a) > 0.0 && j == last && (u - b).abs() < 1e-12) {
             *v = 1.0;
@@ -2735,7 +2799,9 @@ fn control_net(curves: &[mt::BSplineCurve<mt::Point3>]) -> Option<Grid<mt::Point
 pub(crate) fn interpolate_cubic_chordal(pts: &[Vec3]) -> Option<(mt::BSplineCurve<mt::Point3>, Vec<f64>)> {
     let mut u = vec![0.0];
     for w in pts.windows(2) {
-        let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return None };
+        let (Some(a), Some(b)) = (w.first(), w.get(1)) else {
+            return None;
+        };
         u.push(u.last().copied().unwrap_or(0.0) + a.dist(*b));
     }
     let total = u.last().copied().filter(|t| t.is_finite() && *t > 0.0)?;
@@ -2805,7 +2871,9 @@ pub(crate) fn uniform_chain_wire(plane: &Plane, segs: &[Seg2], closed: bool) -> 
     }
     let mut edges = Vec::with_capacity(n);
     for (i, s) in segs.iter().enumerate() {
-        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else { continue };
+        let (Some(a), Some(b)) = (verts.get(i), verts.get(if closed { (i + 1) % n } else { i + 1 })) else {
+            continue;
+        };
         let pts: Vec<Vec3> = (0..SAMPLES).map(|k| plane.to_world(s.point_at(k as f64 / (SAMPLES - 1) as f64))).collect();
         let curve = interpolate_cubic(&pts).ok_or_else(|| KernelError::Failed("loft curve".into()))?;
         edges.push(mt::Edge::new(a, b, mt::Curve::BSplineCurve(curve)));
