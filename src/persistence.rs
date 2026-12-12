@@ -15,6 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_PROJECT_BYTES: usize = 8 * 1024 * 1024;
+/// Lowest positive overview zoom needed for the supported node coordinate range.
+pub const MIN_CANVAS_ZOOM: f32 = 0.000_001;
 pub const MAX_CONTROLS: usize = 1024;
 pub const HISTORY_LIMIT: usize = 64;
 const MAX_EXPORT_VERTICES: usize = 2_000_000;
@@ -114,7 +116,7 @@ impl Project {
         }
         if self.pan.iter().any(|v| !v.is_finite() || v.abs() > 1.0e7)
             || !self.zoom.is_finite()
-            || !(0.1..=8.0).contains(&self.zoom)
+            || !(MIN_CANVAS_ZOOM..=8.0).contains(&self.zoom)
         {
             return Err("キャンバスの位置または拡大率が正しくありません。".into());
         }
