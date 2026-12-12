@@ -653,12 +653,23 @@ fn join_curves(
         }
     }
     let links = join_endpoint_links(&pieces, tolerance, stop)?;
+    chain_linked_pieces(out, &pieces, &links, stop)
+}
+
+/// Walk unique endpoint links into chains. Shared by the reference join and
+/// the indexed join for large polyline lists, so both follow one contract.
+fn chain_linked_pieces(
+    mut out: Vec<Value>,
+    pieces: &[&Arc<Curve>],
+    links: &[Option<usize>],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<Value>, String> {
     let mut starts: Vec<_> = (0..links.len()).collect();
     starts.sort_by(|&a, &b| {
         links[a]
             .is_some()
             .cmp(&links[b].is_some())
-            .then_with(|| join_end_order(&pieces, a, b))
+            .then_with(|| join_end_order(pieces, a, b))
     });
 
     let mut used = vec![false; pieces.len()];

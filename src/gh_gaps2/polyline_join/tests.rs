@@ -47,7 +47,7 @@ fn fixture(mode: usize, count: usize) -> Vec<Value> {
 }
 
 #[test]
-fn four_directions_and_branch_preserve_legacy_order() {
+fn four_directions_join_but_a_branch_stays_split() {
     let input = vec![
         line(p(0., 0.), p(1., 0.)),
         line(p(2., 0.), p(1., 0.)),
@@ -59,15 +59,21 @@ fn four_directions_and_branch_preserve_legacy_order() {
     let result = fast(&input, 0.);
     assert_eq!(
         result,
+        super::super::join_curves(&input, 0., &|| false).unwrap()
+    );
+    // Three ends meet at (1, 0): no continuation is chosen there.
+    assert_eq!(
+        result,
         vec![
-            polyline((-2..=3).map(|i| p(f64::from(i), 0.)).collect(), false),
+            polyline((-2..=1).map(|i| p(f64::from(i), 0.)).collect(), false),
+            polyline(vec![p(1., 0.), p(2., 0.), p(3., 0.)], false),
             input[5].clone(),
         ]
     );
     let Value::Curve(original) = &input[5] else {
         panic!("expected curve");
     };
-    let Value::Curve(unmatched) = &result[1] else {
+    let Value::Curve(unmatched) = &result[2] else {
         panic!("expected curve");
     };
     assert!(Arc::ptr_eq(original, unmatched));
@@ -86,9 +92,14 @@ fn closure_near_gap_and_preclosed_identity() {
     let result = fast(&input, 0.001);
     assert_eq!(
         result,
+        super::super::join_curves(&input, 0.001, &|| false).unwrap()
+    );
+    // The seam and direction of a cycle follow the oriented point order.
+    assert_eq!(
+        result,
         vec![
             closed,
-            polyline(vec![p(0., 0.), p(1., 0.), p(1., 1.), p(0., 1.)], true),
+            polyline(vec![p(-0.0005, 0.), p(0., 1.), p(1., 1.), p(1., 0.)], true),
         ]
     );
     let [Value::Curve(first), _] = result.as_slice() else {
@@ -115,7 +126,10 @@ fn grid_candidates_cross_cells_and_respect_euclidean_distance() {
     // True match across x=0, including exact-boundary tolerance.
     input.push(line(p(0.04, 0.), p(2., 0.)));
     let result = fast(&input, 0.05);
-    assert_eq!(result, legacy_unbounded(&input, 0.05, &|| false).unwrap());
+    assert_eq!(
+        result,
+        reference_unbounded(&input, 0.05, &|| false).unwrap()
+    );
     assert_eq!(
         result[0],
         polyline(vec![p(-1., 0.), p(-0.01, 0.), p(2., 0.)], false)
@@ -151,7 +165,7 @@ fn differential_permutations_tiny_tolerances_and_dense_buckets() {
         ]);
         assert_eq!(
             fast(&input, tolerance),
-            legacy_unbounded(&input, tolerance, &|| false).unwrap()
+            reference_unbounded(&input, tolerance, &|| false).unwrap()
         );
     }
 }
@@ -225,19 +239,19 @@ fn polyline_join_native_benchmark() {
     for mode in 0..3 {
         let input = fixture(mode, 10_000);
         let before = Instant::now();
-        let old = legacy_unbounded(&input, 0.001, &|| false).unwrap();
+        let reference = reference_unbounded(&input, 0.001, &|| false).unwrap();
         let baseline = before.elapsed();
         let before = Instant::now();
         let new = node(&input, 0.001);
         let indexed = before.elapsed();
-        assert_eq!(new, old);
-        eprintln!("mode={mode} inputs=10000 legacy={baseline:?} indexed={indexed:?}");
+        assert_eq!(new, reference);
+        eprintln!("mode={mode} inputs=10000 quadratic={baseline:?} indexed={indexed:?}");
     }
 }
 
-// Pinned-main reference; input-count guard alone removed for comparison.
-#[allow(clippy::needless_range_loop)]
-fn legacy_unbounded(
+// Quadratic reference for the unique-endpoint contract; only the input-count
+// guard of `join_curves` is removed so large fixtures can be compared.
+fn reference_unbounded(
     list: &[Value],
     tolerance: f64,
     stop: &dyn Fn() -> bool,
@@ -254,68 +268,6 @@ fn legacy_unbounded(
             pieces.push(c);
         }
     }
-    let close = |p: [f64; 3], q: [f64; 3]| length(sub(p, q)) <= tolerance;
-    let mut used = vec![false; pieces.len()];
-    for start in 0..pieces.len() {
-        if used[start] {
-            continue;
-        }
-        used[start] = true;
-        let mut chain = pieces[start].points.clone();
-        let mut joined = false;
-        loop {
-            cancelled(stop)?;
-            let mut grown = false;
-            for k in 0..pieces.len() {
-                if used[k] {
-                    continue;
-                }
-                let piece = &pieces[k].points;
-                let (Some(&ps), Some(&pe)) = (piece.first(), piece.last()) else {
-                    continue;
-                };
-                let (Some(&cs), Some(&ce)) = (chain.first(), chain.last()) else {
-                    break;
-                };
-                if close(ce, ps) {
-                    chain.extend(piece.iter().skip(1).copied());
-                } else if close(ce, pe) {
-                    chain.extend(piece.iter().rev().skip(1).copied());
-                } else if close(cs, pe) {
-                    let mut head: Vec<[f64; 3]> = piece.clone();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else if close(cs, ps) {
-                    let mut head: Vec<[f64; 3]> = piece.iter().rev().copied().collect();
-                    head.pop();
-                    head.extend(chain.iter().copied());
-                    chain = head;
-                } else {
-                    continue;
-                }
-                used[k] = true;
-                joined = true;
-                grown = true;
-            }
-            if !grown {
-                break;
-            }
-        }
-        let closed = match (chain.first(), chain.last()) {
-            (Some(&f), Some(&l)) => chain.len() >= 4 && close(f, l),
-            _ => false,
-        };
-        if !joined && !closed && chain.iter().all(|&p| finite_point(p)) {
-            // Do not replace a standalone exact curve with its display chords.
-            // The untouched value also preserves the existing parameterization.
-            out.push(Value::Curve(Arc::clone(pieces[start])));
-        } else {
-            if closed {
-                chain.pop();
-            }
-            out.push(plain_curve(chain, closed)?);
-        }
-    }
-    Ok(out)
+    let links = super::super::join_endpoint_links(&pieces, tolerance, stop)?;
+    super::super::chain_linked_pieces(out, &pieces, &links, stop)
 }

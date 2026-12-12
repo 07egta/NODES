@@ -248,13 +248,21 @@ fn pending_wire_uses_the_visible_marker_during_a_real_header_drag() {
         );
         let node = project.graph.node(source).unwrap();
         assert_eq!(canvas.connecting, Some(source));
-        let expected = oracle(
-            canvas.last_rect.unwrap(),
-            before,
-            project.pan,
-            project.zoom,
-            [218., 57. + 28. * node.kind.spec().inputs.len() as f32],
-        );
+        let offset = [218., 57. + 28. * node.kind.spec().inputs.len() as f32];
+        let rect = canvas.last_rect.unwrap();
+        // The card may be painted before or after this frame's drag step;
+        // either way the wire must start at the marker that was painted.
+        let candidates = [before, node.position]
+            .map(|world| oracle(rect, world, project.pan, project.zoom, offset));
+        let expected = candidates
+            .into_iter()
+            .find(|&anchor| {
+                painted
+                    .shapes
+                    .iter()
+                    .any(|clipped| has_circle(&clipped.shape, anchor, 6. * project.zoom))
+            })
+            .unwrap_or_else(|| panic!("no output marker at either {candidates:?}"));
         assert_wire_and_marker(&painted, expected, at, project.zoom);
         moved |= node.position != before;
     }
