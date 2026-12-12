@@ -66,8 +66,10 @@ impl Key {
         extra: &crate::cluster::CacheExtra,
         remote: Option<NodeId>,
     ) -> bool {
+        // Reject cheap key mismatches before walking a potentially large fixed tree.
+        // Ordinary connected values are identified by source ID and revision below,
+        // not by a hash (or a traversal) of their payload.
         self.kind == node.kind
-            && self.baked == node.baked
             && &self.extra == extra
             && self.remote == Key::remote_of(remote, revisions)
             && self.params.iter().map(|(key, bits)| (key, *bits)).eq(node
@@ -82,6 +84,7 @@ impl Key {
                     .inputs
                     .iter()
                     .map(|(key, id)| (key, *id, revisions.get(id).copied().unwrap_or(0))))
+            && same_baked(&self.baked, &node.baked)
     }
 
     fn remote_of(
@@ -116,6 +119,42 @@ impl Key {
         }
     }
 }
+
+// Fixed values are serialized JSON, unlike ordinary connected Tree values.
+// Number's derived equality considers the two floating-point zeros equal.
+// Never authorize a cache hit on a digest, approximate equality or a signed-zero
+// mismatch. Retain the existing distinction between integer and float JSON.
+fn same_baked(a: &Option<Baked>, b: &Option<Baked>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.inputs == b.inputs && same_baked_json(&a.data, &b.data),
+        _ => false,
+    }
+}
+
+fn same_baked_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value as Json;
+    match (a, b) {
+        (Json::Number(a), Json::Number(b)) => {
+            a == b && (!a.is_f64() || a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits))
+        }
+        (Json::Array(a), Json::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_baked_json(a, b))
+        }
+        (Json::Object(a), Json::Object(b)) => {
+            // The locked serde_json uses ordered maps. Even if a future
+            // feature changes iteration order, a mismatch is a safe miss.
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((ka, va), (kb, vb))| ka == kb && same_baked_json(va, vb))
+        }
+        _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod cache_key_regressions;
 
 // Reuse a dependency revision only when equality is exact. Derived PartialEq
 // treats +0.0 and -0.0 as equal; downstream numeric operations can distinguish
