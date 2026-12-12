@@ -430,3 +430,50 @@ mod live_fabrication_bounds {
         );
     }
 }
+
+#[test]
+fn bill_of_materials_groups_by_name_and_quotes_csv() {
+    use nodes::bom::{bill_of_materials, to_csv, to_text};
+    let cube = |s: f64| -> Mesh {
+        let v = vec![
+            [0.0, 0.0, 0.0],
+            [s, 0.0, 0.0],
+            [s, s, 0.0],
+            [0.0, s, 0.0],
+            [0.0, 0.0, s],
+            [s, 0.0, s],
+            [s, s, s],
+            [0.0, s, s],
+        ];
+        let t = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        Mesh {
+            vertices: v,
+            triangles: t,
+        }
+    };
+    let a = cube(10.0);
+    let b = cube(2.0);
+    let items: Vec<(&str, &Mesh)> = vec![("ボルト,M3", &b), ("箱", &a), ("ボルト,M3", &b)];
+    let rows = bill_of_materials(&items, &no).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].count, 2);
+    assert_eq!(rows[1].name, "箱");
+    assert!((rows[1].volume_mm3 - 1000.0).abs() < 1e-6);
+    assert!((rows[0].size_mm[0] - 2.0).abs() < 1e-9);
+    let csv = to_csv(&rows);
+    assert!(csv.lines().nth(1).unwrap().starts_with("\"ボルト,M3\",2,"));
+    assert!(to_text(&rows).contains("箱\t1\t10.000 x 10.000 x 10.000"));
+}
