@@ -234,9 +234,9 @@ fn offscreen_selected_members_keep_crossing_group_visible() {
     fn has_group_fill(shape: &egui::Shape, bounds: egui::Rect, fill: egui::Color32) -> bool {
         match shape {
             egui::Shape::Rect(rect) => rect.rect == bounds && rect.fill == fill,
-            egui::Shape::Vec(shapes) => {
-                shapes.iter().any(|shape| has_group_fill(shape, bounds, fill))
-            }
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .any(|shape| has_group_fill(shape, bounds, fill)),
             _ => false,
         }
     }
@@ -267,8 +267,8 @@ fn offscreen_selected_members_keep_crossing_group_visible() {
                 assert_eq!(project.graph.nodes[visible[0].0].id, left);
             }
             assert_eq!(canvas.selected, selected);
-            let bounds = super::group_rect(&project, &canvas.node_indices, &[left, right], rect)
-                .unwrap();
+            let bounds =
+                super::group_rect(&project, &canvas.node_indices, &[left, right], rect).unwrap();
             assert!(rect.intersects(bounds));
             assert!(
                 output
@@ -394,7 +394,10 @@ fn card_culling_preserves_selected_ring_on_reentry() {
             if bounds.intersects(rect) {
                 assert!(ring, "selected card must reappear with its selection ring");
             } else if !bounds.expand(28.).intersects(rect) {
-                assert!(!ring, "fully offscreen card must not submit its selection ring");
+                assert!(
+                    !ring,
+                    "fully offscreen card must not submit its selection ring"
+                );
             }
         }
     }
