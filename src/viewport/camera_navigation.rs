@@ -599,4 +599,188 @@ mod tests {
         assert!(v.span < 30.0);
         assert_eq!(v.cache_work.scene_builds, builds);
     }
+
+    // These exercise the existing preview-ID camera path, not native CAD object
+    // selection (which is not wired to the viewport on main).
+    #[test]
+    fn selected_frame_extreme_and_distant_bounds_projection_matrix() {
+        let tiny = Bounds {
+            min: [-2.0e-6, -3.0e-6, -4.0e-6],
+            max: [2.0e-6, 3.0e-6, 4.0e-6],
+        };
+        let huge = Bounds {
+            min: [-8.0e13, -7.0e13, -6.0e13],
+            max: [8.0e13, 7.0e13, 6.0e13],
+        };
+        let left = Bounds {
+            min: [-5.0e8, -20.0, -30.0],
+            max: [-5.0e8 + 100.0, 20.0, 30.0],
+        };
+        let right = Bounds {
+            min: [5.0e8 - 100.0, -30.0, -40.0],
+            max: [5.0e8, 30.0, 40.0],
+        };
+        let union = Bounds {
+            min: [-5.0e8, -30.0, -40.0],
+            max: [5.0e8, 30.0, 40.0],
+        };
+        let cases = [
+            ("tiny", vec![tiny], tiny),
+            ("huge", vec![huge], huge),
+            ("distant pair", vec![left, right], union),
+        ];
+        for (name, boxes, expected) in cases {
+            let mut items = vec![item(99, &[[9.9e13, 9.9e13, 9.9e13]])];
+            let mut ids = BTreeSet::new();
+            for (index, bounds) in boxes.iter().enumerate() {
+                let id = index as u64 + 1;
+                items.push(item(id, &bounds.corners()));
+                ids.insert(id);
+            }
+
+            for orthographic in [true, false] {
+                for direction in ["front", "right", "top", "iso"] {
+                    for size in [Vec2::new(320.0, 720.0), Vec2::new(960.0, 340.0)] {
+                        let rect = Rect::from_min_size(Pos2::new(32.0, 45.0), size);
+                        let mut v = Viewport {
+                            orthographic,
+                            last_size: size,
+                            ..Default::default()
+                        };
+                        v.set_view(direction);
+                        v.ensure_scene(&items);
+                        let before = (v.yaw, v.pitch, v.orthographic, v.generation);
+                        let builds = v.cache_work.scene_builds;
+                        let actual = v.selected_bounds(&ids).expect("selected bounds");
+                        assert_eq!(actual.min, expected.min, "{name}");
+                        assert_eq!(actual.max, expected.max, "{name}");
+
+                        v.auto_rotate = true;
+                        v.selected_camera_request =
+                            Some((ids.clone(), SelectedCameraAction::Frame));
+                        v.apply_selected_camera_request(true);
+                        assert_eq!(v.target, expected.center(), "{name}");
+                        assert!(v.span.is_finite() && v.span > 0.0, "{name}");
+                        assert!(!v.auto_rotate);
+                        assert_eq!((v.yaw, v.pitch, v.orthographic, v.generation), before);
+                        assert_eq!(v.cache_work.scene_builds, builds);
+                        assert!(v.selected_camera_request.is_none());
+                        let cam = v.camera(rect);
+                        for p in expected.corners() {
+                            let screen = cam.project(p);
+                            assert!(
+                                rect.shrink(8.0).contains(screen),
+                                "{name}, {direction}, ortho={orthographic}: {p:?} -> {screen:?}"
+                            );
+                            if !orthographic {
+                                assert!(
+                                    cam.distance - cam.depth(p) >= cam.distance * 0.049,
+                                    "{name}: corner behind near-eye guard"
+                                );
+                            }
+                        }
+                        if name == "tiny" {
+                            assert!(
+                                expected
+                                    .corners()
+                                    .iter()
+                                    .any(|&p| cam.project(p).distance(cam.center) > 60.0),
+                                "tiny geometry did not become inspectable"
+                            );
+                        }
+                        let fitted = (v.target, v.span);
+                        v.selected_camera_request =
+                            Some((ids.clone(), SelectedCameraAction::Frame));
+                        v.apply_selected_camera_request(true);
+                        assert_eq!((v.target, v.span), fitted);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selected_frame_unions_retained_mesh_curve_and_point_without_highlight() {
+        use nodes::model::{Curve, Mesh};
+
+        let items = [
+            PreviewItem {
+                node_id: 1,
+                tree: Tree::single(Value::Mesh(Arc::new(Mesh {
+                    vertices: vec![[-12.0, 0.0, 1.0], [4.0, 0.0, 1.0], [0.0, 6.0, 1.0]],
+                    triangles: vec![[0, 1, 2]],
+                }))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 2,
+                tree: Tree::single(Value::Curve(Arc::new(Curve {
+                    points: vec![[1.0, -10.0, -2.0], [8.0, 3.0, 5.0]],
+                    closed: false,
+                    geometry: None,
+                }))),
+                selected: false,
+            },
+            PreviewItem {
+                node_id: 3,
+                tree: Tree::single(Value::Point([0.0, 0.0, 12.0])),
+                selected: false,
+            },
+            item(99, &[[1000.0, 1000.0, 1000.0]]),
+        ];
+        let mut v = Viewport {
+            last_size: rect().size(),
+            ..Default::default()
+        };
+        v.ensure_scene(&items);
+        let ids = BTreeSet::from([1, 2, 3, 404]);
+        let bounds = v.selected_bounds(&ids).expect("mixed retained geometry");
+        assert_eq!(bounds.min, [-12.0, -10.0, -2.0]);
+        assert_eq!(bounds.max, [8.0, 6.0, 12.0]);
+        v.selected_camera_request = Some((ids, SelectedCameraAction::Frame));
+        v.apply_selected_camera_request(true);
+        assert_eq!(v.target, [-2.0, -2.0, 5.0]);
+        for p in bounds.corners() {
+            assert!(rect().shrink(8.0).contains(v.camera(rect()).project(p)));
+        }
+    }
+
+    #[test]
+    fn selected_frame_empty_stale_and_unavailable_snapshot_are_noops() {
+        let mut v = Viewport {
+            target: [12.0, -4.0, 8.0],
+            span: 321.0,
+            auto_rotate: true,
+            ..Default::default()
+        };
+        v.ensure_scene(&[item(1, &[[0.0; 3], [20.0; 3]])]);
+        let before = (
+            v.target,
+            v.span,
+            v.yaw,
+            v.pitch,
+            v.auto_rotate,
+            v.generation,
+        );
+        for (ids, current) in [
+            (BTreeSet::new(), true),
+            (BTreeSet::from([99]), true),
+            (BTreeSet::from([1]), false),
+        ] {
+            v.selected_camera_request = Some((ids, SelectedCameraAction::Frame));
+            v.apply_selected_camera_request(current);
+            assert_eq!(
+                (
+                    v.target,
+                    v.span,
+                    v.yaw,
+                    v.pitch,
+                    v.auto_rotate,
+                    v.generation
+                ),
+                before
+            );
+            assert!(v.selected_camera_request.is_none());
+        }
+    }
 }
