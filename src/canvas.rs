@@ -1555,7 +1555,10 @@ impl GraphCanvas {
                     {
                         continue;
                     }
-                    let nr = Rect::from_min_size(pos, display_size(n, self.folded.contains(&n.id)) * zoom);
+                    let nr = Rect::from_min_size(
+                        pos,
+                        display_size(n, self.folded.contains(&n.id)) * zoom,
+                    );
                     if box_rect.intersects(nr) {
                         self.selected.insert(n.id);
                     }
@@ -2073,7 +2076,10 @@ impl GraphCanvas {
             ));
             hr.context_menu(|ui| {
                 if ui
-                    .add_enabled(can_toggle_fold, egui::Button::new(fold_action_label(folded)))
+                    .add_enabled(
+                        can_toggle_fold,
+                        egui::Button::new(fold_action_label(folded)),
+                    )
                     .clicked()
                 {
                     toggle_fold = Some(n.id);
