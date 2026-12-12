@@ -6,6 +6,13 @@ use solidcraft_geom::{Mesh, Vec3};
 
 use truck_modeling as mt;
 
+mod lod;
+pub use lod::{AdaptivePreview, native_adaptive_preview_mesh};
+
+fn checkpoint(cancelled: &impl Fn() -> bool) -> Result<()> {
+    if cancelled() { Err(invalid("preview cancelled")) } else { Ok(()) }
+}
+
 fn curve_safe(c: &mt::Curve, depth: usize) -> bool {
     if depth > 4 {
         return false;
@@ -40,7 +47,17 @@ fn surface_safe(s: &mt::Surface, depth: usize) -> bool {
 /// Approximate read-only display. Boundary and grid sampling are fixed before
 /// triangulation, and the complete body's upper bound is checked before projection.
 pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) -> Result<Mesh> {
+    native_preview_mesh_cancellable(body, detail, remaining, || false)
+}
+
+/// Display-only, cooperatively cancellable variant of the fixed preview. The caller
+/// must also check its scene revision when adopting the returned mesh. A single
+/// third-party face triangulation cannot be interrupted; its result is discarded if
+/// cancellation occurs during that call. The reservation is charged once work starts,
+/// even if later cancelled or rejected, to bound repeated attempts in the same batch.
+pub fn native_preview_mesh_cancellable(body: &Body, detail: usize, remaining: &mut usize, cancelled: impl Fn() -> bool) -> Result<Mesh> {
     crate::guard("bounded native preview", || {
+        checkpoint(&cancelled)?;
         if body.mesh.is_some() {
             return Err(invalid("native preview requires B-rep"));
         }
@@ -49,6 +66,7 @@ pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) ->
         let mut prepared = Vec::new();
         let mut estimate = 0usize;
         for face in body.solid.face_iter() {
+            checkpoint(&cancelled)?;
             let surface = face.surface();
             let grid = if matches!(surface, mt::Surface::Plane(_)) { 1 } else { detail * 2 };
             if !surface_safe(&surface, 0) {
@@ -57,8 +75,10 @@ pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) ->
             let mut loops = Vec::new();
             let mut count = 0usize;
             for wire in face.absolute_boundaries() {
+                checkpoint(&cancelled)?;
                 let mut points = Vec::new();
                 for edge in wire {
+                    checkpoint(&cancelled)?;
                     let curve = edge.oriented_curve();
                     if !curve_safe(&curve, 0) {
                         return Err(invalid("preview curve complexity"));
@@ -70,6 +90,7 @@ pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) ->
                     }
                     let (a, b) = curve.range_tuple();
                     for i in 0..n {
+                        checkpoint(&cancelled)?;
                         let t = a * (1. - i as f64 / n as f64) + b * (i as f64 / n as f64);
                         let point = match &curve {
                             mt::Curve::IntersectionCurve(c) => c.leader().subs(t),
@@ -97,12 +118,18 @@ pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) ->
             }
             prepared.push((surface, face.orientation(), loops, grid));
         }
+        checkpoint(&cancelled)?;
         *remaining -= estimate;
         let mut out = Mesh::default();
         for (surface, forward, loops, grid) in prepared {
+            checkpoint(&cancelled)?;
             let mesh = truck_meshalgo::tessellation::preview_face(&surface, &loops, grid).ok_or_else(|| invalid("preview projection"))?;
+            checkpoint(&cancelled)?;
             let mut count = 0;
             for triangle in mesh.faces().triangle_iter() {
+                if count & 255 == 0 {
+                    checkpoint(&cancelled)?;
+                }
                 if out.triangles.len() >= estimate {
                     return Err(invalid("preview output budget"));
                 }
@@ -125,6 +152,7 @@ pub fn native_preview_mesh(body: &Body, detail: usize, remaining: &mut usize) ->
                 return Err(invalid("missing preview face"));
             }
         }
+        checkpoint(&cancelled)?;
         Ok(out)
     })
 }
