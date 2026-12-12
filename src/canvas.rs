@@ -244,6 +244,51 @@ fn note_fill() -> Color32 {
     theme::note_fill()
 }
 
+/// Keep the existing inline note editor inside the visible canvas. TextEdit
+/// grows to fit multiline text; a bounded scroll area keeps the caret reachable
+/// even when a Japanese paragraph is taller than the window.
+fn note_text_editor(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    text_id: Id,
+    viewport: Rect,
+    zoom: f32,
+    reset_scroll: bool,
+) -> egui::scroll_area::ScrollAreaOutput<egui::Response> {
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id(("note_editor", text_id))
+            .max_rect(viewport)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(viewport));
+            let mut scroll = egui::ScrollArea::vertical()
+                .id_salt("note_body")
+                .max_height(viewport.height())
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .scroll_source(egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..Default::default()
+                });
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            scroll.show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .id(text_id)
+                        .font(FontId::proportional(12. * zoom))
+                        .frame(false)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3),
+                )
+            })
+        },
+    )
+    .inner
+}
+
 fn height(node: &Node) -> f32 {
     if node.kind == NodeKind::Reroute {
         return DOT_H;
@@ -370,6 +415,7 @@ enum WireStatus {
     Compatible,
     TypeMismatch,
     Cycle,
+    Fixed,
 }
 
 impl WireStatus {
@@ -378,6 +424,7 @@ impl WireStatus {
             Self::Compatible => "接続できます",
             Self::TypeMismatch => "入力と出力の型が合いません。",
             Self::Cycle => "循環する接続はできません。",
+            Self::Fixed => "固定中のノードには接続できません。先に「固定を解除」してください。",
         }
     }
 }
@@ -403,12 +450,35 @@ fn wire_status(
     node: NodeId,
     spec: &InputSpec,
 ) -> WireStatus {
-    if blocked.contains(&node) {
-        WireStatus::Cycle
-    } else if !spec.kind.accepts(source) {
+    if !spec.kind.accepts(source) {
         WireStatus::TypeMismatch
+    } else if blocked.contains(&node) {
+        WireStatus::Cycle
     } else {
         WireStatus::Compatible
+    }
+}
+
+/// Match the existing fixed-node guard before advertising a live input as
+/// connectable. Keep the established effective reroute type preflight.
+fn wire_target_status(
+    source: DataType,
+    blocked: &BTreeSet<NodeId>,
+    node: &Node,
+    spec: &InputSpec,
+) -> WireStatus {
+    if node.baked.is_some() {
+        WireStatus::Fixed
+    } else {
+        wire_status(source, blocked, node.id, spec)
+    }
+}
+
+/// The final authority is the existing graph operation, including a target
+/// that became invalid after the input was identified.
+fn commit_wire(graph: &mut Graph, out: &mut CanvasOutcome, from: NodeId, to: NodeId, key: &str) {
+    if let Err(error) = graph.connect(from, to, key) {
+        out.error = Some(error);
     }
 }
 
@@ -456,7 +526,7 @@ fn nearest_wire_target(
                 node: node.id,
                 key: spec.key,
                 position,
-                status: wire_status(source, blocked, node.id, spec),
+                status: wire_target_status(source, blocked, node, spec),
                 linked: node.inputs.contains_key(spec.key),
             };
             if nearest.is_none_or(|(best, previous)| {
@@ -598,13 +668,15 @@ impl GraphCanvas {
     }
     /// Moves every selected node onto the nearest grid point (used when 吸着 is on).
     fn snap_selected(&self, p: &mut Project) {
+        // The nearest grid point can lie outside the persisted coordinate
+        // range (1,000,000 rounds to 1,000,008 on the 24-unit grid).
+        let limit = (1e6 / GRID).floor() * GRID;
         for id in &self.selected {
             if let Some(index) = self.node_indices.get(*id) {
                 let m = &mut p.graph.nodes[index];
-                m.position = [
-                    ui_polish::snap(m.position[0], GRID),
-                    ui_polish::snap(m.position[1], GRID),
-                ];
+                m.position = m
+                    .position
+                    .map(|value| ui_polish::snap(value, GRID).clamp(-limit, limit));
             }
         }
     }
@@ -785,23 +857,7 @@ impl GraphCanvas {
     }
     /// Align the selected cards along their left/top edge, without changing edges.
     pub fn align_selected(&self, p: &mut Project, axis: usize) {
-        if axis > 1 || self.selected.len() < 2 {
-            return;
-        }
-        let target = p
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| n.position[axis])
-            .reduce(f32::min);
-        if let Some(target) = target {
-            for node in &mut p.graph.nodes {
-                if self.selected.contains(&node.id) {
-                    node.position[axis] = target;
-                }
-            }
-        }
+        self.align_selected_edge(p, axis, 0);
     }
 
     /// Align the selected cards by `edge` (0 = left/top, 1 = centre, 2 = right/bottom) on `axis`
@@ -810,78 +866,103 @@ impl GraphCanvas {
         if axis > 1 || edge > 2 || self.selected.len() < 2 {
             return;
         }
-        let size_of = |n: &Node| {
+        // Scan the actual nodes, not repeated linear Graph::node lookups.
+        // A stale selected ID has no influence on the target.
+        let shift = |n: &Node| {
             let size = node_size(n);
-            if axis == 0 { size.x } else { size.y }
+            let extent = if axis == 0 { size.x } else { size.y };
+            f64::from(extent) * f64::from(edge) / 2.
         };
-        let cards: Vec<(NodeId, f32)> = p
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| (n.id, size_of(n)))
-            .collect();
-        if cards.len() < 2 {
+        let mut count = 0;
+        let mut min_anchor = f64::INFINITY;
+        let mut max_anchor = f64::NEG_INFINITY;
+        let mut sum = 0.;
+        let mut min_shift = f64::INFINITY;
+        let mut max_shift = f64::NEG_INFINITY;
+        for node in &p.graph.nodes {
+            if !self.selected.contains(&node.id) {
+                continue;
+            }
+            let offset = shift(node);
+            let anchor = f64::from(node.position[axis]) + offset;
+            if !anchor.is_finite() {
+                return;
+            }
+            count += 1;
+            min_anchor = min_anchor.min(anchor);
+            max_anchor = max_anchor.max(anchor);
+            sum += anchor;
+            min_shift = min_shift.min(offset);
+            max_shift = max_shift.max(offset);
+        }
+        if count < 2 {
             return;
         }
-        let at = |p: &Project, id: NodeId| p.graph.node(id).map_or(0., |n| n.position[axis]);
         let target = match edge {
-            0 => cards
-                .iter()
-                .map(|c| at(p, c.0))
-                .fold(f32::INFINITY, f32::min),
-            2 => cards
-                .iter()
-                .map(|c| at(p, c.0) + c.1)
-                .fold(f32::NEG_INFINITY, f32::max),
-            _ => cards.iter().map(|c| at(p, c.0) + c.1 / 2.).sum::<f32>() / cards.len() as f32,
+            0 => min_anchor,
+            2 => max_anchor,
+            _ => sum / f64::from(count),
         };
-        if !target.is_finite() {
-            return;
-        }
-        for (id, size) in cards {
-            let shift = match edge {
-                0 => 0.,
-                2 => size,
-                _ => size / 2.,
-            };
-            if let Some(node) = p.graph.node_mut(id) {
-                node.position[axis] = (target - shift).clamp(-1e6, 1e6);
+        // Clamp the shared anchor once. Clamping each card independently can
+        // break alignment for different-sized cards near the coordinate limit.
+        let target = target.clamp(-1e6 + max_shift, 1e6 + min_shift);
+        for node in &mut p.graph.nodes {
+            if self.selected.contains(&node.id) {
+                node.position[axis] = (target - shift(node)) as f32;
             }
         }
     }
 
     /// Equalize the gaps between selected card bounds, rather than their centers.
     pub fn distribute_selected(&self, p: &mut Project, axis: usize) {
-        if axis > 1 {
+        if axis > 1 || self.selected.len() < 3 {
             return;
         }
+        // Indices remain valid throughout this position-only edit. Keep IDs
+        // for stable tie-breaking independent of the graph's storage order.
         let mut cards: Vec<_> = p
             .graph
             .nodes
             .iter()
-            .filter(|n| self.selected.contains(&n.id))
-            .map(|n| {
+            .enumerate()
+            .filter(|(_, n)| self.selected.contains(&n.id))
+            .map(|(index, n)| {
+                let size = node_size(n);
                 (
+                    index,
                     n.id,
-                    n.position[axis],
-                    if axis == 0 { node_size(n).x } else { height(n) },
+                    f64::from(n.position[axis]),
+                    f64::from(if axis == 0 { size.x } else { size.y }),
                 )
             })
             .collect();
-        if cards.len() < 3 {
+        if cards.len() < 3 || cards.iter().any(|c| !c.2.is_finite()) {
             return;
         }
-        cards.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        let start = cards[0].1;
-        let last = cards[cards.len() - 1];
-        let extent: f32 = cards.iter().map(|c| c.2).sum();
-        let gap = ((last.1 + last.2 - start - extent) / (cards.len() - 1) as f32).max(0.);
-        let mut at = start;
-        for (id, _, size) in cards {
-            if let Some(node) = p.graph.node_mut(id) {
-                node.position[axis] = at.clamp(-1e6, 1e6);
-            }
+        cards.sort_unstable_by(|a, b| a.2.total_cmp(&b.2).then(a.1.cmp(&b.1)));
+        let start = cards[0].2;
+        // The last card by leading edge need not have the furthest trailing edge.
+        let end = cards
+            .iter()
+            .map(|c| c.2 + c.3)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let extent: f64 = cards.iter().map(|c| c.3).sum();
+        let last_size = cards[cards.len() - 1].3;
+        let min_span = extent - last_size;
+        // An impossible non-overlapping layout must not collapse cards onto
+        // the storage limit. Leave the entire selection untouched instead.
+        if min_span > 2e6 {
+            return;
+        }
+        let intervals = (cards.len() - 1) as f64;
+        let max_gap = (2e6 - min_span) / intervals;
+        let gap = ((end - start - extent) / intervals).clamp(0., max_gap);
+        // Shift the layout as a whole into the valid origin range, preserving
+        // its gaps. Use f64 for the cumulative arithmetic on large selections.
+        let span = min_span + gap * intervals;
+        let mut at = start.clamp(-1e6, (1e6 - span).max(-1e6));
+        for (index, _, _, size) in cards {
+            p.graph.nodes[index].position[axis] = at.clamp(-1e6, 1e6) as f32;
             at += size + gap;
         }
     }
@@ -1320,7 +1401,7 @@ impl GraphCanvas {
                     // the original midpoint. The menu also survives leaving it.
                     let near = self.connecting.is_none()
                         && !over_map
-                        && pointer.is_some_and(|pos| pos.distance(mid) < 14.);
+                        && pointer.is_some_and(|pos| pos.distance(mid) < WIRE_INSERT_RADIUS);
                     if near || self.wire_menu.is_some() {
                         let id =
                             Id::new(("wire_dot", self.wire_menu_epoch, *from, n.id, key.as_str()));
@@ -1551,7 +1632,10 @@ impl GraphCanvas {
                 }
                 let linked = n.inputs.contains_key("value");
                 let ip = input_pos(n, 0, rect, p.pan, p.zoom);
-                let can = active_source.map(|_| !blocked.contains(&n.id));
+                let status = active_source.map(|(_, source)| {
+                    wire_target_status(source, &blocked, n, &n.kind.spec().inputs[0])
+                });
+                let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = match can {
                     Some(true) => theme::teal(),
                     Some(false) => theme::muted(),
@@ -1571,14 +1655,27 @@ impl GraphCanvas {
                     Id::new(("in", n.id, "value")),
                     Sense::click_and_drag(),
                 );
-                if type_hints {
-                    pr.clone().on_hover_text("入力ポート · 中継点");
+                if type_hints || status.is_some() {
+                    let hint = status.map_or_else(
+                        || "入力ポート · 中継点".to_string(),
+                        |status| format!("入力ポート · 中継点\n{}", status.message()),
+                    );
+                    pr.clone().on_hover_text(hint);
                 }
                 if can == Some(true) {
                     painter.circle_stroke(ip, 8. * p.zoom, Stroke::new(1.4_f32, theme::teal()));
                 }
-                if !over_map && !self.wire_drag && pr.clicked() && active_source.is_some() {
-                    to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                if !over_map
+                    && !self.wire_drag
+                    && pr.clicked()
+                    && let Some(status) = status
+                {
+                    if status == WireStatus::Compatible {
+                        to_connect = self.connecting.take().map(|from| (from, n.id, "value"));
+                    } else {
+                        self.connecting = None;
+                        out.error = Some(status.message().into());
+                    }
                 }
                 if pr.secondary_clicked() && linked && !over_map {
                     to_disconnect = Some((n.id, "value"));
@@ -1875,7 +1972,7 @@ impl GraphCanvas {
                 let ip = input_pos(n, index, rect, p.pan, p.zoom);
                 let linked = n.inputs.contains_key(spec.key);
                 let status =
-                    active_source.map(|(_, source)| wire_status(source, &blocked, n.id, spec));
+                    active_source.map(|(_, source)| wire_target_status(source, &blocked, n, spec));
                 let can = status.map(|status| status == WireStatus::Compatible);
                 let port_col = if can == Some(false) {
                     theme::muted()
@@ -1940,6 +2037,7 @@ impl GraphCanvas {
                             Some(WireStatus::Compatible) => "\n接続できます",
                             Some(WireStatus::Cycle) => "\n循環する接続はできません。",
                             Some(WireStatus::TypeMismatch) => "\n入力と出力の型が合いません。",
+                            Some(WireStatus::Fixed) => "\n固定中のノードには接続できません。先に「固定を解除」してください。",
                             None => "",
                         },
                         if linked {
@@ -2276,10 +2374,8 @@ impl GraphCanvas {
                 }
             }
         }
-        if let Some((from, to, key)) = to_connect
-            && let Err(e) = p.graph.connect(from, to, key)
-        {
-            out.error = Some(e);
+        if let Some((from, to, key)) = to_connect {
+            commit_wire(&mut p.graph, &mut out, from, to, key);
         }
         if let Some((to, key)) = to_disconnect {
             p.graph.disconnect(to, key);
@@ -2688,7 +2784,8 @@ impl GraphCanvas {
                 (galley.size().y + 20. * p.zoom).max((if editing { 90. } else { 40. }) * p.zoom);
             let nr = Rect::from_min_size(pos, egui::vec2(width, h));
             let text_id = ui.make_persistent_id(("note_text", ni));
-            if editing && !rect.intersects(nr) {
+            let editor_rect = nr.shrink(6. * p.zoom).intersect(rect);
+            if editing && !editor_rect.is_positive() {
                 // Hidden text widgets must not hold focus or return in edit mode.
                 ui.memory_mut(|memory| memory.surrender_focus(text_id));
                 self.editing_note = None;
@@ -2712,14 +2809,15 @@ impl GraphCanvas {
             );
             if editing {
                 if let Some(n) = p.graph.notes.get_mut(ni) {
-                    let te = ui.put(
-                        nr.shrink(6. * p.zoom),
-                        egui::TextEdit::multiline(&mut n.text)
-                            .id(text_id)
-                            .font(FontId::proportional(12. * p.zoom))
-                            .frame(false)
-                            .desired_width(width - 12. * p.zoom),
-                    );
+                    let te = note_text_editor(
+                        ui,
+                        &mut n.text,
+                        text_id,
+                        editor_rect,
+                        p.zoom,
+                        self.note_focus,
+                    )
+                    .inner;
                     if n.text.len() > MAX_NOTE_BYTES {
                         n.text = annotations::truncate_bytes(&n.text, MAX_NOTE_BYTES);
                     }
@@ -2727,7 +2825,20 @@ impl GraphCanvas {
                         te.request_focus();
                         self.note_focus = false;
                     } else if te.lost_focus() {
-                        self.editing_note = None;
+                        // Clicking/dragging the scrollbar is part of editing,
+                        // not an instruction to close the editor.
+                        let inside_press = ui.input(|i| {
+                            i.raw.focused
+                                && i.pointer.any_down()
+                                && i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|pos| editor_rect.contains(pos))
+                        });
+                        if inside_press {
+                            te.request_focus();
+                        } else {
+                            self.editing_note = None;
+                        }
                     }
                 }
                 continue;
@@ -2962,16 +3073,39 @@ fn zoom_about(p: &mut Project, rect: Rect, pos: Pos2, scroll: f32) {
     p.pan = [v.x.clamp(-1.0e7, 1.0e7), v.y.clamp(-1.0e7, 1.0e7)];
 }
 
+/// Pointer reach (screen px) for the wire hover probe.
+const WIRE_PROBE_RADIUS: f32 = 8.;
+/// Pointer reach (screen px) for the midpoint reroute/insertion handle.
+const WIRE_INSERT_RADIUS: f32 = 14.;
+
+/// Control points of the wire's cubic Bezier. The middle points pull
+/// horizontally by half the span, clamped to a readable handle length.
+fn wire_control_points(a: Pos2, b: Pos2) -> [Pos2; 4] {
+    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
+    [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b]
+}
+
 // A cubic Bezier lies inside the bounding box of its four control points.
+// The margin covers the widest wire stroke and the probe/insertion hit radii,
+// so culling never drops a wire the pointer can still reach. Reverse and
+// short wires naturally extend further because their real handles do.
 fn wire_bounds(a: Pos2, b: Pos2) -> Rect {
-    Rect::from_two_pos(a, b).expand2(egui::vec2(165., 8.))
+    let [p0, p1, p2, p3] = wire_control_points(a, b);
+    let min = egui::pos2(
+        p0.x.min(p1.x).min(p2.x).min(p3.x),
+        p0.y.min(p1.y).min(p2.y).min(p3.y),
+    );
+    let max = egui::pos2(
+        p0.x.max(p1.x).max(p2.x).max(p3.x),
+        p0.y.max(p1.y).max(p2.y).max(p3.y),
+    );
+    Rect::from_min_max(min, max).expand(WIRE_INSERT_RADIUS)
 }
 
 // The renderer uses 41 fixed samples. Keep them on the stack rather than
 // allocating a Vec for every visible dashed or empty wire on every frame.
 fn cubic<const N: usize>(a: Pos2, b: Pos2) -> [Pos2; N] {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
-    let (p0, p1, p2, p3) = (a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b);
+    let [p0, p1, p2, p3] = wire_control_points(a, b);
     std::array::from_fn(|i| {
         let t = i as f32 / N.saturating_sub(1).max(1) as f32;
         let u = 1. - t;
@@ -3005,8 +3139,7 @@ impl WireProbe<'_> {
 }
 
 fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<f32> {
-    const RADIUS: f32 = 8.;
-    if !bounds.expand(RADIUS).contains(pointer) {
+    if !bounds.expand(WIRE_PROBE_RADIUS).contains(pointer) {
         return None;
     }
     let points = cubic::<41>(a, b);
@@ -3020,7 +3153,7 @@ fn wire_probe_distance(a: Pos2, b: Pos2, bounds: Rect, pointer: Pos2) -> Option<
         };
         best.min(pointer.distance_sq(segment[0] + delta * t))
     });
-    (distance <= RADIUS * RADIUS).then_some(distance)
+    (distance <= WIRE_PROBE_RADIUS * WIRE_PROBE_RADIUS).then_some(distance)
 }
 
 /// Parametric interval of a line segment inside the clip rectangle.
@@ -3298,10 +3431,9 @@ fn wire(
 }
 
 fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
-    let handle = ((b.x - a.x).abs() * 0.5).clamp(40., 160.);
     painter.add(Shape::CubicBezier(
         egui::epaint::CubicBezierShape::from_points_stroke(
-            [a, a + Vec2::new(handle, 0.), b - Vec2::new(handle, 0.), b],
+            wire_control_points(a, b),
             false,
             Color32::TRANSPARENT,
             stroke,
@@ -3312,6 +3444,10 @@ fn bezier(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke) {
 #[cfg(test)]
 #[path = "canvas_perf.rs"]
 mod perf;
+
+#[cfg(test)]
+#[path = "canvas_layout_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 #[path = "canvas_numeric_tests.rs"]
@@ -4189,6 +4325,29 @@ mod premium_tests {
     }
 
     #[test]
+    fn wire_culling_drops_offscreen_forward_wires_but_keeps_drawable_curves() {
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280., 800.));
+        // Both ends and the whole curve are just beyond the right edge. The
+        // old fixed 165 px horizontal pad still reached into the viewport.
+        let a = egui::pos2(viewport.max.x + 20., 120.);
+        let b = egui::pos2(viewport.max.x + 280., 180.);
+        assert!(cubic::<81>(a, b).iter().all(|p| !viewport.contains(*p)));
+        assert!(!wire_bounds(a, b).intersects(viewport));
+
+        // A curve that does reach the viewport must stay, and the culling
+        // bound must still contain every drawable sample.
+        let visible_a = egui::pos2(viewport.max.x - 40., 120.);
+        let visible_b = egui::pos2(viewport.max.x + 140., 200.);
+        let visible = wire_bounds(visible_a, visible_b);
+        assert!(visible.intersects(viewport));
+        assert!(
+            cubic::<81>(visible_a, visible_b)
+                .iter()
+                .all(|p| visible.contains(*p))
+        );
+    }
+
+    #[test]
     fn dashed_wire_keeps_the_pattern_when_crossing_the_clip() {
         let stroke = Stroke::new(2.0_f32, Color32::WHITE);
         let clip = Rect::from_min_max(egui::pos2(-40., -40.), egui::pos2(220., 120.));
@@ -4344,6 +4503,106 @@ mod premium_tests {
         f.frame(vec![egui::Event::Text(" added ".into())]);
         assert!(f.project.graph.notes[0].text.contains(" added "));
         assert_eq!(f.canvas.editing_note, Some(0));
+    }
+
+    fn note_key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn japanese_note_can_be_created_edited_cleared_and_moved() {
+        let mut f = NoteFixture::new();
+        f.project.graph.notes.clear();
+        let index = annotations::add_note(&mut f.project.graph, "", [620., 100.]).unwrap();
+        assert_eq!(index, 0);
+        f.canvas.edit_note(index);
+        f.frame(vec![]);
+        f.frame(vec![]);
+        assert!(f.ctx.wants_keyboard_input());
+
+        let text = "日本語の説明とメモ\n".repeat(100);
+        assert!(text.len() < MAX_NOTE_BYTES);
+        f.frame(vec![egui::Event::Paste(text.clone())]);
+        for _ in 0..3 {
+            f.frame(vec![]);
+        }
+        assert_eq!(f.project.graph.notes[0].text, text);
+        assert_eq!(f.canvas.editing_note, Some(0));
+
+        f.frame(vec![
+            note_key(egui::Key::A, egui::Modifiers::COMMAND),
+            note_key(egui::Key::Backspace, egui::Modifiers::NONE),
+        ]);
+        f.frame(vec![]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+        assert!(f.project.graph.validate().is_ok());
+
+        // Clicking away ends editing; the empty placeholder remains draggable.
+        let outside = f.canvas.last_rect.unwrap().left_top() + egui::vec2(20., 20.);
+        f.frame(vec![egui::Event::PointerMoved(outside)]);
+        f.button(outside, true);
+        f.button(outside, false);
+        f.frame(vec![]);
+        assert_eq!(f.canvas.editing_note, None);
+        let pos = f.point();
+        f.frame(vec![egui::Event::PointerMoved(pos)]);
+        f.button(pos, true);
+        let end = pos + egui::vec2(50., 20.);
+        f.frame(vec![egui::Event::PointerMoved(end)]);
+        f.button(end, false);
+        assert_eq!(f.project.graph.notes[0].position, [670., 120.]);
+        assert!(f.project.graph.notes[0].text.is_empty());
+    }
+
+    #[test]
+    fn long_note_editor_has_scrollable_content_inside_visible_canvas() {
+        let ctx = egui::Context::default();
+        let viewport = Rect::from_min_size(egui::pos2(24., 36.), egui::vec2(190., 100.));
+        let mut text = "日本語の説明\n".repeat(100);
+        let mut scrolled = false;
+        for frame in 0..8 {
+            let events = match frame {
+                2 => vec![egui::Event::PointerMoved(viewport.center())],
+                3 => vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., -100.),
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500., 300.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let out = note_text_editor(
+                            ui,
+                            &mut text,
+                            Id::new("long_note_fixture"),
+                            viewport,
+                            1.,
+                            frame == 0,
+                        );
+                        assert!(out.inner_rect.height() <= viewport.height() + 1.);
+                        assert!(viewport.contains(out.inner_rect.min));
+                        assert!(viewport.expand(1.).contains(out.inner_rect.max));
+                        assert!(out.content_size.y > out.inner_rect.height() * 2.);
+                        scrolled |= out.state.offset.y > 0.;
+                    });
+                },
+            );
+        }
+        assert!(scrolled, "the wheel must scroll the note body");
+        assert_eq!(text, "日本語の説明\n".repeat(100));
     }
 
     #[test]
@@ -5012,7 +5271,8 @@ mod premium_tests {
         let fresh = detail_probe_frame(false, 1);
         assert!(fresh.iter().any(|s| s.contains("接続元の出力")));
         assert!(fresh.iter().any(|s| s.contains("{32}")), "{fresh:?}");
-        assert!(fresh.iter().any(|s| s.contains("2 / 2")), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s == "ページ 2"), "{fresh:?}");
+        assert!(fresh.iter().any(|s| s == "/ 2"), "{fresh:?}");
         let stale = detail_probe_frame(true, 1);
         assert!(stale.iter().any(|s| s.contains("最新の値を待っています")));
         assert!(!stale.iter().any(|s| s.contains("{32}")));
@@ -5245,6 +5505,131 @@ mod premium_tests {
                     ));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_fixed_input_preview_and_gesture_agree() {
+        for kind in [NodeKind::Add, NodeKind::Reroute] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+                let target = graph.add(kind, [560., 40.]).unwrap();
+                let key = kind.spec().inputs[0].key;
+                graph.connect(source, target, key).unwrap();
+                let evaluation = nodes::engine::Evaluator::default().evaluate(&graph, &|| false);
+                let tree = evaluation.outputs[&target].as_ref().unwrap();
+                graph.bake_node(target, tree).unwrap();
+                let before = graph.clone();
+                let expected = graph.connect(source, target, key).unwrap_err();
+                assert_eq!(graph, before);
+
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let saved = nodes::persistence::encode_normal_copy(&test.project).unwrap();
+                let at = test.input(0);
+                let hit = nearest_wire_target(
+                    &test.project,
+                    test.canvas.last_rect.unwrap(),
+                    at,
+                    DataType::Number,
+                    &BTreeSet::from([source]),
+                )
+                .unwrap();
+                assert_eq!(hit.status, WireStatus::Fixed);
+                assert_eq!(hit.status.message(), expected);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(expected.as_str()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+                assert_eq!(
+                    nodes::persistence::encode_normal_copy(&test.project).unwrap(),
+                    saved
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_self_and_reverse_edges_preserve_existing_input() {
+        for reverse in [false, true] {
+            for by_drag in [false, true] {
+                let mut graph = Graph::default();
+                let original = graph.add(NodeKind::Number, [30., 250.]).unwrap();
+                let upstream = graph.add(NodeKind::Add, [30., 40.]).unwrap();
+                let downstream = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+                graph.connect(original, upstream, "a").unwrap();
+                graph.connect(upstream, downstream, "a").unwrap();
+                let source = if reverse { downstream } else { upstream };
+                let target = upstream;
+                let before = graph.clone();
+                assert!(graph.connect(source, target, "a").is_err());
+                assert_eq!(graph, before);
+                let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+                let at = test.input(0);
+                let out = if by_drag {
+                    test.begin_drag();
+                    test.release(at, egui::Event::PointerMoved(at))
+                } else {
+                    test.click(test.output());
+                    assert_eq!(test.canvas.connecting, Some(source));
+                    test.click(at)
+                };
+                assert_eq!(out.error.as_deref(), Some(WireStatus::Cycle.message()));
+                assert!(out.drop_wire.is_none() && test.canvas.connecting.is_none());
+                assert_eq!(test.project.graph, before);
+            }
+        }
+    }
+
+    #[test]
+    fn wire_rejection_repeat_same_edge_is_an_existing_noop_not_an_error() {
+        for by_drag in [false, true] {
+            let mut graph = Graph::default();
+            let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+            let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+            graph.connect(source, target, "a").unwrap();
+            let before = graph.clone();
+            let mut test = WireDragTest::with_graph(graph, source, [target, target]);
+            let at = test.input(0);
+            let out = if by_drag {
+                test.begin_drag();
+                test.release(at, egui::Event::PointerMoved(at))
+            } else {
+                test.click(test.output());
+                test.click(at)
+            };
+            assert!(out.error.is_none() && out.drop_wire.is_none());
+            assert!(test.canvas.connecting.is_none());
+            assert_eq!(test.project.graph, before);
+        }
+    }
+
+    #[test]
+    fn wire_rejection_missing_endpoint_reports_authoritative_error_at_commit() {
+        let mut graph = Graph::default();
+        let source = graph.add(NodeKind::Number, [30., 40.]).unwrap();
+        let target = graph.add(NodeKind::Add, [560., 40.]).unwrap();
+        graph.connect(source, target, "a").unwrap();
+        let missing = graph.add(NodeKind::Number, [30., 300.]).unwrap();
+        graph.remove(missing);
+        let before = graph.clone();
+        for (from, to, key, expected) in [
+            (source, target, "not-a-port", "入力が見つかりません。"),
+            (missing, target, "a", "接続元が見つかりません。"),
+            (source, missing, "a", "接続先が見つかりません。"),
+        ] {
+            let mut out = CanvasOutcome::default();
+            commit_wire(&mut graph, &mut out, from, to, key);
+            assert_eq!(out.error.as_deref(), Some(expected));
+            assert!(out.drop_wire.is_none());
+            assert_eq!(graph, before);
         }
     }
 
