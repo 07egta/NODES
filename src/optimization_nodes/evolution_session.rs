@@ -43,10 +43,10 @@ impl EvolutionRequest {
             return Err("有効な進化ソルバーと最新の評価が必要です。".into());
         }
         for source in node.inputs.values() {
-            if let Some(Ok(tree)) = evaluation.outputs.get(source) {
-                if tree.branches.len() > MAX_GENES || tree.item_count() > MAX_GENES {
-                    return Err("対話探索の入力は最大4個の数値です。".into());
-                }
+            if let Some(Ok(tree)) = evaluation.outputs.get(source)
+                && (tree.branches.len() > MAX_GENES || tree.item_count() > MAX_GENES)
+            {
+                return Err("対話探索の入力は最大4個の数値です。".into());
             }
         }
         let inputs = node_inputs(node, &evaluation.outputs, &|| false)?
