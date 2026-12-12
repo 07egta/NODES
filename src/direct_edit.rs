@@ -12,6 +12,12 @@ use solidcraft_kernel as sk;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod verified_handles;
+pub use verified_handles::{
+    PointDragPreview, PointDragRequest, ProfileExtrusionPreview, prepare_point_drag,
+    prepare_profile_extrusion,
+};
+
 type P3 = [f64; 3];
 
 /// Supplied by the document owner. A new document must have a distinct session,
